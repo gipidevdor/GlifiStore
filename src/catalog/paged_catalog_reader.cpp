@@ -1438,16 +1438,17 @@ struct PagedTableCursor::Impl {
 
     [[nodiscard]] Result<Row> decode_projected_record(const LocatedRecord& record) {
         if (record.image) {
-            if (!projected_inline_values.empty()) {
-                const std::span values{projected_inline_values};
-                if (paged::decode_inline_bigint_row(record.image->bytes, values, row_budget())) {
+            if (projected_inline_values) {
+                const std::span values{*projected_inline_values};
+                if (paged::decode_inline_bigint_projection(record.image->bytes, schema.columns.size(),
+                                                           *projection, values, row_budget())) {
                     if (auto admitted = admit_projected_record(); !admitted) {
                         return std::unexpected(std::move(admitted.error()));
                     }
                     Row row;
                     row.values.reserve(projection->size());
-                    for (const auto column : *projection) {
-                        row.values.emplace_back(values[column]);
+                    for (const auto value : values) {
+                        row.values.emplace_back(value);
                     }
                     return row;
                 }
@@ -1485,6 +1486,36 @@ struct PagedTableCursor::Impl {
         }
         return decode_projected_record(**record).transform(
             [](Row&& row) { return std::optional{std::move(row)}; });
+    }
+
+    [[nodiscard]] Result<bool> advance_dense_bigints(std::span<std::int64_t> output) {
+        auto record = next_record();
+        if (!record) {
+            return std::unexpected(std::move(record.error()));
+        }
+        if (!*record) {
+            return false;
+        }
+        const auto& located = **record;
+        if (!located.image) {
+            if (auto copied = segment->copy_dense_row(located.entry, output); !copied) {
+                return std::unexpected(std::move(copied.error()));
+            }
+        } else if (!paged::decode_inline_bigint_row(located.image->bytes, output, row_budget())) {
+            auto row = decode_record(located);
+            if (!row) {
+                return std::unexpected(std::move(row.error()));
+            }
+            std::ranges::transform(row->values, output.begin(),
+                                   [](const Value& cell) { return std::get<std::int64_t>(cell); });
+            return true;
+        }
+        if (auto admitted = admit_projected_record(); !admitted) {
+            return std::unexpected(std::move(admitted.error()));
+        }
+        last_row_id = located.entry.row_id;
+        last_row_is_segment = !located.image;
+        return true;
     }
 
     /// Walk checked locators and count live rows using only directory pages.
@@ -1655,7 +1686,7 @@ struct PagedTableCursor::Impl {
     std::optional<paged::BigintSegmentReader> segment;
     std::optional<paged::RowDirectoryCursor> directory;
     std::optional<std::vector<std::size_t>> projection;
-    std::vector<std::int64_t> projected_inline_values;
+    std::optional<std::vector<std::int64_t>> projected_inline_values;
     std::size_t rows{};
     std::size_t cells{};
     std::size_t schema_extent{};
@@ -1781,6 +1812,30 @@ bool PagedTableCursor::supports_projected_bigints(BigintProjection mode) const n
            (mode == BigintProjection::include_row_records || !impl_->table.segment_manifest.is_null());
 }
 
+Result<bool> PagedTableCursor::next_dense_bigints(std::span<std::int64_t> output) try {
+    if (!impl_ || impl_->state == Impl::State::rejected) {
+        return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
+    }
+    if (impl_->state == Impl::State::ended) {
+        return false;
+    }
+    if (!impl_->projected_bigints || impl_->projection || output.size() != impl_->schema.columns.size()) {
+        return paged::page_error(ErrorCode::invalid_argument,
+                                 "paged dense BIGINT row differs from the cursor schema");
+    }
+    auto next = impl_->advance_dense_bigints(output);
+    if (!next) {
+        impl_->finish(Impl::State::rejected);
+    } else if (!*next) {
+        impl_->finish(Impl::State::ended);
+    }
+    return next;
+} catch (const std::bad_alloc&) {
+
+    impl_->finish(Impl::State::rejected);
+    return limit("cannot allocate paged table row");
+}
+
 Result<void> PagedTableCursor::prepare_projected_bigints(std::span<const std::size_t> ordinals,
                                                          BigintProjection mode) try {
     if (!impl_ || impl_->state == Impl::State::rejected) {
@@ -1796,9 +1851,9 @@ Result<void> PagedTableCursor::prepare_projected_bigints(std::span<const std::si
         return paged::page_error(ErrorCode::invalid_argument, "invalid paged BIGINT projection ordinals");
     }
     auto projection = std::vector<std::size_t>(ordinals.begin(), ordinals.end());
-    std::vector<std::int64_t> inline_values;
+    std::optional<std::vector<std::int64_t>> inline_values;
     if (mode == BigintProjection::include_row_records && width <= paged::kMaxInlineBigintRowColumns) {
-        inline_values.resize(width);
+        inline_values.emplace(ordinals.size());
     }
     impl_->projection.emplace(std::move(projection));
     impl_->projected_inline_values = std::move(inline_values);

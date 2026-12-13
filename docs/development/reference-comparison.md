@@ -40,6 +40,22 @@ and without consolidation and the reference engine. It records query latency,
 process RSS, durability phases and exact admission outcomes. One-table and
 client-partitioned layouts have separate result series.
 The [scale model](../spec/models/native-reference-scale.md) defines the procedure.
+Append `--paged-consolidation` to a native consolidated durable scale command
+to request the opt-in fixed-width route. The record includes
+`"paged_consolidation":true` for that request. The ordinary route still
+handles unsupported shapes. Add `--one-worker` for a single-participant control
+within that opt-in profile.
+
+The [current native V3 comparison](../../engineering/evidence/native-v3-paged-reference-2026-12-13/README.md)
+reports first and repeated reads, durability phases, file allocation and RSS
+for one table through 1,000,000 rows and 30 columns. Separate controls verify
+rejection of the next row in both V3 layouts, in-memory aggregates, committed
+point updates and an ordered window without an index.
+
+The [paired V3 optimization campaign](../../engineering/evidence/native-v3-paged-efficiency-2026-12-13/README.md)
+measures the effect of checked ordered-window reuse, point staging, durable
+aggregates and WAL transfers. It reports first reads and repeated calls
+separately and retains the reference-engine control at the million-row shape.
 
 The [historical V3 results](../../engineering/evidence/native-v3-cross-paths-local-2026-12-12/README.md)
 cover one durable table of up to 1,000,000 rows and 30 columns, with and without

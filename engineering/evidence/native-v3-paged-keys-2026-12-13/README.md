@@ -25,7 +25,9 @@ Cinque coppie a 256 righe e sette a 16.384 righe per caso, con ordine alternato,
 
 Il `DELETE` misura `execute` fino alla conferma durevole. La tabella TEXT ha tre colonne. La prima scrittura di una transazione esplicita aggiorna una tabella distinta, così il tempo include la verifica iniziale del catalogo. La tabella con chiave `(TEXT, BIGINT)` ha 30 colonne. La variante invertita scambia due tuple adiacenti a metà della sequenza. Dopo l’UPDATE, rollback e riapertura confermano i valori originali e il digest del file. La mediana dei rapporti appaiati per la ricerca TEXT presente a 256 righe è 1,010. Le differenze di pochi microsecondi e i tempi di apertura variano tra coppie.
 
-[Campioni](raw.jsonl) · [Mediane, intervalli e rapporti](summary.json) · [Ambiente e impronte](environment.json) · [Argomenti eseguiti](commands.jsonl) · [Riproduzione](commands.txt)
+[Campioni archiviati](https://github.com/gipidevdor/GlifiStore/blob/fad16030db0bdb65acbe4ae63ac27bee4f439c65/engineering/evidence/native-v3-paged-keys-2026-12-13/raw.jsonl) ·
+[Mediane, intervalli e rapporti archiviati](https://github.com/gipidevdor/GlifiStore/blob/fad16030db0bdb65acbe4ae63ac27bee4f439c65/engineering/evidence/native-v3-paged-keys-2026-12-13/summary.json) ·
+[Ambiente e impronte](environment.json) · [Argomenti eseguiti](commands.jsonl) · [Riproduzione](commands.txt)
 
 ## Verifica di correttezza e capacità
 

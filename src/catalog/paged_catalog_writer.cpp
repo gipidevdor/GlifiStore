@@ -1220,10 +1220,33 @@ class ConsolidationStage {
           cells_(identities_.size() * table.columns.size()) {}
 
     [[nodiscard]] Result<void> append(std::uint64_t id, const Row& row) {
+        return append(id, row.values.size(), [&](std::size_t column) -> Result<std::int64_t> {
+            const auto* value = std::get_if<std::int64_t>(&row.values[column]);
+            if (!value) {
+                return paged::page_error(ErrorCode::corruption,
+                                         "paged consolidation row differs from BIGINT");
+            }
+            return *value;
+        });
+    }
+
+    [[nodiscard]] Result<void> append(std::uint64_t id, std::span<const std::int64_t> row) {
+        return append(id, row.size(),
+                      [&](std::size_t column) -> Result<std::int64_t> { return row[column]; });
+    }
+
+    [[nodiscard]] bool complete() const noexcept {
+        return written_ == table_.rows;
+    }
+
+  private:
+    template <typename Read>
+        requires std::same_as<std::invoke_result_t<const Read&, std::size_t>, Result<std::int64_t>>
+    [[nodiscard]] Result<void> append(std::uint64_t id, std::size_t width, const Read& get) {
         if (written_ >= table_.rows || id != written_ + 1) {
             return paged::page_error(ErrorCode::unsupported, "paged consolidation needs dense live RowIds");
         }
-        if (row.values.size() != table_.columns.size()) {
+        if (width != table_.columns.size()) {
             return paged::page_error(ErrorCode::corruption, "paged consolidation row width differs");
         }
         const auto group_rows = paged::bigint_segment_group_rows();
@@ -1231,11 +1254,10 @@ class ConsolidationStage {
         const auto lane = written_ - first;
         const auto group = table_.group_size(first);
         encode_consolidation_word(identities_, lane, id);
-        for (std::size_t column = 0; column < row.values.size(); ++column) {
-            const auto* value = std::get_if<std::int64_t>(&row.values[column]);
+        for (std::size_t column = 0; column < width; ++column) {
+            const auto value = get(column);
             if (!value) {
-                return paged::page_error(ErrorCode::corruption,
-                                         "paged consolidation row differs from BIGINT");
+                return std::unexpected(value.error());
             }
             encode_consolidation_word(cells_, column * group + lane, std::bit_cast<std::uint64_t>(*value));
         }
@@ -1256,16 +1278,54 @@ class ConsolidationStage {
         return {};
     }
 
-    [[nodiscard]] bool complete() const noexcept {
-        return written_ == table_.rows;
-    }
-
-  private:
     ConsolidationTable& table_;
     std::vector<std::byte> identities_;
     std::vector<std::byte> cells_;
     std::size_t written_{};
 };
+
+/// Traverse each selected owner once after the exact catalog proof has admitted its shape.
+[[nodiscard]] Result<void>
+stage_checked_consolidation_rows(const paged::File& file,
+                                 const std::shared_ptr<const paged::RootEpoch>& epoch,
+                                 std::span<ConsolidationTable> tables) {
+    std::array<std::int64_t, kMaxPagedConsolidationColumns> values;
+    for (auto& table : tables) {
+        auto scratch = vfs::detail::open_private_scratch_file();
+        if (!scratch) {
+            return std::unexpected(std::move(scratch.error()));
+        }
+        table.scratch = std::move(*scratch);
+        ConsolidationStage stage(table);
+        auto cursor = PagedTableCursor::open(epoch, table.name, file,
+                                             {.max_row_visits = table.rows,
+                                              .schema_bytes = kCatalogSchemaBytes,
+                                              .row_bytes = kMaxCatalogBytes});
+        if (!cursor) {
+            return std::unexpected(std::move(cursor.error()));
+        }
+        if (cursor->table_id() != table.base.table_id || cursor->row_id_high_water() != table.rows) {
+            return paged::page_error(ErrorCode::corruption, "paged consolidation descriptor differs");
+        }
+        const auto cells = std::span{values}.first(table.columns.size());
+        for (;;) {
+            auto next = cursor->next_dense_bigints(cells);
+            if (!next) {
+                return std::unexpected(std::move(next.error()));
+            }
+            if (!*next) {
+                break;
+            }
+            if (auto added = stage.append(cursor->last_row_id(), cells); !added) {
+                return added;
+            }
+        }
+        if (!stage.complete()) {
+            return paged::page_error(ErrorCode::corruption, "paged consolidation checked row count differs");
+        }
+    }
+    return {};
+}
 
 /// Resolve one checked group for the segment's tile callbacks and the directory's identity pass.
 class ConsolidationSource {
@@ -1295,6 +1355,38 @@ class ConsolidationSource {
         const auto group = ordinal / paged::bigint_segment_group_rows();
         const auto first = group * paged::bigint_segment_group_rows();
         const auto count = table_.group_size(first);
+        if (auto loaded = load_cells(group, first, count); !loaded) {
+            return loaded;
+        }
+        auto word = column * count + ordinal - first;
+        for (auto& value : values) {
+            value = std::bit_cast<std::int64_t>(read_consolidation_word(cells_, word++));
+        }
+        return {};
+    }
+
+    [[nodiscard]] Result<void> read_group(std::size_t first, std::span<std::int64_t> values) {
+        const auto stride = paged::bigint_segment_group_rows();
+        if (first >= table_.rows || first % stride != 0) {
+            return paged::page_error(ErrorCode::corruption, "paged consolidation group coordinate differs");
+        }
+        const auto group = first / stride;
+        const auto count = table_.group_size(first);
+        if (values.size() != count * table_.columns.size()) {
+            return paged::page_error(ErrorCode::corruption, "paged consolidation group width differs");
+        }
+        if (auto loaded = load_cells(group, first, count); !loaded) {
+            return loaded;
+        }
+        std::size_t word = 0;
+        for (auto& value : values) {
+            value = std::bit_cast<std::int64_t>(read_consolidation_word(cells_, word++));
+        }
+        return {};
+    }
+
+  private:
+    [[nodiscard]] Result<void> load_cells(std::size_t group, std::size_t first, std::size_t count) {
         if (cell_group_ != group) {
             const auto bytes =
                 std::span{cells_}.first(count * table_.columns.size() * kConsolidationCellBytes);
@@ -1304,14 +1396,9 @@ class ConsolidationSource {
             }
             cell_group_ = group;
         }
-        auto word = column * count + ordinal - first;
-        for (auto& value : values) {
-            value = std::bit_cast<std::int64_t>(read_consolidation_word(cells_, word++));
-        }
         return {};
     }
 
-  private:
     [[nodiscard]] Result<void> load(std::size_t offset, std::span<std::byte> output,
                                     std::uint32_t checksum) const {
         if (auto loaded = table_.scratch->read(offset, output); !loaded) {
@@ -1330,8 +1417,9 @@ class ConsolidationSource {
     std::optional<std::size_t> cell_group_;
 };
 
-[[nodiscard]] Result<paged::CatalogNameEntry> write_staged_consolidation(CatalogWriter& writer,
-                                                                         const ConsolidationTable& source) {
+[[nodiscard]] Result<paged::CatalogNameEntry>
+write_staged_consolidation(CatalogWriter& writer, const ConsolidationTable& source,
+                           concurrency::ParallelExecutor* workers) {
     const auto pages = paged::bigint_segment_page_count(source.rows, source.columns.size());
     if (!pages) {
         return std::unexpected(pages.error());
@@ -1343,6 +1431,11 @@ class ConsolidationSource {
     auto descriptor = source.base;
     const paged::ColumnSegmentBinding binding{descriptor.table_id, descriptor.schema_version,
                                               writer.generation};
+    const paged::BigintSegmentGroupSource group = [&](std::uint64_t ordinal, std::span<std::int64_t> cells) {
+        return input.read_group(static_cast<std::size_t>(ordinal), cells);
+    };
+    const auto parallel =
+        workers ? std::optional{paged::BigintSegmentWorkers{*workers, group}} : std::nullopt;
     const auto manifest = paged::write_bigint_segment(
         writer.identity, binding, source.rows, source.columns,
         [&](std::uint64_t ordinal) -> Result<paged::SegmentRowWitness> {
@@ -1354,7 +1447,8 @@ class ConsolidationSource {
             std::span<std::uint64_t>) {
             return input.read_cells(static_cast<std::size_t>(ordinal), column, cells);
         },
-        [&](const paged::SegmentPageEncoder& encoder) { return writer.append(encoder); });
+        [&](const paged::SegmentPageEncoder& encoder) { return writer.append(encoder); },
+        parallel ? &*parallel : nullptr);
     if (!manifest) {
         return std::unexpected(manifest.error());
     }
@@ -1396,22 +1490,38 @@ PagedConsolidationPlan::PagedConsolidationPlan(PagedConsolidationPlan&&) noexcep
 PagedConsolidationPlan& PagedConsolidationPlan::operator=(PagedConsolidationPlan&&) noexcept = default;
 PagedConsolidationPlan::~PagedConsolidationPlan() = default;
 
+bool PagedConsolidationPlan::has_parallel_work() const noexcept {
+    return impl_ && std::ranges::any_of(impl_->tables, [](const auto& table) {
+               return paged::supports_parallel_bigint_segment(table.rows, table.columns.size());
+           });
+}
+
 Result<std::optional<PagedConsolidationPlan>>
-prepare_paged_consolidation(const paged::File& file, std::shared_ptr<const paged::RootEpoch> epoch) try {
+prepare_paged_consolidation(const paged::File& file, std::shared_ptr<const paged::RootEpoch> epoch,
+                            const PagedCatalogExtent* checked) try {
     const auto base = file.anchor();
     if (!base) {
         return std::unexpected(base.error());
     }
-    if (!epoch || epoch->anchor() != *base) {
+    if (!epoch || !file.owns_epoch(*epoch) || epoch->anchor() != *base) {
         return paged::page_error(ErrorCode::conflict, "paged consolidation snapshot differs");
     }
     const auto metadata = read_paged_catalog_metadata(file, {.schema_bytes = kCatalogSchemaBytes});
     if (!metadata) {
         return std::unexpected(metadata.error());
     }
+    const bool reusable = checked && checked->anchor == *base;
+    if (reusable &&
+        !std::ranges::equal(checked->tables, metadata->tables, {}, &PagedCatalogTableExtent::table_id,
+                            &PagedCatalogTableReference::table_id)) {
+        return paged::page_error(ErrorCode::corruption, "paged consolidation catalog proof differs");
+    }
+    const bool checked_rows =
+        reusable && std::ranges::none_of(metadata->tables, &PagedCatalogTableReference::compound_key);
     auto plan = std::make_unique<PagedConsolidationPlan::Impl>(&file, std::move(epoch));
     std::size_t scratch_bytes = 0;
-    for (const auto& reference : metadata->tables) {
+    for (std::size_t index = 0; index < metadata->tables.size(); ++index) {
+        const auto& reference = metadata->tables[index];
         const auto& table = reference.table;
         if (table.requested_layout == StorageMode::row ||
             table.row_id_high_water <= table.consolidated_rows) {
@@ -1428,7 +1538,7 @@ prepare_paged_consolidation(const paged::File& file, std::shared_ptr<const paged
         const auto rows = static_cast<std::size_t>(table.row_id_high_water);
         if (columns.size() > kMaxPagedConsolidationColumns ||
             !std::ranges::all_of(columns, ColumnSegment::stores_dense_bigints) ||
-            bigint_prefix_rows(rows, columns) == 0) {
+            bigint_prefix_rows(rows, columns) == 0 || (checked_rows && checked->tables[index].rows != rows)) {
             return std::nullopt;
         }
         const auto bytes = rows * (columns.size() + 1) * kConsolidationCellBytes;
@@ -1440,6 +1550,12 @@ prepare_paged_consolidation(const paged::File& file, std::shared_ptr<const paged
     }
     if (plan->tables.empty()) {
         return std::nullopt;
+    }
+    if (checked_rows) {
+        if (auto staged = stage_checked_consolidation_rows(file, plan->epoch, plan->tables); !staged) {
+            return std::unexpected(std::move(staged.error()));
+        }
+        return PagedConsolidationPlan(std::move(plan));
     }
 
     std::optional<ConsolidationStage> stage;
@@ -1482,7 +1598,8 @@ prepare_paged_consolidation(const paged::File& file, std::shared_ptr<const paged
 }
 
 Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const paged::File& file,
-                                                               const PagedConsolidationPlan& prepared) try {
+                                                               const PagedConsolidationPlan& prepared,
+                                                               concurrency::ParallelExecutor* workers) try {
     if (!prepared.impl_ || prepared.impl_->file != &file) {
         return paged::page_error(ErrorCode::invalid_argument, "paged consolidation plan owner differs");
     }
@@ -1521,7 +1638,7 @@ Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const paged::File
             names.push_back(retain_name(current));
             continue;
         }
-        const auto revised = write_staged_consolidation(writer, *selected);
+        const auto revised = write_staged_consolidation(writer, *selected, workers);
         if (!revised) {
             return std::unexpected(revised.error());
         }

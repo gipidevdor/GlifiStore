@@ -1,0 +1,62 @@
+Measured host Apple M4 arm64, macOS 27.2.1 (26B131), native APFS.
+
+Use the published starting revision 1b75825e7243ea8493a4c88719c7b9432eba7581
+as prior. Apply the retained patch to a separate copy at that revision for
+the first integrated candidate.
+
+gzip -dc "$evidence/stage-one.patch.gz" | git -C "$stage_one" apply --index
+
+Check STAGE_ONE_SOURCE_SHA256SUMS at that root.
+The final sources are identified by SOURCE_SHA256SUMS.
+
+Configure each checkout with its pinned formatter and the same benchmark library.
+Set CLANG_FORMAT to the installed pinned executable when a separate source
+checkout does not carry the local tool environment.
+
+cmake --preset release -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build build --parallel 3 --target glifistore_reference_scale glifistore_sqlite_comparison
+
+The retained oracle comes from the previous independent comparison.
+Use absolute checkout, executable and disposable filesystem paths. The
+drivers create and release one wholly owned database directory per trial.
+
+python3 -B "$evidence/paired.py" \
+  --before "$prior/build/glifistore_reference_scale" \
+  --after "$stage_one/build/glifistore_reference_scale" \
+  --before-point "$prior/build/glifistore_sqlite_comparison" \
+  --after-point "$stage_one/build/glifistore_sqlite_comparison" \
+  --oracle "$comparison/run.py" --output "$paired_output" --scratch "$scratch" \
+  --source "$stage_one" --prior-source "$prior"
+
+The follow-up builds the same optional-mode probe on both engine revisions.
+Link the final benchmarks/reference_scale.cpp against the first candidate
+using the checked Release build adapter, accessed from the earlier evidence
+directory native-reference-complete-local-2026-12-01.
+
+python3 -B "$adapter" "$stage_one/build" "$probe_source" "$stage_one_probe"
+python3 -B "$evidence/followup.py" --before "$stage_one_probe" \
+  --after "$final/build/glifistore_reference_scale" --oracle "$comparison/run.py" \
+  --output "$followup_output" --scratch "$scratch"
+
+For the protected profile, commit the exact stage-one snapshot in its
+disposable checkout. Configure the fixed revision
+6b1420cd3731fa40292ab30163103155dc92fd9e and the clean stage-one checkout
+as above. Use the checked contract and input identities of the final source.
+
+python3 -B engineering/qualify_native_performance.py \
+  --prior-build "$fixed_baseline/build" --candidate-build "$stage_one/build" \
+  --candidate-revision "$(git -C "$stage_one" rev-parse HEAD)" --output "$protected_output"
+
+Run Release tests and the scoped repository profiles from the final source.
+
+scripts/dev.sh format
+scripts/dev.sh format-check
+ctest --preset release
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze
+cmake -P scripts/check-documentation.cmake
+cmake -P scripts/build-pages.cmake

@@ -21,7 +21,7 @@ Le righe sotto riportano le mediane delle due revisioni. Il tempo della query in
 | 100.000 | Filtro con circa metà delle righe | 437,99 → 466,62 | 9,27 → 7,47 |
 | 100.000 | Chiave nullable, percorso ordinario | 3.881,40 → 3.890,62 | 11,97 → 11,97 |
 
-Sul caso senza filtro a 100.000 righe, la mediana dei rapporti appaiati indica un aumento del tempo del 12,5% e una riduzione del picco RSS del 24,7%. Il file di prova più grande occupa 12.222.464 byte. Le 252 osservazioni controllano le celle, gli ordinali e le finestre esatte. Gli oracoli separati verificano il primo errore anche su righe fuori dalla finestra e il limite di lavoro, che rifiuta l’ordinamento e ammette la variante con `OFFSET` esaustivo. [Campioni](raw.jsonl) · [Tutti i casi e rapporti](summary.json) · [Oracoli](oracle.json)
+Sul caso senza filtro a 100.000 righe, la mediana dei rapporti appaiati indica un aumento del tempo del 12,5% e una riduzione del picco RSS del 24,7%. Il file di prova più grande occupa 12.222.464 byte. Le 252 osservazioni controllano le celle, gli ordinali e le finestre esatte. Gli oracoli separati verificano il primo errore anche su righe fuori dalla finestra e il limite di lavoro, che rifiuta l’ordinamento e ammette la variante con `OFFSET` esaustivo. [Campioni](https://github.com/gipidevdor/GlifiStore/blob/1b75825e7243ea8493a4c88719c7b9432eba7581/engineering/evidence/native-v3-paged-sort-census-2026-12-13/raw.jsonl) · [Tutti i casi e rapporti](https://github.com/gipidevdor/GlifiStore/blob/1b75825e7243ea8493a4c88719c7b9432eba7581/engineering/evidence/native-v3-paged-sort-census-2026-12-13/summary.json) · [Oracoli](oracle.json)
 
 ## Recupero dello spazio
 
@@ -32,7 +32,7 @@ Il censimento verifica lo stesso grafo e sceglie gli stessi indirizzi liberi in 
 | 1.024 | 14,02 → 14,96 | 5,42 → 5,41 |
 | 16.777.216 | 14,92 → 13,98 | 7,48 → 5,59 |
 
-Il secondo file ha un’estensione logica di circa 256 GiB con 64 KiB di blocchi allocati prima della prova e 96 KiB dopo. Il probe usa buchi APFS verificati e impone un limite all’allocazione fisica. Tutte le 28 osservazioni verificano il recupero del primo indirizzo libero, i byte del catalogo nello snapshot mantenuto, la riapertura e il WAL vuoto. Il tempo include la conferma durevole. [Campioni](reclaim-raw.jsonl) · [Mediane e rapporti](reclaim-summary.json)
+Il secondo file ha un’estensione logica di circa 256 GiB con 64 KiB di blocchi allocati prima della prova e 96 KiB dopo. Il probe usa buchi APFS verificati e impone un limite all’allocazione fisica. Tutte le 28 osservazioni verificano il recupero del primo indirizzo libero, i byte del catalogo nello snapshot mantenuto, la riapertura e il WAL vuoto. Il tempo include la conferma durevole. [Campioni](https://github.com/gipidevdor/GlifiStore/blob/1b75825e7243ea8493a4c88719c7b9432eba7581/engineering/evidence/native-v3-paged-sort-census-2026-12-13/reclaim-raw.jsonl) · [Mediane e rapporti](https://github.com/gipidevdor/GlifiStore/blob/1b75825e7243ea8493a4c88719c7b9432eba7581/engineering/evidence/native-v3-paged-sort-census-2026-12-13/reclaim-summary.json)
 
 ## Verifica
 

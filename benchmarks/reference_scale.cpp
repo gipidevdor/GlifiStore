@@ -71,7 +71,9 @@ struct Options {
     std::int64_t rows;
     std::int64_t columns;
     std::string_view prefix;
-    bool capacity_witness;
+    bool capacity_witness = false;
+    bool paged_consolidation = false;
+    bool one_worker = false;
 };
 
 struct Phase {
@@ -131,11 +133,22 @@ std::int64_t number(std::string_view text, std::int64_t minimum, std::int64_t ma
 }
 
 Options options(int argc, char** argv) {
-    require(argc == 7 || (argc == 8 && std::string_view{argv[7]} == "--capacity"),
-            "expected engine mode layout rows columns scratch-prefix [--capacity]");
-    const Options result{
-        argv[1], argv[2],  argv[3], number(argv[4], 1, kMaxRows), number(argv[5], 3, kMaxColumns),
-        argv[6], argc == 8};
+    require(argc >= 7 && argc <= 10, "expected engine mode layout rows columns scratch-prefix "
+                                     "[--capacity] [--paged-consolidation] [--one-worker]");
+    Options result{argv[1], argv[2], argv[3], number(argv[4], 1, kMaxRows), number(argv[5], 3, kMaxColumns),
+                   argv[6]};
+    for (int index = 7; index < argc; ++index) {
+        const std::string_view flag{argv[index]};
+        if (flag == "--capacity" && !result.capacity_witness) {
+            result.capacity_witness = true;
+        } else if (flag == "--paged-consolidation" && !result.paged_consolidation) {
+            result.paged_consolidation = true;
+        } else if (flag == "--one-worker" && !result.one_worker) {
+            result.one_worker = true;
+        } else {
+            require(false, "unknown or repeated scale option");
+        }
+    }
     require(result.engine == "delta" || result.engine == "consolidated" || result.engine == "reference",
             "unknown benchmark engine");
     require(result.mode == "memory" || result.mode == "durable", "unknown benchmark medium");
@@ -146,6 +159,12 @@ Options options(int argc, char** argv) {
                     result.rows == kMaxRows && result.columns == kMaxColumns,
                 "capacity witness requires the native single durable 1000000 by 30 fixture");
     }
+    if (result.paged_consolidation) {
+        require(result.engine == "consolidated" && result.mode == "durable",
+                "paged consolidation requires the native consolidated durable fixture");
+    }
+    require(!result.one_worker || result.paged_consolidation,
+            "the single participant control requires paged consolidation");
     return result;
 }
 
@@ -209,8 +228,10 @@ std::string insert_sql(std::int64_t rows, std::int64_t columns) {
 /// Present the same checked operations to the fixture through the public GlifiStore API.
 class Native {
   public:
-    [[nodiscard]] static Result<Native> open(std::string_view path, bool) {
-        auto database = Database::open(path);
+    [[nodiscard]] static Result<Native> open(std::string_view path, bool paged_consolidation,
+                                             bool one_worker) {
+        auto database = Database::open(
+            path, {.max_workers = one_worker ? 1U : 0U, .enable_paged_consolidation = paged_consolidation});
         if (!database) {
             return std::unexpected(std::move(database.error()));
         }
@@ -523,6 +544,13 @@ std::uintmax_t size_if_present(const std::string& path) {
 
 template <class Engine> Observation observe(const Options& scenario) {
     const bool durable = scenario.mode == "durable";
+    const auto open = [&](std::string_view path) {
+        if constexpr (std::is_same_v<Engine, Native>) {
+            return Engine::open(path, scenario.paged_consolidation, scenario.one_worker);
+        } else {
+            return Engine::open(path, durable);
+        }
+    };
     const auto shard_rows = scenario.layout == "single" ? scenario.rows : kShardRows;
     const auto shards = 1 + (scenario.rows - 1) / shard_rows;
     const auto capacity =
@@ -544,7 +572,7 @@ template <class Engine> Observation observe(const Options& scenario) {
         require(!durable || !std::filesystem::exists(path), "benchmark needs a fresh scratch database");
         paths.push_back(path);
         auto started = Clock::now();
-        auto& owner = owners.emplace_back(take(Engine::open(path, durable)));
+        auto& owner = owners.emplace_back(take(open(path)));
         take(owner.execute(create));
         stamp(observation.open, started);
         if constexpr (std::is_same_v<Engine, Reference>) {
@@ -626,7 +654,7 @@ template <class Engine> Observation observe(const Options& scenario) {
         const auto reopen_started = Clock::now();
         owners.clear();
         for (const auto& path : paths) {
-            owners.emplace_back(take(Engine::open(path, true)));
+            owners.emplace_back(take(open(path)));
         }
         stamp(observation.reopen, reopen_started);
         require(total_rows(std::span(owners)) == scenario.rows &&
@@ -682,6 +710,11 @@ void emit(const Options& scenario, const Observation& result) {
     emit_text(rejected ? "limit" : "ok");
     if (scenario.capacity_witness) {
         std::cout << ",\"capacity_witness\":true,\"rejected_next_row\":true";
+    }
+    if (scenario.paged_consolidation) {
+        std::cout << ",\"paged_consolidation\":true";
+        std::cout << ",\"consolidation_worker_mode\":";
+        emit_text(scenario.one_worker ? "single" : "automatic");
     }
     if (rejected) {
         std::cout << ",\"accepted_before_rejection\":" << *result.accepted_before_rejection

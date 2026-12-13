@@ -1,0 +1,26 @@
+Native baseline 6b1420cd3731fa40292ab30163103155dc92fd9e compared with 70def39b05f9086e3e8124de8f9e725f457c0be8
+reads file single: 7 verified pairs
+reads file composite: 7 verified pairs
+writes memory single: 7 verified pairs
+writes memory composite: 7 verified pairs
+writes file single: 7 verified pairs
+writes file composite: 7 verified pairs
+rss mixed count_bigint_mixed: 7 verified pairs
+rss mixed page_bigint_null: 7 verified pairs
+writes memory single: 21 verified pairs
+writes memory composite: 21 verified pairs
+REGRESSION reads file single point_hit 91.5523 against 1.1000
+REGRESSION reads file single point_miss 39042.8173 against 1.1000
+REGRESSION reads file single range_16 10856.0106 against 1.1000
+REGRESSION reads file composite point_hit_and 58780.0253 against 1.1000
+REGRESSION reads file composite range_16 34419.1217 against 1.1000
+PASS writes memory single insert_ns 1.0114 against 1.1000
+PASS writes memory single delete_ns 0.8390 against 1.1000
+PASS writes memory composite insert_ns 0.9980 against 1.1000
+REGRESSION writes file single insert_ns 5.7647 against 1.1000
+PASS writes file single peak_rss_bytes 0.9205 against 1.0100
+REGRESSION writes file composite insert_ns 4.2947 against 1.1000
+PASS writes file composite peak_rss_bytes 0.8039 against 1.0100
+REGRESSION rss mixed count_bigint_mixed elapsed_ns 1.1094 against 1.1000
+PASS rss mixed page_bigint_null elapsed_ns 1.0984 against 1.1000
+PASS rss mixed page_bigint_null peak_rss_bytes 1.0081 against 1.0100

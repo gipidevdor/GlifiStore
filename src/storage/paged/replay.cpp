@@ -232,22 +232,29 @@ Result<PageHeader> read_wal_overlay_page(const NativeFile& main, const NativeFil
 }
 
 /// Write admitted redo images in order at their checked physical offsets.
-Result<void> apply_wal_frames(NativeFile& main, const NativeFile& wal, const WalHeader& header) {
-    WalFrameImage frame;
-    for (std::uint64_t ordinal = 0; ordinal < header.frame_count; ++ordinal) {
-        const auto page = read_frame(wal, header, ordinal, frame);
+Result<void> apply_wal_frames(NativeFile& main, const NativeFile& wal, const WalHeader& header,
+                              const WalFrameLocations& locations) {
+    std::uint64_t ordinal = 0;
+    const auto apply_frame = [&](std::span<const std::byte, kWalFrameBytes> frame) -> Result<void> {
+        auto page = decode_wal_frame(frame, header.target);
         if (!page) {
-            return std::unexpected(page.error());
+            return std::unexpected(std::move(page.error()));
+        }
+        if (page->ref.id != wal_frame_id(header, locations, ordinal)) {
+            return page_error(ErrorCode::corruption, "paged redo frame differs from admitted destination");
         }
         const auto offset = page_offset(page->ref.id);
         if (!offset) {
             return std::unexpected(offset.error());
         }
-        if (auto written = main.write(*offset, std::span{frame}.last<kPageBytes>()); !written) {
+        if (auto written = main.write(*offset, frame.last<kPageBytes>()); !written) {
             return written;
         }
-    }
-    return {};
+        ++ordinal;
+        return {};
+    };
+    return detail::inspect_wal_frame_batches<kWalFrameBytes>(wal, kWalHeaderBytes, header.frame_count,
+                                                             apply_frame);
 }
 
 } // namespace glifistore::storage::paged

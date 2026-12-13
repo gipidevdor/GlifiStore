@@ -73,6 +73,13 @@ struct EncodedRowValues {
 [[nodiscard]] bool decode_inline_bigint_row(std::span<const std::byte> record, std::span<std::int64_t> values,
                                             std::size_t byte_budget) noexcept;
 
+/// Validate every tag in an inline NOT NULL BIGINT record and decode only the requested source ordinals.
+/// A false outcome can have written a private prefix. Use the complete decoder for the first error.
+[[nodiscard]] bool decode_inline_bigint_projection(std::span<const std::byte> record, std::size_t columns,
+                                                   std::span<const std::size_t> ordinals,
+                                                   std::span<std::int64_t> values,
+                                                   std::size_t byte_budget) noexcept;
+
 /// Fills the exact output from the same checked snapshot. The buffer is private on any failure.
 using RowValueOverflowReader = std::function<Result<void>(PageRef, OverflowOwner, std::span<std::byte>)>;
 

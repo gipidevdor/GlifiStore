@@ -25,9 +25,14 @@ struct Delete;
 struct Update;
 } // namespace glifistore::sql
 
+namespace glifistore::concurrency {
+class ParallelExecutor;
+}
+
 namespace glifistore::detail {
 
 struct CatalogState;
+struct PagedCatalogExtent;
 struct Table;
 class PagedConsolidationPlan;
 
@@ -98,7 +103,8 @@ class PagedCatalogCommitPlan {
                                                                    const std::set<std::string, std::less<>>&,
                                                                    PagedCatalogChange);
     friend Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const storage::paged::File&,
-                                                                          const PagedConsolidationPlan&);
+                                                                          const PagedConsolidationPlan&,
+                                                                          concurrency::ParallelExecutor*);
     friend Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const storage::paged::File&,
                                                                         const storage::paged::RootEpoch&,
                                                                         std::span<const PagedTableWrite>);
@@ -136,27 +142,33 @@ class PagedConsolidationPlan {
     PagedConsolidationPlan& operator=(const PagedConsolidationPlan&) = delete;
     ~PagedConsolidationPlan();
 
+    [[nodiscard]] bool has_parallel_work() const noexcept;
+
   private:
     struct Impl;
     explicit PagedConsolidationPlan(std::unique_ptr<Impl> impl) noexcept;
 
     friend Result<std::optional<PagedConsolidationPlan>>
-    prepare_paged_consolidation(const storage::paged::File&,
-                                std::shared_ptr<const storage::paged::RootEpoch>);
+    prepare_paged_consolidation(const storage::paged::File&, std::shared_ptr<const storage::paged::RootEpoch>,
+                                const PagedCatalogExtent*);
     friend Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const storage::paged::File&,
-                                                                          const PagedConsolidationPlan&);
+                                                                          const PagedConsolidationPlan&,
+                                                                          concurrency::ParallelExecutor*);
     std::unique_ptr<Impl> impl_;
 };
 
 /// Prepare the full supported consolidation request under the serialized file owner.
 /// A disengaged result delegates the request to ordinary consolidation.
+/// A checked extent must belong to this file and is reusable only at the retained anchor.
 [[nodiscard]] Result<std::optional<PagedConsolidationPlan>>
 prepare_paged_consolidation(const storage::paged::File& file,
-                            std::shared_ptr<const storage::paged::RootEpoch> epoch);
+                            std::shared_ptr<const storage::paged::RootEpoch> epoch,
+                            const PagedCatalogExtent* checked = nullptr);
 
 /// Recheck selected table revisions and assign durable addresses against the latest checkpoint.
 [[nodiscard]] Result<PagedCatalogCommitPlan>
-plan_paged_consolidation_commit(const storage::paged::File& file, const PagedConsolidationPlan& prepared);
+plan_paged_consolidation_commit(const storage::paged::File& file, const PagedConsolidationPlan& prepared,
+                                concurrency::ParallelExecutor* workers = nullptr);
 
 /// Prepare typed additions without writing. The retained file must outlive the plan.
 /// The caller serializes access to the file during both preparation and publication.

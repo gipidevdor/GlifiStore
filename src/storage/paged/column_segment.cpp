@@ -3,15 +3,18 @@
 
 #include "storage/paged/column_segment.hpp"
 
+#include "glifistore/concurrency/parallel_executor.hpp"
 #include "storage/column/bigint_column_block.hpp"
 #include "storage/paged/schema.hpp"
 #include "storage/paged/wire_fields.hpp"
 
 #include <algorithm>
 #include <array>
+#include <concepts>
 #include <limits>
 #include <new>
 #include <ranges>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -36,6 +39,8 @@ constexpr std::size_t kWitnessBytes = 16;
 constexpr std::size_t kTileRows = detail::kBigintColumnBlockRows;
 constexpr std::size_t kGroupTiles = 7;
 constexpr std::size_t kGroupRows = kGroupTiles * kTileRows;
+constexpr std::size_t kMinParallelColumns = 8;
+constexpr std::size_t kMaxParallelColumns = 32;
 constexpr std::size_t kRadix = (kPagePayloadBytes - kDirectoryPrefix) / kRefBytes;
 constexpr std::size_t kDirectoryLevels = 5;
 constexpr std::size_t kMaxRawCacheColumns = 256;
@@ -180,9 +185,10 @@ class SegmentWriter {
   public:
     SegmentWriter(Identity file_identity, const ColumnSegmentBinding& binding, SegmentShape extent,
                   std::span<const Column> columns, const SegmentWitnessReader& witness,
-                  const BigintSegmentBlockSource& source, const SegmentPageAppender& append) noexcept
+                  const BigintSegmentBlockSource& source, const SegmentPageAppender& append,
+                  const BigintSegmentWorkers* workers) noexcept
         : identity_(file_identity), owner_(binding), shape_(extent), columns_(columns), witness_(witness),
-          source_(source), append_(append) {}
+          source_(source), append_(append), workers_(workers) {}
 
     [[nodiscard]] Result<PageRef> run() {
         auto root = directory(shape_.root_level, 0);
@@ -274,42 +280,128 @@ class SegmentWriter {
         });
     }
 
+    struct PreparedColumn {
+        std::array<std::byte, kPagePayloadBytes> body;
+        Result<std::size_t> extent;
+    };
+
+    struct PreparedGroup {
+        explicit PreparedGroup(std::size_t width) : lanes(kGroupRows * width), columns(width) {}
+
+        std::vector<std::int64_t> lanes;
+        std::vector<PreparedColumn> columns;
+        std::uint64_t first = kUnreadOrdinal;
+    };
+
+    /// Encode the same canonical payload from either caller-owned tile storage or an immutable group.
+    template <typename Read>
+        requires std::same_as<std::invoke_result_t<const Read&, std::uint64_t, std::size_t>,
+                              Result<ColumnVector<const std::int64_t>>>
+    [[nodiscard]] Result<std::size_t> encode_group(std::uint64_t first, std::size_t column,
+                                                   std::span<std::byte> body, const Read& read) const {
+        const auto rows = shape_.group_rows(first);
+        const auto tiles = static_cast<std::size_t>(rounded_count(rows, kTileRows));
+        std::ranges::copy(kGroupTag, body.begin());
+        put(body, 4, static_cast<std::uint16_t>(rows));
+        put(body, 6, static_cast<std::uint16_t>(tiles));
+        put_owner(body, owner_);
+        put(body, 32, first);
+        put(body, 40, static_cast<std::uint32_t>(column));
+        put(body, 44, std::uint32_t{0});
+
+        const auto nullable = columns_[column].nullable;
+        auto offset = kGroupPrefix + tiles * 2;
+        for (std::size_t tile = 0; tile < tiles; ++tile) {
+            const auto ordinal = first + tile * kTileRows;
+            auto input = read(ordinal, shape_.tile_rows(ordinal));
+            if (!input) {
+                return std::unexpected(std::move(input.error()));
+            }
+            auto bytes = detail::encode_bigint_column_block(*input, nullable);
+            if (!bytes) {
+                return std::unexpected(std::move(bytes.error()));
+            }
+            put(body, kGroupPrefix + tile * 2, static_cast<std::uint16_t>(bytes->size()));
+            std::ranges::copy(*bytes, body.subspan(offset).begin());
+            offset += bytes->size();
+        }
+        return offset;
+    }
+
+    [[nodiscard]] Result<bool> prepare_group(std::uint64_t first) {
+        if (!prepared_) {
+            try {
+                prepared_.emplace(columns_.size());
+            } catch (const std::bad_alloc&) {
+                workers_ = nullptr;
+                return false;
+            }
+        }
+        auto& group = *prepared_;
+        if (group.first == first) {
+            return true;
+        }
+        const auto rows = shape_.group_rows(first);
+        const auto lanes = std::span{group.lanes}.first(rows * columns_.size());
+        if (auto loaded = workers_->read(first, lanes); !loaded) {
+            return std::unexpected(std::move(loaded.error()));
+        }
+        const std::span<const std::int64_t> input = lanes;
+        const auto completed = workers_->executor.parallel_for(columns_.size(), [&](std::size_t column) {
+            const auto cells = input.subspan(column * rows, rows);
+            const auto read = [&](std::uint64_t ordinal,
+                                  std::size_t count) -> Result<ColumnVector<const std::int64_t>> {
+                return ColumnVector<const std::int64_t>{
+                    cells.subspan(static_cast<std::size_t>(ordinal - first), count), {}};
+            };
+            auto& output = group.columns[column];
+            output.extent = encode_group(first, column, output.body, read);
+        });
+        if (!completed) {
+            prepared_.reset();
+            workers_ = nullptr;
+            return false;
+        }
+        group.first = first;
+        return true;
+    }
+
     [[nodiscard]] Result<PageRef> write_group(std::uint64_t first, std::size_t column) {
         return append_([&](PageRef ref) -> Result<PageImage> {
-            std::array<std::byte, kPagePayloadBytes> buffer;
-            const auto rows = shape_.group_rows(first);
-            const auto tiles = static_cast<std::size_t>(rounded_count(rows, kTileRows));
-            const auto body = std::span{buffer};
-            std::ranges::copy(kGroupTag, body.begin());
-            put(body, 4, static_cast<std::uint16_t>(rows));
-            put(body, 6, static_cast<std::uint16_t>(tiles));
-            put_owner(body, owner_);
-            put(body, 32, first);
-            put(body, 40, static_cast<std::uint32_t>(column));
-            put(body, 44, std::uint32_t{0});
-
-            const auto nullable = columns_[column].nullable;
-            std::array<std::int64_t, kTileRows> values{};
-            auto offset = kGroupPrefix + tiles * 2;
-            for (std::size_t tile = 0; tile < tiles; ++tile) {
-                const auto ordinal = first + tile * kTileRows;
-                const auto count = shape_.tile_rows(ordinal);
-                detail::BigintBlockSelection bitmap{};
-                auto lanes = std::span{values}.first(count);
-                const auto validity = std::span{bitmap}.first(nullable ? (count + 63) / 64 : 0);
-                auto read = source_(ordinal, static_cast<std::uint32_t>(column), lanes, validity);
-                if (!read) {
-                    return std::unexpected(std::move(read.error()));
+            if (workers_ && shape_.group_rows(first) >= 2 * kTileRows) {
+                auto prepared = prepare_group(first);
+                if (!prepared) {
+                    return std::unexpected(std::move(prepared.error()));
                 }
-                auto bytes = detail::encode_bigint_column_block({lanes, validity}, nullable);
-                if (!bytes) {
-                    return std::unexpected(std::move(bytes.error()));
+                if (*prepared) {
+                    auto& output = prepared_->columns[column];
+                    if (!output.extent) {
+                        return std::unexpected(std::move(output.extent.error()));
+                    }
+                    return encode_page(PageKind::column_block, ref, identity_,
+                                       std::span<const std::byte>{output.body}.first(*output.extent));
                 }
-                put(body, kGroupPrefix + tile * 2, static_cast<std::uint16_t>(bytes->size()));
-                std::ranges::copy(*bytes, body.subspan(offset).begin());
-                offset += bytes->size();
             }
-            return encode_page(PageKind::column_block, ref, identity_, body.first(offset));
+            std::array<std::byte, kPagePayloadBytes> buffer;
+            std::array<std::int64_t, kTileRows> values{};
+            detail::BigintBlockSelection bitmap{};
+            const auto read = [&](std::uint64_t ordinal,
+                                  std::size_t count) -> Result<ColumnVector<const std::int64_t>> {
+                bitmap = {};
+                auto lanes = std::span{values}.first(count);
+                const auto validity =
+                    std::span{bitmap}.first(columns_[column].nullable ? (count + 63) / 64 : 0);
+                if (auto loaded = source_(ordinal, static_cast<std::uint32_t>(column), lanes, validity);
+                    !loaded) {
+                    return std::unexpected(std::move(loaded.error()));
+                }
+                return ColumnVector<const std::int64_t>{lanes, validity};
+            };
+            auto extent = encode_group(first, column, buffer, read);
+            if (!extent) {
+                return std::unexpected(std::move(extent.error()));
+            }
+            return encode_page(PageKind::column_block, ref, identity_, std::span{buffer}.first(*extent));
         });
     }
 
@@ -320,6 +412,8 @@ class SegmentWriter {
     const SegmentWitnessReader& witness_;
     const BigintSegmentBlockSource& source_;
     const SegmentPageAppender& append_;
+    const BigintSegmentWorkers* workers_;
+    std::optional<PreparedGroup> prepared_;
     std::uint64_t previous_row_ = 0;
 };
 
@@ -327,6 +421,10 @@ class SegmentWriter {
 
 std::size_t bigint_segment_group_rows() noexcept {
     return kGroupRows;
+}
+
+bool supports_parallel_bigint_segment(std::uint64_t row_count, std::size_t columns) noexcept {
+    return row_count >= 4 * kGroupRows && columns >= kMinParallelColumns && columns <= kMaxParallelColumns;
 }
 
 Result<std::uint64_t> bigint_segment_page_count(std::uint64_t row_count, std::size_t columns) {
@@ -337,7 +435,8 @@ Result<PageRef> write_bigint_segment(Identity identity, const ColumnSegmentBindi
                                      std::uint64_t row_count, std::span<const Column> columns,
                                      const SegmentWitnessReader& witness,
                                      const BigintSegmentBlockSource& source,
-                                     const SegmentPageAppender& append) try {
+                                     const SegmentPageAppender& append,
+                                     const BigintSegmentWorkers* workers) try {
     auto shape = segment_shape(row_count, columns.size());
     if (!shape) {
         return std::unexpected(std::move(shape.error()));
@@ -345,7 +444,12 @@ Result<PageRef> write_bigint_segment(Identity identity, const ColumnSegmentBindi
     if (!valid_owner(identity, owner) || !bigint_schema(columns) || !witness || !source || !append) {
         return page_error(ErrorCode::invalid_argument, "invalid private BIGINT column segment owner");
     }
-    return SegmentWriter{identity, owner, *shape, columns, witness, source, append}.run();
+    if (workers && (!workers->read || workers->executor.worker_count() < 2 ||
+                    !supports_parallel_bigint_segment(row_count, columns.size()) ||
+                    std::ranges::any_of(columns, &Column::nullable))) {
+        workers = nullptr;
+    }
+    return SegmentWriter{identity, owner, *shape, columns, witness, source, append, workers}.run();
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot prepare paged BIGINT column segment");
@@ -726,6 +830,35 @@ Result<Row> BigintSegmentReader::row(const RowDirectoryEntry& entry) try {
         return page_error(ErrorCode::closed, "paged BIGINT column segment is closed");
     }
     return impl_->project(entry, std::views::iota(std::size_t{0}, impl_->shape.columns));
+} catch (const std::bad_alloc&) {
+
+    return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");
+}
+
+Result<void> BigintSegmentReader::copy_dense_row(const RowDirectoryEntry& entry,
+                                                 std::span<std::int64_t> output) try {
+    if (!impl_) {
+        return page_error(ErrorCode::closed, "paged BIGINT column segment is closed");
+    }
+    if (output.size() != impl_->shape.columns) {
+        return page_error(ErrorCode::invalid_argument,
+                          "paged dense BIGINT row differs from the segment schema");
+    }
+    auto ordinal = impl_->checked_ordinal(entry);
+    if (!ordinal) {
+        return std::unexpected(std::move(ordinal.error()));
+    }
+    for (std::size_t column = 0; column < output.size(); ++column) {
+        auto value = impl_->load_value(*ordinal, column);
+        if (!value) {
+            return std::unexpected(std::move(value.error()));
+        }
+        if (!*value) {
+            return page_error(ErrorCode::corruption, "paged dense BIGINT row contains NULL");
+        }
+        output[column] = **value;
+    }
+    return {};
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");

@@ -48,6 +48,13 @@ struct WalScan {
     WalFrameLocations locations{};
 };
 
+/// Recover a checked positional ID from the reused prefix and complete fresh tail.
+[[nodiscard]] inline std::uint64_t wal_frame_id(const WalHeader& header, const WalFrameLocations& locations,
+                                                std::uint64_t ordinal) noexcept {
+    const auto reused = locations.reused();
+    return ordinal < reused.size() ? reused[ordinal] : header.base.high_water + (ordinal - reused.size()) + 1;
+}
+
 // The serialized owner keeps the WAL unchanged throughout admission and replay.
 // Successful classification of a complete WAL checks every stored frame and its footer.
 [[nodiscard]] Result<WalScan> inspect_wal(const vfs::detail::NativeFile& wal, std::uint64_t wal_quota,
@@ -72,6 +79,6 @@ wal_overlay_frame(const WalHeader& header, const WalFrameLocations& locations, P
 // Caller verifies anchor, allocator and target-boundary binding and synchronizes WAL before applying.
 // This step writes data pages. The owner subsequently writes the publication anchors and retires WAL.
 [[nodiscard]] Result<void> apply_wal_frames(vfs::detail::NativeFile& main, const vfs::detail::NativeFile& wal,
-                                            const WalHeader& header);
+                                            const WalHeader& header, const WalFrameLocations& locations);
 
 } // namespace glifistore::storage::paged

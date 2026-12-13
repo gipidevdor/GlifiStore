@@ -6,8 +6,10 @@
 #include "catalog/paged_catalog_writer.hpp"
 #include "catalog/paged_primary_read.hpp"
 #include "core/state.hpp"
+#include "glifistore/concurrency/parallel_executor.hpp"
 #include "glifistore/sql/parser.hpp"
 #include "scratch_directory.hpp"
+#include "storage/paged/column_segment.hpp"
 #include "storage/paged/primary_insert.hpp"
 #include "storage/paged/row_values.hpp"
 
@@ -18,8 +20,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -755,6 +759,119 @@ void packed_primary_index_order(const std::filesystem::path& directory, bool inv
     }
 }
 
+/// A checked extent permits typed staging with the same canonical after-images.
+void checked_consolidation(const std::filesystem::path& directory) {
+    auto candidate =
+        catalog({"CREATE TABLE untouched (flag BOOLEAN) STORAGE ROW", "INSERT INTO untouched VALUES (TRUE)",
+                 "CREATE TABLE typed (id BIGINT PRIMARY KEY, n BIGINT NOT NULL, "
+                 "a BIGINT NOT NULL, b BIGINT NOT NULL, c BIGINT NOT NULL, d BIGINT NOT NULL, "
+                 "e BIGINT NOT NULL, f BIGINT NOT NULL)"});
+    auto& table = candidate.tables.at("typed");
+    constexpr std::size_t rows = 257;
+    for (std::size_t ordinal = 0; ordinal < rows; ++ordinal) {
+        const auto cells = table.delta.append_bigints_row(table.columns.size());
+        cells[0] = static_cast<std::int64_t>(rows - ordinal);
+        cells[1] = ordinal == 0
+                       ? std::numeric_limits<std::int64_t>::min()
+                       : std::numeric_limits<std::int64_t>::max() - static_cast<std::int64_t>(ordinal);
+        std::ranges::fill(cells.subspan(2), -static_cast<std::int64_t>(ordinal));
+        success(table.row_ids.append_recovered(ordinal + 1));
+    }
+    success(table.row_ids.finish_recovery(rows));
+    const auto prepare = [&](const std::filesystem::path& path, bool checked) {
+        const auto file = take(paged::File::create(path, kDatabase));
+        const auto seed = take(detail::plan_catalog_additions(*file, candidate));
+        success(detail::publish_paged_catalog(*file, seed));
+        const auto extent = take(detail::measure_paged_catalog(*file));
+        const auto before = take(detail::read_paged_catalog_metadata(*file));
+        const auto epoch = take(file->pin_root_epoch());
+        if (checked) {
+            auto other = extent;
+            ++other.tables.front().table_id;
+            rejects(detail::prepare_paged_consolidation(*file, epoch, &other), ErrorCode::corruption,
+                    "the same-anchor proof still needs the exact table identity sequence");
+        }
+        const auto staged =
+            take(detail::prepare_paged_consolidation(*file, epoch, checked ? &extent : nullptr));
+        require(staged && !staged->has_parallel_work(), "both routes admit the short scalar tail");
+        const auto plan = take(detail::plan_paged_consolidation_commit(*file, *staged));
+        success(detail::publish_paged_catalog(*file, plan));
+        const auto after = take(detail::read_paged_catalog_metadata(*file));
+        const auto current = take(detail::measure_paged_catalog(*file));
+        require(after.tables[0].table.primary_index == before.tables[0].table.primary_index &&
+                    after.tables[0].table.consolidated_rows == rows &&
+                    after.tables[1].descriptor == before.tables[1].descriptor &&
+                    current.bytes == extent.bytes && current.cells == extent.cells &&
+                    current.tables[0].rows == extent.tables[0].rows,
+                "placement retains the exact catalog charge, existing index and untouched relation");
+    };
+    const auto ordinary = directory / "verify-consolidation-ordinary.gsdb";
+    const auto typed = directory / "verify-consolidation-typed.gsdb";
+    prepare(ordinary, false);
+    prepare(typed, true);
+    std::ifstream original(ordinary, std::ios::binary);
+    std::ifstream candidate_file(typed, std::ios::binary);
+    require(original.good() && candidate_file.good() &&
+                std::equal(std::istreambuf_iterator<char>(original), {},
+                           std::istreambuf_iterator<char>(candidate_file), {}),
+            "typed staging preserves the entire durable byte sequence across a short tail");
+}
+
+/// Exercise the worker admission boundary without revalidating three large file catalogs.
+void checked_parallel_segment() {
+    constexpr std::size_t width = 8;
+    const auto group_rows = paged::bigint_segment_group_rows();
+    const auto rows = 4 * group_rows + 1;
+    const std::vector<Column> columns(width, Column{"n", SqlType::bigint, false, false});
+    const auto value = [](std::uint64_t row, std::size_t column) {
+        return row == 0 ? std::numeric_limits<std::int64_t>::min() + static_cast<std::int64_t>(column)
+                        : -static_cast<std::int64_t>(row + column);
+    };
+    const paged::SegmentWitnessReader witness =
+        [](std::uint64_t ordinal) -> Result<paged::SegmentRowWitness> {
+        return paged::SegmentRowWitness{ordinal + 1, 1};
+    };
+    const paged::BigintSegmentBlockSource scalar = [&](std::uint64_t ordinal, std::uint32_t column,
+                                                       std::span<std::int64_t> output,
+                                                       std::span<std::uint64_t>) -> Result<void> {
+        for (auto& cell : output) {
+            cell = value(ordinal++, column);
+        }
+        return {};
+    };
+    const auto encode = [&](const paged::BigintSegmentWorkers* workers) {
+        std::vector<paged::PageImage> pages;
+        const paged::SegmentPageAppender append =
+            [&](const paged::SegmentPageEncoder& encode_page) -> Result<paged::PageRef> {
+            const paged::PageRef ref{pages.size() + 1, 1};
+            pages.push_back(take(encode_page(ref)));
+            return ref;
+        };
+        const auto manifest = take(paged::write_bigint_segment(kDatabase, {1, 1, 1}, rows, columns, witness,
+                                                               scalar, append, workers));
+        require(manifest.id == pages.size(), "segment manifest is emitted after its canonical pages");
+        return pages;
+    };
+    std::size_t groups = 0;
+    const paged::BigintSegmentGroupSource group = [&](std::uint64_t first,
+                                                      std::span<std::int64_t> output) -> Result<void> {
+        require(output.size() == group_rows * width, "short tail remains on the scalar route");
+        for (std::size_t column = 0; column < width; ++column) {
+            auto ordinal = first;
+            for (auto& cell : output.subspan(column * group_rows, group_rows)) {
+                cell = value(ordinal++, column);
+            }
+        }
+        ++groups;
+        return {};
+    };
+    auto executor = take(concurrency::ParallelExecutor::create(4));
+    const paged::BigintSegmentWorkers workers{*executor, group};
+    const auto ordinary = encode(nullptr);
+    require(encode(&workers) == ordinary && groups == 4,
+            "four parallel groups and their scalar tail preserve all canonical page bytes");
+}
+
 /// Exact SQL point updates retain the index and untouched record versions across a disjoint rebase.
 void update_through_public_sql(const std::filesystem::path& directory) {
     const auto path = directory / "sql-point-update.gsdb";
@@ -862,6 +979,8 @@ int main() try {
     hybrid_segment_and_record_pages(scratch.path());
     packed_primary_index_order(scratch.path(), false);
     packed_primary_index_order(scratch.path(), true);
+    checked_consolidation(scratch.path());
+    checked_parallel_segment();
     update_through_public_sql(scratch.path());
     return EXIT_SUCCESS;
 } catch (const std::exception& error) {

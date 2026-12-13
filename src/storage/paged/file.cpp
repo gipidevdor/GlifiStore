@@ -409,18 +409,14 @@ template <typename Visit>
 }
 
 /// Inspect ordered frame destinations and record reused and newly reserved addresses.
-template <CommitImageRead Read>
-[[nodiscard]] Result<WalFrameLocations> locate_commit_frames(const WalHeader& header, const Read& read) {
+template <CommitImageRead Read, CommitImageWindow Window>
+[[nodiscard]] Result<WalFrameLocations> locate_commit_frames(const WalHeader& header, const Read& read,
+                                                             const Window& window) {
     WalFrameLocations locations{};
     std::uint64_t previous = 0;
     auto covered_tail = header.base.high_water;
-    PageImage scratch;
-    for (std::uint64_t ordinal = 0; ordinal < header.frame_count; ++ordinal) {
-        const auto image = read(ordinal, scratch);
-        if (!image) {
-            return std::unexpected(image.error());
-        }
-        const auto page = decode_page(*image);
+    const auto inspect = [&](std::span<const std::byte, kPageBytes> image) -> Result<void> {
+        const auto page = decode_page(image);
         if (!page || page->identity != header.target.identity ||
             page->ref.birth != header.target.generation || page->ref.id <= previous ||
             page->ref.id > header.target.high_water) {
@@ -453,18 +449,38 @@ template <CommitImageRead Read>
                 locations.reserve_ids[locations.reserve_count++] = id;
             }
         }
+        return {};
+    };
+    for (std::uint64_t first = 0; first < header.frame_count;) {
+        const auto count =
+            static_cast<std::size_t>(std::min<std::uint64_t>(kCommitFrames, header.frame_count - first));
+        auto images = window(first, count);
+        if (!images) {
+            if (count != 1) {
+                PageImage scratch;
+                for (std::size_t index = 0; index < count; ++index) {
+                    auto image = read(first + index, scratch);
+                    if (!image) {
+                        return std::unexpected(std::move(image.error()));
+                    }
+                    if (auto checked = inspect(*image); !checked) {
+                        return std::unexpected(std::move(checked.error()));
+                    }
+                }
+            }
+            return std::unexpected(std::move(images.error()));
+        }
+        for (const auto& image : *images) {
+            if (auto checked = inspect(image); !checked) {
+                return std::unexpected(std::move(checked.error()));
+            }
+        }
+        first += count;
     }
     if (covered_tail != header.target.high_water) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "paged commit does not cover its tail"});
     }
     return locations;
-}
-
-/// Recover a checked positional ID from the reserved prefix and complete fresh tail.
-[[nodiscard]] std::uint64_t commit_frame_id(const WalHeader& header, const WalFrameLocations& locations,
-                                            std::uint64_t ordinal) noexcept {
-    const auto reused = locations.reused();
-    return ordinal < reused.size() ? reused[ordinal] : header.base.high_water + (ordinal - reused.size()) + 1;
 }
 
 /// Transfer canonical WAL prefixes and their immutable pages in bounded ordered windows.
@@ -486,7 +502,7 @@ write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLoca
         }
         for (std::size_t index = 0; index < count; ++index) {
             const auto& image = (*images)[index];
-            const PageRef ref{commit_frame_id(header, locations, first + index), header.target.generation};
+            const PageRef ref{wal_frame_id(header, locations, first + index), header.target.generation};
             prefixes[index] = encode_prepared_wal_prefix(image, ref);
             slices[2 * index] = prefixes[index];
             slices[2 * index + 1] = image;
@@ -509,14 +525,14 @@ write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLoca
                                                std::span<const PageImage> images) {
     std::array<std::span<const std::byte>, NativeFile::kMaxWriteSlices> slices;
     for (std::size_t first = 0; first < images.size();) {
-        const auto id = commit_frame_id(header, locations, first);
+        const auto id = wal_frame_id(header, locations, first);
         const auto offset = page_offset(id);
         if (!offset) {
             return std::unexpected(offset.error());
         }
         const auto available = std::min(slices.size(), images.size() - first);
         auto count = std::size_t{1};
-        while (count < available && commit_frame_id(header, locations, first + count) == id + count) {
+        while (count < available && wal_frame_id(header, locations, first + count) == id + count) {
             ++count;
         }
         std::ranges::copy(images.subspan(first, count), slices.begin());
@@ -793,7 +809,7 @@ struct File::Impl {
                                        const WalFrameLocations& locations, const PageImage& anchor_bytes,
                                        std::size_t first_slot, std::span<const PageImage> live_images = {},
                                        std::shared_ptr<const RootEpoch> target_epoch = {}) {
-        auto applied = live_images.empty() ? apply_wal_frames(main, wal, header)
+        auto applied = live_images.empty() ? apply_wal_frames(main, wal, header, locations)
                                            : apply_commit_frames(main, header, locations, live_images);
         if (!applied) {
             return indeterminate(std::move(applied.error()));
@@ -1402,7 +1418,7 @@ Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image
         return std::unexpected(anchor_bytes.error());
     }
 
-    const auto locations = locate_commit_frames(header, read);
+    const auto locations = locate_commit_frames(header, read, window);
     if (!locations) {
         return std::unexpected(locations.error());
     }

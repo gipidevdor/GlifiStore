@@ -6,6 +6,8 @@
 #include "scratch_directory.hpp"
 #include "storage/paged/file.hpp"
 #include "storage/paged/reclamation_census.hpp"
+#include "storage/paged/replay.hpp"
+#include "vfs/native_file.hpp"
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
 #include "vfs/fault_hook.hpp"
@@ -385,6 +387,32 @@ void staged_commit_equivalence(const Scratch& scratch, const RecoveryFixture& fi
     success(file->commit(wire_anchor(fixture, target), owner));
     file.reset();
     expect_ready(path, fixture, target, checkpoint(fixture.identity, target, all));
+}
+
+/// Installation accepts only the positional destination admitted by the ordered WAL scan.
+void replay_binds_admitted_destination(const Scratch& scratch, const RecoveryFixture& fixture) {
+    const auto path = scratch.path("admitted-replay");
+    const auto log = wal_path(path);
+    auto expected = fixture.base_main();
+    auto frames = fixture.complete_wal();
+    write_file(path, expected);
+    write_file(log, frames);
+
+    glifistore::vfs::detail::NativeFile main;
+    glifistore::vfs::detail::NativeFile wal;
+    require(take(main.open_existing(path)) && take(wal.open_existing(log)), "open admitted replay fixture");
+    const auto checked = take(paged::inspect_wal(wal, frames.size(), expected.size() + frames.size()));
+    require(checked.state == paged::WalState::complete && checked.header.has_value(),
+            "admit the complete ordered redo");
+    auto data = std::span{frames}.subspan(kWalHeaderBytes);
+    std::ranges::copy(data.first(kFrameBytes), data.subspan(kFrameBytes).begin());
+    success(wal.write(kWalHeaderBytes + kFrameBytes, data.subspan(kFrameBytes, kFrameBytes)));
+
+    const auto outcome = paged::apply_wal_frames(main, wal, *checked.header, checked.locations);
+    require(!outcome && outcome.error().code == ErrorCode::corruption,
+            "a self-consistent frame for an earlier address is rejected at the next ordinal");
+    expected.insert(expected.end(), fixture.added.front().begin(), fixture.added.front().end());
+    expect_pair(path, expected, frames);
 }
 
 /// Checks that lazy fault-in checks CRC and retains caller-owned bytes on error.
@@ -2011,6 +2039,7 @@ int main() {
         const RecoveryFixture fixture;
         create_commit_and_lazy_fault_in(scratch, fixture);
         staged_commit_equivalence(scratch, fixture);
+        replay_binds_admitted_destination(scratch, fixture);
         owned_root_epochs(scratch, fixture);
         owned_epoch_row_scratch(scratch, fixture);
         cached_page_pins(scratch, fixture);

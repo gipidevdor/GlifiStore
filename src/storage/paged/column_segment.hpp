@@ -13,6 +13,10 @@
 #include <optional>
 #include <span>
 
+namespace glifistore::concurrency {
+class ParallelExecutor;
+}
+
 namespace glifistore::storage::paged {
 
 struct ColumnSegmentBinding {
@@ -36,9 +40,19 @@ using SegmentPageAppender = std::function<Result<PageRef>(const SegmentPageEncod
 using SegmentWitnessReader = std::function<Result<SegmentRowWitness>(std::uint64_t)>;
 using BigintSegmentBlockSource = std::function<Result<void>(
     std::uint64_t, std::uint32_t, std::span<std::int64_t>, std::span<std::uint64_t>)>;
+using BigintSegmentGroupSource = std::function<Result<void>(std::uint64_t, std::span<std::int64_t>)>;
+
+/// Read a checked, nonnullable group into column-major lanes before dispatch.
+struct BigintSegmentWorkers {
+    concurrency::ParallelExecutor& executor;
+    const BigintSegmentGroupSource& read;
+};
 
 /// The ordinal width over which a source serves witnesses followed by column tiles.
 [[nodiscard]] std::size_t bigint_segment_group_rows() noexcept;
+
+/// Bound the opt-in prepared group and amortize worker admission.
+[[nodiscard]] bool supports_parallel_bigint_segment(std::uint64_t row_count, std::size_t columns) noexcept;
 
 /// Count the full private tail before any source traversal.
 [[nodiscard]] Result<std::uint64_t> bigint_segment_page_count(std::uint64_t row_count, std::size_t columns);
@@ -51,7 +65,8 @@ using BigintSegmentBlockSource = std::function<Result<void>(
                                                    std::uint64_t row_count, std::span<const Column> columns,
                                                    const SegmentWitnessReader& witness,
                                                    const BigintSegmentBlockSource& source,
-                                                   const SegmentPageAppender& append);
+                                                   const SegmentPageAppender& append,
+                                                   const BigintSegmentWorkers* workers = nullptr);
 
 /// One checked column segment under a retained externally serialized file owner.
 class BigintSegmentReader {
@@ -83,6 +98,9 @@ class BigintSegmentReader {
 
     /// Resolve every cell in schema order and return an owning SQL row.
     [[nodiscard]] Result<Row> row(const RowDirectoryEntry& entry);
+
+    /// Resolve every nonnullable BIGINT lane into caller-owned scratch in schema order.
+    [[nodiscard]] Result<void> copy_dense_row(const RowDirectoryEntry& entry, std::span<std::int64_t> output);
 
     /// Return only the named lanes in supplied order after checking the exact row witness.
     [[nodiscard]] Result<Row> projected_row(const RowDirectoryEntry& entry,

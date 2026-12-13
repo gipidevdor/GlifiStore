@@ -256,12 +256,56 @@ struct PagedJoinRangeCache {
     std::size_t next = 0;
 };
 
+struct PagedOrderedRangeKey {
+    storage::paged::Anchor anchor;
+    storage::paged::PageRef catalog;
+    std::uint64_t table;
+    std::size_t primary;
+    std::int64_t lower;
+    std::int64_t upper;
+    bool lower_inclusive;
+    bool upper_inclusive;
+    bool descending;
+    std::uint64_t offset;
+    std::optional<std::uint64_t> fetch;
+
+    [[nodiscard]] bool operator==(const PagedOrderedRangeKey&) const = default;
+};
+
+struct PagedOrderedRange {
+    PagedOrderedRangeKey key;
+    std::vector<std::size_t> projections;
+    std::size_t work = 0;
+    std::vector<std::int64_t> values{};
+};
+
+/// Retain completed short windows for one file owner under DatabaseState::commit_mutex.
+struct PagedOrderedRangeCache {
+    std::array<std::optional<PagedOrderedRange>, PagedJoinRangeCache::kMaxEntries> entries{};
+    std::size_t next = 0;
+};
+
+struct PagedCheckedCount {
+    storage::paged::Anchor anchor;
+    storage::paged::PageRef catalog;
+    std::uint64_t table;
+    std::size_t rows;
+};
+
+/// Retain checked scalar reads under the owning file's commit mutex.
+struct PagedScalarSelectCache {
+    PagedOrderedRangeCache ranges;
+    std::array<std::optional<PagedCheckedCount>, 4> counts{};
+    std::size_t next_count = 0;
+};
+
 struct DatabaseState {
     std::mutex commit_mutex;
     concurrency::ImmutablePublication<CatalogState> current;
     concurrency::ImmutablePublication<PagedSqlGeneration> paged_current;
     std::unique_ptr<storage::paged::File> file;
     PagedJoinRangeCache paged_join_ranges;
+    PagedScalarSelectCache paged_scalar_select;
     // Admission evidence is scoped to the file and exact anchor under commit_mutex.
     std::optional<PagedCatalogExtent> paged_catalog_extent;
     // Chosen once at open. The file pins roots and serializes I/O under commit_mutex.
@@ -400,6 +444,8 @@ run_paged_query(const storage::paged::File& file, std::shared_ptr<const storage:
 /// Consume the checked cursor and previously admitted bound values.
 [[nodiscard]] Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select& statement,
                                                    std::span<const Value> parameters,
+                                                   const storage::paged::RootEpoch& epoch,
+                                                   PagedScalarSelectCache& cache,
                                                    QueryPageState* page_state = nullptr);
 
 } // namespace glifistore::detail

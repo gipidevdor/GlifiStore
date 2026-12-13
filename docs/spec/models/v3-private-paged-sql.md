@@ -10,14 +10,15 @@
 
 An active durable transaction owns a retained epoch, its bounded table
 dependencies, and at most one acknowledged private row owner per changed
-table. A private row owner consists of checked frames, stable live RowIds,
-logical layout coordinates, and an indexed ordinal directory. Its unlinked
-scratch has no authority over the database file. Old values read from the
-retained epoch have the same schema and ordering as normal V3 cursor input.
+table. A complete row owner consists of checked frames, stable live RowIds,
+logical layout coordinates, and an indexed ordinal directory. A sparse owner
+keeps a checked replacement over its pinned checkpoint. Unlinked scratch
+has no authority over the database file. Old values read from the retained
+epoch have the same schema and ordering as normal V3 cursor input.
 
 | State and guard | Action | Outcome |
 | --- | --- | --- |
-| Active, resolve a table | Prefer a complete private owner for the exact name. Otherwise bind the retained base root. Capture the ordinary observed-table dependencies. | One immutable statement input with exact live order. |
+| Active, resolve a table | Prefer an acknowledged private owner for the exact name. Otherwise bind the retained base root. Capture the ordinary observed-table dependencies. | One immutable statement input with exact live order. |
 | Prepare a statement | Use the ordinary type, NULL, expression, parameter and work rules. Stage at most one candidate for the selected table. Verify key uniqueness and settle row geometry, canonical bytes and cells before installing it. | A complete private successor, or failure with the prior view still usable. |
 | Read after a private change | Resolve every named source through the same transaction view, including nested and correlated operands. Techniques tied to the old physical source require their own current witness. | A completed result with ordinary encounter order and ownership. |
 | Commit with changes | Serialize the file. Compare the observed identities and revisions with the latest root and check the merged accounting. Allocate the final destination addresses and stage one successor for all changed tables. | A complete private WAL plan or conflict and rollback. |
@@ -40,6 +41,35 @@ private copy of its changed table. Checked row, cell, byte, observed-table and
 WAL limits continue to apply. A known singleton or otherwise admitted fast
 path may use shared old locators when its old-to-new witness proves the same
 logical result, diagnostic order and durable publication.
+
+## Sparse first UPDATE on a dense RowId domain
+
+The transaction can acknowledge a first change to an existing table as a
+retained checkpoint plus one replacement. Admission requires unary non-null
+BIGINT primary equality, fixed-width non-null BIGINT rows of at most 32
+columns, and no assignment to the key. The checked table must be row-backed
+or have a fully consolidated physical BIGINT prefix. The exact catalog
+proof belongs to the retained file and anchor. It establishes row geometry,
+typed values and key coverage, including a complete mapping between index
+keys and live RowIds. When live count equals RowId high water, the checked
+strictly increasing positive identities establish `ordinal = RowId - 1`.
+Other shapes keep the complete candidate evaluator.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Checked retained source, eligible UPDATE | Bind parameters, predicate and assignments through the ordinary evaluator. Seek the unary key under the same retained owner. A NULL argument or well-formed absent key selects no rows. | One bound miss or one checked old row and ordinal. |
+| Hit in the dense domain | Debit the skipped predicates through the match, read all RHS values from the original row, coerce in assignment order, then debit the remaining predicates. Finish the parameter-count check. | A private owning replacement of unchanged width, extent and primary key, or the ordinary ordered rejection. |
+| Acknowledged sparse source | Keep the prior epoch alive. The target ordinal can be returned directly. A request for another ordinal builds a bounded ordinary indexed row owner in encounter order and substitutes the same replacement; install the cache only after the complete successful transfer. | One consistent query or write source. A failed transfer leaves the prior replacement available. |
+| Commit or rollback | Use the ordinary dependency and capacity admission. A sole compatible replacement may copy its checked ancestor paths. The general writer can demand the complete row owner and validate its key permutation. Rollback releases the replacement and any derived cache. | The existing WAL outcome and snapshot authority are unchanged. |
+
+With `N` checked rows of width `C`, staging a sparse replacement reads the
+checked index and row paths and allocates `O(C)` payload, plus ordinary
+binding state. Its logical predicate charge remains `3N`, separate from
+physical reads. A later general traversal adds the complete bounded row
+stream in `O(NC)` work and scratch plus the ordinary key proof if required
+by the writer. Preparation failure cannot publish an owner or partially
+modify a previous statement. Deferred device read failures in rows outside
+the initial point path remain observable when a later request reaches them.
 
 Verify typed multi-statement read-your-writes, failed statement preservation,
 rollback, old snapshots, mixed layouts, concurrent disjoint rebase, same-table

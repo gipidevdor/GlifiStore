@@ -23,17 +23,32 @@ staging and commit. The scratch bytes use the existing checked page codec.
 
 The staging source provides immutable images for the entire synchronous
 commit. Validation visits the same images in the same order as the borrowed
-source. Both routes use the same prefix encoder, CRC fold and footer encoder.
+source. It borrows one bounded transfer window at a time, before inspecting
+any image in that window. If a grouped read fails, exact reads resolve the
+first reached image or transfer failure in ordinal order. If every exact
+read and inspection succeeds, the original transfer failure is preserved.
+The same rule applies to WAL reads during installation, including after any
+earlier completed main-file write. A borrowed window is released before
+the next transfer. Both source routes use the same prefix encoder, CRC fold
+and footer encoder.
+
 The staged route installs the exact durable WAL via the recovery frame
-reader. Neither source can select a target address outside the checked
-reused prefix and complete fresh tail. Retry after an indeterminate outcome
-requires recovery first; the successor check then rejects a stale target.
+reader. The installation destination for each ordinal comes from the
+admitted reused prefix and complete fresh tail. A decoded frame must match
+that address before its after-image can be written. Main-file writes still
+follow the physical order and happen after verification of the corresponding
+frame. An installation failure may leave a written prefix and retains the
+armed WAL. Retry after an indeterminate outcome requires recovery first;
+the successor check then rejects a stale target.
 
 For `F` frames of `P` bytes, staging retains `O(FP)` private disk bytes, a
 fixed transfer window and at most one prefix page in memory. Validation and durable
 transfer each read `O(FP)` staging bytes. Installation uses the durable WAL
-for a third `O(FP)` read. Logical work and physical write sizes remain linear,
-including an unsuccessful attempt that reaches the final frame. The bounded
+for a third `O(FP)` read. In a healthy stage or replay, reading windows of
+`B` frames needs `O(ceil(F/B))` positional transfers plus the exact root
+reads. A failed transfer can add at most one window of exact reads.
+Logical work and physical write sizes remain linear, including an
+unsuccessful attempt that reaches the final frame. The bounded
 Reserve prefix and the catalog boundary retain their existing caps. The
 borrowed memory route retains its original vectorized contiguous writes.
 The SQL catalog writer promotes its admitted memory prefix at 256 after-images,

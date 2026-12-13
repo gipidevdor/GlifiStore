@@ -762,12 +762,13 @@ struct StatementCache {
     }
     constexpr auto request_limit = std::uint64_t{1} << 22;
     auto cursor =
-        detail::PagedTableCursor::open(std::move(snapshot), select.table, *database.file,
+        detail::PagedTableCursor::open(snapshot, select.table, *database.file,
                                        {.max_page_reads = request_limit, .max_row_visits = request_limit});
     if (!cursor) {
         return std::unexpected(std::move(cursor.error()));
     }
-    return detail::run_paged_select(*cursor, select, parameters, page_state);
+    return detail::run_paged_select(*cursor, select, parameters, *snapshot, database.paged_scalar_select,
+                                    page_state);
 }
 
 /// Execute a bound relational query under the retained file authority.
@@ -1866,7 +1867,9 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
                 return healthy;
             }
             const auto& current = state_->paged_current.current_for_writer();
-            auto prepared = detail::prepare_paged_consolidation(*state_->file, current->epoch);
+            const auto& extent = state_->paged_catalog_extent;
+            auto prepared = detail::prepare_paged_consolidation(*state_->file, current->epoch,
+                                                                extent ? &*extent : nullptr);
             if (!prepared) {
                 return std::unexpected(std::move(prepared.error()));
             }
@@ -1880,11 +1883,22 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
             if (auto healthy = require_healthy_database(state_.get()); !healthy) {
                 return healthy;
             }
-            auto plan = detail::plan_paged_consolidation_commit(*state_->file, *staged);
+            concurrency::ParallelExecutor* workers = nullptr;
+            if (state_->max_workers > 1 && staged->has_parallel_work()) {
+                if (auto executor = detail::acquire_executor(*state_)) {
+                    workers = *executor;
+                }
+            }
+            auto plan = detail::plan_paged_consolidation_commit(*state_->file, *staged, workers);
             if (!plan) {
                 return std::unexpected(std::move(plan.error()));
             }
-            return publish_paged_mutation(*state_, *plan);
+            auto committed = publish_paged_mutation(*state_, *plan);
+            auto& extent = state_->paged_catalog_extent;
+            if (committed && extent && extent->anchor == plan->base()) {
+                extent->anchor = plan->target();
+            }
+            return committed;
         }
     }
     auto transaction = begin_transaction();

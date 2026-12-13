@@ -1,0 +1,12 @@
+{
+  "before": {
+    "path": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-optimize.6g4noqy9/followup-before",
+    "sha256": "e9c1e80e0a2c70dc7a878bd8cf165d1d860b6b59cf9542cfcf0b8c60c0ca7cb4",
+    "linkage": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-optimize.6g4noqy9/followup-before:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+  },
+  "after": {
+    "path": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_scale",
+    "sha256": "5ed0f051d9154a532da990d2aeb040adc318069b08121a87c3ca0bfc5b7cbea5",
+    "linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+  }
+}

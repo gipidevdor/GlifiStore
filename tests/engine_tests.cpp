@@ -2985,7 +2985,23 @@ void cached_grouping_comparison_budget(const Scratch& scratch) {
         success(durable.consolidate());
         verify(durable);
     }
-    verify(take(Database::open(path, DatabaseOptions{.max_workers = 1})));
+    const auto reopened = take(Database::open(path, DatabaseOptions{.max_workers = 1}));
+    verify(reopened);
+    take(reopened.execute(
+        "INSERT INTO charged_groups VALUES (-16), (16), (-16), (16), (-16), (16), (1), (2), (3), "
+        "(4), (5), (6), (7), (8), (9), (10), (11), (12), (13), (14), (15), (17), (16), (-16)"));
+    const auto groups = take(reopened.query("SELECT bucket, COUNT(*) FROM charged_groups GROUP BY bucket"));
+    require(groups.rows.size() == 19 &&
+                groups.rows.front().values == std::vector<Value>{std::int64_t{-16}, std::int64_t{4}} &&
+                groups.rows[1].values == std::vector<Value>{std::int64_t{0}, std::int64_t{kRows}} &&
+                groups.rows[17].values == std::vector<Value>{std::int64_t{16}, std::int64_t{4}} &&
+                groups.rows.back().values == std::vector<Value>{std::int64_t{17}, std::int64_t{1}},
+            "signed slot collisions and a growing paged tree preserve the original count buckets");
+    for (std::size_t bucket = 1; bucket <= 15; ++bucket) {
+        require(groups.rows[bucket + 1].values ==
+                    std::vector<Value>{static_cast<std::int64_t>(bucket), std::int64_t{1}},
+                "every new representative keeps its exact signed key and count");
+    }
 }
 
 /// Checks dense group counts across cache slots, incomplete calibration and signed bounds.
@@ -7991,8 +8007,9 @@ void paged_bigint_projection_parity(const Scratch& scratch) {
         take(database.execute("CREATE TABLE projected_lanes "
                               "(id BIGINT PRIMARY KEY, n BIGINT NOT NULL, filter_key BIGINT NOT NULL, "
                               "untouched BIGINT NOT NULL) STORAGE COLUMN"));
-        take(database.execute("INSERT INTO projected_lanes VALUES (1, 9, -1, 7), (2, 7, 3, 71), "
-                              "(3, 7, 4, 12), (4, 9, 0, 44)"));
+        take(database.execute(
+            "INSERT INTO projected_lanes VALUES (1, 9, -1, 9223372036854775807), (2, 7, 3, 71), "
+            "(3, 7, 4, 12), (4, 9, 0, 44)"));
         success(database.consolidate());
         take(database.execute("UPDATE projected_lanes SET n = 9 WHERE id = 2"));
     };
@@ -8018,6 +8035,19 @@ void paged_bigint_projection_parity(const Scratch& scratch) {
     verify("SELECT SUM(n), MIN(filter_key), SUM(n + filter_key) FROM projected_lanes WHERE filter_key >= 0");
     verify("SELECT n + ROW_NUMBER() OVER () FROM projected_lanes WHERE filter_key > 0");
     verify("SELECT n, COUNT(*) FROM projected_lanes WHERE filter_key >= 0 GROUP BY n HAVING n > 7");
+    verify("SELECT SUM(n) FROM projected_lanes WHERE filter_key > 100");
+    const auto check_rejection = [&](std::string_view sql, std::string_view diagnostic) {
+        const auto expected = memory.query(sql);
+        const auto actual = paged.query(sql);
+        require(!expected && !actual && expected.error().code == actual.error().code &&
+                    expected.error().offset == actual.error().offset &&
+                    expected.error().message == actual.error().message &&
+                    actual.error().message == diagnostic,
+                "direct compact SUM preserves the first ordinary diagnostic");
+    };
+    check_rejection("SELECT SUM(untouched) FROM projected_lanes WHERE id <> 4", "BIGINT overflow");
+    check_rejection("SELECT SUM(untouched) FROM projected_lanes WHERE 1 / (id - 4) <= 0",
+                    "invalid BIGINT division");
 }
 
 /// A terminal COUNT(*) settles the ordinary JOIN guards without retaining cells.

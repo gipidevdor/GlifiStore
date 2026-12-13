@@ -3,6 +3,7 @@
 
 #include "storage/paged/row_values.hpp"
 
+#include "storage/paged/inline_bigint_tags.hpp"
 #include "storage/paged/wire_fields.hpp"
 #include "storage/scalar_codec.hpp"
 
@@ -111,6 +112,17 @@ bool valid_record_prefix(std::span<const std::byte> record) noexcept {
     return record.size() > kRecordPrefixBytes && record.size() <= kMaxInlineRowBytes &&
            std::ranges::equal(record.first(kMagic.size()), kMagic) && record[4] <= std::byte{1} &&
            std::ranges::all_of(record.subspan(5, 3), [](std::byte value) { return value == std::byte{0}; });
+}
+
+/// Return an admitted fixed-width stream, whose nonempty extent carries at least one complete cell.
+std::span<const std::byte> inline_bigint_stream(std::span<const std::byte> record, std::size_t columns,
+                                                std::size_t byte_budget) noexcept {
+    const auto extent = inline_bigint_row_extent(columns);
+    if (extent == 0 || record.size() != extent || extent - kRecordPrefixBytes > byte_budget ||
+        !valid_record_prefix(record) || record[4] != std::byte{0}) {
+        return {};
+    }
+    return record.subspan(kRecordPrefixBytes);
 }
 
 /// Reject a self-link and require the child's birth to precede or match its carrier.
@@ -532,22 +544,34 @@ Result<void> encode_inline_bigint_row(std::span<const std::int64_t> values,
 
 bool decode_inline_bigint_row(std::span<const std::byte> record, std::span<std::int64_t> values,
                               std::size_t byte_budget) noexcept {
-    if (values.empty() || values.size() > kMaxInlineBigintRowColumns) {
+    auto encoded = inline_bigint_stream(record, values.size(), byte_budget);
+    if (encoded.empty()) {
         return false;
     }
-    constexpr auto width = fixed_cell_bytes(Tag::bigint);
-    const auto stream_bytes = values.size() * width;
-    if (record.size() != kRecordPrefixBytes + stream_bytes || stream_bytes > byte_budget ||
-        !valid_record_prefix(record) || record[4] != std::byte{0}) {
-        return false;
-    }
-    auto encoded = record.subspan(kRecordPrefixBytes);
     for (auto& value : values) {
         if (encoded.front() != static_cast<std::byte>(Tag::bigint)) {
             return false;
         }
         value = std::bit_cast<std::int64_t>(get<std::uint64_t>(encoded, 1));
-        encoded = encoded.subspan(width);
+        encoded = encoded.subspan(kInlineBigintCellBytes);
+    }
+    return true;
+}
+
+bool decode_inline_bigint_projection(std::span<const std::byte> record, std::size_t columns,
+                                     std::span<const std::size_t> ordinals, std::span<std::int64_t> values,
+                                     std::size_t byte_budget) noexcept {
+    const auto encoded = inline_bigint_stream(record, columns, byte_budget);
+    if (encoded.empty() || ordinals.size() != values.size() || ordinals.size() > columns ||
+        !detail::matches_inline_bigint_tags(encoded, static_cast<std::byte>(Tag::bigint))) {
+        return false;
+    }
+    for (std::size_t i = 0; i < ordinals.size(); ++i) {
+        if (ordinals[i] >= columns) {
+            return false;
+        }
+        const auto offset = ordinals[i] * kInlineBigintCellBytes + 1;
+        values[i] = std::bit_cast<std::int64_t>(get<std::uint64_t>(encoded, offset));
     }
     return true;
 }

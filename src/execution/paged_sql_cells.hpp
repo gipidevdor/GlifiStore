@@ -33,6 +33,7 @@ class PagedSqlCells {
     using Page = std::array<std::byte, kPageBytes>;
 
   public:
+    static constexpr std::size_t kEntriesPerPage = kSlots;
     static constexpr std::size_t kResidentEntries = 16 * 1024;
 
     [[nodiscard]] static Result<PagedSqlCells> open(std::size_t count, std::size_t windows = kWindows) try {

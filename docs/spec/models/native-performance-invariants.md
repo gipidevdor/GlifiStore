@@ -31,6 +31,12 @@ latency margin is ten percent of the paired baseline. The peak RSS margin is
 one percent. These are engineering tolerances for the listed native workloads.
 Record a proposed tolerance change separately from a code candidate.
 
+The RSS input digest uses the probe variant whose auxiliary catalog operation
+calls the logical validator. The earlier variant compiled a retired encoding
+operation even when invoking only the two protected query modes. Those modes
+retain their original fixture generation, entry points, measured intervals and
+result oracles. The reference revision, cohorts and tolerances are identical.
+
 Validate correctness and the first checked failure through their existing
 test suites. A timing pass carries no extra authority over SQL semantics.
 Preserve the exact baseline revision even when benchmark samples leave the

@@ -4,6 +4,7 @@
 #include "core/paged_transaction.hpp"
 
 #include "catalog/catalog_validation.hpp"
+#include "catalog/paged_primary_read.hpp"
 #include "execution/paged_create.hpp"
 #include "glifistore/core/codec.hpp"
 #include "storage/paged/epochs.hpp"
@@ -148,6 +149,19 @@ template <typename Append>
     return result;
 }
 
+struct KeyProof {
+    bool encounter = true;
+    std::optional<PagedKeyOrder> ordered;
+};
+
+struct SparseRows {
+    // The transaction's State borrows the same file while it retains this epoch.
+    const paged::File& file;
+    std::shared_ptr<const paged::RootEpoch> epoch;
+    std::size_t count;
+    Row replacement;
+};
+
 struct PrivateTable {
     PrivateTable(paged::SchemaDefinition definition, StorageMode layout, bool new_name)
         : schema(std::move(definition)), storage(layout), created(new_name), rows(schema.columns.size()) {}
@@ -164,14 +178,50 @@ struct PrivateTable {
     std::size_t consolidated_rows = 0;
     std::size_t row_bytes = 0;
     Footprint footprint{};
+    std::optional<SparseRows> sparse;
+    mutable std::unique_ptr<PagedTableBuffer> reconstructed;
+    mutable std::optional<KeyProof> reconstructed_keys;
+
+    [[nodiscard]] std::size_t size() const noexcept {
+        return sparse ? sparse->count : rows.size();
+    }
+
+    [[nodiscard]] Result<PagedWriteRow> read(std::size_t ordinal) const;
+    [[nodiscard]] Result<std::size_t> key_ordinal(std::size_t sorted) const;
 };
 
 using Changes = std::map<std::string, std::unique_ptr<PrivateTable>, std::less<>>;
 
-struct KeyProof {
-    bool encounter = true;
-    std::optional<PagedKeyOrder> ordered;
-};
+Result<PagedWriteRow> PrivateTable::read(std::size_t ordinal) const {
+    if (!sparse) {
+        return rows.read(ordinal);
+    }
+    if (ordinal >= size() || !point) {
+        return bad_geometry();
+    }
+    const bool changed = point->kind == PagedPointWrite::Kind::update;
+    if (changed && ordinal == point->ordinal) {
+        return PagedWriteRow{point->row_id, sparse->replacement};
+    }
+    if (!reconstructed) {
+        auto cursor = PagedTableCursor::open(sparse->epoch, schema.table_name, sparse->file);
+        if (!cursor) {
+            return std::unexpected(std::move(cursor.error()));
+        }
+        auto candidate = std::make_unique<PagedTableBuffer>(schema.columns.size());
+        const auto append = [&](std::uint64_t id, const Row& row) -> Result<void> {
+            if (id != candidate->size() + 1) {
+                return bad_geometry();
+            }
+            return candidate->append(id, changed && id == point->row_id ? sparse->replacement : row);
+        };
+        if (auto copied = stage_cursor(*cursor, size(), append); !copied) {
+            return std::unexpected(std::move(copied.error()));
+        }
+        reconstructed = std::move(candidate);
+    }
+    return reconstructed->read(ordinal);
+}
 
 [[nodiscard]] Result<KeyProof> verify_private_keys(const PrivateTable& table,
                                                    std::optional<std::size_t> strict_prefix = std::nullopt) {
@@ -180,10 +230,10 @@ struct KeyProof {
     if (!unary && schema.primary_key_columns.empty()) {
         return KeyProof{};
     }
-    const PagedKeyRead read = [&](std::size_t ordinal) { return table.rows.read(ordinal); };
+    const PagedKeyRead read = [&](std::size_t ordinal) { return table.read(ordinal); };
     if (strict_prefix) {
         auto strict = proves_paged_key_extension(schema.columns, schema.primary_key_columns, *strict_prefix,
-                                                 table.rows.size(), read);
+                                                 table.size(), read);
         if (!strict) {
             return std::unexpected(std::move(strict.error()));
         }
@@ -191,7 +241,7 @@ struct KeyProof {
             return KeyProof{};
         }
     }
-    auto order = prepare_paged_key_order(schema.columns, schema.primary_key_columns, table.rows.size(), read);
+    auto order = prepare_paged_key_order(schema.columns, schema.primary_key_columns, table.size(), read);
     if (!order) {
         return std::unexpected(std::move(order.error()));
     }
@@ -200,6 +250,28 @@ struct KeyProof {
         proof.ordered.emplace(std::move(*order));
     }
     return proof;
+}
+
+Result<std::size_t> PrivateTable::key_ordinal(std::size_t sorted) const {
+    if (sorted >= size()) {
+        return bad_geometry();
+    }
+    if (sparse && !reconstructed_keys) {
+        auto keys = verify_private_keys(*this);
+        if (!keys) {
+            return std::unexpected(std::move(keys.error()));
+        }
+        reconstructed_keys.emplace(std::move(*keys));
+    }
+    const auto encounter = sparse ? reconstructed_keys->encounter : encounter_keys;
+    const auto& order = sparse ? reconstructed_keys->ordered : key_order;
+    if (encounter) {
+        return sorted;
+    }
+    if (order) {
+        return order->at(sorted);
+    }
+    return bad_geometry();
 }
 
 /// Charge the current view in ordinary catalog order, with cell admission before each table's bytes.
@@ -366,7 +438,7 @@ void install_witnesses(PrivateTable& table, const PagedDmlResult& result, Footpr
         const auto id = index < base.metadata.tables.size() && base.metadata.tables[index].name == name
                             ? base.metadata.tables[index++].table_id
                             : ++high_water;
-        add_table(id, table->rows.size(), table->footprint);
+        add_table(id, table->size(), table->footprint);
     }
     while (index < base.metadata.tables.size()) {
         add_table(base.metadata.tables[index].table_id, base.extent.tables[index].rows,
@@ -447,7 +519,7 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
         return std::unexpected(Error{ErrorCode::invalid_argument, "unknown table: " + name});
     }
     if (const auto* insert = std::get_if<sql::Insert>(&statement);
-        insert && previous &&
+        insert && previous && !previous->sparse &&
         insert->rows.size() <= std::numeric_limits<std::uint64_t>::max() - previous->row_id_high_water) {
         return extend_private_table(state_->base, state_->changes, *previous, *insert, parameters);
     }
@@ -465,20 +537,69 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
     const PagedDmlTable source{
         previous ? previous->schema : cursor->schema(),
         previous ? previous->storage : descriptor->requested_layout,
-        previous ? previous->rows.size() : state_->base.extent.tables[*original].rows,
+        previous ? previous->size() : state_->base.extent.tables[*original].rows,
         previous ? previous->consolidated_rows : static_cast<std::size_t>(descriptor->consolidated_rows),
         previous ? previous->row_id_high_water : descriptor->row_id_high_water,
         previous ? previous->physical_segment : !descriptor->segment_manifest.is_null(),
     };
     auto candidate =
         std::make_unique<PrivateTable>(source.schema, source.storage, previous && previous->created);
+    if (const auto* update = std::get_if<sql::Update>(&statement); update && !previous) {
+        const auto& epoch = *state_->epoch;
+        const PagedCatalogPageReader reader = [&](paged::PageRef page, paged::PageKind kind,
+                                                  std::span<std::byte> bytes) {
+            return state_->file.read_snapshot_page(epoch, page, kind, bytes);
+        };
+        const auto probe = [&](const Value& key) -> Result<std::optional<PagedWriteRow>> {
+            PagedPrimaryReadWitness witness{};
+            auto row = read_paged_primary_row(epoch.anchor(), epoch.roots(), name, key, reader,
+                                              kSqlMutationPointReadLimits, &witness);
+            if (!row) {
+                return std::unexpected(std::move(row.error()));
+            }
+            if (!*row) {
+                return std::nullopt;
+            }
+            if (witness.table != *descriptor || witness.row_id == 0 ||
+                (witness.segment && witness.segment->ordinal != witness.row_id - 1)) {
+                return bad_geometry();
+            }
+            return std::optional{PagedWriteRow{witness.row_id, std::move(**row)}};
+        };
+        auto staged = prepare_paged_point_update(source, *update, parameters, probe);
+        if (!staged) {
+            return std::unexpected(std::move(staged.error()));
+        }
+        if (*staged) {
+            auto& edit = **staged;
+            candidate->footprint = state_->base.footprint(*original);
+            if (auto admitted = admit_catalog(state_->base, state_->changes,
+                                              std::pair{std::string_view{name}, candidate->footprint});
+                !admitted) {
+                return std::unexpected(std::move(admitted.error()));
+            }
+            candidate->physical_segment = source.consolidated_bigint_segment;
+            candidate->row_id_high_water = source.row_id_high_water;
+            candidate->consolidated_rows = source.base_rows;
+            candidate->point =
+                edit.point ? PagedPointWrite{PagedPointWrite::Kind::update, std::move(edit.point->key),
+                                             edit.point->row_id, edit.point->ordinal}
+                           : PagedPointWrite{PagedPointWrite::Kind::unchanged, {}, 0, 0};
+            candidate->sparse.emplace(
+                SparseRows{state_->file, state_->epoch, source.rows, std::move(edit.replacement)});
+            state_->changes.emplace(name, std::move(candidate));
+            QueryResult result;
+            result.affected_rows = edit.point ? 1 : 0;
+            return result;
+        }
+    }
     std::size_t ordinal = 0;
     const auto next = [&]() -> Result<std::optional<PagedWriteRow>> {
         if (previous) {
-            if (ordinal == previous->rows.size()) {
+            if (ordinal == previous->size()) {
                 return std::nullopt;
             }
-            auto row = previous->rows.read(ordinal++);
+            auto row = previous->read(ordinal++);
             if (!row) {
                 return std::unexpected(std::move(row.error()));
             }
@@ -606,10 +727,10 @@ std::optional<PagedSelectTable> PagedWorkingCatalog::select_table(std::string_vi
         return std::nullopt;
     }
     const auto& table = *found->second;
-    return PagedSelectTable{table.schema.columns, table.rows.size(), &table.rows,
+    return PagedSelectTable{table.schema.columns, table.size(), &table,
                             [](const void* owner, std::size_t ordinal) -> Result<Row> {
-                                const auto* rows = static_cast<const PagedTableBuffer*>(owner);
-                                return rows->read(ordinal).transform(
+                                const auto* source = static_cast<const PrivateTable*>(owner);
+                                return source->read(ordinal).transform(
                                     [](PagedWriteRow&& row) { return std::move(row.values); });
                             }};
 }
@@ -646,17 +767,9 @@ PagedWorkingCatalog::plan_commit(const paged::RootEpoch& latest,
     for (const auto& [name, table] : state_->changes) {
         const auto* source = table.get();
         writes.push_back({name, source->schema.columns, source->schema.primary_key_columns, source->storage,
-                          source->row_id_high_water, source->consolidated_rows, source->rows.size(),
-                          [source](std::size_t row) { return source->rows.read(row); },
-                          [source](std::size_t sorted) -> Result<std::size_t> {
-                              if (source->encounter_keys && sorted < source->rows.size()) {
-                                  return sorted;
-                              }
-                              if (source->key_order) {
-                                  return source->key_order->at(sorted);
-                              }
-                              return bad_geometry();
-                          },
+                          source->row_id_high_water, source->consolidated_rows, source->size(),
+                          [source](std::size_t row) { return source->read(row); },
+                          [source](std::size_t sorted) { return source->key_ordinal(sorted); },
                           source->point});
     }
     auto plan = plan_paged_table_replacements(state_->file, latest, writes);

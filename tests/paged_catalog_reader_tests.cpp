@@ -752,6 +752,26 @@ void projected_dense_cursor() {
             "wrong identity fails inside the reached witness before any result");
     rejects(wrong_identity.next_projected_bigints(), ErrorCode::closed,
             "a rejected selected row closes its cursor");
+
+    auto invalid_record = fixture;
+    auto invalid_bytes = bytes;
+    invalid_bytes[invalid_bytes.size() - paged::kInlineBigintCellBytes] = std::byte{0};
+    const std::array invalid_records{paged::RowRecordImage{4, kGeneration, invalid_bytes}};
+    invalid_record.pages[row.id - 1] =
+        take(paged::encode_row_page(row, kDatabase, table_id, kSchemaVersion, invalid_records));
+    auto complete = take(detail::PagedTableCursor::open(epoch, "projected", invalid_record.reader()));
+    auto compact = take(detail::PagedTableCursor::open(epoch, "projected", invalid_record.reader()));
+    constexpr std::array<std::size_t, 1> lane{1};
+    success(compact.prepare_projected_bigints(
+        lane, detail::PagedTableCursor::BigintProjection::include_row_records));
+    require(take(complete.next()).has_value() && take(compact.next_projected_bigints()).has_value(),
+            "both readers admit the valid consolidated prefix");
+    const auto full_error = complete.next();
+    const auto compact_error = compact.next_projected_bigints();
+    require(!full_error && !compact_error && full_error.error().code == ErrorCode::corruption &&
+                compact_error.error().code == full_error.error().code &&
+                compact_error.error().message == full_error.error().message,
+            "an omitted inline lane keeps the complete row decoder's first diagnostic");
 }
 
 /// Fills full and short native column tiles and delta blocks through public reopen.

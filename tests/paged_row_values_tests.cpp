@@ -54,8 +54,9 @@ void inline_bigint_lanes() {
     const Column column{"integer", SqlType::bigint, false, false};
     constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
     constexpr auto largest = std::numeric_limits<std::int64_t>::max();
-    for (const auto width : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{30},
-                             paged::kMaxInlineBigintRowColumns}) {
+    constexpr std::array<std::size_t, 11> widths{
+        1, 2, 3, 7, 8, 9, 15, 16, 17, 30, paged::kMaxInlineBigintRowColumns};
+    for (const auto width : widths) {
         std::vector<std::int64_t> integers(width, -1);
         integers.front() = smallest;
         if (width > 1) {
@@ -85,13 +86,47 @@ void inline_bigint_lanes() {
         unaligned.insert(unaligned.end(), generic.record.begin(), generic.record.end());
         const auto record = std::span{unaligned}.subspan(1);
         std::vector<std::int64_t> output(width, 10);
-        const auto stream_bytes = 9 * width;
+        const auto stream_bytes = paged::kInlineBigintCellBytes * width;
         require(paged::decode_inline_bigint_row(record, output, stream_bytes) && output == integers,
                 "packed decode preserves exact signed values from unaligned, fully bounded input");
         require(!paged::decode_inline_bigint_row(record.first(record.size() - 1), output, stream_bytes) &&
                     !paged::decode_inline_bigint_row(record, output, stream_bytes - 1),
                 "packed decode rejects truncation and insufficient byte budget");
-        record[record.size() - 9] = std::byte{0};
+        const std::array<std::size_t, 3> ordinals{0, width / 2, width - 1};
+        std::array<std::int64_t, 3> selected{};
+        const auto selected_width = std::min(width, ordinals.size());
+        const auto lanes = std::span{ordinals}.first(selected_width);
+        const auto selected_values = std::span{selected}.first(selected_width);
+        require(paged::decode_inline_bigint_projection(record, width, lanes, selected_values, stream_bytes),
+                "selective decode admits unaligned complete groups and scalar tails");
+        for (std::size_t lane = 0; lane < lanes.size(); ++lane) {
+            require(selected_values[lane] == output[lanes[lane]], "selected signed lanes match full decode");
+        }
+        require(paged::decode_inline_bigint_projection(record, width, {}, {}, stream_bytes),
+                "empty projection validates the full inline stream");
+        require(!paged::decode_inline_bigint_projection(record, width, lanes, selected_values,
+                                                        stream_bytes - 1) &&
+                    !paged::decode_inline_bigint_projection(record.first(record.size() - 1), width, lanes,
+                                                            selected_values, stream_bytes) &&
+                    !paged::decode_inline_bigint_projection(record, width, lanes, {}, stream_bytes),
+                "selective decode rejects incorrect byte budgets and extents");
+        const std::array invalid_lane{width};
+        require(!paged::decode_inline_bigint_projection(record, width, invalid_lane, selected_values.first(1),
+                                                        stream_bytes),
+                "selective decode rejects an ordinal outside the source");
+        const auto stream = record.last(stream_bytes);
+        constexpr std::int64_t untouched = 307;
+        for (std::size_t column_index = 0; column_index < width; ++column_index) {
+            auto& tag = stream[column_index * paged::kInlineBigintCellBytes];
+            const auto prior = std::exchange(tag, std::byte{0});
+            std::ranges::fill(selected_values, untouched);
+            require(!paged::decode_inline_bigint_projection(record, width, lanes, selected_values,
+                                                            stream_bytes) &&
+                        std::ranges::all_of(selected_values, [](auto value) { return value == untouched; }),
+                    "any malformed selected or omitted tag rejects before exposing payloads");
+            tag = prior;
+        }
+        record[record.size() - paged::kInlineBigintCellBytes] = std::byte{0};
         require(!paged::decode_inline_bigint_row(record, output, stream_bytes),
                 "the last malformed tag requests generic first-error handling");
         rejects(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, stream_bytes, {}),

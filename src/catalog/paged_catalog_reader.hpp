@@ -163,6 +163,9 @@ class PagedTableCursor {
     /// Decode the next complete row in increasing RowId order. The first error closes the source.
     [[nodiscard]] Result<std::optional<Row>> next();
 
+    /// Decode all columns of the next dense BIGINT row into checked, caller-owned scratch.
+    [[nodiscard]] Result<bool> next_dense_bigints(std::span<std::int64_t> output);
+
     /// Admit compact reads on a durable table with only BIGINT NOT NULL columns.
     [[nodiscard]] bool
     supports_projected_bigints(BigintProjection mode = BigintProjection::segment_only) const noexcept;

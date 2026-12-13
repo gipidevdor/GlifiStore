@@ -55,6 +55,19 @@ transform_paged_dml(const PagedDmlTable& table, const sql::Statement& statement,
                     std::span<const Value> parameters, const PagedDmlNextRow& next,
                     const PagedDmlEmitRow& emit, const PagedDmlValidate& validate = {});
 
+struct PagedPointUpdate {
+    std::optional<PagedDmlPoint> point;
+    Row replacement;
+};
+
+using PagedDmlPrimaryProbe = std::function<Result<std::optional<PagedWriteRow>>(const Value&)>;
+
+/// Evaluate an exact unary point UPDATE on an already verified dense RowId domain.
+/// The synchronous probe must prove the key and stable identity against that same source.
+[[nodiscard]] Result<std::optional<PagedPointUpdate>>
+prepare_paged_point_update(const PagedDmlTable& table, const sql::Update& statement,
+                           std::span<const Value> parameters, const PagedDmlPrimaryProbe& probe);
+
 /// Append only incoming rows to a private table with an already checked prefix and fitting RowIds.
 [[nodiscard]] Result<PagedDmlResult>
 extend_paged_insert(const PagedDmlTable& table, const sql::Insert& statement, std::size_t old_row_bytes,

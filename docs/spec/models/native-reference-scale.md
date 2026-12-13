@@ -41,7 +41,10 @@ phase accounting as the scale comparison.
 
 ## Durable V3 comparison
 
-The [current V3 campaign](../../../engineering/evidence/native-v3-storage-gaps-local-2026-12-12/README.md)
+The [current V3 campaign](../../../engineering/evidence/native-v3-paged-reference-2026-12-13/README.md)
+retains three fresh-process observations per profile, the two capacity witnesses,
+and isolated committed update and ordering controls. The
+[previous V3 campaign](../../../engineering/evidence/native-v3-storage-gaps-local-2026-12-12/README.md)
 uses one table and includes fresh loads with and without explicit consolidation.
 The full probe verifies the derived self-join at 1,000,000 rows in both layouts.
 In the matched million-row comparison it uses the same five queries as the

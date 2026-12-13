@@ -576,7 +576,7 @@ void cold_paged_select(const std::filesystem::path& directory) {
                 "cold scan fixture contains a gap in its RowIds");
     }
 
-    const auto damaged_coordinate = [&] {
+    const auto [damaged_coordinate, directory_coordinate] = [&] {
         const auto file = take(paged::File::open(intact_path));
         const auto metadata = take(detail::read_paged_catalog_metadata(*file));
         const auto ledger =
@@ -599,7 +599,10 @@ void cold_paged_select(const std::filesystem::path& directory) {
         require(erased && std::holds_alternative<paged::RowTombstone>(erased->location),
                 "the directory retains the checked tombstone for the erased row");
         require(location(1) != last, "the damaged record belongs to a later page");
-        return static_cast<std::size_t>(take(paged::page_offset(last.id))) + paged::kPageHeaderBytes;
+        const auto payload = [](paged::PageRef ref) {
+            return static_cast<std::size_t>(take(paged::page_offset(ref.id))) + paged::kPageHeaderBytes;
+        };
+        return std::pair{payload(last), payload(table.row_directory)};
     }();
     auto damaged = read_bytes(intact_path);
     auto& payload_byte = damaged.at(damaged_coordinate);
@@ -658,6 +661,14 @@ void cold_paged_select(const std::filesystem::path& directory) {
 
         const auto full = db.query("SELECT id, n FROM ledger");
         reject(full, ErrorCode::corruption, "full SELECT rejects the damaged page without yielding rows");
+        constexpr auto checked_range = "SELECT * FROM ledger WHERE id >= 1 AND id < 3 ORDER BY id";
+        const auto first_range = db.query(checked_range);
+        const auto repeated_range = db.query(checked_range);
+        reject(first_range, ErrorCode::corruption, "an uncached ordered interval reads past its upper bound");
+        reject(repeated_range, ErrorCode::corruption, "a rejected ordered interval cannot be reused");
+        require(first_range.error().message == full.error().message &&
+                    repeated_range.error().message == full.error().message,
+                "repeated interval failures preserve the first scan diagnostic");
         auto cold = take(db.begin_transaction());
         require(take(cold.query(point)).rows.at(0).values == std::vector<Value>{std::int64_t{-2}},
                 "explicit begin pins the epoch and a checked point lookup can still read it");
@@ -671,6 +682,30 @@ void cold_paged_select(const std::filesystem::path& directory) {
     }
     require(read_bytes(damaged_path) == damaged && read_bytes(wal).empty(),
             "read-only fault detection preserves damaged main and its retired WAL");
+
+    {
+        constexpr auto count_sql = "SELECT COUNT(*) FROM ledger";
+        const auto intact = take(Database::open(intact_path));
+        require(take(intact.query(count_sql)).rows.at(0).values == std::vector<Value>{rows - 1},
+                "the intact file owner completes the directory count");
+        auto broken_directory = read_bytes(intact_path);
+        auto& byte = broken_directory.at(directory_coordinate);
+        byte = static_cast<char>(byte ^ 1);
+        const auto path = directory / "cold-count-damaged-directory.gsdb";
+        write_bytes(path, broken_directory);
+        auto count_wal = path;
+        count_wal += ".wal";
+        write_bytes(count_wal, {});
+        const auto broken = take(Database::open(path));
+        require(take(broken.query("SELECT COUNT(*) FROM ledger FETCH FIRST 0 ROWS ONLY")).rows.empty(),
+                "zero FETCH skips the damaged directory during scalar count");
+        const auto failed = broken.query(count_sql);
+        const auto repeated = broken.query(count_sql);
+        reject(failed, ErrorCode::corruption, "another file owner must check its own directory");
+        reject(repeated, ErrorCode::corruption, "failed directory counts never enter the cache");
+        require(failed.error().message == repeated.error().message,
+                "failed counts preserve the first directory diagnostic");
+    }
 
     constexpr auto tail = "SELECT n FROM ledger WHERE id = 513";
     {
@@ -707,6 +742,86 @@ void cold_paged_select(const std::filesystem::path& directory) {
     require(take(reopened.query(tail)).rows.at(0).values == std::vector<Value>{std::int64_t{99}} &&
                 take(reopened.query(point)).rows.at(0).values == std::vector<Value>{std::int64_t{77}},
             "the cold pager reopens the successor that was published after hydration");
+}
+
+void paged_count_reuse(const std::filesystem::path& path) {
+    const auto db = take(Database::open(path));
+    take(db.execute("CREATE TABLE counted (id BIGINT PRIMARY KEY)"));
+    take(db.execute("CREATE TABLE other_count (id BIGINT PRIMARY KEY)"));
+    constexpr auto sql = "SELECT COUNT(*) FROM counted";
+    const auto check = [](const QueryResult& result, std::int64_t count) {
+        require(result.rows.size() == 1 && result.rows.front().values == std::vector<Value>{count},
+                "scalar count is exact for its retained generation and table");
+    };
+    check(take(db.query(sql)), 0);
+    check(take(db.query(sql)), 0);
+    take(db.execute("INSERT INTO counted VALUES (1), (2)"));
+    auto pinned = take(db.begin_transaction());
+    check(take(pinned.query(sql)), 2);
+    const auto aliased = take(db.query("SELECT COUNT(*) AS live FROM counted"));
+    check(aliased, 2);
+    require(aliased.columns == std::vector<std::string>{"live"}, "count reuse always binds a fresh label");
+    require(take(db.query("SELECT COUNT(*) FROM counted OFFSET 1 ROW FETCH NEXT ROW ONLY")).rows.empty(),
+            "the current window can discard a retained scalar count");
+    check(take(db.query("SELECT COUNT(*) FROM counted WHERE id = 1")), 1);
+    check(take(db.query("SELECT COUNT(*) FROM other_count")), 0);
+    auto pages = take(db.query_pages(sql));
+    require(take(db.execute("DELETE FROM counted WHERE id = 1")).affected_rows == 1,
+            "deletion publishes a new countable generation");
+    check(take(db.query(sql)), 1);
+    check(take(pinned.query(sql)), 2);
+    check(take(db.query(sql)), 1);
+    const auto page = take(pages.next());
+    require(page && page->size() == 1 && page->front().values == std::vector<Value>{std::int64_t{2}} &&
+                !take(pages.next()),
+            "paged output owns the predecessor's completed count");
+}
+
+/// Completed ordered windows retain only the exact generation, input and bound shape.
+void paged_ordered_window_reuse(const std::filesystem::path& path) {
+    const auto db = take(Database::open(path));
+    take(db.execute("CREATE TABLE ordered_windows (id BIGINT PRIMARY KEY, payload BIGINT NOT NULL)"));
+    take(db.execute("INSERT INTO ordered_windows VALUES (7, 70), (-2, -20), (4, 40), (0, 0), (12, 120)"));
+    constexpr auto sql = "SELECT id, payload FROM ordered_windows WHERE ? <= id AND id < ? "
+                         "ORDER BY id OFFSET 1 ROW FETCH NEXT 2 ROWS ONLY";
+    constexpr auto aliased =
+        "SELECT id AS ordered_id, payload AS content FROM ordered_windows "
+        "WHERE ? <= id AND id < ? ORDER BY ordered_id OFFSET 1 ROW FETCH NEXT 2 ROWS ONLY";
+    constexpr auto descending = "SELECT id, payload FROM ordered_windows WHERE ? <= id AND id < ? "
+                                "ORDER BY id DESC OFFSET 1 ROW FETCH NEXT 2 ROWS ONLY";
+    const std::array<Value, 2> bounds{std::int64_t{-2}, std::int64_t{12}};
+    const std::array<Value, 2> narrower{std::int64_t{0}, std::int64_t{12}};
+    const std::vector<Value> zero{std::int64_t{0}, std::int64_t{0}};
+    const std::vector<Value> four{std::int64_t{4}, std::int64_t{40}};
+    const std::vector<Value> seven{std::int64_t{7}, std::int64_t{70}};
+    const auto check = [&](const QueryResult& result, const std::vector<Value>& first,
+                           const std::vector<Value>& second) {
+        require(result.rows.size() == 2 && result.rows[0].values == first && result.rows[1].values == second,
+                "the requested ordered window is exact despite unsorted RowId encounter order");
+    };
+    check(take(db.query(sql, bounds)), zero, four);
+    check(take(db.query(sql, narrower)), four, seven);
+    check(take(db.query(descending, bounds)), four, zero);
+    const auto alias_result = take(db.query(aliased, bounds));
+    require(alias_result.columns == std::vector<std::string>{"ordered_id", "content"},
+            "reused cells always receive freshly bound projection labels");
+    check(alias_result, zero, four);
+
+    success(db.consolidate());
+    auto paged = take(db.query_pages(sql, bounds));
+    auto warm = take(db.query_pages(sql, bounds));
+    const auto page = take(paged.next());
+    const auto reused = take(warm.next());
+    require(page && reused && page->size() == 2 && reused->size() == 2 && (*page)[0].values == zero &&
+                (*page)[1].values == four && (*reused)[0].values == zero && (*reused)[1].values == four &&
+                !take(paged.next()) && !take(warm.next()),
+            "cold and reused paged results have independent complete row owners");
+
+    auto pinned = take(db.begin_transaction());
+    take(db.execute("UPDATE ordered_windows SET payload = 400 WHERE id = 4"));
+    check(take(db.query(sql, bounds)), zero, {std::int64_t{4}, std::int64_t{400}});
+    check(take(pinned.query(sql, bounds)), zero, four);
+    check(take(db.query(sql, bounds)), zero, {std::int64_t{4}, std::int64_t{400}});
 }
 
 /// A cold TEXT hit checks its own path while a miss confirms absence in the directory.
@@ -1440,6 +1555,51 @@ void paged_delete_keeps_survivor_locations(const std::filesystem::path& path) {
     }
 }
 
+/// A sparse statement retains encounter identities and can feed a complete multi-table commit.
+void private_dense_point_update(const std::filesystem::path& path, bool consolidated) {
+    constexpr std::string_view update = "UPDATE edits SET a = b, b = a WHERE ? = id";
+    constexpr std::string_view point = "SELECT a, b FROM edits WHERE id = 4";
+    const std::array<Value, 1> key{std::int64_t{4}};
+    const std::vector<Value> before{std::int64_t{7}, std::int64_t{8}};
+    const std::vector<Value> after{std::int64_t{8}, std::int64_t{7}};
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1}));
+        take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, a BIGINT NOT NULL, b BIGINT NOT NULL)"));
+        take(db.execute("CREATE TABLE audit (applied BIGINT NOT NULL)"));
+        take(db.execute("INSERT INTO edits VALUES (9, 2, 3), (4, 7, 8), (1, 13, 14)"));
+        if (consolidated) {
+            success(db.consolidate());
+        }
+        {
+            auto transaction = take(db.begin_transaction());
+            const std::array<Value, 2> surplus{std::int64_t{4}, std::int64_t{0}};
+            const auto failed = transaction.execute("UPDATE edits SET a = 1 / 0 WHERE id = ?", surplus);
+            require(!failed && failed.error().message == "invalid BIGINT division",
+                    "the targeted assignment fails before the final parameter-count check");
+            require(take(transaction.execute(update, key)).affected_rows == 1 &&
+                        take(transaction.query(point)).rows.at(0).values == after,
+                    "the private view uses both replacement values from the original row");
+            transaction.rollback();
+        }
+        require(take(db.query(point)).rows.at(0).values == before, "rollback preserves the committed row");
+        auto prior = take(db.begin_transaction());
+        auto writer = take(db.begin_transaction());
+        require(take(writer.execute(update, key)).affected_rows == 1, "the next transaction stages one edit");
+        take(writer.execute("INSERT INTO audit VALUES (4)"));
+        success(writer.commit());
+        require(take(prior.query(point)).rows.at(0).values == before,
+                "multi-table publication retains the earlier record for a pinned reader");
+    }
+    const auto db = take(Database::open(path));
+    require(take(db.query(point)).rows.at(0).values == after &&
+                take(db.query("SELECT a FROM edits WHERE id = 9")).rows.at(0).values[0] ==
+                    Value{std::int64_t{2}} &&
+                take(db.query("SELECT a FROM edits WHERE id = 1")).rows.at(0).values[0] ==
+                    Value{std::int64_t{13}} &&
+                take(db.query("SELECT applied FROM audit")).rows.at(0).values[0] == Value{std::int64_t{4}},
+            "reopen binds each inverted key to its exact original or successor record");
+}
+
 /// Exhaust each private allocation without installing a partially edited column set.
 void consolidated_point_allocation_cuts() {
     const auto db = take(Database::open(":memory:", {.max_workers = 1}));
@@ -1478,11 +1638,15 @@ int main() try {
     paged_commit_accounting(scratch.path() / "commit-accounting.gsdb");
     consolidated_point_update(scratch.path() / "consolidated-point.gsdb");
     consolidated_point_update(scratch.path() / "paged-consolidated-point.gsdb", true);
+    private_dense_point_update(scratch.path() / "private-point-rows.gsdb", false);
+    private_dense_point_update(scratch.path() / "private-point-columns.gsdb", true);
     ordered_point_append(scratch.path() / "ordered-point-append.gsdb");
     paged_insert_keeps_sparse_rows(scratch.path() / "paged-insert-sparse.gsdb");
     paged_insert_keeps_consolidated_prefix(scratch.path() / "paged-insert-segment.gsdb");
     reclaim_durable_pages(scratch.path() / "reclaim-durable.gsdb");
     cold_paged_select(scratch.path());
+    paged_count_reuse(scratch.path() / "count-reuse.gsdb");
+    paged_ordered_window_reuse(scratch.path() / "ordered-window-reuse.gsdb");
     cold_text_point_reads(scratch.path());
     cold_index_miss_checks_live_rows(scratch.path() / "cold-index-directory-check.gsdb");
     paged_delete_composite_keys(scratch.path() / "paged-delete-composite.gsdb");
