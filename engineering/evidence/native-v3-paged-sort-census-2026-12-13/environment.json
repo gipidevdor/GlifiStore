@@ -1,0 +1,191 @@
+{
+  "os": "ProductName:\t\tmacOS\nProductVersion:\t\t27.2.1\nBuildVersion:\t\t26B131",
+  "cpu": "Apple M4",
+  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "arch": "arm64",
+  "sdk": "27.2",
+  "at": "2026-12-13T16:58:35+00:00",
+  "sizes": [
+    {
+      "rows": 256,
+      "pairs": 5,
+      "cases": [
+        "unfiltered",
+        "filtered",
+        "nullable",
+        "direct"
+      ]
+    },
+    {
+      "rows": 16383,
+      "pairs": 5,
+      "cases": [
+        "unfiltered"
+      ]
+    },
+    {
+      "rows": 16384,
+      "pairs": 7,
+      "cases": [
+        "unfiltered",
+        "filtered"
+      ]
+    },
+    {
+      "rows": 16385,
+      "pairs": 5,
+      "cases": [
+        "unfiltered",
+        "filtered"
+      ]
+    },
+    {
+      "rows": 65536,
+      "pairs": 7,
+      "cases": [
+        "unfiltered",
+        "filtered",
+        "sparse",
+        "owning",
+        "one-key",
+        "cutoff-16383",
+        "cutoff-16384",
+        "cutoff-16385"
+      ]
+    },
+    {
+      "rows": 100000,
+      "pairs": 7,
+      "cases": [
+        "unfiltered",
+        "filtered",
+        "nullable"
+      ]
+    }
+  ],
+  "toolchain": {
+    "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+    "CMAKE_OSX_ARCHITECTURES": "",
+    "CMAKE_OSX_SYSROOT": "",
+    "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+  },
+  "arms": {
+    "order": {
+      "baseline": {
+        "revision": "fad16030db0bdb65acbe4ae63ac27bee4f439c65",
+        "status": "",
+        "binary_sha256": "7df7ce708516ee4e7e40ffc003cb154a43120952e9993b8357a12188501123eb",
+        "native_source_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "archive_sha256": {
+          "libglifistore_engine.a": "65bcc8ec1edaa68ab0a19ed7261c529661e4c4dc67fe5ce7c065bb973531e099",
+          "libglifistore_storage.a": "6ac90dd7990ef8476c983c6f474f115f819bdddd28ab105db811a0e5f18478fd",
+          "libglifistore_grammar.a": "d45f02b08cfad60c352cddfc8ae3cbb0426db134f0db00046bbe2aee9fc80232",
+          "libglifistore_foundation.a": "61612adfcd53790c3e9e984b50c54c18c6a5220def9f39170346e25a828124c1"
+        },
+        "selected_source_sha256": {
+          "CMakeLists.txt": "1f17c4c6f5e35acf6aeb681456767065e70dabea257742f3a4d89535be23f83a",
+          "CMakePresets.json": "453c9f5508b8b70193f12a88d9a207f7f50b9c20e543193338e11dee95feb4f2",
+          "src/execution/executor.cpp": "29f739fcd68b651a5b441bbc4c5a6def63c75f24d05c8d6b8777bbfdb932e827",
+          "src/execution/paged_ordinal_range.hpp": "2f71f3ea252dbf9492deff5baa5d78aa981a07b8c2efee9a084dba47ccaa74b2",
+          "src/execution/paged_sql_cells.hpp": "3fff33847630746a7bb24b7dff97acfb29014522a7959fc7ba22aa813ce313d3",
+          "src/execution/ordered_sort_work.hpp": "4ecdc0d79a6499ab03ff78ad585e2378ee1039c17de2b06a2f367c944d55967f",
+          "src/platform/ordered_sort_work.cpp": "f3d3205514fefdaa2d7d8d165ca035cac7170cc623821a873014fb5bf82b8c83",
+          "src/core/database.cpp": "2d57cc4734f1c001cc5d9c22e574a5270a2cc24c9161054b472d40009200ffc9",
+          "src/core/state.hpp": "1ed0c66fe2a9a6e0ef84616b878733c7e4180128c263ca2f67ef5adc36ca4b4a",
+          "src/storage/paged/file.cpp": "111f8dc5a28042ec14f895e06d52284d94e34b42ba37405bd20efe4dd28c8dcf",
+          "src/storage/paged/file.hpp": "58d5b11a224c9da5e7aba44b460404b0a468886f848669ec809b85911e3ccff4",
+          "src/storage/paged/reclamation_census.cpp": null,
+          "src/storage/paged/reclamation_census.hpp": null
+        }
+      },
+      "candidate": {
+        "revision": "fad16030db0bdb65acbe4ae63ac27bee4f439c65",
+        "status": "M CMakeLists.txt\n M docs/spec/models/v3-page-reclamation.md\n M docs/spec/models/v3-paged-statement-results.md\n M engineering/project.json\n M src/execution/executor.cpp\n M src/execution/paged_ordinal_range.hpp\n M src/execution/paged_sql_cells.hpp\n M src/storage/paged/file.cpp\n M src/storage/paged/file.hpp\n M tests/engine_tests.cpp\n M tests/paged_storage_tests.cpp\n?? docs/.DS_Store\n?? docs/doxygen/.DS_Store\n?? src/storage/paged/reclamation_census.cpp\n?? src/storage/paged/reclamation_census.hpp",
+        "binary_sha256": "6f90b231f8a45d8b8b1d82888209ffc34d5eed3ce8f3fe5bb720f59eea02add5",
+        "native_source_diff_sha256": "7f3daa429616cb382e21124717552e7fb6fafad2dd133f41ade8ba6bd7c5c04c",
+        "archive_sha256": {
+          "libglifistore_engine.a": "e3534c7d72cd9314aba247fb5b4de82fbda566ea90515da439943dc4156b54e6",
+          "libglifistore_storage.a": "a1a9a5d589b342f321b96a92f68198190e4d4e29ad5eaf16caa5958101ef1ca7",
+          "libglifistore_grammar.a": "c0cec361796d4ce9f81e7a1d52ff26b9761bb016659449277980f1d6e9dcb089",
+          "libglifistore_foundation.a": "eddb8032bcd38637382b4dc29b1b509b88d039ce3e38d567efb5db0427feacac"
+        },
+        "selected_source_sha256": {
+          "CMakeLists.txt": "7baa12990e91f8bd4159cce82ac96059d58feeb9f6270cd5721593d59fbb0fe2",
+          "CMakePresets.json": "453c9f5508b8b70193f12a88d9a207f7f50b9c20e543193338e11dee95feb4f2",
+          "src/execution/executor.cpp": "a4cb0367a4d9196057c032f9592f9f90e4b2b4dda46cd03855064f72be0df677",
+          "src/execution/paged_ordinal_range.hpp": "3e8c19fa16fbdb1c96894e237cde469aa439b5ddc245bb0e95a04f1446854923",
+          "src/execution/paged_sql_cells.hpp": "98e5db78232f92d0e0ceb8569bf4e49cdf4e519f55f13b7b3fedb94f18fd27aa",
+          "src/execution/ordered_sort_work.hpp": "4ecdc0d79a6499ab03ff78ad585e2378ee1039c17de2b06a2f367c944d55967f",
+          "src/platform/ordered_sort_work.cpp": "f3d3205514fefdaa2d7d8d165ca035cac7170cc623821a873014fb5bf82b8c83",
+          "src/core/database.cpp": "2d57cc4734f1c001cc5d9c22e574a5270a2cc24c9161054b472d40009200ffc9",
+          "src/core/state.hpp": "1ed0c66fe2a9a6e0ef84616b878733c7e4180128c263ca2f67ef5adc36ca4b4a",
+          "src/storage/paged/file.cpp": "6b7b4e1f50f94bbbfaab4e6c954d10c1bea2dfcbfe52471abbde4d26adad22b7",
+          "src/storage/paged/file.hpp": "956d511e639aef07c7945231a0838af498d2c7348e7d04d9076453325e51f304",
+          "src/storage/paged/reclamation_census.cpp": "5a4b07fe67c8dfd543bc8c36e20d71ce073b7dd75bbdbb8731f8cd1a21a3a71d",
+          "src/storage/paged/reclamation_census.hpp": "b2bbc36a590bd517050d8c076c253db76b14f9452992902cae2ead471dca568e"
+        }
+      }
+    },
+    "reclaim": {
+      "baseline": {
+        "revision": "fad16030db0bdb65acbe4ae63ac27bee4f439c65",
+        "status": "",
+        "binary_sha256": "d6c6f3fd82adea0ba894eab682f8494964e5148a4d7276d742329bdd4f8356fc",
+        "native_source_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "archive_sha256": {
+          "libglifistore_engine.a": "65bcc8ec1edaa68ab0a19ed7261c529661e4c4dc67fe5ce7c065bb973531e099",
+          "libglifistore_storage.a": "6ac90dd7990ef8476c983c6f474f115f819bdddd28ab105db811a0e5f18478fd",
+          "libglifistore_grammar.a": "d45f02b08cfad60c352cddfc8ae3cbb0426db134f0db00046bbe2aee9fc80232",
+          "libglifistore_foundation.a": "61612adfcd53790c3e9e984b50c54c18c6a5220def9f39170346e25a828124c1"
+        },
+        "selected_source_sha256": {
+          "CMakeLists.txt": "1f17c4c6f5e35acf6aeb681456767065e70dabea257742f3a4d89535be23f83a",
+          "CMakePresets.json": "453c9f5508b8b70193f12a88d9a207f7f50b9c20e543193338e11dee95feb4f2",
+          "src/execution/executor.cpp": "29f739fcd68b651a5b441bbc4c5a6def63c75f24d05c8d6b8777bbfdb932e827",
+          "src/execution/paged_ordinal_range.hpp": "2f71f3ea252dbf9492deff5baa5d78aa981a07b8c2efee9a084dba47ccaa74b2",
+          "src/execution/paged_sql_cells.hpp": "3fff33847630746a7bb24b7dff97acfb29014522a7959fc7ba22aa813ce313d3",
+          "src/execution/ordered_sort_work.hpp": "4ecdc0d79a6499ab03ff78ad585e2378ee1039c17de2b06a2f367c944d55967f",
+          "src/platform/ordered_sort_work.cpp": "f3d3205514fefdaa2d7d8d165ca035cac7170cc623821a873014fb5bf82b8c83",
+          "src/core/database.cpp": "2d57cc4734f1c001cc5d9c22e574a5270a2cc24c9161054b472d40009200ffc9",
+          "src/core/state.hpp": "1ed0c66fe2a9a6e0ef84616b878733c7e4180128c263ca2f67ef5adc36ca4b4a",
+          "src/storage/paged/file.cpp": "111f8dc5a28042ec14f895e06d52284d94e34b42ba37405bd20efe4dd28c8dcf",
+          "src/storage/paged/file.hpp": "58d5b11a224c9da5e7aba44b460404b0a468886f848669ec809b85911e3ccff4",
+          "src/storage/paged/reclamation_census.cpp": null,
+          "src/storage/paged/reclamation_census.hpp": null
+        }
+      },
+      "candidate": {
+        "revision": "fad16030db0bdb65acbe4ae63ac27bee4f439c65",
+        "status": "M CMakeLists.txt\n M docs/spec/models/v3-page-reclamation.md\n M docs/spec/models/v3-paged-statement-results.md\n M engineering/project.json\n M src/execution/executor.cpp\n M src/execution/paged_ordinal_range.hpp\n M src/execution/paged_sql_cells.hpp\n M src/storage/paged/file.cpp\n M src/storage/paged/file.hpp\n M tests/engine_tests.cpp\n M tests/paged_storage_tests.cpp\n?? docs/.DS_Store\n?? docs/doxygen/.DS_Store\n?? src/storage/paged/reclamation_census.cpp\n?? src/storage/paged/reclamation_census.hpp",
+        "binary_sha256": "02e853a05580329d72c357db909ac68441135e3ca8d0de00a59845671aa5d98b",
+        "native_source_diff_sha256": "7f3daa429616cb382e21124717552e7fb6fafad2dd133f41ade8ba6bd7c5c04c",
+        "archive_sha256": {
+          "libglifistore_engine.a": "e3534c7d72cd9314aba247fb5b4de82fbda566ea90515da439943dc4156b54e6",
+          "libglifistore_storage.a": "a1a9a5d589b342f321b96a92f68198190e4d4e29ad5eaf16caa5958101ef1ca7",
+          "libglifistore_grammar.a": "c0cec361796d4ce9f81e7a1d52ff26b9761bb016659449277980f1d6e9dcb089",
+          "libglifistore_foundation.a": "eddb8032bcd38637382b4dc29b1b509b88d039ce3e38d567efb5db0427feacac"
+        },
+        "selected_source_sha256": {
+          "CMakeLists.txt": "7baa12990e91f8bd4159cce82ac96059d58feeb9f6270cd5721593d59fbb0fe2",
+          "CMakePresets.json": "453c9f5508b8b70193f12a88d9a207f7f50b9c20e543193338e11dee95feb4f2",
+          "src/execution/executor.cpp": "a4cb0367a4d9196057c032f9592f9f90e4b2b4dda46cd03855064f72be0df677",
+          "src/execution/paged_ordinal_range.hpp": "3e8c19fa16fbdb1c96894e237cde469aa439b5ddc245bb0e95a04f1446854923",
+          "src/execution/paged_sql_cells.hpp": "98e5db78232f92d0e0ceb8569bf4e49cdf4e519f55f13b7b3fedb94f18fd27aa",
+          "src/execution/ordered_sort_work.hpp": "4ecdc0d79a6499ab03ff78ad585e2378ee1039c17de2b06a2f367c944d55967f",
+          "src/platform/ordered_sort_work.cpp": "f3d3205514fefdaa2d7d8d165ca035cac7170cc623821a873014fb5bf82b8c83",
+          "src/core/database.cpp": "2d57cc4734f1c001cc5d9c22e574a5270a2cc24c9161054b472d40009200ffc9",
+          "src/core/state.hpp": "1ed0c66fe2a9a6e0ef84616b878733c7e4180128c263ca2f67ef5adc36ca4b4a",
+          "src/storage/paged/file.cpp": "6b7b4e1f50f94bbbfaab4e6c954d10c1bea2dfcbfe52471abbde4d26adad22b7",
+          "src/storage/paged/file.hpp": "956d511e639aef07c7945231a0838af498d2c7348e7d04d9076453325e51f304",
+          "src/storage/paged/reclamation_census.cpp": "5a4b07fe67c8dfd543bc8c36e20d71ce073b7dd75bbdbb8731f8cd1a21a3a71d",
+          "src/storage/paged/reclamation_census.hpp": "b2bbc36a590bd517050d8c076c253db76b14f9452992902cae2ead471dca568e"
+        }
+      }
+    }
+  },
+  "source_sha256": {
+    "order_probe.cpp": "6288c88ff7b22a309a531b7b93b9451422b2597a2737c98f3841b6335480349c",
+    "reclaim_probe.cpp": "80c885764c8483669aede50151f05e7e3bb5c425aa0b4ff7d6f713f094751195",
+    "pair.py": "0db3d1686b4a8bdd5f82c4b3a6b605a1d5ebf43be4df11c5047e1a6ef5dc77b1"
+  }
+}

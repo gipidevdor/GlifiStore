@@ -5,6 +5,7 @@
 #include "catalog/paged_catalog_identity.hpp"
 #include "scratch_directory.hpp"
 #include "storage/paged/file.hpp"
+#include "storage/paged/reclamation_census.hpp"
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
 #include "vfs/fault_hook.hpp"
@@ -1371,6 +1372,55 @@ void recover_reclaimed_pages(const Scratch& scratch) {
     expect_pair(path, protected_main, forged_wal);
 }
 
+/// Compare bitmap boundaries and interleaved scratch bands with known absent addresses.
+void reclamation_census_windows() {
+    constexpr std::uint64_t bitmap_addresses = 8 * kPageBytes;
+    const auto outside = paged::ReclamationCensus::create(paged::kMaxMaintenancePageIds + 1);
+    require(!outside && outside.error().code == ErrorCode::limit, "census must admit its physical extent");
+
+    auto direct = take(paged::ReclamationCensus::create(65));
+    for (std::uint64_t id = 1; id <= 65; ++id) {
+        if (id == 2 || id == 62 || id == 64) {
+            continue;
+        }
+        success(direct.mark(id));
+    }
+    const auto bad_mark = direct.mark(66);
+    require(!bad_mark && bad_mark.error().code == ErrorCode::corruption, "census rejects an escaped mark");
+    std::array<std::uint64_t, 4> selected{};
+    const paged::RootSet empty{};
+    require(take(direct.select({2, 1}, empty, selected)) == 2 &&
+                selected == std::array<std::uint64_t, 4>{62, 64, 0, 0},
+            "one memory window keeps the lowest absent addresses in order");
+
+    auto census = take(paged::ReclamationCensus::create(bitmap_addresses + 5));
+    for (auto id = bitmap_addresses - 1; id != 0; --id) {
+        if (id != 2 && id != 64 && id != 65) {
+            success(census.mark(id));
+        }
+        success(census.mark(bitmap_addresses + 1));
+    }
+    success(census.mark(bitmap_addresses + 5));
+    paged::RootSet roots{};
+    roots.previous_root = {64, 1};
+    roots.credits[0] = 65;
+    roots.credits[1] = bitmap_addresses + 2;
+    roots.credit_count = 2;
+    selected.fill(0);
+    require(take(census.select({2, 2}, roots, selected)) == 3 &&
+                selected == std::array<std::uint64_t, 4>{bitmap_addresses, bitmap_addresses + 3,
+                                                         bitmap_addresses + 4, 0},
+            "interleaved scratch chains match a complete bitmap after excluding protected coordinates");
+
+    auto wide = take(paged::ReclamationCensus::create(paged::kMaxMaintenancePageIds));
+    success(wide.mark(1));
+    success(wide.mark(3));
+    success(wide.mark(paged::kMaxMaintenancePageIds));
+    require(take(wide.select({}, empty, std::span{selected}.first<2>())) == 2 && selected[0] == 2 &&
+                selected[1] == 4,
+            "the final admitted band can be marked without allocating a proportional bitmap");
+}
+
 void rejected_archives_preserve_files(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto base = fixture.base_main();
     const auto target = fixture.target_main();
@@ -1457,6 +1507,50 @@ void rejected_archives_preserve_files(const Scratch& scratch, const RecoveryFixt
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
 namespace fault = glifistore::vfs::detail::testing;
+
+/// A torn private window preserves its admitted marks and can retry the same slot.
+void interrupted_reclamation_census() {
+    constexpr std::uint64_t bitmap_addresses = 8 * kPageBytes;
+    constexpr std::uint64_t window_marks = (kPageBytes - 3 * sizeof(std::uint32_t)) / sizeof(std::uint32_t);
+    auto census = take(paged::ReclamationCensus::create(bitmap_addresses + 1));
+    for (std::uint64_t id = 1; id <= window_marks; ++id) {
+        success(census.mark(id));
+    }
+
+    struct ScratchCut {
+        std::size_t writes = 0;
+        bool unlinked = false;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& cut = *static_cast<ScratchCut*>(context);
+            if (event.operation == fault::Operation::write && event.boundary == fault::Boundary::before &&
+                event.path.native().ends_with("/payload")) {
+                ++cut.writes;
+                std::error_code error;
+                cut.unlinked = !std::filesystem::exists(event.path, error) && !error;
+                return {fault::Effect::write_prefix, 37};
+            }
+            return {};
+        }
+    } scratch_cut;
+
+    fault::Observer observer{&scratch_cut, ScratchCut::observe};
+    {
+        const fault::ObserverScope scope(observer);
+        const auto interrupted = census.mark(window_marks + 1);
+        require(scratch_cut.writes == 1 && scratch_cut.unlinked && !interrupted &&
+                    interrupted.error().code == ErrorCode::io,
+                "one full native window can fail after a private partial transfer");
+    }
+    std::array<std::uint64_t, 2> selected{};
+    require(take(census.select({}, {}, selected)) == selected.size() &&
+                selected == std::array<std::uint64_t, 2>{window_marks + 1, window_marks + 2},
+            "failed window does not consume any marks or publish a short page");
+    success(census.mark(window_marks + 1));
+    require(take(census.select({}, {}, selected)) == selected.size() &&
+                selected == std::array<std::uint64_t, 2>{window_marks + 2, window_marks + 3},
+            "retry replaces the partial append and keeps the same ordered census");
+}
 
 struct CutPoint {
     std::string_view name;
@@ -1934,6 +2028,7 @@ int main() {
         reuse_retired_root(scratch);
         recover_retired_root(scratch);
         recover_reclaimed_pages(scratch);
+        reclamation_census_windows();
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         interrupted_native_create(fixture);
         interrupted_open_or_create(fixture);
@@ -1942,6 +2037,7 @@ int main() {
         interrupted_live_windows(scratch, fixture);
         interrupted_reserve_consumption(scratch);
         interrupted_reclamation(scratch);
+        interrupted_reclamation_census();
 #endif
         std::cout << "Paged create, append commit, root-only open, lazy checks, redo and rejection passed\n";
         return 0;

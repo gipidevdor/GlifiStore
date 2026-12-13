@@ -35,7 +35,8 @@ does not enlarge the protected graph.
 | State and event | Guard and action | Successor and outcome |
 | --- | --- | --- |
 | Healthy, request maintenance | Validate base health, publication capacity, participant horizon, byte quotas and traversal limits. | A checked rejection leaves both durable files unchanged. An empty extent or a full Reserve list can report no work. |
-| Inspecting the base | Read and validate every edge needed to establish the physical live set. Mark its pages and exclude current RootSet, predecessor and Reserve coordinates. | A private plan chooses the lowest absent addresses up to the remaining quota. With no available address, keep the same generation. |
+| Inspecting the base | Read and validate every edge needed to establish the physical live set. Record qualified physical IDs in a private census. A failed scratch append disables further recording but the checked walk continues. | The first graph error retains precedence. If the walk succeeds, report any census preparation error before inspecting candidates. |
+| Inspected base | Merge one bounded address band at a time into a bitmap. Reject inconsistent private transfers. Visit absent addresses in ascending order and exclude the current RootSet, predecessor and existing Reserve coordinates. | A private plan chooses the same lowest absent addresses as a complete resident bitmap. With no available address, keep the same generation. |
 | Preparing a nonempty plan | Encode one canonical empty Reserve envelope at each selected address with the new birth, and one successor RootSet carrying the sorted union of old and proposed Reserve IDs. The catalog reference is identical to the base reference. | Private after-images and target anchor. Frames for ordinary SQL mutations remain outside this transition. |
 | Admit or recover a maintenance WAL | Check ordinary identity, ordering, extent and successor rules, the exact old-address Reserve set and the exact successor credits. Prove those addresses are excluded by the checked base graph. Recheck live horizons before arming on the original owner. | A valid complete log uses the ordinary install sequence. Pre-arm rejection preserves main and WAL. |
 | Install and publish | A synchronized complete WAL precedes every home write. The ordinary two-anchor sequence and WAL retirement then apply. | Success publishes unchanged logical contents and the new allocation credits. After-arm failure remains indeterminate. |
@@ -63,10 +64,35 @@ all old frames before the new tail in the ordinary WAL.
 
 The maintenance profile admits at most 67,108,864 physical page IDs and
 4,194,304 checked page reads in one graph traversal. It bounds tree depths,
-table count, schema and individual value bytes. The census uses one bit
-per physical address plus one word for alignment. It visits the admitted
-edge stream, scans the bitmap up to the last selected address and releases
-the bitmap before commit. Live admission and replay prove nonintersection
+table count, schema and individual value bytes. An extent of at most
+131,072 IDs uses one memory bitmap page and needs no scratch file. Larger
+extents divide into at most 16 contiguous physical bands. Each band has
+one lazily acquired 16 KiB append window. A full window is staged only
+when another ID reaches that band. Its checked little-endian IDs, band
+ordinal, backward page link and checksum form a private scratch page.
+Windows append to the existing unlinked staging owner, which allocates no
+disk bytes for a band with at most 4,093 recorded visits. Duplicate IDs
+are allowed and merge by idempotent bit set. No scratch page or census
+address selects a home-file offset.
+
+After the checked walk, a band uses at most 32 bitmap pages. It consumes
+its resident tail and its own earlier staged pages, with each backward
+link strictly decreasing and the exact per-band page count retained by
+the private owner. Validated physical IDs set bits only inside their own
+band. The candidate scan skips filled bitmap words and stops when the
+bounded output is full. Let `R` be the reached references and `A` the
+physical extent of the bands initialized for selection, including the
+whole final band. The census costs `O(R + ceil(A / 64) + C log(1 + C))`
+work for up to `C` checked or selected absent coordinates. Protected and selected IDs are
+both bounded by the fixed RootSet credit cap plus the two root witnesses.
+At most `floor(R / 4,093)` 16 KiB scratch pages are each written and read
+once, independent of graph fragmentation. The maximum private file extent
+is 16 MiB. The census uses at most 256 KiB of append windows, 512 KiB of
+bitmap, one 16 KiB transfer page and constant per-band counters, apart
+from the existing typed graph walk. Empty bands need no append window.
+Neither the census buffers nor its unlinked file survive preparation.
+
+Live admission and replay prove nonintersection independently
 against the bounded ordered old-address set, with at most 256 reclaimed
 addresses or 255 when the target also rotates the preceding RootSet.
 The proof never reads a purported dead page to establish its absence.
@@ -78,3 +104,6 @@ reachable content, and consumed credits reused by SQL. A test must observe
 unchanged logical results and the exact previously committed bytes or
 successor bytes through publication and recovery. Storage-device power
 loss and an automatic background maintenance policy remain unqualified.
+Additionally exercise the memory window limit, band and word boundaries,
+duplicate and reverse-order visits, a partial private append, and the same
+lowest available addresses as a complete bitmap on a fragmented extent.

@@ -64,8 +64,8 @@ delle pagine e la paginazione dell'intera esecuzione restano aperti.
 
 ## Dati e riproduzione
 
-- [Mediane e intervalli per tutti i carichi](summary.csv)
-- [216 osservazioni grezze](raw.jsonl.gz)
+- [Mediane e intervalli archiviati per tutti i carichi](https://github.com/gipidevdor/GlifiStore/blob/3bb1ebd249dc6fc7af86a0f456d00e30e31cbeb1/engineering/evidence/native-v3-paged-reads-local-2026-12-12/summary.csv)
+- [216 osservazioni grezze archiviate](https://github.com/gipidevdor/GlifiStore/blob/3bb1ebd249dc6fc7af86a0f456d00e30e31cbeb1/engineering/evidence/native-v3-paged-reads-local-2026-12-12/raw.jsonl.gz)
 - [Ambiente, toolchain e digest degli eseguibili](environment.json)
 - [Sorgenti misurati](SOURCE_SHA256SUMS) · [Sorgenti di partenza](PRIOR_SOURCE_SHA256SUMS)
 - [Comandi di riproduzione](commands.txt)

@@ -72,6 +72,50 @@ class PagedSqlCells {
         return {};
     }
 
+    /// Decode one complete record from a single checked window. The count is in cells.
+    template <std::size_t Width>
+        requires(Width != 0 && kSlots % Width == 0)
+    [[nodiscard]] Result<std::array<std::int64_t, Width>> read_record(std::size_t index) const {
+        if (index >= count_ / Width) {
+            return invalid();
+        }
+        const auto first = index * Width;
+        auto window = acquire(first / kSlots);
+        if (!window) {
+            return std::unexpected(std::move(window.error()));
+        }
+        const auto bytes = std::span{std::as_const((*window)->bytes)}.subspan(slot_position(first));
+        std::array<std::int64_t, Width> values;
+        for (std::size_t cell = 0; cell < Width; ++cell) {
+            values[cell] = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(
+                bytes.subspan(cell * sizeof(std::uint64_t)).template first<sizeof(std::uint64_t)>()));
+        }
+        return values;
+    }
+
+    /// Replace one complete record without changing its page or ordinal.
+    template <std::size_t Width>
+        requires(Width != 0 && kSlots % Width == 0)
+    [[nodiscard]] Result<void> write_record(std::size_t index,
+                                            const std::array<std::int64_t, Width>& values) {
+        if (index >= count_ / Width) {
+            return invalid();
+        }
+        const auto first = index * Width;
+        auto window = acquire(first / kSlots);
+        if (!window) {
+            return std::unexpected(std::move(window.error()));
+        }
+        auto bytes = std::span{(*window)->bytes}.subspan(slot_position(first));
+        for (std::size_t cell = 0; cell < Width; ++cell) {
+            core::write_le(
+                bytes.subspan(cell * sizeof(std::uint64_t)).template first<sizeof(std::uint64_t)>(),
+                std::bit_cast<std::uint64_t>(values[cell]));
+        }
+        (*window)->dirty = true;
+        return {};
+    }
+
   private:
     struct Window {
         Page bytes{};

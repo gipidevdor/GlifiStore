@@ -7166,6 +7166,109 @@ void paged_ordinal_comparison_trace() {
     require(different_heap_traces, "the pathological input exercises the distinct native heap schedules");
 }
 
+/// Verify that checked record moves preserve native comparison pairs and the complete permutation.
+void paged_record_comparison_trace() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    using Record = std::array<std::int64_t, 3>;
+    using Pair = std::pair<std::int64_t, std::int64_t>;
+    constexpr Record extrema{std::numeric_limits<std::int64_t>::min(),
+                             std::numeric_limits<std::int64_t>::max(), 0};
+    auto partial = take(PagedSqlCells::open(5));
+    success(partial.write_record(0, extrema));
+    require(take(partial.read_record<3>(0)) == extrema, "a complete record retains its signed cells");
+    const auto short_read = partial.read_record<3>(1);
+    const auto short_write = partial.write_record(1, extrema);
+    require(!short_read && !short_write && short_read.error().code == ErrorCode::corruption &&
+                short_write.error().code == ErrorCode::corruption,
+            "a partial final record cannot be read or changed");
+    if (!platform::has_qualified_comparison_work()) {
+        return;
+    }
+
+    enum class Pattern { shuffled, equal, organ_pipe };
+    const auto less = [](const Record& left, const Record& right) {
+        return left[0] == right[0] ? left[1] < right[1] : left[0] < right[0];
+    };
+    constexpr std::array<std::size_t, 7> extents{0, 7, 23, 24, 170, 171, 4'114};
+    for (const auto extent : extents) {
+        for (const auto pattern : {Pattern::shuffled, Pattern::equal, Pattern::organ_pipe}) {
+            auto cells = take(PagedSqlCells::open(extent * extrema.size(), 2));
+            const auto load = [&](std::size_t slot) { return take(cells.read_record<3>(slot)); };
+            const auto store = [&](std::size_t slot, const Record& value) {
+                success(cells.write_record(slot, value));
+            };
+            std::vector<Record> native;
+            native.reserve(extent);
+            for (std::size_t ordinal = 0; ordinal < extent; ++ordinal) {
+                const auto source = static_cast<std::int64_t>(ordinal);
+                Record record{static_cast<std::int64_t>((ordinal * 537 + ordinal / 7) % 31) - 15,
+                              static_cast<std::int64_t>((ordinal * 29) % 17) - 8, source};
+                if (pattern == Pattern::equal) {
+                    record = {extrema[0], extrema[1], source};
+                } else if (pattern == Pattern::organ_pipe) {
+                    record = {static_cast<std::int64_t>(std::min(ordinal, extent - ordinal)), 0, source};
+                }
+                native.push_back(record);
+                store(ordinal, record);
+            }
+            auto paged = paged_record_range(extent, load, store);
+            static_assert(std::same_as<std::ranges::range_value_t<decltype(paged)>, Record>);
+            if (extent == 171 && pattern == Pattern::equal) {
+                struct WorkExhausted {};
+
+                const auto failure = [&](auto& range) -> std::optional<std::pair<Pair, int>> {
+                    int remaining = 91;
+                    std::optional<std::pair<Pair, int>> rejected;
+                    try {
+                        std::ranges::sort(range, [&](const Record& left, const Record& right) {
+                            const auto charge = [&](int key) {
+                                if (remaining == 0) {
+                                    rejected.emplace(Pair{left[2], right[2]}, key);
+                                    throw WorkExhausted{};
+                                }
+                                --remaining;
+                            };
+                            charge(1);
+                            if (left[0] == right[0]) {
+                                charge(2);
+                            }
+                            return less(left, right);
+                        });
+                    } catch (const WorkExhausted&) {
+                        return rejected;
+                    }
+                    return std::nullopt;
+                };
+                auto resident = native;
+                const auto native_failure = failure(resident);
+                const auto paged_failure = failure(paged);
+                require(native_failure && native_failure->second == 2 && native_failure == paged_failure,
+                        "both record carriers reject on the same pair and second-key charge");
+                for (std::size_t ordinal = 0; ordinal < extent; ++ordinal) {
+                    store(ordinal, native[ordinal]);
+                }
+            }
+            std::vector<Pair> trace;
+            std::ranges::sort(native, [&](const Record& left, const Record& right) {
+                trace.emplace_back(left[2], right[2]);
+                return less(left, right);
+            });
+            std::size_t visited = 0;
+            std::ranges::sort(paged, [&](const Record& left, const Record& right) {
+                require(visited < trace.size() && trace[visited] == Pair{left[2], right[2]},
+                        "qualified record sort compares the same candidate pair at each step");
+                ++visited;
+                return less(left, right);
+            });
+            require(visited == trace.size(), "paged records preserve the exact comparison count");
+            for (std::size_t ordinal = 0; ordinal < extent; ++ordinal) {
+                require(load(ordinal) == native[ordinal], "checked moves preserve the native record order");
+            }
+        }
+    }
+}
+
 /// Seed large operator fixtures within the SQL token and expression bounds.
 template <typename AppendRow>
     requires std::invocable<const AppendRow&, std::string&, std::int64_t>
@@ -7267,6 +7370,64 @@ void paged_operator_cells(const Scratch& scratch, std::string_view sql) {
     require(visited == expected.rows.size(), "private typed cells replay each admitted row");
 }
 
+/// Compare compact record paging against the same query on the resident engine.
+void paged_compact_order_windows(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr auto options = DatabaseOptions{.max_workers = 1};
+    const auto memory = take(Database::open(":memory:", options));
+    const auto file = take(Database::open(scratch.path() / "paged-compact-order.gsdb", options));
+    constexpr auto resident = static_cast<std::int64_t>(detail::PagedSqlCells::kResidentEntries);
+    constexpr auto rows = resident + 256;
+    for (const auto* database : {&memory, &file}) {
+        take(database->execute("CREATE TABLE compact_input (id BIGINT NOT NULL, score BIGINT NOT NULL, "
+                               "part BIGINT NOT NULL) STORAGE ROW"));
+        seed_paged_operator_rows(*database, "INSERT INTO compact_input VALUES ", rows,
+                                 [](std::string& insert, std::int64_t row) {
+                                     const auto score = row == 0   ? std::numeric_limits<std::int64_t>::min()
+                                                        : row == 1 ? std::numeric_limits<std::int64_t>::max()
+                                                                   : (row * 73 + row / 7) % 31 - 15;
+                                     insert += '(' + std::to_string(row) + ',' + std::to_string(score) + ',' +
+                                               std::to_string(row % 7) + ')';
+                                 });
+    }
+    // The column aliases keep the named relation in the general durable SELECT route.
+    constexpr auto source = "SELECT id, score, part FROM compact_input AS r(id, score, part)";
+    const auto syntax = take(sql::parse(source));
+    require(std::get<sql::Select>(syntax).from != nullptr, "the fixture binds a durable relational source");
+    const auto compare = [&](std::string_view suffix, std::span<const Value> parameters = {}) {
+        const auto statement = std::string(source) + std::string(suffix);
+        const auto expected = take(memory.query(statement, parameters));
+        auto pages = take(file.query_pages(statement, parameters));
+        require(std::ranges::equal(pages.columns(), expected.columns),
+                "compact candidate paging preserves the result schema");
+        std::size_t visited = 0;
+        while (const auto batch = take(pages.next())) {
+            for (const auto& row : *batch) {
+                require(visited < expected.rows.size() && row.values == expected.rows[visited].values,
+                        "compact paging preserves signed order and the native order of tied rows");
+                ++visited;
+            }
+        }
+        require(visited == expected.rows.size(), "compact paging delivers the complete window");
+    };
+    compare(" ORDER BY score DESC, part OFFSET 5 ROWS FETCH NEXT 520 ROWS ONLY");
+    constexpr auto filtered = " WHERE id >= ? ORDER BY score OFFSET 7 ROWS FETCH NEXT 519 ROWS ONLY";
+    const std::array<Value, 1> one_more{rows - resident - 1};
+    const std::array<Value, 1> exact_prefix{rows - resident};
+    compare(filtered, one_more);
+    compare(filtered, exact_prefix);
+    const std::array<Value, 2> empty_window{exact_prefix.front(), Value{rows}};
+    compare(" WHERE id >= ? ORDER BY score OFFSET ? ROWS FETCH NEXT 1 ROWS ONLY", empty_window);
+
+    const auto statement = std::string(source) + filtered;
+    const std::array<Value, 2> extra{one_more.front(), Value{0}};
+    const auto expected = memory.query(statement, extra);
+    const auto rejected = file.query_pages(statement, extra);
+    require(!expected && !rejected && expected.error().code == rejected.error().code &&
+                expected.error().message == rejected.error().message,
+            "final parameter rejection leaves the staged compact result private");
+}
+
 bool run_paged_operator_test(std::string_view mode) {
     using TestCase = std::pair<std::string_view, std::string_view>;
     constexpr std::array cases{
@@ -7292,6 +7453,9 @@ bool run_paged_operator_test(std::string_view mode) {
     if (mode == "--paged-join") {
         paged_sparse_row_id_coordinates(scratch);
         paged_preserved_right_membership(scratch);
+    }
+    if (mode == "--paged-ranking") {
+        paged_compact_order_windows(scratch);
     }
     paged_operator_cells(scratch, selected->second);
     return true;
@@ -8233,6 +8397,7 @@ int main(int argc, char** argv) {
             paged_indexed_row_offsets(scratch);
             paged_transaction_overlay_queries(scratch);
             paged_ordinal_comparison_trace();
+            paged_record_comparison_trace();
             paged_join_parity(scratch);
             paged_unordered_primary_work(scratch);
             paged_select_scalar_parity(scratch);

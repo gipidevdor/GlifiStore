@@ -4,21 +4,18 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-NATIVE-V3-PAGED-SORT-CENSUS-20261213",
+      "directory": "engineering/evidence/native-v3-paged-sort-census-2026-12-13",
+      "accepted_source_manifest": "SOURCE_SHA256SUMS",
+      "results": ["raw.jsonl", "summary.json", "reclaim-raw.jsonl", "reclaim-summary.json"],
+      "accepted_source": "sha256:4fdbcee757ffc956b3aea2ba0a8eff86752c10647c4cabc8e4b8eb918d0404df"
+    },
+    {
       "evidence_id": "GFS-EVID-NATIVE-V3-PAGED-KEYS-20261213",
       "directory": "engineering/evidence/native-v3-paged-keys-2026-12-13",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": ["raw.jsonl", "summary.json"],
       "accepted_source": "sha256:202cce9807291bdb943f0b522ed03d4be59300c932df1ebcae99dd1d4e12ccbd"
-    },
-    {
-      "evidence_id": "GFS-EVID-NATIVE-V3-PAGED-READS-20261212",
-      "directory": "engineering/evidence/native-v3-paged-reads-local-2026-12-12",
-      "accepted_source_manifest": "SOURCE_SHA256SUMS",
-      "results": [
-        "raw.jsonl.gz",
-        "summary.csv"
-      ],
-      "accepted_source": "sha256:32e4828e704f31619c034060e0f1ba469c9aae9b679608961039d64124ce5835"
     }
   ]
 }

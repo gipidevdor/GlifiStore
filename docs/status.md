@@ -80,6 +80,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-V3-PAGED-SORT-CENSUS-20261213** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-paged-sort-census-2026-12-13/README.md).
 - **GFS-EVID-NATIVE-V3-PAGED-KEYS-20261213** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-paged-keys-2026-12-13/README.md).
 - **GFS-EVID-NATIVE-V3-PAGED-TEXT-20261213** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-paged-text-2026-12-13/README.md).
 - **GFS-EVID-NATIVE-V3-PRIVATE-PAGING-20261213** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-private-paging-local-2026-12-13/README.md).

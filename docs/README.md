@@ -48,6 +48,7 @@ verification limits before depending on a behavior or database format.
 - [Historical V3 comparison and algorithm review](../engineering/evidence/native-v3-cross-paths-local-2026-12-12/README.md)
 - [Cold V3 SQL reads with demand paging](../engineering/evidence/native-v3-paged-reads-local-2026-12-12/README.md)
 - [Paged V3 primary-key reads, erasure and compound validation](../engineering/evidence/native-v3-paged-keys-2026-12-13/README.md)
+- [Paged V3 sort candidates and reclamation census](../engineering/evidence/native-v3-paged-sort-census-2026-12-13/README.md)
 - [Durable V3 snapshots and column execution](../engineering/evidence/native-v3-durable-page-execution-local-2026-12-12/README.md)
 - [Bounded V3 commit-cost experiment](development/commit-benchmark.md)
 - [Assurance approach](assurance.md): requirements, evidence and claim limits.

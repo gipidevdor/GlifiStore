@@ -1,0 +1,34 @@
+Published baseline fad16030db0bdb65acbe4ae63ac27bee4f439c65
+Candidate identified by SOURCE_SHA256SUMS and environment.json.
+
+Use the retained baseline and the matching candidate sources in separate
+checkouts. Configure both native builds with the same C++23 toolchain and
+the pinned formatter, with GLIFISTORE_SQLITE_REFERENCE and GLIFISTORE_SQLITE_COMPARISON
+enabled for the integrated Release tests on the candidate.
+
+cmake --preset release -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build --preset release
+ctest --preset release
+
+Set baseline_root and candidate_root to the two sources, evidence_root
+to this report directory and results_path to a new directory in an
+existing parent. Run the pairs while both Release archives are available.
+The probe owns its fixture files and checks allocated blocks on APFS.
+
+python3 -B "$evidence_root/pair.py" \
+  --baseline-source "$baseline_root" --baseline-build "$baseline_root/build" \
+  --candidate-source "$candidate_root" --candidate-build "$candidate_root/build" \
+  --output "$results_path"
+
+From the candidate checkout reuse the build tree for the remaining profiles.
+
+scripts/dev.sh format
+scripts/dev.sh format-check
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze
+cmake -P scripts/check-documentation.cmake
+cmake -P scripts/build-pages.cmake

@@ -13,10 +13,13 @@
 
 namespace glifistore::detail {
 
-/// Mutable ordinals for a reviewed comparison-driven algorithm. Callbacks own admission and I/O errors.
-template <typename Read, typename Write, bool Arithmetic = true>
-    requires std::same_as<std::invoke_result_t<const Read&, std::size_t>, std::size_t> &&
-             std::same_as<std::invoke_result_t<const Write&, std::size_t, std::size_t>, void>
+/// Mutable sort values with synchronous checked transfer at each position.
+/// Callbacks own admission and I/O errors. The caller retains their borrowed dependencies during sort.
+template <typename Read, typename Write, bool DirectValue = true,
+          typename Item = std::invoke_result_t<const Read&, std::size_t>>
+    requires std::copyable<Item> && std::same_as<std::invoke_result_t<const Read&, std::size_t>, Item> &&
+             std::same_as<std::invoke_result_t<const Write&, std::size_t, const Item&>, void> &&
+             (DirectValue || std::same_as<Item, std::size_t>)
 class PagedOrdinalRange {
     /// libc++ heap construction follows the sort's value category even with the same comparator.
     struct RecordOrdinal {
@@ -36,32 +39,32 @@ class PagedOrdinalRange {
 
         Reference(const Reference&) noexcept = default;
 
-        // The ranges iterator and the typed comparator consume this checked ordinal by value.
+        // The ranges iterator and typed comparator consume an owning copy of this checked value.
         // NOLINTNEXTLINE(google-explicit-constructor)
-        [[nodiscard]] operator std::size_t() const {
+        [[nodiscard]] operator Item() const {
             return range_->read_(position_);
         }
 
-        // The non-arithmetic range requires an implicit common reference with its owning value.
+        // A boxed ordinal range requires an implicit common reference with its owning value.
         // NOLINTNEXTLINE(google-explicit-constructor)
         [[nodiscard]] operator RecordOrdinal() const
-            requires(!Arithmetic)
+            requires(!DirectValue)
         {
-            return RecordOrdinal{static_cast<std::size_t>(*this)};
+            return RecordOrdinal{static_cast<Item>(*this)};
         }
 
-        const Reference& operator=(std::size_t ordinal) const {
-            range_->write_(position_, ordinal);
+        const Reference& operator=(const Item& value) const {
+            range_->write_(position_, value);
             return *this;
         }
 
         const Reference& operator=(const Reference& source) const {
-            return *this = static_cast<std::size_t>(source);
+            return *this = static_cast<Item>(source);
         }
 
         friend void swap(const Reference& left, const Reference& right) {
-            const auto first = static_cast<std::size_t>(left);
-            left = static_cast<std::size_t>(right);
+            const auto first = static_cast<Item>(left);
+            left = static_cast<Item>(right);
             right = first;
         }
 
@@ -73,7 +76,7 @@ class PagedOrdinalRange {
   public:
     class Iterator {
       public:
-        using value_type = std::conditional_t<Arithmetic, std::size_t, RecordOrdinal>;
+        using value_type = std::conditional_t<DirectValue, Item, RecordOrdinal>;
         using difference_type = std::ptrdiff_t;
         using reference = Reference;
         using pointer = void;
@@ -179,6 +182,14 @@ template <typename Read, typename Write>
 [[nodiscard]] auto paged_row_ordinal_range(std::size_t count, Read read, Write write)
     -> PagedOrdinalRange<Read, Write, false> {
     return PagedOrdinalRange<Read, Write, false>{count, std::move(read), std::move(write)};
+}
+
+/// Move and compare owning record values under the same sort policy as native records.
+template <typename Read, typename Write>
+    requires std::is_class_v<std::invoke_result_t<const Read&, std::size_t>>
+[[nodiscard]] auto paged_record_range(std::size_t count, Read read, Write write)
+    -> PagedOrdinalRange<Read, Write> {
+    return PagedOrdinalRange<Read, Write>{count, std::move(read), std::move(write)};
 }
 
 } // namespace glifistore::detail

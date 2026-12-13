@@ -6,6 +6,7 @@
 #include "glifistore/core/codec.hpp"
 #include "storage/crc32c.hpp"
 #include "storage/paged/reachability.hpp"
+#include "storage/paged/reclamation_census.hpp"
 #include "storage/paged/replay.hpp"
 #include "vfs/native_file.hpp"
 
@@ -34,8 +35,6 @@ using Anchors = std::array<std::optional<Anchor>, 2>;
 constexpr std::size_t kMaxCacheFrames = 64U * 1024U * 1024U / kPageBytes;
 constexpr std::size_t kMaxCachePins = 4096;
 constexpr std::size_t kSmallCacheFrames = 16;
-constexpr std::uint64_t kMaxMaintenancePageIds = std::uint64_t{1} << 26;
-constexpr std::uint64_t kMaxMaintenancePageReads = std::uint64_t{1} << 22;
 constexpr std::size_t kCommitFrames = NativeFile::kMaxWriteSlices / 2;
 
 template <typename Read>
@@ -341,12 +340,6 @@ template <typename Visit>
         });
 }
 
-/// Existing allocation anchors and credits are outside the ordinary content graph.
-[[nodiscard]] bool protected_address(const Anchor& base, const RootSet& roots, std::uint64_t id) noexcept {
-    return id == base.root.id || id == roots.previous_root.id ||
-           std::ranges::binary_search(credits(roots), id);
-}
-
 /// Only a physical maintenance transition can publish Reserve images at existing addresses.
 [[nodiscard]] Result<void> verify_reclamation(const NativeFile& main, const WalHeader& header,
                                               const RootSet& base, const RootSet& target,
@@ -360,7 +353,8 @@ template <typename Visit>
         (reused_root(header, base).is_null() && header.target.root.id <= header.base.high_water)) {
         return page_error(error, "invalid paged reclamation transition");
     }
-    if (std::ranges::any_of(reclaimed, [&](auto id) { return protected_address(header.base, base, id); }) ||
+    if (std::ranges::any_of(reclaimed,
+                            [&](auto id) { return reclamation_protected(header.base.root, base, id); }) ||
         target.credit_count != base.credit_count + reclaimed.size() ||
         !std::ranges::includes(credits(target), credits(base)) ||
         !std::ranges::includes(credits(target), reclaimed)) {
@@ -1155,22 +1149,32 @@ Result<std::size_t> File::reclaim_pages() try {
     {
         // The census tracks physical addresses independently of incarnation. Every edge read verifies
         // the qualified incarnation before the graph can authorize any unreachable address.
-        constexpr std::size_t bits_per_word = std::numeric_limits<std::uint64_t>::digits;
-        std::vector<std::uint64_t> marks(1 + base->high_water / bits_per_word);
-        const auto bit = [](std::uint64_t id) { return std::uint64_t{1} << (id % bits_per_word); };
+        auto census = ReclamationCensus::create(base->high_water);
+        if (!census) {
+            return std::unexpected(std::move(census.error()));
+        }
+        std::optional<Error> scratch_failure;
         if (auto checked = inspect_content(state.main, *base, state.roots,
                                            [&](std::uint64_t id) -> Result<void> {
-                                               marks[id / bits_per_word] |= bit(id);
+                                               // Scratch failure must not mask a reached graph failure.
+                                               if (!scratch_failure) {
+                                                   if (auto marked = census->mark(id); !marked) {
+                                                       scratch_failure.emplace(std::move(marked.error()));
+                                                   }
+                                               }
                                                return {};
                                            });
             !checked) {
             return std::unexpected(std::move(checked.error()));
         }
-        for (std::uint64_t id = 1; id <= base->high_water && count < capacity; ++id) {
-            if ((marks[id / bits_per_word] & bit(id)) == 0 && !protected_address(*base, state.roots, id)) {
-                candidates[count++] = id;
-            }
+        if (scratch_failure) {
+            return std::unexpected(std::move(*scratch_failure));
         }
+        auto selected = census->select(base->root, state.roots, std::span{candidates}.first(capacity));
+        if (!selected) {
+            return std::unexpected(std::move(selected.error()));
+        }
+        count = *selected;
     }
     if (count == 0) {
         return std::size_t{0};

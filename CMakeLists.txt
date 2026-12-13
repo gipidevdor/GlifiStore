@@ -111,7 +111,7 @@ set(paged_storage_sources src/storage/paged/wire.cpp src/storage/paged/replay.cp
     src/storage/paged/row_cursor.cpp
     src/storage/paged/overflow.cpp src/storage/paged/table_descriptor.cpp
     src/storage/paged/catalog_tree.cpp src/storage/paged/row_values.cpp src/storage/paged/schema.cpp
-    src/storage/paged/reachability.cpp src/catalog/paged_catalog_identity.cpp
+    src/storage/paged/reachability.cpp src/storage/paged/reclamation_census.cpp src/catalog/paged_catalog_identity.cpp
     src/storage/paged/primary_index.cpp src/storage/paged/primary_insert.cpp
     src/storage/paged/row_append.cpp src/storage/paged/row_update.cpp)
 set(storage_checksum_sources src/platform/storage_crc32c.cpp)

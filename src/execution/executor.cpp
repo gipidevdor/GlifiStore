@@ -5894,6 +5894,116 @@ struct BigintOrderCandidate {
     std::size_t ordinal;
 };
 
+/// Own compact candidate records in encounter order until the qualified sort mutates them.
+class BigintOrderCandidates {
+  public:
+    BigintOrderCandidates(WorkRange source, bool allow_spill) noexcept
+        : source_(source), allow_spill_(allow_spill && capacity() > PagedSqlCells::kResidentEntries) {}
+
+    void prepare_unfiltered() {
+        if (allow_spill_) {
+            open_pages();
+        } else {
+            resident_.reserve(capacity());
+        }
+    }
+
+    void append(BigintOrderCandidate candidate) {
+        if (allow_spill_ && !pages_ && !failure_ && count_ == PagedSqlCells::kResidentEntries) {
+            open_pages();
+            for (std::size_t ordinal = 0; ordinal < resident_.size() && !failure_; ++ordinal) {
+                save(ordinal, resident_[ordinal]);
+            }
+            std::vector<BigintOrderCandidate> retired;
+            retired.swap(resident_);
+        }
+        if (!failure_) {
+            if (pages_) {
+                save(count_, candidate);
+            } else {
+                resident_.push_back(candidate);
+            }
+        }
+        ++count_;
+    }
+
+    [[nodiscard]] std::size_t size() const noexcept {
+        return count_;
+    }
+
+    void settle_collection() {
+        if (failure_) {
+            throw ExecutionFailure{std::move(*failure_)};
+        }
+    }
+
+    template <typename Compare>
+        requires std::predicate<const Compare&, const BigintOrderCandidate&, const BigintOrderCandidate&>
+    void sort(const Compare& compare) {
+        if (pages_) {
+            const auto write = [&](std::size_t position, const BigintOrderCandidate& candidate) {
+                if (auto stored = pages_->write_record(position, encode(candidate)); !stored) {
+                    throw ExecutionFailure{std::move(stored.error())};
+                }
+            };
+            auto range =
+                paged_record_range(count_, [&](std::size_t position) { return load(position); }, write);
+            std::ranges::sort(range, compare);
+        } else {
+            std::ranges::sort(resident_, compare);
+        }
+    }
+
+    [[nodiscard]] std::size_t source_ordinal(std::size_t position) const {
+        return pages_ ? load(position).ordinal : resident_[position].ordinal;
+    }
+
+  private:
+    static constexpr std::size_t kFields = 3;
+    static_assert(kMaxQueryRows <= std::numeric_limits<std::size_t>::max() / kFields);
+    static_assert(std::in_range<std::int64_t>(kMaxRows));
+
+    [[nodiscard]] std::size_t capacity() const noexcept {
+        return source_.end - source_.begin;
+    }
+
+    [[nodiscard]] static std::array<std::int64_t, kFields> encode(const BigintOrderCandidate& row) noexcept {
+        return {row.first, row.second, static_cast<std::int64_t>(row.ordinal)};
+    }
+
+    [[nodiscard]] BigintOrderCandidate load(std::size_t position) const {
+        assert(position < count_);
+        const auto values = checked_result(pages_->read_record<kFields>(position));
+        const auto ordinal = static_cast<std::uint64_t>(values[2]);
+        if (ordinal < source_.begin || ordinal >= source_.end) {
+            fail("private compact order ordinal differs from its source", ErrorCode::corruption);
+        }
+        return {values[0], values[1], static_cast<std::size_t>(ordinal)};
+    }
+
+    void open_pages() {
+        auto opened = PagedSqlCells::open(capacity() * kFields);
+        if (!opened) {
+            failure_.emplace(std::move(opened.error()));
+            return;
+        }
+        pages_.emplace(std::move(*opened));
+    }
+
+    void save(std::size_t position, const BigintOrderCandidate& row) {
+        if (auto written = pages_->write_record(position, encode(row)); !written) {
+            failure_.emplace(std::move(written.error()));
+        }
+    }
+
+    const WorkRange source_;
+    const bool allow_spill_;
+    std::vector<BigintOrderCandidate> resident_;
+    std::optional<PagedSqlCells> pages_;
+    std::optional<Error> failure_;
+    std::size_t count_ = 0;
+};
+
 /// Admit only the bounded projection and sort shape qualified by the native comparison oracle.
 bool admits_compact_bigint_order(const Table& table, std::size_t row_count,
                                  std::span<const SelectProjection> projections,
@@ -5920,7 +6030,7 @@ bool admits_compact_bigint_order(const Table& table, std::size_t row_count,
 /// Gather each eligible ordinal with its compact signed sort keys.
 void collect_bigint_order(const InputRows& input, std::size_t width, WorkRange rows,
                           std::span<const SelectProjection> projections, std::span<const BoundSortKey> keys,
-                          std::vector<BigintOrderCandidate>& candidates, const auto& accepts) {
+                          BigintOrderCandidates& candidates, const auto& accepts) {
     const auto first_key = keys.front();
     const auto second_key = keys.back();
     const bool two_keys = keys.size() == 2;
@@ -5934,7 +6044,7 @@ void collect_bigint_order(const InputRows& input, std::size_t width, WorkRange r
             const auto first = key_at(first_column);
             const auto second = two_keys ? key_at(second_column) : first;
             // Bitwise complement reverses the signed order, including both endpoints.
-            candidates.push_back({first ^ first_mask, second ^ second_mask, row});
+            candidates.append({first ^ first_mask, second ^ second_mask, row});
         }
     };
     if (!input.base && input.delta && input.delta->stores_bigints()) {
@@ -5960,15 +6070,16 @@ void collect_bigint_order(const InputRows& input, std::size_t width, WorkRange r
 /// Preserve the reference comparison charges and gather only the retained rows.
 std::vector<Row> finish_compact_bigint_order(const InputRows& input,
                                              std::span<const SelectProjection> projections,
-                                             std::vector<BigintOrderCandidate>& candidates, bool two_keys,
+                                             BigintOrderCandidates& candidates, bool two_keys,
                                              std::uint64_t offset, std::uint64_t fetch,
                                              std::size_t& work_budget, PagedJoinRows* destination) {
+    candidates.settle_collection();
     const auto output = slice_window({0, candidates.size()}, offset, fetch);
     if (output.begin == candidates.size()) {
         return {};
     }
     // Both record types enter the same comparison-driven libc++ sort.
-    std::ranges::sort(candidates, [&](const BigintOrderCandidate& left, const BigintOrderCandidate& right) {
+    candidates.sort([&](const BigintOrderCandidate& left, const BigintOrderCandidate& right) {
         consume_work(work_budget, 1);
         if (left.first != right.first) {
             return left.first < right.first;
@@ -5985,8 +6096,9 @@ std::vector<Row> finish_compact_bigint_order(const InputRows& input,
     }
     Value scratch;
     for (auto index = output.begin; index < output.end; ++index) {
+        const auto ordinal = candidates.source_ordinal(index);
         auto row = gather_direct_projection(projections, [&](std::size_t column) -> const Value& {
-            return input.value(candidates[index].ordinal, column, scratch);
+            return input.value(ordinal, column, scratch);
         });
         if (destination) {
             destination->append(std::move(row));
@@ -6014,8 +6126,8 @@ compact_bigint_order_window(const Table& table, const InputRows& input, std::siz
     if (offset >= row_count) {
         return std::vector<Row>{};
     }
-    std::vector<BigintOrderCandidate> candidates;
-    candidates.reserve(row_count);
+    BigintOrderCandidates candidates{{0, row_count}, input.paged_join != nullptr};
+    candidates.prepare_unfiltered();
     collect_bigint_order(input, table.columns.size(), {0, row_count}, projections, keys, candidates,
                          [](const auto&) noexcept { return true; });
     return finish_compact_bigint_order(input, projections, candidates, keys.size() == 2, offset, fetch,
@@ -6063,7 +6175,7 @@ std::optional<std::vector<Row>> compact_filtered_bigint_order_window(
         consume_work(work_budget, predicate_work + count * projections.size());
         return std::vector<Row>{};
     }
-    std::vector<BigintOrderCandidate> candidates;
+    BigintOrderCandidates candidates{rows, input.paged_join != nullptr};
     const auto column = bigint_where->column;
     with_bigint_matcher(
         *bigint_where,
@@ -7917,7 +8029,9 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
                 consume_work(work_budget, window->discarded_cells());
                 const auto output = window->output();
                 offset = 0;
-                result.rows.reserve(output.end - output.begin);
+                if (!destination) {
+                    result.rows.reserve(output.end - output.begin);
+                }
                 for (auto row = output.begin; row < output.end; ++row) {
                     append(Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings});
                 }

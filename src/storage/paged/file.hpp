@@ -42,6 +42,7 @@ class StagedPageImages {
 
   private:
     friend class File;
+    friend class ReclamationCensus;
     struct Impl;
 
     explicit StagedPageImages(std::unique_ptr<Impl> impl) noexcept;
