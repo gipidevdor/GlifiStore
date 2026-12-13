@@ -508,12 +508,12 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
     if (transformed->affected_rows == 0 && transformed->base_rows == source.base_rows) {
         candidate->point = previous
                                ? previous->point
-                               : std::optional{PagedPointWrite{PagedPointWrite::Kind::unchanged, 0, 0, 0}};
+                               : std::optional{PagedPointWrite{PagedPointWrite::Kind::unchanged, {}, 0, 0}};
     } else if (!previous && transformed->point) {
         const auto kind = std::holds_alternative<sql::Update>(statement) ? PagedPointWrite::Kind::update
                                                                          : PagedPointWrite::Kind::erase;
-        const auto& point = *transformed->point;
-        candidate->point = PagedPointWrite{kind, point.key, point.row_id, point.ordinal};
+        auto& point = *transformed->point;
+        candidate->point = PagedPointWrite{kind, std::move(point.key), point.row_id, point.ordinal};
     } else if (!previous && source.rows != 0 && source.base_rows == 0 && candidate->encounter_keys) {
         if (const auto* insert = std::get_if<sql::Insert>(&statement); insert && insert->rows.size() == 1) {
             const auto& columns = source.schema.columns;

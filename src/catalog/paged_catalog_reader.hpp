@@ -179,11 +179,11 @@ class PagedTableCursor {
     /// Count checked live locators on a fresh source, without reading any row values.
     [[nodiscard]] Result<std::size_t> count();
 
-    /// Borrow the checked upper bound when this ordinal has a queryable unary BIGINT index.
-    [[nodiscard]] std::optional<std::uint64_t> bigint_primary_high_water(std::size_t ordinal) const noexcept;
+    /// Resolve the queryable unary BIGINT or TEXT index column on a fresh source.
+    [[nodiscard]] std::optional<std::size_t> indexed_primary_column() const noexcept;
 
     /// Resolve an exact key on a fresh indexed source. The hit, miss or rejection ends the source.
-    [[nodiscard]] Result<std::optional<Row>> find_bigint_primary(std::int64_t key);
+    [[nodiscard]] Result<std::optional<Row>> find_primary(const Value& key);
 
   private:
     [[nodiscard]] static Result<PagedTableCursor>

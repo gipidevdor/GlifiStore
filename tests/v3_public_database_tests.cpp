@@ -709,6 +709,96 @@ void cold_paged_select(const std::filesystem::path& directory) {
             "the cold pager reopens the successor that was published after hydration");
 }
 
+/// A cold TEXT hit checks its own path while a miss confirms absence in the directory.
+void cold_text_point_reads(const std::filesystem::path& directory) {
+    const auto intact_path = directory / "cold-text-point-intact.gsdb";
+    const auto damaged_path = directory / "cold-text-point-damaged.gsdb";
+    const std::string overflow(70'000, 'x');
+    const std::string work_boundary(64, 'k');
+    const std::array<Value, 1> hit{std::string{"hit"}};
+    const std::array<Value, 1> long_key{work_boundary};
+    const std::array<Value, 1> null{std::monostate{}};
+    constexpr auto equality = "SELECT body AS payload FROM text_points WHERE ? = code";
+    {
+        const auto db = take(Database::open(intact_path));
+        auto seed = take(db.begin_transaction());
+        take(
+            seed.execute("CREATE TABLE text_points (body TEXT, code TEXT NOT NULL PRIMARY KEY) STORAGE ROW"));
+        take(seed.execute("INSERT INTO text_points VALUES (?, 'hit'), ('boundary', ?)", overflow,
+                          work_boundary));
+        const std::string inline_text(1024, 'p');
+        for (int row = 0; row < 32; ++row) {
+            take(seed.execute("INSERT INTO text_points VALUES (?, ?)", inline_text,
+                              "padding-" + std::to_string(row)));
+        }
+        success(seed.commit());
+        require(take(db.query(equality, hit)).rows.at(0).values == std::vector<Value>{overflow} &&
+                    take(db.query(equality, long_key)).rows.at(0).values ==
+                        std::vector<Value>{std::string{"boundary"}} &&
+                    take(db.query(equality, null)).rows.empty(),
+                "short, variable-work and NULL arguments retain exact results");
+    }
+
+    const auto damaged_coordinate = [&] {
+        const auto file = take(paged::File::open(intact_path));
+        const auto table = take(detail::read_paged_catalog_metadata(*file)).tables.at(0).table;
+        const auto identity = take(file->anchor()).identity;
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        const auto location = [&](std::uint64_t id) {
+            const auto entry =
+                take(paged::lookup_row_directory(table.row_directory, identity, table.table_id, id, read));
+            require(entry.has_value(), "selected TEXT-test identity has a durable locator");
+            return std::get<paged::RowRecordLocation>(entry->location).page;
+        };
+        const auto last = location(34);
+        require(location(1) != last, "cold TEXT damage belongs to an unrelated record page");
+        return static_cast<std::size_t>(take(paged::page_offset(last.id))) + paged::kPageHeaderBytes;
+    }();
+    auto damaged = read_bytes(intact_path);
+    auto& byte = damaged.at(damaged_coordinate);
+    byte = static_cast<char>(byte ^ 1);
+    write_bytes(damaged_path, damaged);
+    auto wal = damaged_path;
+    wal += ".wal";
+    write_bytes(wal, {});
+
+    {
+        const auto db = take(Database::open(damaged_path));
+        const auto found = take(db.query(equality, hit));
+        require(found.columns == std::vector<std::string>{"payload"} && found.rows.size() == 1 &&
+                    found.rows.front().values == std::vector<Value>{overflow},
+                "the admitted hit skips unrelated damage and checks the reached overflow");
+        auto pages =
+            take(db.query_pages("SELECT body FROM text_points WHERE code = ? FETCH FIRST ROW ONLY", hit));
+        const auto page = take(pages.next());
+        require(page && page->size() == 1 && page->front().values == std::vector<Value>{overflow} &&
+                    !take(pages.next()),
+                "the indexed hit preserves the page reader's owned row and end");
+
+        const auto full = db.query("SELECT body FROM text_points");
+        const std::array<Value, 1> absent{std::string{"absent"}};
+        const auto miss = db.query(equality, absent);
+        const auto fallback = db.query(equality, long_key);
+        reject(full, ErrorCode::corruption, "ordinary traversal reaches the damaged row page");
+        reject(miss, ErrorCode::corruption, "an indexed TEXT miss still checks the directory");
+        reject(fallback, ErrorCode::corruption, "an unconstrained key of one text work unit still scans");
+        require(miss.error().message == full.error().message &&
+                    fallback.error().message == full.error().message,
+                "the miss and fallback settle the first reached record error");
+        const auto missing = db.query(equality);
+        reject(missing, ErrorCode::invalid_argument, "parameter binding precedes a page read");
+        const std::array<Value, 2> extra{hit[0], std::int64_t{0}};
+        const auto surplus = db.query(equality, extra);
+        reject(surplus, ErrorCode::invalid_argument, "a completed hit checks the final parameter count");
+        require(missing.error().message == "missing SQL parameter" &&
+                    surplus.error().message == "SQL parameter count mismatch",
+                "the admitted hit leaves both parameter diagnostics in their ordinary order");
+    }
+    require(read_bytes(damaged_path) == damaged, "the read paths leave the damaged checkpoint unchanged");
+}
+
 /// A checked index page alone cannot justify a missing SQL row.
 void cold_index_miss_checks_live_rows(const std::filesystem::path& path) {
     {
@@ -731,12 +821,12 @@ void cold_index_miss_checks_live_rows(const std::filesystem::path& path) {
             constexpr auto stream_bytes = 2 * (1 + sizeof(std::int64_t));
             auto exact =
                 take(detail::PagedTableCursor::open(epoch, "ledger", read, {.row_bytes = stream_bytes}));
-            require(!take(exact.find_bigint_primary(9)) && !take(exact.next()),
+            require(!take(exact.find_primary(Value{std::int64_t{9}})) && !take(exact.next()),
                     "the complete dense directory proves a normal miss at the exact row budget");
             const detail::PagedTableReadLimits short_budget{.row_bytes = stream_bytes - 1};
             auto limited = take(detail::PagedTableCursor::open(epoch, "ledger", read, short_budget));
             auto ordinary = take(detail::PagedTableCursor::open(epoch, "ledger", read, short_budget));
-            const auto miss = limited.find_bigint_primary(9);
+            const auto miss = limited.find_primary(Value{std::int64_t{9}});
             const auto next = ordinary.next();
             reject(miss, ErrorCode::limit, "a short budget rejects the first dense row during a miss");
             reject(next, ErrorCode::limit, "the ordinary decoder also rejects the short budget");
@@ -911,6 +1001,92 @@ void paged_update_keeps_untouched_locations(const std::filesystem::path& path) {
     require(missed.first.revision > changed.first.revision &&
                 missed.first.row_directory == changed.first.row_directory && missed.second == changed.second,
             "a checked miss publishes its table revision and retains the original directory");
+}
+
+/// Change one inline TEXT row while retaining the typed primary index and untouched locators.
+void paged_text_point_update(const std::filesystem::path& path) {
+    std::string key = "code-170";
+    key.push_back('\0');
+    key += "with an embedded zero byte";
+    const std::array<Value, 1> parameters{key};
+    constexpr auto matched = "SELECT body, n FROM ledger WHERE code = ?";
+    const auto original = std::vector<Value>{std::string{"before"}, Value{170}};
+    const auto updated = std::vector<Value>{std::string{"a longer inline value"}, Value{170}};
+    {
+        const auto db = take(Database::open(path));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE ledger (code TEXT PRIMARY KEY NOT NULL, "
+                          "body TEXT NOT NULL, n BIGINT NOT NULL) STORAGE ROW"));
+        for (std::int64_t id = 1; id <= 360; ++id) {
+            const auto code = id == 170 ? key : "code-" + std::to_string(id);
+            take(seed.execute("INSERT INTO ledger VALUES (?, ?, ?)", code, std::string{"before"}, id));
+        }
+        success(seed.commit());
+    }
+
+    const auto inspect = [&] {
+        const auto file = take(paged::File::open(path));
+        const auto anchor = take(file->anchor());
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto& table = metadata.tables.front().table;
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        const auto entry = [&](std::uint64_t id) {
+            const auto found = take(
+                paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, id, read));
+            require(found.has_value(), "the expected TEXT identity has a durable locator");
+            return *found;
+        };
+        return std::tuple{anchor, table, entry(170), entry(171)};
+    };
+    const auto [before, previous, old_row, neighbor] = inspect();
+
+    {
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        auto transaction = take(db.begin_transaction());
+        const auto rejected =
+            transaction.execute("UPDATE ledger SET n = 1 / 0 WHERE code = ?", key, std::int64_t{1});
+        reject(rejected, ErrorCode::invalid_argument,
+               "TEXT point errors precede surplus parameter admission");
+        require(rejected.error().message == "invalid BIGINT division" &&
+                    take(transaction.query(matched, parameters)).rows.front().values == original,
+                "a rejected TEXT point statement preserves the transaction view");
+        const auto edited =
+            take(transaction.execute("UPDATE ledger SET body = ? WHERE ? = code", updated.front(), key));
+        require(edited.affected_rows == 1 &&
+                    take(transaction.query(matched, parameters)).rows.front().values == updated &&
+                    take(pinned.query(matched, parameters)).rows.front().values == original,
+                "TEXT point staging preserves the stable earlier snapshot");
+        success(transaction.commit());
+        require(take(db.query(matched, parameters)).rows.front().values == updated &&
+                    take(pinned.query(matched, parameters)).rows.front().values == original,
+                "TEXT point publication changes only the new generation");
+    }
+
+    const auto [after, current, new_row, untouched] = inspect();
+    require(after.high_water - before.high_water <= 8 && current.primary_index == previous.primary_index &&
+                current.row_id_high_water == previous.row_id_high_water && new_row.row_id == old_row.row_id &&
+                new_row.version == current.revision && new_row.location != old_row.location &&
+                untouched == neighbor,
+            "inline TEXT point UPDATE copies only bounded ancestor paths and the edited row");
+
+    const std::string overflow(70'000, 'x');
+    {
+        const auto db = take(Database::open(path));
+        require(take(db.query(matched, parameters)).rows.front().values == updated,
+                "the retained TEXT index resolves the changed row after reopen");
+        require(take(db.execute("UPDATE ledger SET body = ? WHERE code = ?", overflow, key)).affected_rows ==
+                    1,
+                "an overflow assignment takes the general typed rewrite");
+    }
+    {
+        const auto db = take(Database::open(path));
+        require(take(db.query(matched, parameters)).rows.front().values ==
+                    std::vector<Value>{overflow, Value{170}},
+                "overflow fallback preserves the binary TEXT key and value after reopen");
+    }
 }
 
 /// A checked UPDATE demotes physical segment locators without changing the prior snapshot.
@@ -1273,10 +1449,12 @@ int main() try {
     paged_insert_keeps_consolidated_prefix(scratch.path() / "paged-insert-segment.gsdb");
     reclaim_durable_pages(scratch.path() / "reclaim-durable.gsdb");
     cold_paged_select(scratch.path());
+    cold_text_point_reads(scratch.path());
     cold_index_miss_checks_live_rows(scratch.path() / "cold-index-directory-check.gsdb");
     paged_delete_composite_keys(scratch.path() / "paged-delete-composite.gsdb");
     paged_delete_demotes_keyless_segments(scratch.path() / "paged-delete-segment.gsdb");
     paged_update_keeps_untouched_locations(scratch.path() / "paged-update.gsdb");
+    paged_text_point_update(scratch.path() / "paged-text-point.gsdb");
     paged_update_demotes_column_segments(scratch.path() / "paged-column-update.gsdb");
     paged_delete_keeps_survivor_locations(scratch.path() / "paged-delete.gsdb");
     packed_consolidation_tiles();

@@ -14,6 +14,28 @@ and identity, and a copy of the active partial index page when present.
 The caller consumes a checkpoint only on its original owner. It discards
 the checkpoint when the statement accepts the pending rows.
 
+An identified row stream admits a fixed write page and a fixed read
+window in addition to the active frame. Its logical extent is the
+contiguous transferred prefix followed by the live bytes of the write
+page. Offsets and frame checksums retain their existing meaning. Only
+the current private owner may borrow the tail or a read window.
+
+| Transfer state and guard | Action | Outcome |
+| --- | --- | --- |
+| Frame fits in the private write page | Copy the complete checksummed frame into the tail. | The logical extent advances without a native transfer. |
+| Frame exceeds the remaining tail capacity | Transfer the previous tail as a unit. Retain the completed frame in the empty tail or directly transfer an oversized frame. | A failed transfer advances neither the affected prefix nor the frame offset. A retry can overwrite any unacknowledged bytes. |
+| Read a checked frame | Read the logical tail directly or fault the reached physical window. Check length, identity and checksum after joining bytes across any boundary. | The same frame and checked successor coordinate are returned. |
+| Restore an earlier checkpoint | Limit the transferred prefix to the restored extent and invalidate the read window. If the checkpoint still ends in the live tail, restrict that tail to the checkpoint. | No read or write is needed. A retained prefix remains readable even when its old tail has since been transferred. |
+
+This refinement changes only transfer boundaries on the unlinked,
+unpublished scratch file. It preserves the statement's semantic
+validation order and the destination WAL protocol. For B encoded bytes,
+sequential append and replay transfer O(B) bytes using O(B/P + 1)
+page operations for page size P, plus direct transfers of oversized
+frames. Arbitrary access can fault one window per reached page. No
+operation transfers bytes beyond the current physical or logical
+extent.
+
 | State and guard | Action | Outcome |
 | --- | --- | --- |
 | Private owner ready | Capture logical extent and metadata and borrow no public references. | One allocation-free checkpoint for this statement. |

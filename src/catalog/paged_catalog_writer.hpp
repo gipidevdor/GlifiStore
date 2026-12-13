@@ -44,7 +44,7 @@ struct PagedPointWrite {
     enum class Kind { insert, update, erase, unchanged };
 
     Kind kind;
-    std::int64_t key;
+    Value key;
     std::uint64_t row_id;
     std::size_t ordinal;
 };

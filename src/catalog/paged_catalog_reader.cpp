@@ -1529,13 +1529,16 @@ struct PagedTableCursor::Impl {
                                            checked_reader);
     }
 
-    [[nodiscard]] bool bigint_indexed() const noexcept {
-        return primary_column && schema.columns[*primary_column].type == SqlType::bigint &&
-               !table.primary_index.is_null();
+    [[nodiscard]] std::optional<std::size_t> indexed_primary_column() const noexcept {
+        if (!fresh() || !primary_column || table.primary_index.is_null()) {
+            return std::nullopt;
+        }
+        const auto type = schema.columns[*primary_column].type;
+        return type == SqlType::bigint || type == SqlType::text ? primary_column : std::nullopt;
     }
 
     /// Prove absence using the directory, reusing native scratch for exact inline BIGINT records.
-    [[nodiscard]] Result<void> verify_absent_bigint(std::int64_t key) {
+    [[nodiscard]] Result<void> verify_absent_primary(const Value& key) {
         const auto walk =
             [&]<std::invocable<const LocatedRecord&> Match>(const Match& match) -> Result<void> {
             for (;;) {
@@ -1555,13 +1558,13 @@ struct PagedTableCursor::Impl {
                 }
             }
         };
-        const Value wanted{key};
         const auto decode_key = [&](const LocatedRecord& record) {
             return decode_record(record).transform(
-                [&](Row&& row) { return row.values[*primary_column] == wanted; });
+                [&](Row&& row) { return row.values[*primary_column] == key; });
         };
+        const auto* integer = std::get_if<std::int64_t>(&key);
         const auto width = schema.columns.size();
-        if (width > paged::kMaxInlineBigintRowColumns ||
+        if (!integer || width > paged::kMaxInlineBigintRowColumns ||
             !std::ranges::all_of(schema.columns, ColumnSegment::stores_dense_bigints)) {
             return walk(decode_key);
         }
@@ -1581,22 +1584,22 @@ struct PagedTableCursor::Impl {
             resident_bytes += width * kCatalogBigintCellBytes;
             cells += width;
             ++rows;
-            return values[*primary_column] == key;
+            return values[*primary_column] == *integer;
         });
     }
 
     /// Resolve a checked hit or confirm absence against the authoritative row directory.
-    [[nodiscard]] Result<std::optional<Row>> find_bigint(std::int64_t key) {
-        auto row = read_paged_primary_row(epoch->anchor(), epoch->roots(), schema.table_name, Value{key},
-                                          checked_reader,
-                                          {.max_page_reads = std::numeric_limits<std::uint64_t>::max(),
-                                           .schema_bytes = std::min(limits.schema_bytes, kMaxCatalogBytes),
-                                           .row_bytes = row_budget()});
+    [[nodiscard]] Result<std::optional<Row>> find_primary(const Value& key) {
+        auto row =
+            read_paged_primary_row(epoch->anchor(), epoch->roots(), schema.table_name, key, checked_reader,
+                                   {.max_page_reads = std::numeric_limits<std::uint64_t>::max(),
+                                    .schema_bytes = std::min(limits.schema_bytes, kMaxCatalogBytes),
+                                    .row_bytes = row_budget()});
         if (!row) {
             return row;
         }
         if (!*row) {
-            if (auto absent = verify_absent_bigint(key); !absent) {
+            if (auto absent = verify_absent_primary(key); !absent) {
                 return std::unexpected(std::move(absent.error()));
             }
             return std::nullopt;
@@ -1826,22 +1829,22 @@ Result<void> PagedTableCursor::rewind() {
     return restarted;
 }
 
-std::optional<std::uint64_t> PagedTableCursor::bigint_primary_high_water(std::size_t ordinal) const noexcept {
-    if (!impl_ || !impl_->fresh() || impl_->primary_column != ordinal || !impl_->bigint_indexed()) {
-        return std::nullopt;
-    }
-    return impl_->table.row_id_high_water;
+std::optional<std::size_t> PagedTableCursor::indexed_primary_column() const noexcept {
+    return impl_ ? impl_->indexed_primary_column() : std::nullopt;
 }
 
-Result<std::optional<Row>> PagedTableCursor::find_bigint_primary(std::int64_t key) try {
+Result<std::optional<Row>> PagedTableCursor::find_primary(const Value& key) try {
     if (!impl_ || impl_->state == Impl::State::rejected) {
         return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
     }
-    if (!impl_->fresh() || !impl_->bigint_indexed()) {
+    const auto column = impl_->indexed_primary_column();
+    if (!column || (impl_->schema.columns[*column].type == SqlType::bigint
+                        ? !std::holds_alternative<std::int64_t>(key)
+                        : !std::holds_alternative<std::string>(key))) {
         return paged::page_error(ErrorCode::invalid_argument,
-                                 "paged table point lookup requires a fresh BIGINT index");
+                                 "paged table point lookup requires a fresh index and a matching key type");
     }
-    auto row = impl_->find_bigint(key);
+    auto row = impl_->find_primary(key);
     impl_->finish(row ? Impl::State::ended : Impl::State::rejected);
     return row;
 } catch (const std::bad_alloc&) {

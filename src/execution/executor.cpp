@@ -10912,12 +10912,14 @@ Result<PagedDmlResult> transform_paged_dml(const PagedDmlTable& source, const sq
              std::ranges::all_of(table.columns, ColumnSegment::stores_dense_bigints));
         const bool point_shape = point_layout && width <= kMaxPagedPrimaryPointColumns &&
                                  table.primary_key_columns.empty() && primary != table.columns.end() &&
-                                 primary->type == SqlType::bigint &&
+                                 (primary->type == SqlType::bigint ||
+                                  (update && source.base_rows == 0 && primary->type == SqlType::text)) &&
                                  std::ranges::find(columns, primary_column) == columns.end();
         const auto* argument = point_shape ? primary_point_argument(table, primary_column, predicate,
                                                                     parameters, &bindings, nullptr)
                                            : nullptr;
-        const auto* point_key = argument ? std::get_if<std::int64_t>(argument) : nullptr;
+        const auto* point_key =
+            argument && !std::holds_alternative<std::monostate>(*argument) ? argument : nullptr;
         std::size_t work = kStatementWorkBudget;
         std::size_t text_budget = kMaxStatementTextBytes;
         std::vector<Value> replacements;
@@ -10930,9 +10932,8 @@ Result<PagedDmlResult> transform_paged_dml(const PagedDmlTable& source, const sq
                 return;
             }
             ++result.affected_rows;
-            const auto* row_key =
-                point_key ? std::get_if<std::int64_t>(&row.values.values[primary_column]) : nullptr;
-            bool point_match = row_key && *row_key == *point_key && result.affected_rows == 1;
+            bool point_match =
+                point_key && row.values.values[primary_column] == *point_key && result.affected_rows == 1;
             if (update) {
                 replacements.clear();
                 for (std::size_t index = 0; index < columns.size(); ++index) {
@@ -10947,7 +10948,10 @@ Result<PagedDmlResult> transform_paged_dml(const PagedDmlTable& source, const sq
                 retain(row.id, row.values, encoded_row_bytes(row.values));
             }
             if (point_match) {
-                result.point = PagedDmlPoint{.key = *point_key, .row_id = row.id, .ordinal = ordinal};
+                // The synchronous sink has consumed the row. Transfer its unassigned key without allocating.
+                result.point = PagedDmlPoint{.key = std::move(row.values.values[primary_column]),
+                                             .row_id = row.id,
+                                             .ordinal = ordinal};
             } else {
                 result.point.reset();
             }
@@ -11334,19 +11338,22 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
             }
         };
         auto bigint = bind_bigint_where(table, statement.where, parameters, &prepared.bindings);
-        const auto point = [&]() -> std::optional<std::int64_t> {
+        const auto* point = [&]() -> const Value* {
             if (prepared.group_query || !prepared.group_indices.empty() || ranked || !prepared.streaming ||
-                distinct_rows || !bigint || bigint->match != BigintMatch::equal || offset != 0 ||
+                distinct_rows || offset != 0 ||
                 std::ranges::any_of(prepared.projections, &SelectProjection::expression)) {
-                return std::nullopt;
+                return nullptr;
             }
-            const auto upper_bound = cursor.bigint_primary_high_water(bigint->column);
+            const auto column = cursor.indexed_primary_column();
+            const auto upper_bound = cursor.row_id_high_water();
             const auto projection_work = prepared.projections.size();
-            if (!upper_bound || *upper_bound > kMaxRows || projection_work > work ||
-                *upper_bound > (work - projection_work) / bigint->work()) {
-                return std::nullopt;
+            if (!column || upper_bound > kMaxRows || projection_work > work ||
+                upper_bound > (work - projection_work) / kComparisonPredicateWork) {
+                return nullptr;
             }
-            return bigint->key;
+            const auto* argument = primary_point_argument(table, *column, statement.where, parameters,
+                                                          &prepared.bindings, nullptr);
+            return argument && !std::holds_alternative<std::monostate>(*argument) ? argument : nullptr;
         }();
         const bool projected = !point && prepare_paged_lanes(cursor, statement, table, prepared);
         if (projected && bigint) {
@@ -11467,7 +11474,7 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                 return remaining != std::uint64_t{0};
             });
         } else if (point) {
-            if (const auto row = checked_result(cursor.find_bigint_primary(*point))) {
+            if (const auto row = checked_result(cursor.find_primary(*point))) {
                 const InputRows input{std::span<const Row>{&*row, 1}};
                 append(Evaluation{&table, &input, parameters, nullptr, &work, 0, &prepared.bindings});
             }

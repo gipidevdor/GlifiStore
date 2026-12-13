@@ -4,6 +4,7 @@
 #include "catalog/paged_catalog_reader.hpp"
 #include "core/consolidation_test_hook.hpp"
 #include "core/state.hpp"
+#include "execution/paged_table.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
 #include "scratch_directory.hpp"
@@ -125,6 +126,7 @@ struct PrivateOrHomeWriteCut {
     const std::filesystem::path& main;
     bool private_scratch;
     bool fired = false;
+    fault::Decision decision{fault::Effect::fail_io};
 
     static fault::Decision observe(void* context, const fault::Event& event) noexcept {
         auto& cut = *static_cast<PrivateOrHomeWriteCut*>(context);
@@ -132,11 +134,37 @@ struct PrivateOrHomeWriteCut {
             event.boundary == fault::Boundary::before &&
             (cut.private_scratch ? event.path.native().ends_with("/payload") : event.path == cut.main)) {
             cut.fired = true;
-            return {fault::Effect::fail_io};
+            return cut.decision;
         }
         return {};
     }
 };
+
+void buffered_row_partial_write() {
+    using namespace glifistore;
+    current_case = "buffered row partial write";
+    detail::PagedTableBuffer rows(1);
+    const Row first{{Value{std::string(10'000, 'a')}}};
+    const Row second{{Value{std::string(10'000, 'b')}}};
+    success(rows.append(1, first));
+    auto saved = rows.checkpoint();
+    const std::filesystem::path unused;
+    PrivateOrHomeWriteCut cut{unused, true, false, {fault::Effect::write_prefix, 17}};
+    {
+        fault::Observer observer{&cut, PrivateOrHomeWriteCut::observe};
+        const fault::ObserverScope scope(observer);
+        const auto rejected = rows.append(2, second);
+        require(cut.fired && !rejected && rejected.error().code == ErrorCode::io,
+                "partial scratch write rejects the overflowing frame");
+    }
+    rows.restore(std::move(saved));
+    require(rows.size() == 1 && take(rows.read(0)).values.values == first.values && !rows.read(1),
+            "partial transfer leaves the prior tail usable and hides the rejected frame");
+    success(rows.append(2, second));
+    require(take(rows.read(0)).values.values == first.values &&
+                take(rows.read(1)).values.values == second.values,
+            "retry replaces the partial bytes and retains both complete frames");
+}
 
 struct LogicalState {
     Rows left;
@@ -911,6 +939,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         require(argc == 1, "expected no arguments or --consolidation-interleaving");
+        buffered_row_partial_write();
         const auto stale = run_scenario(scratch, "stale-disjoint", true);
         const auto unchanged = run_scenario(scratch, "unchanged-generation", false);
         delete_miss_commit(scratch);

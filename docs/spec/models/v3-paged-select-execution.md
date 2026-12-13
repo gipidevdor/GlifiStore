@@ -17,7 +17,7 @@ until the SELECT returns.
 | --- | --- |
 | Admit | Select an ordinary named source with scalar projections and optional scalar WHERE, OFFSET and FETCH. Also admit one plain COUNT star with the same clauses. Nested sources, subqueries, DISTINCT, grouping, HAVING, ordering and ranking use the existing authority. |
 | Bind | Admit parameter values before opening the cursor's source. Reuse the ordinary projection, predicate and pagination binding. Finish each earlier bind check before requesting a live row. Effective zero FETCH checks the final parameter count and returns the prepared names immediately. |
-| Seek | For a bound single-column BIGINT primary-key equality, zero OFFSET and direct column projections, obtain the cursor's checked identity high water. Admit the seek only when the high water is within the SQL row cap and the maximum predicate work plus one row's column visits fits the statement work allowance. Read the checked index path and the exact matched row if present. Return zero rows after a miss only if checked directory traversal confirms absence. |
+| Seek | For a bound unary BIGINT or TEXT primary-key equality, zero OFFSET and direct column projections, obtain the cursor's checked identity high water. The argument must be a non-NULL literal or parameter of the exact bound type. Admit TEXT only if the argument or the checked column length bound is shorter than one text work unit. Admit the seek only when the high water is within the SQL row cap and the maximum predicate work plus one row's column visits fits the statement work allowance. Read the checked index path and the exact matched row if present. Return zero rows after a miss only if checked directory traversal confirms absence. |
 | Visit | Advance the checked cursor for one owning row. Borrow it as a one-row input only through that iteration. Evaluate the original typed predicate or its checked bound matcher and charge one ordinary visited-row predicate. NULL and FALSE skip projection. |
 | Stream | Debit the offset only for a selected row. On an emitted row, use the same result extent guard and ordered per-cell work and byte checks as the resident SELECT. Stop before asking the cursor for another row once FETCH is satisfied. |
 | Count | Accumulate the selected live-row count during filtered scans. An unfiltered COUNT star uses the fresh cursor's checked live-directory count and leaves record payloads unread. After traversal, evaluate the ordinary COUNT star projection through its group descriptor if OFFSET admits the single group. |
@@ -30,8 +30,12 @@ locators. A sequential lookup with a predicate may visit the complete
 directory. COUNT star traverses the visible locators under the same
 bound. A filter also reads each reached record.
 
-The indexed case uses the ordinary signed comparison and unique key
-contract on the checked index owner. The identity high water is an
+The indexed case uses the ordinary signed BIGINT comparison or the
+exact TEXT byte comparison and the unique key contract on the checked
+index owner. TEXT comparison charges one extra unit per complete unit of
+the shorter operand's bytes. The argument or column bound proves this
+extra charge is zero for every value the row decoder admits, so the common
+predicate budget is three visits per live row. The identity high water is an
 upper bound on the number of live identities, including after any
 holes from erasures. It therefore admits all work that the ordinary
 predicate visits and direct projection could consume, including work
@@ -58,3 +62,10 @@ expression and binding errors, malformed needed pages, zero and
 short FETCH, OFFSET and COUNT across stable-identity gaps. Check that
 the rejected statement exposes no prefix and that any skipped source
 stays outside the cursor's visited prefix.
+
+Check a non-first unary TEXT key in both operand orders, a short key with
+an overflow projection and the work-unit boundary for unconstrained
+keys. Exercise a cold hit that leaves an unrelated row page unread and a
+miss that requires the same page. Confirm that accepted parameter counts,
+the ordinary long-key route and the owning and paged result boundaries
+keep their existing diagnostic order.

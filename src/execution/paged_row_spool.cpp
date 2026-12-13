@@ -210,14 +210,24 @@ template <typename Scalar> [[nodiscard]] Result<Value> admitted_scalar(Result<Sc
 
 } // namespace
 
+struct PagedRowSpool::Windows {
+    static constexpr std::size_t kBytes = 16 * 1024;
+    std::array<std::byte, kBytes> tail;
+    std::array<std::byte, kBytes> cache;
+    std::uint64_t transferred = 0;
+    std::uint64_t cached_at = 0;
+    std::size_t pending = 0;
+    std::size_t cached_bytes = 0;
+};
+
 PagedRowSpool::PagedRowSpool(std::unique_ptr<vfs::detail::NativeFile> file, std::uint64_t byte_limit,
-                             IdentityMode identity) noexcept
-    : file_(std::move(file)), byte_limit_(byte_limit), identity_(identity) {}
+                             IdentityMode identity, std::unique_ptr<Windows> windows) noexcept
+    : file_(std::move(file)), windows_(std::move(windows)), byte_limit_(byte_limit), identity_(identity) {}
 
 PagedRowSpool::~PagedRowSpool() = default;
 PagedRowSpool::PagedRowSpool(PagedRowSpool&& other) noexcept = default;
 
-Result<PagedRowSpool> PagedRowSpool::open(std::uint64_t byte_limit, IdentityMode identity) {
+Result<PagedRowSpool> PagedRowSpool::open(std::uint64_t byte_limit, IdentityMode identity) try {
     const auto minimum = kRecordOverhead + (identity == IdentityMode::row_id ? kIdentityBytes : 0);
     if (byte_limit < minimum || byte_limit > platform::NativeFileBackend::maximum_offset()) {
         return row_limit();
@@ -226,12 +236,78 @@ Result<PagedRowSpool> PagedRowSpool::open(std::uint64_t byte_limit, IdentityMode
     if (!file) {
         return std::unexpected(std::move(file.error()));
     }
-    return PagedRowSpool{std::move(*file), byte_limit, identity};
+    auto windows = identity == IdentityMode::row_id ? std::make_unique<Windows>() : nullptr;
+    return PagedRowSpool{std::move(*file), byte_limit, identity, std::move(windows)};
+} catch (const std::bad_alloc&) {
+
+    return row_limit();
 }
 
 void PagedRowSpool::restore_extent(std::uint64_t extent) noexcept {
     assert(extent <= extent_);
+    if (windows_) {
+        auto& windows = *windows_;
+        windows.transferred = std::min(windows.transferred, extent);
+        windows.pending = static_cast<std::size_t>(extent - windows.transferred);
+        windows.cached_bytes = 0;
+    }
     extent_ = extent;
+}
+
+Result<void> PagedRowSpool::write_frame(std::span<const std::byte> bytes) {
+    if (!windows_) {
+        return file_->write(extent_, bytes);
+    }
+    auto& windows = *windows_;
+    if (bytes.size() > Windows::kBytes - windows.pending && windows.pending != 0) {
+        const auto sealed = std::span{windows.tail}.first(windows.pending);
+        if (auto written = file_->write(windows.transferred, sealed); !written) {
+            return written;
+        }
+        windows.transferred += std::exchange(windows.pending, 0);
+    }
+    if (bytes.size() > Windows::kBytes) {
+        if (auto written = file_->write(windows.transferred, bytes); !written) {
+            return written;
+        }
+        windows.transferred += bytes.size();
+    } else {
+        std::ranges::copy(bytes, std::span{windows.tail}.subspan(windows.pending).begin());
+        windows.pending += bytes.size();
+    }
+    return {};
+}
+
+Result<void> PagedRowSpool::read_bytes(std::uint64_t offset, std::span<std::byte> destination) {
+    assert(offset <= extent_ && destination.size() <= extent_ - offset);
+    if (!windows_) {
+        return file_->read(offset, destination);
+    }
+    auto& windows = *windows_;
+    while (!destination.empty() && offset < windows.transferred) {
+        if (offset < windows.cached_at || offset - windows.cached_at >= windows.cached_bytes) {
+            const auto begin = offset - offset % Windows::kBytes;
+            const auto size = static_cast<std::size_t>(
+                std::min<std::uint64_t>(Windows::kBytes, windows.transferred - begin));
+            windows.cached_bytes = 0;
+            if (auto loaded = file_->read(begin, std::span{windows.cache}.first(size)); !loaded) {
+                return loaded;
+            }
+            windows.cached_at = begin;
+            windows.cached_bytes = size;
+        }
+        const auto within = static_cast<std::size_t>(offset - windows.cached_at);
+        const auto count = std::min(destination.size(), windows.cached_bytes - within);
+        std::ranges::copy(std::span{windows.cache}.subspan(within, count), destination.begin());
+        destination = destination.subspan(count);
+        offset += count;
+    }
+    if (!destination.empty()) {
+        const auto within = static_cast<std::size_t>(offset - windows.transferred);
+        assert(within <= windows.pending && destination.size() <= windows.pending - within);
+        std::ranges::copy(std::span{windows.tail}.subspan(within, destination.size()), destination.begin());
+    }
+    return {};
 }
 
 Result<std::uint64_t> PagedRowSpool::append(const Row& row, std::uint64_t row_id) try {
@@ -275,7 +351,7 @@ Result<std::uint64_t> PagedRowSpool::append(const Row& row, std::uint64_t row_id
     }
     assert(remaining.empty());
     take_write(header, record_checksum(std::span{bytes_}.first<kMetadataBytes>(), body));
-    if (auto written = file_->write(extent_, bytes_); !written) {
+    if (auto written = write_frame(bytes_); !written) {
         return std::unexpected(std::move(written.error()));
     }
     return std::exchange(extent_, extent_ + bytes_.size());
@@ -292,7 +368,7 @@ Result<Row> PagedRowSpool::read(std::uint64_t offset, std::uint64_t* successor, 
         return invalid_record();
     }
     std::array<std::byte, kRecordOverhead> header{};
-    if (auto loaded = file_->read(offset, header); !loaded) {
+    if (auto loaded = read_bytes(offset, header); !loaded) {
         return std::unexpected(std::move(loaded.error()));
     }
     const std::span metadata = std::span{header}.first<kMetadataBytes>();
@@ -306,7 +382,7 @@ Result<Row> PagedRowSpool::read(std::uint64_t offset, std::uint64_t* successor, 
     }
     bytes_.resize(body_size);
     if (body_size != 0) {
-        if (auto loaded = file_->read(offset + kRecordOverhead, bytes_); !loaded) {
+        if (auto loaded = read_bytes(offset + kRecordOverhead, bytes_); !loaded) {
             return std::unexpected(std::move(loaded.error()));
         }
     }

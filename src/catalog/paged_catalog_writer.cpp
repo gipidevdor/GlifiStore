@@ -3588,19 +3588,31 @@ try_sparse_table_replacement(const paged::File& file, const paged::RootEpoch& la
         }
         return SparseTableReplacement{*target, std::move(writer).release_images()};
     }
-    if (!replacement.primary || source.columns.size() > kMaxPagedPrimaryPointColumns ||
-        source.columns[*replacement.primary].type != SqlType::bigint) {
+    if (!replacement.primary || source.columns.size() > kMaxPagedPrimaryPointColumns) {
         return std::nullopt;
     }
     const auto column = *replacement.primary;
+    const auto type = source.columns[column].type;
+    const auto* bigint_key = std::get_if<std::int64_t>(&point.key);
+    if (type != SqlType::bigint) {
+        if (type != SqlType::text || point.kind != Kind::update || source.consolidated_rows != 0) {
+            return std::nullopt;
+        }
+        static_assert(paged::kInlineTextBytes <= paged::kMaxInlinePrimaryKeyBytes);
+        if (!std::holds_alternative<std::string>(point.key)) {
+            return paged::page_error(ErrorCode::corruption, "paged sparse TEXT key differs from its schema");
+        }
+    } else if (!bigint_key) {
+        return paged::page_error(ErrorCode::corruption, "paged sparse BIGINT key differs from its schema");
+    }
     const PagedCatalogPageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
                                               std::span<std::byte> bytes) {
         return file.read_snapshot_page(latest, ref, kind, bytes);
     };
-    const auto bind = [&](std::int64_t key, std::uint64_t id,
+    const auto bind = [&](const Value& key, std::uint64_t id,
                           std::span<const std::byte> record = {}) -> Result<PagedPrimaryReadWitness> {
         PagedPrimaryReadWitness existing{};
-        const auto row = read_paged_primary_row(base, roots, source.name, Value{key}, reader,
+        const auto row = read_paged_primary_row(base, roots, source.name, key, reader,
                                                 kSqlMutationPointReadLimits, &existing, record);
         if (!row) {
             return std::unexpected(row.error());
@@ -3622,7 +3634,8 @@ try_sparse_table_replacement(const paged::File& file, const paged::RootEpoch& la
         if (!existing) {
             return std::unexpected(std::move(existing.error()));
         }
-        return stage_checked_point_erase(file, base, roots, source.name, *existing, point.key, reader)
+        assert(bigint_key);
+        return stage_checked_point_erase(file, base, roots, source.name, *existing, *bigint_key, reader)
             .transform(optional);
     }
 
@@ -3635,8 +3648,7 @@ try_sparse_table_replacement(const paged::File& file, const paged::RootEpoch& la
     }
     const auto& values = successor->values.values;
     if (successor->id != point.row_id || successor->id == 0 || successor->id > source.row_id_high_water ||
-        values.size() != source.columns.size() || std::get_if<std::int64_t>(&values[column]) == nullptr ||
-        std::get<std::int64_t>(values[column]) != point.key) {
+        values.size() != source.columns.size() || values[column] != point.key) {
         return paged::page_error(ErrorCode::corruption, "paged sparse replacement row differs from its key");
     }
     auto encoded = encode_inline_point_values(values, source.columns);
@@ -3683,8 +3695,9 @@ try_sparse_table_replacement(const paged::File& file, const paged::RootEpoch& la
         old_values.size() != source.columns.size()) {
         return paged::page_error(ErrorCode::corruption, "paged sparse append predecessor differs");
     }
+    assert(bigint_key);
     const auto* key = std::get_if<std::int64_t>(&old_values[column]);
-    if (!key || point.key <= *key) {
+    if (!key || *bigint_key <= *key) {
         return std::nullopt;
     }
     auto old_record = encode_inline_point_values(old_values, source.columns);
@@ -3694,11 +3707,11 @@ try_sparse_table_replacement(const paged::File& file, const paged::RootEpoch& la
     if (!*old_record) {
         return std::nullopt;
     }
-    auto existing = bind(*key, preceding->id, **old_record);
+    auto existing = bind(old_values[column], preceding->id, **old_record);
     if (!existing) {
         return std::unexpected(std::move(existing.error()));
     }
-    auto appended = stage_checked_point_append(base, roots, source.name, *existing, point.key, point.row_id,
+    auto appended = stage_checked_point_append(base, roots, source.name, *existing, *bigint_key, point.row_id,
                                                **encoded, *tail, reusable_root, reader);
     if (!appended && appended.error().code == ErrorCode::conflict) {
         return std::nullopt;

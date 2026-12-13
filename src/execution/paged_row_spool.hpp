@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace glifistore::vfs::detail {
@@ -40,6 +41,7 @@ class PagedRowSpool {
 
   private:
     friend class PagedTableBuffer;
+    struct Windows;
 
     [[nodiscard]] std::uint64_t extent() const noexcept {
         return extent_;
@@ -49,9 +51,13 @@ class PagedRowSpool {
     void restore_extent(std::uint64_t extent) noexcept;
 
     PagedRowSpool(std::unique_ptr<vfs::detail::NativeFile> file, std::uint64_t byte_limit,
-                  IdentityMode identity) noexcept;
+                  IdentityMode identity, std::unique_ptr<Windows> windows) noexcept;
+
+    [[nodiscard]] Result<void> write_frame(std::span<const std::byte> bytes);
+    [[nodiscard]] Result<void> read_bytes(std::uint64_t offset, std::span<std::byte> destination);
 
     std::unique_ptr<vfs::detail::NativeFile> file_;
+    std::unique_ptr<Windows> windows_;
     const std::uint64_t byte_limit_;
     const IdentityMode identity_;
     std::uint64_t extent_ = 0;

@@ -27,15 +27,19 @@ identities while the earlier statement checks settle. It cannot cross
 the identity admission boundary.
 
 An exact unary BIGINT equality can carry a point effect through the
-ordinary transformation. The predicate must resolve to the declared
-non-null primary column and an exactly typed constant or parameter, in
-either operand order. UPDATE targets exclude the key. A matched update
-requires an inline old and new record and either a row-only owner or an
-exact, fully consolidated BIGINT NOT NULL segment. A DELETE point effect
-requires a row-only owner. The effect carries the original stable RowId,
-typed key and live ordinal. An exact NULL or absent key carries no point
-effect and keeps the admitted UPDATE placement. The writer must still
-check the physical point witness before publishing an ancestor path.
+ordinary transformation. A TEXT equality with a fixed comparison charge
+can also carry an UPDATE effect for a row-only owner. The predicate
+must resolve to the declared non-null primary column and an exactly
+typed constant or parameter, in either operand order. UPDATE targets
+exclude the key. A matched update requires an inline old and new record
+and either a row-only owner or an exact, fully consolidated BIGINT NOT
+NULL segment. A DELETE point effect requires a row-only owner.
+The effect owns the original stable RowId, typed key and live ordinal.
+An exact NULL or absent key carries no point effect and keeps the
+admitted UPDATE placement. The writer checks the physical point witness
+before publishing an ancestor path. Point admission adds no SQL charge
+and does not bypass the ordinary predicate, assignment or key
+validation phases.
 
 ## Guarded transitions and outcomes
 
@@ -94,3 +98,6 @@ inverted compound keys, duplicate runs, failure of a private transfer,
 both layouts and an unchanged previous successful statement. Verify
 that append reads only the old tail and incoming tuples when reusing
 the prior key witness, with a complete check after equality or inversion.
+For TEXT point effects verify inline admission, unchanged primary
+keys, a rejected assignment, preserved snapshots and fallback when a
+replacement needs overflow.

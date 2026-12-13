@@ -317,6 +317,30 @@ void restore_private_append_prefix() {
             "a later append overwrites the hidden suffix and resolves the newer variable frame offsets");
 }
 
+/// Read oversized frames, a split frame and a restored tail after the tail has reached the file.
+void restore_buffered_row_frames() {
+    detail::PagedTableBuffer rows(1);
+    const Row first{{Value{std::string(32'500, 'a')}}};
+    const Row retained{{Value{std::string(3'000, 'b')}}};
+    const Row discarded{{Value{std::string(40'000, 'c')}}};
+    const Row replacement{{Value{std::string(2'000, 'd')}}};
+    success(rows.append(1, first));
+    success(rows.append(2, retained));
+    require(take(rows.read(1)).values.values == retained.values, "read the acknowledged private tail");
+    auto saved = rows.checkpoint();
+    success(rows.append(3, discarded));
+    require(take(rows.read(2)).values.values == discarded.values &&
+                take(rows.read(1)).values.values == retained.values,
+            "read oversized frames and the transferred row spanning two windows");
+    rows.restore(std::move(saved));
+    success(rows.append(3, replacement));
+    const auto restored = take(rows.read(2));
+    require(take(rows.read(0)).values.values == first.values &&
+                take(rows.read(1)).values.values == retained.values && restored.id == 3 &&
+                restored.values.values == replacement.values,
+            "the restored extent hides stale window bytes and reads the new tail");
+}
+
 /// Reject inadmissible profiles and extent failures before writing the file.
 void reject_private_preparation(const std::filesystem::path& directory) {
     const auto simple = catalog({"CREATE TABLE fine (id BIGINT)"});
@@ -828,6 +852,7 @@ int main() try {
     publish_and_reopen(scratch.path());
     publish_streamed_replacements(scratch.path());
     restore_private_append_prefix();
+    restore_buffered_row_frames();
     reject_private_preparation(scratch.path());
     erase_and_reopen(scratch.path());
     erase_at_full_name_probe_budget(scratch.path());

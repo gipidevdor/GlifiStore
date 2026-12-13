@@ -512,18 +512,18 @@ void read_table_cursor() {
     }
     {
         auto indexed = take(detail::PagedTableCursor::open(epoch, "alpha", fixture.reader()));
-        require(indexed.bigint_primary_high_water(1) == 7 && !indexed.bigint_primary_high_water(0),
-                "only the bound BIGINT column exposes the checked sparse identity ceiling");
-        const auto row = take(indexed.find_bigint_primary(10));
+        require(indexed.indexed_primary_column() == 1 && indexed.row_id_high_water() == 7,
+                "the bound BIGINT column exposes the checked sparse identity ceiling");
+        const auto row = take(indexed.find_primary(Value{std::int64_t{10}}));
         require(row && row->values == std::vector<Value>{long_label(), std::int64_t{10}, 9.25, false} &&
-                    !take(indexed.next()) && !indexed.bigint_primary_high_water(1),
+                    !take(indexed.next()) && !indexed.indexed_primary_column(),
                 "a hit resolves the exact typed and overflow values and finishes its source");
 
         auto miss = take(detail::PagedTableCursor::open(epoch, "alpha", fixture.reader()));
         const auto directory_reads = fixture.directory_page_reads;
         const auto record_reads = fixture.row_page_reads;
         const auto overflow_reads = fixture.overflow_page_reads;
-        require(!take(miss.find_bigint_primary(11)) && !take(miss.next()) &&
+        require(!take(miss.find_primary(Value{std::int64_t{11}})) && !take(miss.next()) &&
                     fixture.directory_page_reads > directory_reads &&
                     fixture.row_page_reads == record_reads + 1 &&
                     fixture.overflow_page_reads > overflow_reads,
@@ -955,11 +955,12 @@ void transform_private_mutations() {
                 deleted.row_id_high_water == 31 && staged.front().id == 23,
             "DELETE retains the surviving identity and high water");
     const auto point = take(run("UPDATE ledger SET label = 'next' WHERE 3 = id", {}, 31, false, 0));
-    require(point.affected_rows == 1 && point.point && point.point->key == 3 && point.point->row_id == 23 &&
-                point.point->ordinal == 1 && staged.back().values.values[1] == Value{std::string{"next"}},
+    require(point.affected_rows == 1 && point.point && point.point->key == Value{3} &&
+                point.point->row_id == 23 && point.point->ordinal == 1 &&
+                staged.back().values.values[1] == Value{std::string{"next"}},
             "exact row-backed UPDATE carries the stable point identity and its encounter ordinal");
     const auto erased = take(run("DELETE FROM ledger WHERE id = 2", {}, 31, false, 0));
-    require(erased.point && erased.point->key == 2 && erased.point->row_id == 17 &&
+    require(erased.point && erased.point->key == Value{2} && erased.point->row_id == 17 &&
                 erased.point->ordinal == 0 && staged.size() == 1 && staged.front().id == 23,
             "exact row-backed DELETE carries the omitted point identity");
     const std::array null_parameter{Value{std::monostate{}}};
@@ -1272,6 +1273,15 @@ void external_names_and_key() {
             require(checked.tables == 2 && checked.primary_keys == 1 &&
                         seen == std::vector<std::string>{first_name, second_name},
                     "branch fences compare exact names sharing a prefix beyond one page");
+            const auto registry = take(paged::EpochRegistry::create(kDatabase, 1));
+            const auto epoch = take(registry->register_epoch(fixture.anchor, fixture.roots));
+            auto cursor = take(detail::PagedTableCursor::open(epoch, first_name, fixture.reader()));
+            require(cursor.indexed_primary_column() == 0, "the TEXT key uses the qualified unary index");
+            rejects(cursor.find_primary(Value{std::int64_t{1}}), ErrorCode::invalid_argument,
+                    "a TEXT index requires the exact argument type");
+            const auto hit = take(cursor.find_primary(values[0]));
+            require(hit && hit->values == std::vector<Value>{values[0]} && !take(cursor.next()),
+                    "a typed TEXT probe verifies and returns an overflow key exactly");
         }
     }
 }

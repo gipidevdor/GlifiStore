@@ -51,9 +51,14 @@ Every failure before WAL arm discards the private file owners.
 For an admitted point, the caller proves that the successor differs
 only by the supplied operation and binds it to the observed table
 revision. Point publication reads and copies the already bounded physical
-tree paths. A column point update leaves the original manifest and index
-root visible in the successor and writes one row overlay. A no-op keeps
-all data roots while advancing its descriptor revision.
+tree paths. An inline row point UPDATE with an unchanged BIGINT or TEXT
+primary key retains the original index. An inline TEXT key needs no
+index overflow witness in this format. A column point update leaves the
+original manifest and index root visible in the successor and writes
+one row overlay. A no-op keeps all data roots while advancing its
+descriptor revision. The source checks still visit the full logical
+mutation input. This optimization limits after-images and physical
+publication I/O to the copied ancestor paths.
 
 Verify stable and exhausted RowIds, mixed typed rows, empty and
 consolidated successors, compound schema, ascending and descending
