@@ -89,6 +89,10 @@ class PrimaryIndexView {
         return height_;
     }
 
+    [[nodiscard]] bool has_external_keys() const noexcept {
+        return external_keys_;
+    }
+
     /// An ordinal must be less than size().
     [[nodiscard]] PrimaryIndexKeyView key(std::size_t ordinal) const noexcept;
     [[nodiscard]] std::optional<std::uint64_t> row_id(std::size_t ordinal) const noexcept;

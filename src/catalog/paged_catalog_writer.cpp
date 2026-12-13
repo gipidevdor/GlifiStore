@@ -3076,11 +3076,15 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
         }
     }
     if (replacements.size() == 1 && replacements.front().previous && writes.front().point) {
+        const auto& point = *writes.front().point;
         auto sparse = try_sparse_table_replacement(file, latest, *metadata, replacements.front());
         if (!sparse) {
-            return std::unexpected(std::move(sparse.error()));
-        }
-        if (*sparse) {
+            // The general writer may use credits unavailable to the optional sparse TEXT tail.
+            if (sparse.error().code != ErrorCode::limit || point.kind != PagedPointWrite::Kind::erase ||
+                !std::holds_alternative<std::string>(point.key)) {
+                return std::unexpected(std::move(sparse.error()));
+            }
+        } else if (*sparse) {
             return PagedCatalogCommitPlan(file, *base, (**sparse).target, std::move((**sparse).images));
         }
     }
@@ -3513,9 +3517,9 @@ stage_checked_point_append(const paged::Anchor& base, const paged::RootSet& root
 }
 
 /// Stage the exact tombstone and remove its original checked index key.
-[[nodiscard]] Result<SparseTableReplacement>
+[[nodiscard]] Result<std::optional<SparseTableReplacement>>
 stage_checked_point_erase(const paged::File& file, const paged::Anchor& base, const paged::RootSet& roots,
-                          std::string_view table, const PagedPrimaryReadWitness& existing, std::int64_t key,
+                          std::string_view table, const PagedPrimaryReadWitness& existing, const Value& key,
                           const PagedCatalogPageReader& reader) {
     constexpr auto maximum =
         paged::kMaxRowDirectoryEraseImages + paged::kMaxPrimaryIndexEraseImages + kSparseCatalogImages + 2;
@@ -3536,27 +3540,39 @@ stage_checked_point_erase(const paged::File& file, const paged::Anchor& base, co
         return std::unexpected(std::move(directory.error()));
     }
     available = available.subspan(directory->images.size());
-    auto index = paged::plan_bigint_primary_erase(base, existing.table.primary_index, existing.index, key,
-                                                  existing.row_id,
-                                                  reserve(paged::kMaxPrimaryIndexEraseImages), reader);
+    const auto index_destinations = reserve(paged::kMaxPrimaryIndexEraseImages);
+    auto index = [&]() -> Result<std::optional<paged::PrimaryIndexErasePlan>> {
+        if (const auto* integer = std::get_if<std::int64_t>(&key)) {
+            return paged::plan_bigint_primary_erase(base, existing.table.primary_index, existing.index,
+                                                    *integer, existing.row_id, index_destinations, reader)
+                .transform([](auto&& plan) { return std::optional{std::move(plan)}; });
+        }
+        return paged::plan_inline_text_primary_erase(base, existing.table.primary_index, existing.index,
+                                                     std::get<std::string>(key), existing.row_id,
+                                                     index_destinations, reader);
+    }();
     if (!index) {
         return std::unexpected(std::move(index.error()));
     }
-    available = available.subspan(index->images.size());
+    if (!*index) {
+        return std::nullopt;
+    }
+    available = available.subspan((**index).images.size());
     auto catalog =
         paged::plan_catalog_primary_erase(base, existing.catalog.names, table, existing.name,
-                                          {existing.row_id, directory->directory_root, index->index_root},
+                                          {existing.row_id, directory->directory_root, (**index).index_root},
                                           reserve(kSparseCatalogImages), reader);
     if (!catalog) {
         return std::unexpected(std::move(catalog.error()));
     }
     available = available.subspan(catalog->images.size());
     auto images = std::move(directory->images);
-    images.reserve(images.size() + index->images.size() + catalog->images.size() + 2);
-    std::ranges::move(index->images, std::back_inserter(images));
+    images.reserve(images.size() + (**index).images.size() + catalog->images.size() + 2);
+    std::ranges::move((**index).images, std::back_inserter(images));
     std::ranges::move(catalog->images, std::back_inserter(images));
     return finish_point_replacement(base, roots, existing, *catalog, available, std::move(images),
-                                    reusable_root);
+                                    reusable_root)
+        .transform([](auto&& plan) { return std::optional{std::move(plan)}; });
 }
 
 [[nodiscard]] Result<std::optional<SparseTableReplacement>>
@@ -3595,7 +3611,8 @@ try_sparse_table_replacement(const paged::File& file, const paged::RootEpoch& la
     const auto type = source.columns[column].type;
     const auto* bigint_key = std::get_if<std::int64_t>(&point.key);
     if (type != SqlType::bigint) {
-        if (type != SqlType::text || point.kind != Kind::update || source.consolidated_rows != 0) {
+        if (type != SqlType::text || (point.kind != Kind::update && point.kind != Kind::erase) ||
+            source.consolidated_rows != 0) {
             return std::nullopt;
         }
         static_assert(paged::kInlineTextBytes <= paged::kMaxInlinePrimaryKeyBytes);
@@ -3634,9 +3651,7 @@ try_sparse_table_replacement(const paged::File& file, const paged::RootEpoch& la
         if (!existing) {
             return std::unexpected(std::move(existing.error()));
         }
-        assert(bigint_key);
-        return stage_checked_point_erase(file, base, roots, source.name, *existing, *bigint_key, reader)
-            .transform(optional);
+        return stage_checked_point_erase(file, base, roots, source.name, *existing, point.key, reader);
     }
 
     if (point.ordinal >= source.row_count) {
@@ -3757,11 +3772,14 @@ plan_catalog_primary_erase(paged::File& file, std::string_view table, std::int64
                                                   std::span<std::byte> bytes) {
         return file.read_page(ref, kind, bytes);
     };
-    auto plan = stage_checked_point_erase(file, *base, *roots, table, existing, key, reader);
+    auto plan = stage_checked_point_erase(file, *base, *roots, table, existing, Value{key}, reader);
     if (!plan) {
         return std::unexpected(std::move(plan.error()));
     }
-    return PagedCatalogCommitPlan(file, *base, plan->target, std::move(plan->images));
+    if (!*plan) {
+        return std::nullopt;
+    }
+    return PagedCatalogCommitPlan(file, *base, (**plan).target, std::move((**plan).images));
 } catch (const std::bad_alloc&) {
 
     return paged::page_error(ErrorCode::limit, "cannot allocate paged primary erase plan");

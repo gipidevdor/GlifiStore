@@ -46,6 +46,14 @@ read_paged_primary_row(const storage::paged::Anchor& anchor, const storage::page
                        PagedPrimaryReadLimits limits = {}, PagedPrimaryReadWitness* witness = nullptr,
                        std::span<const std::byte> expected_record = {});
 
+/// Probe a table whose descriptor, schema and primary ordinal have been checked under this anchor.
+/// The synchronous reader owns the retained checkpoint and charges its remaining page allowance.
+[[nodiscard]] Result<std::optional<Row>>
+read_bound_paged_primary_row(const storage::paged::Anchor& anchor,
+                             const storage::paged::TableDescriptor& table,
+                             const storage::paged::SchemaDefinition& schema, std::size_t primary_column,
+                             const Value& key, const PagedCatalogPageReader& reader, std::size_t row_bytes);
+
 /// Borrow the current checkpoint. The caller serializes access to the file during this call.
 [[nodiscard]] Result<std::optional<Row>>
 read_paged_primary_row(storage::paged::File& file, std::string_view table, const Value& key,

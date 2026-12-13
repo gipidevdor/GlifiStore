@@ -966,6 +966,85 @@ void erase_cascades_and_checks_aliases() {
             ErrorCode::corruption, "a retained sibling edge cannot alias the neighboring retained child");
 }
 
+/// Keep an inline TEXT path geometrically stable or decline bounded shape changes.
+void erase_inline_text_path() {
+    constexpr paged::PrimaryIndexBinding binding{kBigint.table_id, kBigint.schema_version, SqlType::text};
+    constexpr paged::Anchor base{9, 400, kDatabase, {400, 9}};
+    constexpr std::array destinations{paged::PageRef{401, 10}, paged::PageRef{402, 10}};
+    const Value first{std::string{"a"}};
+    const Value second{std::string{"b\0long", 6}};
+    const Value right{std::string{"m"}};
+    const std::array rows{paged::PrimaryIndexEntry{std::cref(first), 31},
+                          paged::PrimaryIndexEntry{std::cref(second), 32}};
+    std::array children{paged::PrimaryIndexChild{std::cref(first), kLeaf},
+                        paged::PrimaryIndexChild{std::cref(right), kRight}};
+    auto root = take(paged::encode_primary_index_branch(kRoot, kDatabase, binding, 1, children));
+    auto leaf = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, rows));
+    std::size_t visits = 0;
+    const paged::PrimaryIndexPageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
+                                                     std::span<std::byte> destination) -> Result<void> {
+        require(kind == paged::PageKind::index && (ref == kLeaf || ref == kRoot),
+                "TEXT point erasure only reads the routed index path");
+        ++visits;
+        std::ranges::copy(ref == kLeaf ? leaf : root, destination.begin());
+        return {};
+    };
+    const auto plan =
+        take(paged::plan_inline_text_primary_erase(base, kRoot, binding, "a", 31, destinations, reader));
+    require(plan && visits == 2 && plan->images.size() == 2 &&
+                plan->displaced_index == std::vector{kLeaf, kRoot},
+            "TEXT erasure copies one leaf and one branch");
+    const auto branch =
+        take(paged::PrimaryIndexView::open(plan->images.back(), destinations[1], kDatabase, binding));
+    const auto survivor =
+        take(paged::PrimaryIndexView::open(plan->images.front(), destinations[0], kDatabase, binding));
+    require(take(paged::read_primary_index_key(branch.key(0), kDatabase, binding)) == second &&
+                branch.child(0) == destinations.front() && branch.child(1) == kRight &&
+                survivor.size() == 1 && survivor.row_id(0) == 32 &&
+                take(paged::read_primary_index_key(survivor.key(0), kDatabase, binding)) == second,
+            "the replacement fence keeps its exact bytes and the unrelated child stays owned by the base");
+    rejects(paged::plan_inline_text_primary_erase(base, kRoot, binding, "a", 32, destinations, reader),
+            ErrorCode::conflict, "a changed TEXT mapping cannot stage a successor");
+    rejects(paged::plan_inline_text_primary_erase(base, kRoot, binding, "a", 31,
+                                                  std::span(destinations).first<1>(), reader),
+            ErrorCode::limit, "a TEXT path needs a complete destination prefix");
+
+    children.back().page = {kLeaf.id, kLeaf.birth - 1};
+    root = take(paged::encode_primary_index_branch(kRoot, kDatabase, binding, 1, children));
+    rejects(paged::plan_inline_text_primary_erase(base, kRoot, binding, "a", 31, destinations, reader),
+            ErrorCode::corruption, "retained TEXT edges cannot alias a displaced physical page");
+    children.back().page = kRight;
+    root = take(paged::encode_primary_index_branch(kRoot, kDatabase, binding, 1, children));
+    leaf = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, std::span(rows).first<1>()));
+    require(!take(paged::plan_inline_text_primary_erase(base, kRoot, binding, "a", 31, destinations, reader)),
+            "empty nonroot TEXT leaves decline before requiring a structural repair");
+    const auto empty = take(paged::plan_inline_text_primary_erase(base, kLeaf, binding, "a", 31, {}, reader));
+    require(empty && empty->index_root.is_null() && empty->images.empty(),
+            "erasing the final key of a root leaf needs no index page");
+
+    const Value longer{std::string(500, 'b')};
+    const std::array wider_rows{rows.front(), paged::PrimaryIndexEntry{std::cref(longer), 32}};
+    leaf = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, wider_rows));
+    const std::array wide_fences{Value{std::string(4'000, 'c')}, Value{std::string(4'000, 'd')},
+                                 Value{std::string(4'000, 'e')}, Value{std::string(4'000, 'f')}};
+    const std::array full{children.front(), paged::PrimaryIndexChild{std::cref(wide_fences[0]), kRight},
+                          paged::PrimaryIndexChild{std::cref(wide_fences[1]), {300, 7}},
+                          paged::PrimaryIndexChild{std::cref(wide_fences[2]), {299, 7}},
+                          paged::PrimaryIndexChild{std::cref(wide_fences[3]), {298, 7}}};
+    root = take(paged::encode_primary_index_branch(kRoot, kDatabase, binding, 1, full));
+    require(!take(paged::plan_inline_text_primary_erase(base, kRoot, binding, "a", 31, destinations, reader)),
+            "a longer minimum that cannot fit declines the inline path");
+
+    const Value blank{std::string{}};
+    const Value external{std::string(paged::kMaxInlinePrimaryKeyBytes + 1, 'z')};
+    const std::array external_rows{
+        paged::PrimaryIndexEntry{std::cref(blank), 31},
+        paged::PrimaryIndexEntry{std::cref(external), 32, paged::PrimaryIndexOverflow{32, {276, 6}}}};
+    leaf = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, external_rows));
+    require(!take(paged::plan_inline_text_primary_erase(base, kLeaf, binding, "", 31, destinations, reader)),
+            "a copied TEXT leaf with an external neighbor declines without reading overflow");
+}
+
 } // namespace
 
 /// Runs typed primary-key comparisons, lookup and malformed page cases.
@@ -984,6 +1063,7 @@ int main() {
         erase_leaf_and_collapse();
         erase_borrows_a_sibling();
         erase_cascades_and_checks_aliases();
+        erase_inline_text_path();
         std::cout << "paged primary index tests passed\n";
     } catch (const std::exception& error) {
         std::cerr << "paged primary index tests failed: " << error.what() << '\n';

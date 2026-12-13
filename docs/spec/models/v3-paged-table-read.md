@@ -16,7 +16,7 @@ domains and overflow values use the common typed row reader.
 | Bind an append-only epoch and a canonical name | Check catalog identity, name tree, descriptor, schema and the qualified references. Charge each page read. | Bound schema and row directory, or the first binding error. Binding visits catalog metadata. |
 | Active, another live locator is available | Charge directory visits in encounter order and qualify the page, slot, RowId and version. Decode and own its exact values, then admit the row, cells and measured resident bytes before emitting it. | The next complete row. |
 | Fresh bound source, a caller needs only an unfiltered count | Walk the same checked live locators, admit each row and its schema width against the row/cell limits, then apply the same directory end witnesses. | One exact live-directory count. The source reaches end. |
-| Fresh bound source and the selected column has a nonempty unary BIGINT or TEXT index | Expose the primary column and the checked RowId high water for the caller's admission. An admitted point probe uses an argument of the exact key type and the existing checked comparator and index/directory/record witness under the same epoch and page budget. | One owning hit, or an index miss that requires directory confirmation. |
+| Fresh bound source and the selected column has a nonempty unary BIGINT or TEXT index | Expose the primary column and the checked RowId high water for the caller's admission. An admitted point probe uses an argument of the exact key type and the existing checked comparator and index/directory/record witness under the same epoch and page budget. A native file cursor checks the file's health and settles the recorded metadata charge before borrowing its qualified binding. A callback cursor repeats metadata binding through its reader. | One owning hit, or an index miss that requires directory confirmation. |
 | Index miss | Visit checked rows in directory order under the remaining page budget. Check the same typed key in each row. Reject the first reached failure or a row with an unindexed matching key. | Confirmed absence at directory end or terminal rejection. |
 | Active, directory exhausted | Check available table witnesses, including the consolidated prefix and unary index presence. Release traversal scratch. | End. Later calls return end. |
 | First failure | Return the selected binding, page, slot, format or capacity diagnostic and stop before visiting another row. | Terminal rejection. Later calls return closed. |
@@ -47,6 +47,19 @@ erased and skipped identities. A caller's execution proof can use it
 only as an upper bound on the number of logical rows, within the caller's
 work budget. A null index root retains the directory route.
 
+A native file cursor retains the successful descriptor, schema and key
+ordinal under its exact append-only epoch. The recorded metadata charge is
+the number of checked page requests made during binding, including any
+schema-backed name comparisons. Rewind preserves both the binding and the
+remaining page allowance. A probe reserves the same metadata charge as the
+ordinary path. Zero allowance rejects before consulting the file. With
+nonzero allowance the file's current health is checked before a shortened
+charge can reject. A successful charge reuses the already validated metadata
+of the retained epoch and starts physical reads at the primary index. The
+same checked point path resolves the reached index, directory, row payload
+and stored key. A caller-provided page reader retains its full callback
+sequence and first failure behavior.
+
 For an all-`BIGINT NOT NULL` schema within the inline codec width, a
 miss witness can decode the checked row into one reusable native span.
 The existing codec verifies the complete inline prefix, length, byte
@@ -67,9 +80,12 @@ overflow carrier. Counting takes time linear in the directory pages and
 locators visited with no decoded row allocation and no I/O beyond binding
 and directory pages. All binding, directory, record and overflow requests
 share one decrementing page budget. Repeated pages are charged when
-requested. Consecutive locators within one record page reuse its check.
-An indexed point read costs the bounded binding and one checked index path,
-plus a checked directory path and one decoded record on a hit. Miss
+requested or when settling the native point binding. Consecutive locators
+within one record page reuse its check. For `M` binding page requests, a
+native point probe after binding avoids `M` physical metadata requests and
+the repeated metadata decoding with constant auxiliary space. A probe
+follows one checked index path, plus a checked directory path and one
+decoded record on a hit. Miss
 confirmation adds the worst-case cost of a full checked directory scan
 while retaining only one decoded row.
 The source provides no logical-rank seek. Sparse RowIds and tombstones
@@ -82,4 +98,6 @@ callback, rejection at the first bad slot, and end and rejection behavior
 on subsequent calls. Compare hit, miss and first reached witness failure
 through the unary index, including a non-first key column and sparse RowIds.
 Compare earlier and later epochs as immutable root views and verify that
-the copying file reader's contracts remain unchanged.
+the copying file reader's contracts remain unchanged. Compare native and
+callback cursors at the exact page allowance and at cuts inside the metadata
+and data requests, with a second lookup after rewinding the same binding.

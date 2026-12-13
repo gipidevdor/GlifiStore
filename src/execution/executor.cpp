@@ -10910,11 +10910,11 @@ Result<PagedDmlResult> transform_paged_dml(const PagedDmlTable& source, const sq
             source.base_rows == 0 ||
             (update && source.consolidated_bigint_segment && source.base_rows == source.rows &&
              std::ranges::all_of(table.columns, ColumnSegment::stores_dense_bigints));
-        const bool point_shape = point_layout && width <= kMaxPagedPrimaryPointColumns &&
-                                 table.primary_key_columns.empty() && primary != table.columns.end() &&
-                                 (primary->type == SqlType::bigint ||
-                                  (update && source.base_rows == 0 && primary->type == SqlType::text)) &&
-                                 std::ranges::find(columns, primary_column) == columns.end();
+        const bool point_shape =
+            point_layout && width <= kMaxPagedPrimaryPointColumns && table.primary_key_columns.empty() &&
+            primary != table.columns.end() &&
+            (primary->type == SqlType::bigint || (source.base_rows == 0 && primary->type == SqlType::text)) &&
+            std::ranges::find(columns, primary_column) == columns.end();
         const auto* argument = point_shape ? primary_point_argument(table, primary_column, predicate,
                                                                     parameters, &bindings, nullptr)
                                            : nullptr;
@@ -10946,6 +10946,8 @@ Result<PagedDmlResult> transform_paged_dml(const PagedDmlTable& source, const sq
                 }
                 point_match = point_match && fits_paged_point_record(row.values, source.schema.columns);
                 retain(row.id, row.values, encoded_row_bytes(row.values));
+            } else if (point_match && primary->type == SqlType::text) {
+                point_match = fits_paged_point_record(row.values, source.schema.columns);
             }
             if (point_match) {
                 // The synchronous sink has consumed the row. Transfer its unassigned key without allocating.

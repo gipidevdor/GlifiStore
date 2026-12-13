@@ -5,6 +5,7 @@
 #include "catalog/paged_catalog_identity.hpp"
 #include "catalog/paged_catalog_reader.hpp"
 #include "catalog/paged_primary_read.hpp"
+#include "core/paged_transaction.hpp"
 #include "core/state.hpp"
 #include "execution/ordered_sort_work.hpp"
 #include "execution/paged_distinct_links.hpp"
@@ -347,6 +348,51 @@ void verify_visitor(const std::function<Result<PagedCatalogSummary>(const PagedC
             "traverse names and sparse rows in order and preserve requested layouts");
 }
 
+/// Compares binding reuse with a complete callback point walk at every page budget boundary.
+void verify_native_point_binding(paged::File& file) {
+    const auto epoch = take(file.pin_root_epoch());
+    const std::array keys{Value{std::int64_t{10}}, Value{std::int64_t{9}}};
+    for (const auto& key : keys) {
+        std::uint64_t requests = 0;
+        const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            ++requests;
+            return file.read_snapshot_page(*epoch, ref, kind, bytes);
+        };
+        auto reference = take(detail::PagedTableCursor::open(epoch, "alpha", read));
+        const auto binding = requests;
+        const auto expected = take(reference.find_primary(key));
+        const auto total = requests;
+        require(binding > 0 && total > 2 * binding, "the point oracle covers binding and data requests");
+        for (auto budget = binding; budget < total; ++budget) {
+            const detail::PagedTableReadLimits limits{.max_page_reads = budget};
+            auto ordinary = take(detail::PagedTableCursor::open(epoch, "alpha", read, limits));
+            auto native = take(detail::PagedTableCursor::open(epoch, "alpha", file, limits));
+            const auto checked = ordinary.find_primary(key);
+            const auto reused = native.find_primary(key);
+            rejects(checked, ErrorCode::limit, "the ordinary route rejects an incomplete request allowance");
+            rejects(reused, ErrorCode::limit, "the native route settles the same logical requests");
+            require(reused.error().message == checked.error().message,
+                    "both routes preserve the first exhausted allowance diagnostic");
+            rejects(native.next(), ErrorCode::closed, "a rejected native point read closes its cursor");
+        }
+        const auto check_result = [&](detail::PagedTableCursor& cursor) {
+            const auto row = take(cursor.find_primary(key));
+            require(row.has_value() == expected.has_value() && (!row || row->values == expected->values) &&
+                        !take(cursor.next()),
+                    "the native route returns the exact owning point row or checked absence");
+        };
+        auto exact = take(detail::PagedTableCursor::open(epoch, "alpha", file, {.max_page_reads = total}));
+        check_result(exact);
+        auto twice = take(detail::PagedTableCursor::open(epoch, "alpha", file,
+                                                         {.max_page_reads = total + (total - binding)}));
+        check_result(twice);
+        success(twice.rewind());
+        check_result(twice);
+        success(twice.rewind());
+        rejects(twice.find_primary(key), ErrorCode::limit, "rewind preserves the exhausted allowance");
+    }
+}
+
 /// Checks that durable high water survives file reopen and can exceed live IDs.
 void local_and_persisted() {
     auto fixture = fixture_for();
@@ -383,6 +429,7 @@ void local_and_persisted() {
     const auto row = take(read_paged_primary_row(*file, "alpha", std::int64_t{10}));
     require(row && row->values == std::vector<Value>{long_label(), std::int64_t{10}, 9.25, false},
             "reopen and read the complete typed row through the V3 page cache");
+    verify_native_point_binding(*file);
     verify_visitor([&](const PagedCatalogVisitor& visitor) -> Result<PagedCatalogSummary> {
         auto summary = take(read_paged_catalog(*file, {}, visitor));
         require(summary.table_id_high_water == 58,
@@ -852,48 +899,85 @@ void recover_composite_keys() {
         }
     } scratch{take(platform::create_private_scratch(std::filesystem::temp_directory_path()))};
 
-    for (const std::int64_t second_key : {6, 4, 2}) {
-        const bool duplicate = second_key == 4;
+    enum class Third { absent, duplicate, wrong_slot };
+
+    struct Scenario {
+        std::string_view name;
+        std::int64_t second;
+        std::string_view second_text;
+        Third third;
+    };
+
+    constexpr std::array scenarios{Scenario{"ordered", 2, "y", Third::absent},
+                                   Scenario{"equal", 4, "x", Third::absent},
+                                   Scenario{"inverted", 2, "x", Third::absent},
+                                   Scenario{"duplicate-after-inversion", 2, "x", Third::duplicate},
+                                   Scenario{"malformed-after-equal", 4, "x", Third::wrong_slot}};
+    for (const auto& test : scenarios) {
+        const bool ordered = test.second_text == "y";
+        const bool adjacent_duplicate = test.second == 4;
+        const bool duplicate = adjacent_duplicate || test.third == Third::duplicate;
         Fixture fixture;
         constexpr std::array<std::size_t, 2> key{1, 0};
-        const std::array<Column, 2> columns{Column{"a", SqlType::bigint, false, false},
-                                            Column{"b", SqlType::text, false, false}};
+        const std::array columns{Column{"a", SqlType::bigint, false, false},
+                                 Column{"b", SqlType::text, false, false}, Column{"body", SqlType::text}};
         const auto definition = schema(fixture, "composite", columns, 1, key);
         const auto page = fixture.next();
-        const std::array<Value, 2> first{std::int64_t{4}, std::string{"x"}};
-        const std::array<Value, 2> second{second_key, std::string{"x"}};
+        const std::array<Value, 3> first{std::int64_t{4}, std::string{"x"}, std::string(200, 'a')};
+        const std::array<Value, 3> second{test.second, std::string{test.second_text}, std::monostate{}};
         const auto record_a = take(paged::encode_row_values(first, columns, page, {}, std::nullopt, kBytes));
         const auto record_b = take(paged::encode_row_values(second, columns, page, {}, std::nullopt, kBytes));
-        const std::array records{paged::RowRecordImage{1, 1, record_a.record},
-                                 paged::RowRecordImage{2, 1, record_b.record}};
+        std::vector records{paged::RowRecordImage{1, 1, record_a.record},
+                            paged::RowRecordImage{2, 1, record_b.record}};
+        std::vector entries{paged::RowDirectoryEntry{1, 1, paged::RowRecordLocation{page, 1}},
+                            paged::RowDirectoryEntry{2, 1, paged::RowRecordLocation{page, 2}}};
+        if (test.third != Third::absent) {
+            records.push_back({3, 1, record_a.record});
+            const std::uint16_t slot = test.third == Third::wrong_slot ? 2 : 3;
+            entries.push_back({3, 1, paged::RowRecordLocation{page, slot}});
+        }
         require(fixture.add(paged::encode_row_page(page, kDatabase, 1, kSchemaVersion, records)) == page,
                 "compound rows keep their exact page coordinates");
-        const std::array entries{paged::RowDirectoryEntry{1, 1, paged::RowRecordLocation{page, 1}},
-                                 paged::RowDirectoryEntry{2, 1, paged::RowRecordLocation{page, 2}}};
         const auto directory =
             fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, 1, entries));
         const auto descriptor = fixture.add(paged::encode_table_descriptor(
             fixture.next(), kDatabase,
-            {1, kSchemaVersion, 1, 2, StorageMode::row, definition, directory, {}, {}}));
+            {1, kSchemaVersion, 1, entries.size(), StorageMode::row, definition, directory, {}, {}}));
         const std::array names{paged::CatalogNameEntry{"composite", 1, descriptor}};
         fixture.catalog_root(fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names)),
                              1);
-        const auto file = take(paged::File::create(
-            scratch.root / ("composite-" + std::to_string(second_key) + ".gsdb"), kDatabase));
+        const auto file =
+            take(paged::File::create(scratch.root / (std::string{test.name} + ".gsdb"), kDatabase));
         success(file->commit(fixture.anchor, fixture.pages));
-        auto catalog = detail::recover_paged_catalog(*file);
+        const auto epoch = take(file->pin_root_epoch());
+        const auto retained = detail::measure_paged_catalog(*file, *epoch);
+        const auto working = detail::PagedWorkingCatalog::open(*file, epoch, nullptr);
+        if (test.third == Third::wrong_slot) {
+            require(!retained && !working && working.error().code == ErrorCode::corruption &&
+                        working.error().message == "paged directory and row slot witnesses do not match" &&
+                        retained.error().message == working.error().message,
+                    "extent traversal reports the later bad record before deferred tuple equality");
+            continue;
+        }
+        require(retained && retained->tables.front().ordered_composite_keys == ordered,
+                "the retained scan certifies strict order in declaration order only");
+        const auto catalog = detail::recover_paged_catalog(*file);
         const auto extent = detail::measure_paged_catalog(*file);
         if (duplicate) {
             rejects(catalog, ErrorCode::corruption, "equal composite keys reject even without an index root");
-            rejects(extent, ErrorCode::corruption, "equal ordered tuples cannot supply an extent proof");
+            rejects(extent, adjacent_duplicate ? ErrorCode::corruption : ErrorCode::unsupported,
+                    "a non-strict sequence cannot supply the standalone extent proof");
+            require(!working && working.error().code == ErrorCode::corruption &&
+                        working.error().message == "duplicate persisted PRIMARY KEY",
+                    "the projected tuple spool rejects duplicates after any inversion");
         } else {
-            require(catalog &&
+            require(working && catalog &&
                         catalog->tables.at("composite").primary_key_columns ==
                             std::vector<std::size_t>{1, 0} &&
                         detail::checked_composite_key_order(catalog->tables.at("composite")),
                     "recovery retains declared composite key order and unique typed tuples");
-            if (second_key > 4) {
-                require(extent && extent->bytes == catalog->canonical_catalog_extent && extent->cells == 4,
+            if (ordered) {
+                require(extent && extent->bytes == catalog->canonical_catalog_extent && extent->cells == 6,
                         "strict compound ordering supplies the exact bounded catalog extent");
             } else {
                 rejects(extent, ErrorCode::unsupported,

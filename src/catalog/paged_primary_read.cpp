@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <new>
 #include <span>
 #include <utility>
@@ -25,10 +26,27 @@ namespace paged = storage::paged;
 
 struct ResolvedRow {
     Row row;
+    std::uint64_t id;
     std::uint64_t version;
     std::uint8_t directory_pages;
     std::optional<paged::SegmentRowLocation> segment;
 };
+
+/// Qualify a point-path reference before consulting the supplied allowance and reader.
+[[nodiscard]] auto read_checked_point_page(const paged::Anchor& anchor, const PagedCatalogPageReader& reader,
+                                           std::uint64_t& remaining) {
+    return [&anchor, &reader, &remaining](paged::PageRef ref, paged::PageKind kind,
+                                          std::span<std::byte> output) -> Result<void> {
+        if (!paged::valid_content_ref(anchor, ref) || output.size() != paged::kPageBytes) {
+            return paged::page_error(ErrorCode::corruption, "paged point reference escapes its checkpoint");
+        }
+        if (remaining == 0) {
+            return paged::page_error(ErrorCode::limit, "paged point read budget exhausted");
+        }
+        --remaining;
+        return reader(ref, kind, output);
+    };
+}
 
 /// Resolve one checked row-directory slot without exposing borrowed page bytes.
 [[nodiscard]] Result<ResolvedRow> read_record(const paged::Anchor& anchor,
@@ -92,7 +110,7 @@ struct ResolvedRow {
                                          "paged column row differs from the checked SQL record");
             }
         }
-        return ResolvedRow{std::move(*row), (**entry).version, directory_pages,
+        return ResolvedRow{std::move(*row), row_id, (**entry).version, directory_pages,
                            std::get<paged::SegmentRowLocation>((**entry).location)};
     }
 
@@ -129,7 +147,32 @@ struct ResolvedRow {
     if (!row) {
         return std::unexpected(std::move(row.error()));
     }
-    return ResolvedRow{std::move(*row), record->version, directory_pages, std::nullopt};
+    return ResolvedRow{std::move(*row), row_id, record->version, directory_pages, std::nullopt};
+}
+
+/// Resolve one checked index path and prove that its live row owns the exact typed key.
+[[nodiscard]] Result<std::optional<ResolvedRow>>
+read_indexed_record(const paged::Anchor& anchor, const paged::TableDescriptor& table,
+                    const paged::SchemaDefinition& schema, paged::PrimaryIndexBinding binding,
+                    const Value& key, const PagedCatalogPageReader& reader, std::size_t row_bytes,
+                    std::span<const std::byte> expected_record = {}) {
+    const auto found =
+        paged::lookup_primary_index(table.primary_index, anchor.identity, binding, key, reader);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    if (!*found) {
+        return std::nullopt;
+    }
+    auto row = read_record(anchor, table, schema, **found, row_bytes, reader, expected_record);
+    if (!row) {
+        return std::unexpected(std::move(row.error()));
+    }
+    if (row->row.values[binding.key_column] != key) {
+        return paged::page_error(ErrorCode::corruption,
+                                 "paged primary index key differs from the stored row");
+    }
+    return std::move(*row);
 }
 
 } // namespace
@@ -149,17 +192,7 @@ read_paged_primary_row(const paged::Anchor& anchor, const paged::RootSet& roots,
     if (roots.catalog.is_null()) {
         return paged::page_error(ErrorCode::execution, "unknown paged table");
     }
-    const PagedCatalogPageReader checked = [&](paged::PageRef ref, paged::PageKind kind,
-                                               std::span<std::byte> output) -> Result<void> {
-        if (!paged::valid_content_ref(anchor, ref) || output.size() != paged::kPageBytes) {
-            return paged::page_error(ErrorCode::corruption, "paged point reference escapes its checkpoint");
-        }
-        if (limits.max_page_reads == 0) {
-            return paged::page_error(ErrorCode::limit, "paged point read budget exhausted");
-        }
-        --limits.max_page_reads;
-        return reader(ref, kind, output);
-    };
+    const PagedCatalogPageReader checked = read_checked_point_page(anchor, reader, limits.max_page_reads);
 
     paged::PageImage image;
     if (auto loaded = checked(roots.catalog, paged::PageKind::catalog, image); !loaded) {
@@ -198,28 +231,51 @@ read_paged_primary_row(const paged::Anchor& anchor, const paged::RootSet& roots,
     }
     const auto ordinal = static_cast<std::uint32_t>(primary - schema->columns.begin());
     const paged::PrimaryIndexBinding binding{bound.table_id, bound.schema_version, primary->type, ordinal};
-    const auto found =
-        paged::lookup_primary_index(bound.primary_index, anchor.identity, binding, key, checked);
-    if (!found) {
-        return std::unexpected(found.error());
-    }
-    if (!*found) {
-        return std::nullopt;
-    }
-    auto row = read_record(anchor, bound, *schema, **found, limits.row_bytes, checked, expected_record);
+    auto row =
+        read_indexed_record(anchor, bound, *schema, binding, key, checked, limits.row_bytes, expected_record);
     if (!row) {
         return std::unexpected(std::move(row.error()));
     }
-    if (row->row.values[ordinal] != key) {
-        return paged::page_error(ErrorCode::corruption,
-                                 "paged primary index key differs from the stored row");
+    if (!*row) {
+        return std::nullopt;
     }
     if (witness) {
-        *witness = {*catalog,    name,         bound,      binding,
-                    **found,     row->version, name_pages, row->directory_pages,
-                    row->segment};
+        *witness = {*catalog,       name,
+                    bound,          binding,
+                    (**row).id,     (**row).version,
+                    name_pages,     (**row).directory_pages,
+                    (**row).segment};
     }
-    return std::move(row->row);
+    return std::move((**row).row);
+} catch (const std::bad_alloc&) {
+
+    return paged::page_error(ErrorCode::limit, "cannot allocate paged primary row");
+}
+
+/// Use the same point witness for a cursor that already owns this epoch's metadata.
+[[nodiscard]] Result<std::optional<Row>>
+read_bound_paged_primary_row(const paged::Anchor& anchor, const paged::TableDescriptor& table,
+                             const paged::SchemaDefinition& schema, std::size_t primary_column,
+                             const Value& key, const PagedCatalogPageReader& reader,
+                             std::size_t row_bytes) try {
+    if (!reader || !paged::valid_anchor(anchor) || primary_column >= schema.columns.size() ||
+        !schema.columns[primary_column].primary_key) {
+        return paged::page_error(ErrorCode::invalid_argument, "invalid bound paged primary column");
+    }
+    static_assert(paged::kMaxSchemaColumns <= std::numeric_limits<std::uint32_t>::max());
+    const paged::PrimaryIndexBinding binding{table.table_id, table.schema_version,
+                                             schema.columns[primary_column].type,
+                                             static_cast<std::uint32_t>(primary_column)};
+    auto remaining = std::numeric_limits<std::uint64_t>::max();
+    const PagedCatalogPageReader checked = read_checked_point_page(anchor, reader, remaining);
+    auto row = read_indexed_record(anchor, table, schema, binding, key, checked, row_bytes);
+    if (!row) {
+        return std::unexpected(std::move(row.error()));
+    }
+    if (!*row) {
+        return std::nullopt;
+    }
+    return std::move((**row).row);
 } catch (const std::bad_alloc&) {
 
     return paged::page_error(ErrorCode::limit, "cannot allocate paged primary row");

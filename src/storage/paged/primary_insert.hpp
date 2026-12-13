@@ -7,7 +7,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace glifistore::storage::paged {
@@ -46,5 +48,12 @@ plan_bigint_primary_insert(const Anchor& base, PageRef root, PrimaryIndexBinding
 plan_bigint_primary_erase(const Anchor& base, PageRef root, PrimaryIndexBinding binding, std::int64_t key,
                           std::uint64_t expected_row_id, std::span<const PageRef> destinations,
                           const PrimaryIndexPageReader& reader);
+
+/// Copy a typed inline path without changing its interior occupancy.
+/// Decline external fences, an empty nonroot leaf or a larger fence that cannot fit.
+[[nodiscard]] Result<std::optional<PrimaryIndexErasePlan>>
+plan_inline_text_primary_erase(const Anchor& base, PageRef root, PrimaryIndexBinding binding,
+                               std::string_view key, std::uint64_t expected_row_id,
+                               std::span<const PageRef> destinations, const PrimaryIndexPageReader& reader);
 
 } // namespace glifistore::storage::paged

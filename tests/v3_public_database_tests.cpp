@@ -1003,8 +1003,8 @@ void paged_update_keeps_untouched_locations(const std::filesystem::path& path) {
             "a checked miss publishes its table revision and retains the original directory");
 }
 
-/// Change one inline TEXT row while retaining the typed primary index and untouched locators.
-void paged_text_point_update(const std::filesystem::path& path) {
+/// Edit and erase one inline TEXT row while sharing the untouched durable pages.
+void paged_text_point_mutations(const std::filesystem::path& path) {
     std::string key = "code-170";
     key.push_back('\0');
     key += "with an embedded zero byte";
@@ -1033,10 +1033,8 @@ void paged_text_point_update(const std::filesystem::path& path) {
             return file->read_page(ref, kind, bytes);
         };
         const auto entry = [&](std::uint64_t id) {
-            const auto found = take(
+            return take(
                 paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, id, read));
-            require(found.has_value(), "the expected TEXT identity has a durable locator");
-            return *found;
         };
         return std::tuple{anchor, table, entry(170), entry(171)};
     };
@@ -1067,9 +1065,9 @@ void paged_text_point_update(const std::filesystem::path& path) {
 
     const auto [after, current, new_row, untouched] = inspect();
     require(after.high_water - before.high_water <= 8 && current.primary_index == previous.primary_index &&
-                current.row_id_high_water == previous.row_id_high_water && new_row.row_id == old_row.row_id &&
-                new_row.version == current.revision && new_row.location != old_row.location &&
-                untouched == neighbor,
+                current.row_id_high_water == previous.row_id_high_water && old_row && new_row && neighbor &&
+                new_row->row_id == old_row->row_id && new_row->version == current.revision &&
+                new_row->location != old_row->location && untouched == neighbor,
             "inline TEXT point UPDATE copies only bounded ancestor paths and the edited row");
 
     const std::string overflow(70'000, 'x');
@@ -1086,6 +1084,42 @@ void paged_text_point_update(const std::filesystem::path& path) {
         require(take(db.query(matched, parameters)).rows.front().values ==
                     std::vector<Value>{overflow, Value{170}},
                 "overflow fallback preserves the binary TEXT key and value after reopen");
+        require(take(db.execute("UPDATE ledger SET body = ? WHERE code = ?", updated.front(), key))
+                        .affected_rows == 1,
+                "the checked fallback restores the inline row");
+    }
+    const auto [populated, indexed, target, sibling] = inspect();
+    {
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        auto transaction = take(db.begin_transaction());
+        const auto rejected = transaction.execute("DELETE FROM ledger WHERE code = ?", key, key);
+        reject(rejected, ErrorCode::invalid_argument, "a surplus parameter prevents TEXT deletion");
+        require(rejected.error().message == "SQL parameter count mismatch" &&
+                    take(transaction.query(matched, parameters)).rows.front().values == updated,
+                "rejection leaves the typed key visible to the same transaction");
+        require(take(transaction.execute("DELETE FROM ledger WHERE ? = code", key)).affected_rows == 1 &&
+                    take(transaction.query(matched, parameters)).rows.empty(),
+                "a private TEXT erasure hides only its exact binary key");
+        success(transaction.commit());
+        require(take(db.query(matched, parameters)).rows.empty() &&
+                    take(pinned.query(matched, parameters)).rows.front().values == updated,
+                "publication keeps the earlier root available to its pinned reader");
+    }
+    const auto [erased, remaining, removed, survivor] = inspect();
+    require(target && sibling && removed && removed->row_id == target->row_id &&
+                removed->version == remaining.revision &&
+                std::holds_alternative<paged::RowTombstone>(removed->location) && survivor == sibling &&
+                remaining.primary_index != indexed.primary_index &&
+                remaining.row_id_high_water == indexed.row_id_high_water &&
+                remaining.revision > indexed.revision && erased.high_water - populated.high_water <= 10,
+            "TEXT erasure copies bounded ancestor paths and preserves the exact survivor locator");
+    {
+        const auto db = take(Database::open(path));
+        require(take(db.query(matched, parameters)).rows.empty() &&
+                    take(db.query("SELECT n FROM ledger WHERE code = 'code-171'")).rows.front().values ==
+                        std::vector<Value>{Value{171}},
+                "the reopened index preserves the checked miss and the adjacent hit");
     }
 }
 
@@ -1454,7 +1488,7 @@ int main() try {
     paged_delete_composite_keys(scratch.path() / "paged-delete-composite.gsdb");
     paged_delete_demotes_keyless_segments(scratch.path() / "paged-delete-segment.gsdb");
     paged_update_keeps_untouched_locations(scratch.path() / "paged-update.gsdb");
-    paged_text_point_update(scratch.path() / "paged-text-point.gsdb");
+    paged_text_point_mutations(scratch.path() / "paged-text-point.gsdb");
     paged_update_demotes_column_segments(scratch.path() / "paged-column-update.gsdb");
     paged_delete_keeps_survivor_locations(scratch.path() / "paged-delete.gsdb");
     packed_consolidation_tiles();

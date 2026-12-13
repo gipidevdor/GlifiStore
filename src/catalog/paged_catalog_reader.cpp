@@ -497,6 +497,8 @@ class TableScan {
         !limits_.defer_composite_keys && !recovery_ && !limits_.verify_ordered_composite_keys) {
         return std::unexpected(Error{ErrorCode::unsupported, "paged catalog reader needs a tuple index"});
     }
+    counts_.ordered_composite_keys =
+        !recovery_ && limits_.verify_primary_keys && !schema_.primary_key_columns.empty();
     const auto key = std::ranges::find(schema_.columns, true, &Column::primary_key);
     if (key != schema_.columns.end()) {
         key_column_ = static_cast<std::size_t>(key - schema_.columns.begin());
@@ -656,10 +658,14 @@ Result<void> TableScan::accept_row(const paged::RowDirectoryEntry& entry, Row&& 
         const auto order = compare_composite_key_members(key, [&](std::size_t column) {
             return previous_composite_key_[component++] <=> row.values[column];
         });
-        if (order == 0) {
+        if (limits_.defer_composite_keys) {
+            if (!(order < 0)) {
+                counts_.ordered_composite_keys = false;
+                previous_composite_key_.clear();
+            }
+        } else if (order == 0) {
             return corrupt("duplicate persisted PRIMARY KEY");
-        }
-        if (!(order < 0)) {
+        } else if (!(order < 0)) {
             return paged::page_error(ErrorCode::unsupported,
                                      "paged compound PRIMARY KEY order needs recovery");
         }
@@ -669,7 +675,7 @@ Result<void> TableScan::accept_row(const paged::RowDirectoryEntry& entry, Row&& 
             return visited;
         }
     }
-    if (!key.empty() && limits_.verify_primary_keys && !limits_.defer_composite_keys) {
+    if (counts_.ordered_composite_keys) {
         previous_composite_key_.clear();
         previous_composite_key_.reserve(key.size());
         for (const auto column : key) {
@@ -1174,26 +1180,25 @@ struct PagedTableCursor::Impl {
     };
 
     Impl(std::shared_ptr<const paged::RootEpoch> retained, PagedCatalogPageReader reader,
-         PagedTableReadLimits admitted, const paged::File* file)
-        : epoch(std::move(retained)), read(std::move(reader)), limits(admitted),
+         PagedTableReadLimits admitted, const paged::File* native)
+        : epoch(std::move(retained)), read(std::move(reader)), file(native), limits(admitted),
           checked_reader([this](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
               return read_checked(ref, kind, bytes);
           }),
-          record_reader(
-              [this, file](paged::PageRef ref, paged::PageImage& image) -> Result<paged::RowPageView> {
-                  if (file) {
-                      if (auto admitted = admit_read(ref, image.size()); !admitted) {
-                          return std::unexpected(std::move(admitted.error()));
-                      }
-                      return file->read_snapshot_row_page(*epoch, ref, table.table_id, table.schema_version,
-                                                          image);
+          record_reader([this](paged::PageRef ref, paged::PageImage& image) -> Result<paged::RowPageView> {
+              if (file) {
+                  if (auto admitted = admit_read(ref, image.size()); !admitted) {
+                      return std::unexpected(std::move(admitted.error()));
                   }
-                  if (auto loaded = read_checked(ref, paged::PageKind::row, image); !loaded) {
-                      return std::unexpected(std::move(loaded.error()));
-                  }
-                  return paged::RowPageView::open(image, ref, epoch->anchor().identity, table.table_id,
-                                                  table.schema_version);
-              }),
+                  return file->read_snapshot_row_page(*epoch, ref, table.table_id, table.schema_version,
+                                                      image);
+              }
+              if (auto loaded = read_checked(ref, paged::PageKind::row, image); !loaded) {
+                  return std::unexpected(std::move(loaded.error()));
+              }
+              return paged::RowPageView::open(image, ref, epoch->anchor().identity, table.table_id,
+                                              table.schema_version);
+          }),
           records(epoch->anchor().identity, checked_reader, record_reader) {}
 
     [[nodiscard]] bool content_page(paged::PageRef ref) const noexcept {
@@ -1225,6 +1230,7 @@ struct PagedTableCursor::Impl {
     [[nodiscard]] Result<void> bind(std::string_view name) {
         const auto& anchor = epoch->anchor();
         const auto& roots = epoch->roots();
+        const auto initial_reads = limits.max_page_reads;
         const auto unknown = [name] {
             return std::unexpected(Error{ErrorCode::invalid_argument, "unknown table: " + std::string(name)});
         };
@@ -1281,6 +1287,7 @@ struct PagedTableCursor::Impl {
             schema_extent += column.name.size();
         }
         projected_bigints = std::ranges::all_of(schema.columns, ColumnSegment::stores_dense_bigints);
+        binding_page_reads = initial_reads - limits.max_page_reads;
         return rewind();
     }
 
@@ -1588,13 +1595,33 @@ struct PagedTableCursor::Impl {
         });
     }
 
+    /// Settle the ordinary binding charge before borrowing retained metadata from the file cursor.
+    [[nodiscard]] Result<std::optional<Row>> read_primary(std::size_t column, const Value& key) {
+        if (!file) {
+            return read_paged_primary_row(epoch->anchor(), epoch->roots(), schema.table_name, key,
+                                          checked_reader,
+                                          {.max_page_reads = std::numeric_limits<std::uint64_t>::max(),
+                                           .schema_bytes = std::min(limits.schema_bytes, kMaxCatalogBytes),
+                                           .row_bytes = row_budget()});
+        }
+        // The first charged metadata read would check file health before the second charge.
+        if (limits.max_page_reads != 0) {
+            if (auto current = file->anchor(); !current) {
+                return std::unexpected(std::move(current.error()));
+            }
+        }
+        if (limits.max_page_reads < binding_page_reads) {
+            limits.max_page_reads = 0;
+            return limit("paged catalog page read budget exhausted");
+        }
+        limits.max_page_reads -= binding_page_reads;
+        return read_bound_paged_primary_row(epoch->anchor(), table, schema, column, key, checked_reader,
+                                            row_budget());
+    }
+
     /// Resolve a checked hit or confirm absence against the authoritative row directory.
-    [[nodiscard]] Result<std::optional<Row>> find_primary(const Value& key) {
-        auto row =
-            read_paged_primary_row(epoch->anchor(), epoch->roots(), schema.table_name, key, checked_reader,
-                                   {.max_page_reads = std::numeric_limits<std::uint64_t>::max(),
-                                    .schema_bytes = std::min(limits.schema_bytes, kMaxCatalogBytes),
-                                    .row_bytes = row_budget()});
+    [[nodiscard]] Result<std::optional<Row>> find_primary(std::size_t column, const Value& key) {
+        auto row = read_primary(column, key);
         if (!row) {
             return row;
         }
@@ -1618,6 +1645,7 @@ struct PagedTableCursor::Impl {
 
     const std::shared_ptr<const paged::RootEpoch> epoch;
     const PagedCatalogPageReader read;
+    const paged::File* const file;
     PagedTableReadLimits limits;
     paged::TableDescriptor table{};
     paged::SchemaDefinition schema;
@@ -1632,6 +1660,7 @@ struct PagedTableCursor::Impl {
     std::size_t cells{};
     std::size_t schema_extent{};
     std::size_t resident_bytes{};
+    std::uint64_t binding_page_reads{};
     std::uint64_t last_row_id{};
     bool last_row_is_segment{};
     std::optional<std::size_t> primary_column;
@@ -1844,7 +1873,7 @@ Result<std::optional<Row>> PagedTableCursor::find_primary(const Value& key) try 
         return paged::page_error(ErrorCode::invalid_argument,
                                  "paged table point lookup requires a fresh index and a matching key type");
     }
-    auto row = impl_->find_primary(key);
+    auto row = impl_->find_primary(*column, key);
     impl_->finish(row ? Impl::State::ended : Impl::State::rejected);
     return row;
 } catch (const std::bad_alloc&) {
@@ -1968,7 +1997,8 @@ template <typename Scan>
             if (rows != summary.live_rows || rows < table.consolidated_rows) {
                 return corrupt("paged consolidated prefix exceeds its live rows");
             }
-            extent.tables.push_back({table.table_id, rows, extent.cells, extent.bytes});
+            extent.tables.push_back(
+                {table.table_id, rows, extent.cells, extent.bytes, summary.ordered_composite_keys});
             return {};
         }};
     if (auto scanned = scan(visitor); !scanned) {

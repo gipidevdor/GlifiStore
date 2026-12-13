@@ -10,10 +10,12 @@
 
 #include <algorithm>
 #include <cassert>
+#include <concepts>
 #include <cstddef>
 #include <limits>
 #include <map>
 #include <new>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -53,20 +55,22 @@ struct Checkpoint {
     }
 };
 
-/// Copy a checked source one row at a time into a discardable indexed owner.
-[[nodiscard]] Result<void> stage_cursor(PagedTableCursor& cursor, PagedTableBuffer& rows, std::size_t count) {
-    for (;;) {
+/// Copy a checked source one row at a time into a discardable owner.
+template <typename Append>
+    requires std::same_as<std::invoke_result_t<const Append&, std::uint64_t, Row&>, Result<void>>
+[[nodiscard]] Result<void> stage_cursor(PagedTableCursor& cursor, std::size_t count, const Append& append) {
+    for (std::size_t ordinal = 0;; ++ordinal) {
         auto row = cursor.next();
         if (!row) {
             return std::unexpected(std::move(row.error()));
         }
         if (!*row) {
-            return rows.size() == count ? Result<void>{} : bad_geometry();
+            return ordinal == count ? Result<void>{} : bad_geometry();
         }
-        if (rows.size() == count) {
+        if (ordinal == count) {
             return bad_geometry();
         }
-        if (auto added = rows.append(cursor.last_row_id(), **row); !added) {
+        if (auto added = append(cursor.last_row_id(), **row); !added) {
             return added;
         }
     }
@@ -78,7 +82,8 @@ struct Checkpoint {
                                                 const Checkpoint& checkpoint) {
     for (std::size_t index = 0; index < checkpoint.metadata.tables.size(); ++index) {
         const auto& table = checkpoint.metadata.tables[index];
-        if (!table.compound_key) {
+        const auto& extent = checkpoint.extent.tables[index];
+        if (!table.compound_key || extent.ordered_composite_keys) {
             continue;
         }
         auto cursor = PagedTableCursor::open(epoch, table.name, file);
@@ -86,13 +91,31 @@ struct Checkpoint {
             return std::unexpected(std::move(cursor.error()));
         }
         const auto& schema = cursor->schema();
-        PagedTableBuffer rows(schema.columns.size());
-        if (auto copied = stage_cursor(*cursor, rows, checkpoint.extent.tables[index].rows); !copied) {
+        const auto& key = schema.primary_key_columns;
+        std::vector<Column> columns;
+        std::vector<std::size_t> ordinals;
+        columns.reserve(key.size());
+        ordinals.reserve(key.size());
+        for (const auto column : key) {
+            ordinals.push_back(columns.size());
+            columns.push_back(schema.columns[column]);
+        }
+        PagedTableBuffer rows(columns.size());
+        Row tuple;
+        tuple.values.reserve(columns.size());
+        const auto append = [&](std::uint64_t id, Row& row) {
+            tuple.values.clear();
+            for (const auto column : key) {
+                tuple.values.push_back(std::move(row.values[column]));
+            }
+            return rows.append(id, tuple);
+        };
+        if (auto copied = stage_cursor(*cursor, extent.rows, append); !copied) {
             return copied;
         }
         const auto order = prepare_paged_key_order(
-            schema.columns, schema.primary_key_columns, rows.size(),
-            [&](std::size_t ordinal) { return rows.read(ordinal); }, ErrorCode::corruption);
+            columns, ordinals, rows.size(), [&](std::size_t ordinal) { return rows.read(ordinal); },
+            ErrorCode::corruption);
         if (!order) {
             return std::unexpected(order.error());
         }
@@ -555,7 +578,8 @@ Result<void> PagedWorkingCatalog::stage_consolidation(std::set<std::string, std:
         }
         auto candidate =
             std::make_unique<PrivateTable>(cursor->schema(), table.table.requested_layout, false);
-        if (auto copied = stage_cursor(*cursor, candidate->rows, rows); !copied) {
+        const auto append = [&](std::uint64_t id, const Row& row) { return candidate->rows.append(id, row); };
+        if (auto copied = stage_cursor(*cursor, rows, append); !copied) {
             return copied;
         }
         auto keys = verify_private_keys(*candidate);

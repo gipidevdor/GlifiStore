@@ -33,6 +33,35 @@ delete the snapshot has the original tombstone identity and no index entry
 for it. A later insert does not reuse this RowId. Durable reclamation of
 obsolete pages follows its separate ownership model.
 
+## Inline TEXT path copying
+
+A row-backed unary TEXT equality on an inline row can carry the same
+stable RowId into publication. The SQL transformer continues to scan and
+stage survivors in RowId order under the ordinary work and error contract.
+The current root, schema, descriptor and typed lookup must name the exact
+row selected for deletion. Inspect the selected index leaf and branch path using
+the checked TEXT ordering and inherited fences. Reject out-of-base
+references and aliasing among copied pages and retained edges. Preserve
+the predecessor's sibling references and key mappings.
+
+The bounded TEXT path admits a root leaf or a leaf with a nonempty
+successor, and copies each reached page at the same height. A one-entry
+root leaf becomes a null root. A nonroot empty leaf, external key on a
+copied page, or a longer replacement fence that exceeds packed capacity
+declines this shape. The streamed V3 replacement remains available in
+those cases and when the optional TEXT path exhausts its read or placement
+allowance. This lets ordinary placement use its admitted reserve credits.
+Shape admission issues no persistent writes. The row
+tombstone, surviving fences, name path and new descriptor become durable
+together under the existing WAL.
+
+For height `H`, the TEXT refinement visits at most `H + 1` index pages
+and retains bounded inline key bytes and child coordinates per level.
+On a declined attempt, the ordinary successor is prepared after this
+bounded path inspection. Verify variable-width first keys, exact byte
+equality with embedded zeros, preserved sibling references, corruption
+and reservation priority, empty-leaf fallback and root collapse.
+
 ## Bounds and verification
 
 For directory height `D` and index height `H`, the operation follows one

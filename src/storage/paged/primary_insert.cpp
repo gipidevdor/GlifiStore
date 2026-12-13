@@ -15,6 +15,7 @@
 #include <limits>
 #include <new>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -343,6 +344,15 @@ struct EraseShape {
 }
 
 /// Verify that every physical edge retained by the copied nodes has one owner.
+[[nodiscard]] bool aliases_erase_edges(std::span<std::uint64_t> replaced, std::span<std::uint64_t> retained) {
+    std::ranges::sort(replaced);
+    std::ranges::sort(retained);
+    return std::ranges::adjacent_find(replaced) != replaced.end() ||
+           std::ranges::adjacent_find(retained) != retained.end() ||
+           std::ranges::any_of(
+               retained, [replaced](std::uint64_t id) { return std::ranges::binary_search(replaced, id); });
+}
+
 [[nodiscard]] bool aliases_erase_edges(const IndexPath& path, const EraseShape& shape) {
     std::array<std::uint64_t, 2 * kMaxPrimaryIndexHeight + 1U> displaced;
     displaced[0] = path.leaf.id;
@@ -366,13 +376,7 @@ struct EraseShape {
             }
         }
     }
-    auto replaced = std::span(displaced).first(count);
-    std::ranges::sort(replaced);
-    std::ranges::sort(retained);
-    return std::ranges::adjacent_find(replaced) != replaced.end() ||
-           std::ranges::adjacent_find(retained) != retained.end() ||
-           std::ranges::any_of(
-               retained, [replaced](std::uint64_t id) { return std::ranges::binary_search(replaced, id); });
+    return aliases_erase_edges(std::span(displaced).first(count), retained);
 }
 
 /// Replace two neighboring parent links after merging or borrowing.
@@ -606,6 +610,240 @@ Result<PrimaryIndexErasePlan> plan_bigint_primary_erase(const Anchor& base, Page
         return page_error(ErrorCode::limit, "paged primary index erasure needs more pages");
     }
     return stage_erase(base, binding, *path, *shape, destinations);
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+namespace {
+
+struct TextEraseBranch {
+    PageRef ref;
+    std::uint8_t height;
+    std::size_t selected;
+    std::size_t used;
+    std::vector<Value> minima;
+    std::vector<PageRef> children;
+};
+
+[[nodiscard]] PrimaryIndexKeyView text_key_view(std::string_view key) noexcept {
+    return {std::as_bytes(std::span{key.data(), key.size()})};
+}
+
+[[nodiscard]] Result<TextEraseBranch> read_text_erase_branch(const Anchor& base, PageRef ref,
+                                                             const PrimaryIndexView& node,
+                                                             PrimaryIndexBinding binding,
+                                                             std::size_t selected) {
+    TextEraseBranch branch{ref,      node.height(),
+                           selected, kPrimaryIndexHeaderBytes + node.size() * kPrimaryIndexBranchSlotBytes,
+                           {},       {}};
+    branch.minima.reserve(node.size());
+    branch.children.reserve(node.size());
+    for (std::size_t ordinal = 0; ordinal < node.size(); ++ordinal) {
+        const auto child = *node.child(ordinal);
+        if (!valid_content_ref(base, child)) {
+            return page_error(ErrorCode::corruption, "paged TEXT index child is outside base");
+        }
+        auto value = read_primary_index_key(node.key(ordinal), base.identity, binding);
+        if (!value) {
+            return std::unexpected(std::move(value.error()));
+        }
+        branch.used += node.key(ordinal).inline_bytes.size();
+        branch.minima.push_back(std::move(*value));
+        branch.children.push_back(child);
+    }
+    return branch;
+}
+
+[[nodiscard]] bool aliases_text_erase_path(PageRef leaf, std::span<const TextEraseBranch> path) {
+    std::array<std::uint64_t, kMaxPrimaryIndexHeight + 1U> displaced;
+    auto active = std::span(displaced).first(path.size() + 1);
+    active.front() = leaf.id;
+    std::vector<std::uint64_t> retained;
+    for (std::size_t depth = 0; depth < path.size(); ++depth) {
+        const auto& branch = path[depth];
+        active[depth + 1] = branch.ref.id;
+        for (std::size_t slot = 0; slot < branch.children.size(); ++slot) {
+            if (slot != branch.selected) {
+                retained.push_back(branch.children[slot].id);
+            }
+        }
+    }
+    return aliases_erase_edges(active, retained);
+}
+
+[[nodiscard]] Result<std::optional<PrimaryIndexErasePlan>>
+stage_text_erase(const Anchor& base, PageRef leaf, const PrimaryIndexView& node, std::size_t selected,
+                 PrimaryIndexBinding binding, std::span<TextEraseBranch> path,
+                 std::span<const PageRef> destinations) {
+    if (aliases_text_erase_path(leaf, path)) {
+        return page_error(ErrorCode::corruption, "paged TEXT index erasure aliases the base graph");
+    }
+    if (node.size() == 1) {
+        if (!path.empty()) {
+            return std::nullopt;
+        }
+        return std::optional{PrimaryIndexErasePlan{{}, {}, {leaf}}};
+    }
+
+    std::vector<Value> keys;
+    std::vector<PrimaryIndexEntry> entries;
+    keys.reserve(node.size() - 1);
+    entries.reserve(node.size() - 1);
+    for (std::size_t ordinal = 0; ordinal < node.size(); ++ordinal) {
+        if (ordinal != selected) {
+            auto key = read_primary_index_key(node.key(ordinal), base.identity, binding);
+            if (!key) {
+                return std::unexpected(std::move(key.error()));
+            }
+            keys.push_back(std::move(*key));
+            entries.push_back({std::cref(keys.back()), *node.row_id(ordinal)});
+        }
+    }
+    const Value* lower = &keys.front();
+    for (auto branch = path.rbegin(); branch != path.rend(); ++branch) {
+        auto& fence = branch->minima[branch->selected];
+        const auto old_extent = std::get<std::string>(fence).size();
+        const auto next_extent = std::get<std::string>(*lower).size();
+        if (next_extent > kPagePayloadBytes - branch->used + old_extent) {
+            return std::nullopt;
+        }
+        fence = *lower;
+        lower = &branch->minima.front();
+    }
+    if (destinations.size() < path.size() + 1) {
+        return page_error(ErrorCode::limit, "paged TEXT index erasure needs more pages");
+    }
+
+    PrimaryIndexErasePlan plan{};
+    plan.images.reserve(path.size() + 1);
+    plan.displaced_index.reserve(path.size() + 1);
+    plan.index_root = destinations.front();
+    auto leaf_image = encode_primary_index_leaf(plan.index_root, base.identity, binding, entries);
+    if (!leaf_image) {
+        return std::unexpected(std::move(leaf_image.error()));
+    }
+    plan.images.push_back(std::move(*leaf_image));
+    plan.displaced_index.push_back(leaf);
+    std::vector<PrimaryIndexChild> links;
+    for (auto branch = path.rbegin(); branch != path.rend(); ++branch) {
+        branch->children[branch->selected] = plan.index_root;
+        links.clear();
+        links.reserve(branch->children.size());
+        for (std::size_t slot = 0; slot < branch->children.size(); ++slot) {
+            links.push_back({std::cref(branch->minima[slot]), branch->children[slot]});
+        }
+        plan.index_root = destinations[plan.images.size()];
+        auto image =
+            encode_primary_index_branch(plan.index_root, base.identity, binding, branch->height, links);
+        if (!image) {
+            return std::unexpected(std::move(image.error()));
+        }
+        plan.images.push_back(std::move(*image));
+        plan.displaced_index.push_back(branch->ref);
+    }
+    return std::optional{std::move(plan)};
+}
+
+} // namespace
+
+Result<std::optional<PrimaryIndexErasePlan>>
+plan_inline_text_primary_erase(const Anchor& base, PageRef root, PrimaryIndexBinding binding,
+                               std::string_view key, std::uint64_t expected_row_id,
+                               std::span<const PageRef> destinations,
+                               const PrimaryIndexPageReader& reader) try {
+    if (!valid_anchor(base) || base.generation == 0 || binding.table_id == 0 || binding.schema_version == 0 ||
+        binding.key_column >= kMaxRowValueColumns || expected_row_id == 0 || !reader ||
+        (!root.is_null() && !valid_content_ref(base, root))) {
+        return page_error(ErrorCode::invalid_argument, "invalid paged primary index erasure");
+    }
+    if (binding.key_type != SqlType::text || key.size() > kMaxInlinePrimaryKeyBytes) {
+        return std::nullopt;
+    }
+    if (auto admitted = admit_destinations(base, destinations, kMaxPrimaryIndexEraseImages,
+                                           "paged erasure exceeds generation or frame bounds");
+        !admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+    if (root.is_null()) {
+        return page_error(ErrorCode::conflict, "paged primary key mapping changed");
+    }
+
+    // Let the checked decoder admit each inline node without reading external key payloads.
+    const PrimaryIndexPageReader decline_external = [](PageRef, PageKind, std::span<std::byte>) {
+        return Result<void>{page_error(ErrorCode::unsupported, "paged TEXT erase needs inline fences")};
+    };
+    const auto probe = text_key_view(key);
+    std::vector<TextEraseBranch> path;
+    std::optional<PrimaryIndexKeyView> lower;
+    std::optional<PrimaryIndexKeyView> upper;
+    std::optional<std::uint8_t> expected_height;
+    PageImage scratch;
+    auto ref = root;
+    for (std::size_t depth = 0; depth <= kMaxPrimaryIndexHeight; ++depth) {
+        if (auto read = reader(ref, PageKind::index, scratch); !read) {
+            return std::unexpected(std::move(read.error()));
+        }
+        auto node = PrimaryIndexView::open(scratch, ref, base.identity, binding, decline_external);
+        if (!node) {
+            if (node.error().code == ErrorCode::unsupported) {
+                return std::nullopt;
+            }
+            return std::unexpected(std::move(node.error()));
+        }
+        if (expected_height && node->height() != *expected_height) {
+            return page_error(ErrorCode::corruption, "paged TEXT index height does not match");
+        }
+        if (node->has_external_keys()) {
+            // A singleton or empty inline neighbor may require no external comparison read.
+            return std::nullopt;
+        }
+        const auto edge = [&](PrimaryIndexKeyView reached, const std::optional<PrimaryIndexKeyView>& fence,
+                              std::strong_ordering required) -> Result<void> {
+            if (fence) {
+                auto order = compare_primary_index_keys(reached, *fence, base.identity, binding);
+                if (!order) {
+                    return std::unexpected(std::move(order.error()));
+                }
+                if (*order != required) {
+                    return page_error(ErrorCode::corruption, "paged TEXT index edge does not match");
+                }
+            }
+            return {};
+        };
+        if (auto checked = edge(node->key(0), lower, std::strong_ordering::equal); !checked) {
+            return std::unexpected(std::move(checked.error()));
+        }
+        if (auto checked = edge(node->key(node->size() - 1), upper, std::strong_ordering::less); !checked) {
+            return std::unexpected(std::move(checked.error()));
+        }
+        const auto position = node->locate(probe.inline_bytes);
+        if (!position) {
+            return std::unexpected(position.error());
+        }
+        if (!*position || (node->height() == 0 && node->row_id(**position) != expected_row_id)) {
+            return page_error(ErrorCode::conflict, "paged primary key mapping changed");
+        }
+        if (node->height() == 0) {
+            return stage_text_erase(base, ref, *node, **position, binding, path, destinations);
+        }
+        if (depth == 0) {
+            path.reserve(node->height());
+        }
+        auto branch = read_text_erase_branch(base, ref, *node, binding, **position);
+        if (!branch) {
+            return std::unexpected(std::move(branch.error()));
+        }
+        path.push_back(std::move(*branch));
+        const auto& owner = path.back();
+        lower = text_key_view(std::get<std::string>(owner.minima[owner.selected]));
+        if (owner.selected + 1 < owner.minima.size()) {
+            upper = text_key_view(std::get<std::string>(owner.minima[owner.selected + 1]));
+        }
+        expected_height = static_cast<std::uint8_t>(owner.height - 1);
+        ref = owner.children[owner.selected];
+    }
+    return page_error(ErrorCode::corruption, "paged primary index height exceeded");
 } catch (const std::bad_alloc&) {
 
     return std::unexpected(Error{ErrorCode::limit, {}});

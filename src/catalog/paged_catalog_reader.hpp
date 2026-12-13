@@ -42,6 +42,7 @@ struct PagedCatalogTableSummary {
     std::uint64_t live_rows{};
     std::uint64_t tombstones{};
     std::uint64_t primary_keys{};
+    bool ordered_composite_keys = false;
 };
 
 struct PagedCatalogSummary {
@@ -72,6 +73,7 @@ struct PagedCatalogTableExtent {
     std::size_t rows;
     std::size_t cumulative_cells;
     std::size_t cumulative_bytes;
+    bool ordered_composite_keys = false;
 };
 
 struct PagedCatalogExtent {
@@ -85,7 +87,7 @@ struct PagedCatalogExtent {
 /// An unsupported proof requests ordinary catalog recovery.
 [[nodiscard]] Result<PagedCatalogExtent> measure_paged_catalog(const storage::paged::File& file);
 
-/// Count a retained catalog. The caller separately admits compound keys on this exact root.
+/// Count a retained catalog. The caller separately admits compound keys lacking a strict order proof.
 [[nodiscard]] Result<PagedCatalogExtent> measure_paged_catalog(const storage::paged::File& file,
                                                                const storage::paged::RootEpoch& snapshot);
 
