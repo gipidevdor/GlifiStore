@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "execution/paged_table.hpp"
 #include "glifistore/types.hpp"
 #include "storage/paged/file.hpp"
 
@@ -37,6 +38,31 @@ enum class PagedCatalogChange { logical, consolidation };
 using PagedCatalogImages =
     std::variant<std::vector<storage::paged::PageImage>, storage::paged::StagedPageImages>;
 using PagedInsertRowReader = std::function<Result<Row>()>;
+
+/// One checked difference from the exact predecessor table.
+struct PagedPointWrite {
+    enum class Kind { insert, update, erase, unchanged };
+
+    Kind kind;
+    std::int64_t key;
+    std::uint64_t row_id;
+    std::size_t ordinal;
+};
+
+/// Borrows the caller's checked and immutable successor through synchronous planning.
+struct PagedTableWrite {
+    std::string_view name;
+    std::span<const Column> columns;
+    std::span<const std::size_t> primary_key_columns;
+    StorageMode storage;
+    std::uint64_t row_id_high_water;
+    std::size_t consolidated_rows;
+    std::size_t row_count;
+    std::function<Result<PagedWriteRow>(std::size_t)> read;
+    /// Required for a nonempty unary index. Each invocation returns an original row ordinal.
+    std::function<Result<std::size_t>(std::size_t)> read_key_ordinal;
+    std::optional<PagedPointWrite> point{};
+};
 
 class PagedCatalogCommitPlan {
   public:
@@ -73,6 +99,9 @@ class PagedCatalogCommitPlan {
                                                                    PagedCatalogChange);
     friend Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const storage::paged::File&,
                                                                           const PagedConsolidationPlan&);
+    friend Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const storage::paged::File&,
+                                                                        const storage::paged::RootEpoch&,
+                                                                        std::span<const PagedTableWrite>);
     friend Result<PagedCatalogCommitPlan>
     plan_catalog_paged_insert(const storage::paged::File&, std::shared_ptr<const storage::paged::RootEpoch>,
                               std::string_view, std::size_t, std::size_t, const PagedInsertRowReader&);
@@ -147,6 +176,12 @@ plan_paged_consolidation_commit(const storage::paged::File& file, const PagedCon
 plan_catalog_publication(const storage::paged::File& file, const CatalogState& candidate,
                          const std::set<std::string, std::less<>>& changed_tables,
                          PagedCatalogChange change = PagedCatalogChange::logical);
+
+/// Prepare one WAL plan under the serialized current owner. Write names are strictly increasing.
+/// The caller checks dependencies, logical capacity, key constraints and callback ownership before planning.
+[[nodiscard]] Result<PagedCatalogCommitPlan>
+plan_paged_table_replacements(const storage::paged::File& file, const storage::paged::RootEpoch& latest,
+                              std::span<const PagedTableWrite> writes);
 
 /// Prepare a checked keyless append. The caller has settled logical SQL errors and catalog limits.
 /// The synchronous reader supplies exactly the admitted rows under the current serialized epoch.

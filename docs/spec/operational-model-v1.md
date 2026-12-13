@@ -132,6 +132,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Parallel engine experiment | [Parallel engine benchmark](models/parallel-engine-benchmark.md); `benchmarks/parallel_engine.cpp` |
 | Native SQL latency and process peak RSS | [RSS benchmark](models/select-rss-benchmark.md); `benchmarks/select_rss.cpp` |
 | Public V3 catalog, WAL and recovery | [SQL file authority](models/v3-public-sql-publication.md); `src/core/database.cpp`, `src/storage/paged/file.cpp` |
+| Private V3 writes, cross-table publication and restore | [Private paged SQL](models/v3-private-paged-sql.md), [paged mutation](models/v3-paged-mutation-transform.md), [streamed table replacement](models/v3-streamed-table-replacement.md), [append checkpoint](models/v3-private-append-checkpoint.md) |
 | In-memory primary-key lookup and ordinal ownership | [Memory primary-key lookup](models/memory-primary-key-lookup.md) · `src/core/memory_primary_key.cpp`, `src/catalog/catalog_validation.cpp` |
 | In-memory SQL point UPDATE binding, work and preparation | [Memory point UPDATE](models/memory-point-update.md) · `src/execution/executor.cpp` |
 | In-memory primary-key reads and filtered counts | [Memory point SELECT](models/memory-point-select.md) · `src/execution/executor.cpp` |
@@ -159,6 +160,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Binding, SQL coercion and relational execution | [Frontend/tooling](models/frontend-tooling.md); `src/execution/executor.cpp` |
 | Sorted durable projection payloads | [Private SQL rows](models/v3-private-sql-rows.md) |
 | Durable SELECT result pages, ordering and DISTINCT | [Paged statement results](models/v3-paged-statement-results.md) |
+| Durable grouping topology, cardinality and member chains | [Paged grouping](models/v3-paged-grouping.md) |
 | Explicit V3 content page reclamation | [Page reclamation](models/v3-page-reclamation.md) |
 | Durable paged row deletion and fixed-width updates | [Paged DELETE](models/v3-paged-delete.md), [paged UPDATE](models/v3-paged-update.md) |
 | Durable paged column placement | [Paged consolidation](models/v3-paged-consolidation.md) |

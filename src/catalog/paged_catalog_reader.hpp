@@ -35,6 +35,7 @@ struct PagedCatalogReadLimits {
     std::size_t row_bytes = 64 * 1024 * 1024;
     bool verify_primary_keys = true;
     bool verify_ordered_composite_keys = false;
+    bool defer_composite_keys = false;
 };
 
 struct PagedCatalogTableSummary {
@@ -58,6 +59,7 @@ struct PagedCatalogTableReference {
     storage::paged::PageRef descriptor;
     std::optional<storage::paged::CatalogNameOverflow> overflow;
     storage::paged::TableDescriptor table;
+    bool compound_key = false;
 };
 
 struct PagedCatalogMetadata {
@@ -82,6 +84,10 @@ struct PagedCatalogExtent {
 /// Count the canonical logical catalog under the exact serialized file owner.
 /// An unsupported proof requests ordinary catalog recovery.
 [[nodiscard]] Result<PagedCatalogExtent> measure_paged_catalog(const storage::paged::File& file);
+
+/// Count a retained catalog. The caller separately admits compound keys on this exact root.
+[[nodiscard]] Result<PagedCatalogExtent> measure_paged_catalog(const storage::paged::File& file,
+                                                               const storage::paged::RootEpoch& snapshot);
 
 /// Each callback borrows the current values for its invocation and may observe a prefix on failure.
 /// An omitted callback emits nothing. Counts cover only the requested proofs.
@@ -207,6 +213,11 @@ class PagedTableCursor {
 /// The returned names own their bytes. The caller retains the file and serializes access.
 [[nodiscard]] Result<PagedCatalogMetadata> read_paged_catalog_metadata(const storage::paged::File& file,
                                                                        PagedCatalogReadLimits limits = {});
+
+/// Read checked schema and descriptor references through the retained epoch's page authority.
+[[nodiscard]] Result<PagedCatalogMetadata>
+read_paged_catalog_metadata(const storage::paged::File& file, const storage::paged::RootEpoch& snapshot,
+                            PagedCatalogReadLimits limits = {});
 
 /// Assemble private SQL owners from the checked current V3 catalog. The caller retains the file.
 [[nodiscard]] Result<CatalogState> recover_paged_catalog(const storage::paged::File& file);

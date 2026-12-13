@@ -129,7 +129,8 @@ glifistore_native(glifistore_storage)
 set(engine_catalog_sources src/core/database.cpp src/core/memory_primary_key.cpp src/catalog/catalog_validation.cpp
     src/catalog/paged_catalog_reader.cpp src/catalog/paged_primary_read.cpp
     src/catalog/paged_catalog_writer.cpp src/execution/executor.cpp src/execution/json_predicate.cpp
-    src/execution/paged_row_spool.cpp src/platform/named_zone.cpp
+    src/execution/paged_row_spool.cpp src/execution/paged_table.cpp src/core/paged_transaction.cpp
+    src/platform/named_zone.cpp
     src/platform/ordered_sort_work.cpp src/platform/fulltext_word.cpp src/platform/packed_bigint_match.cpp
     src/platform/packed_bigint_storage.cpp)
 add_library(glifistore_engine ${engine_catalog_sources})
@@ -236,6 +237,9 @@ if(BUILD_TESTING)
     endforeach()
     add_test(NAME adaptive_execution COMMAND glifistore_engine_tests --adaptive-execution)
     add_test(NAME paged_execution COMMAND glifistore_engine_tests --paged-execution)
+    foreach(operator IN ITEMS join ranking group membership)
+        add_test(NAME paged_${operator}_coordinates COMMAND glifistore_engine_tests --paged-${operator})
+    endforeach()
     add_executable(glifistore_v3_public_database_tests tests/v3_public_database_tests.cpp)
     target_include_directories(glifistore_v3_public_database_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(glifistore_v3_public_database_tests PRIVATE glifistore_engine)

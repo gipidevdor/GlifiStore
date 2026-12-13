@@ -1269,6 +1269,10 @@ Result<void> File::admit_snapshot_read(const RootEpoch& epoch, PageRef ref, Page
     return admit_page_coordinates(epoch.anchor(), epoch.roots(), ref, kind, extent);
 }
 
+bool File::owns_epoch(const RootEpoch& epoch) const noexcept {
+    return impl_->epochs && impl_->epochs->owns(epoch);
+}
+
 Result<void> File::read_snapshot_page(const RootEpoch& epoch, PageRef ref, PageKind kind,
                                       std::span<std::byte> destination) const {
     if (auto admitted = admit_snapshot_read(epoch, ref, kind, destination.size()); !admitted) {

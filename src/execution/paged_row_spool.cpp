@@ -47,7 +47,8 @@ static_assert(std::same_as<Value, std::variant<std::monostate, std::int64_t, dou
 constexpr auto kTagBytes = sizeof(std::uint8_t);
 constexpr auto kMetadataBytes = 2 * sizeof(std::uint32_t);
 constexpr auto kMaxBodyBytes = kMaxCatalogBytes;
-static_assert(kMaxBodyBytes < std::numeric_limits<std::uint32_t>::max());
+constexpr auto kMaxIdentifiedBodyBytes = kMaxCatalogBytes + kMaxStatementTextBytes + sizeof(std::uint64_t);
+static_assert(kMaxIdentifiedBodyBytes < std::numeric_limits<std::uint32_t>::max());
 
 [[nodiscard]] std::unexpected<Error> invalid_record() noexcept {
     return failure_with_optional_text(ErrorCode::corruption, "invalid private SQL row record");
@@ -209,33 +210,45 @@ template <typename Scalar> [[nodiscard]] Result<Value> admitted_scalar(Result<Sc
 
 } // namespace
 
-PagedRowSpool::PagedRowSpool(std::unique_ptr<vfs::detail::NativeFile> file, std::uint64_t byte_limit) noexcept
-    : file_(std::move(file)), byte_limit_(byte_limit) {}
+PagedRowSpool::PagedRowSpool(std::unique_ptr<vfs::detail::NativeFile> file, std::uint64_t byte_limit,
+                             IdentityMode identity) noexcept
+    : file_(std::move(file)), byte_limit_(byte_limit), identity_(identity) {}
 
 PagedRowSpool::~PagedRowSpool() = default;
 PagedRowSpool::PagedRowSpool(PagedRowSpool&& other) noexcept = default;
 
-Result<PagedRowSpool> PagedRowSpool::open(std::uint64_t byte_limit) {
-    if (byte_limit < kRecordOverhead || byte_limit > platform::NativeFileBackend::maximum_offset()) {
+Result<PagedRowSpool> PagedRowSpool::open(std::uint64_t byte_limit, IdentityMode identity) {
+    const auto minimum = kRecordOverhead + (identity == IdentityMode::row_id ? kIdentityBytes : 0);
+    if (byte_limit < minimum || byte_limit > platform::NativeFileBackend::maximum_offset()) {
         return row_limit();
     }
     auto file = vfs::detail::open_private_scratch_file();
     if (!file) {
         return std::unexpected(std::move(file.error()));
     }
-    return PagedRowSpool{std::move(*file), byte_limit};
+    return PagedRowSpool{std::move(*file), byte_limit, identity};
 }
 
-Result<std::uint64_t> PagedRowSpool::append(const Row& row) try {
+void PagedRowSpool::restore_extent(std::uint64_t extent) noexcept {
+    assert(extent <= extent_);
+    extent_ = extent;
+}
+
+Result<std::uint64_t> PagedRowSpool::append(const Row& row, std::uint64_t row_id) try {
     if (!file_) {
         return failure_with_optional_text(ErrorCode::closed, "private SQL rows are closed");
     }
+    if ((identity_ == IdentityMode::row_id) != (row_id != 0)) {
+        return invalid_record();
+    }
     const auto available = byte_limit_ - extent_;
-    if (row.values.size() > kMaxColumns || available < kRecordOverhead) {
+    const auto identity_bytes = identity_ == IdentityMode::row_id ? kIdentityBytes : 0;
+    if (row.values.size() > kMaxColumns || available < kRecordOverhead + identity_bytes) {
         return row_limit();
     }
-    const auto body_limit = std::min<std::uint64_t>(kMaxBodyBytes, available - kRecordOverhead);
-    std::size_t body_size = 0;
+    const auto max_body = identity_ == IdentityMode::row_id ? kMaxIdentifiedBodyBytes : kMaxBodyBytes;
+    const auto body_limit = std::min<std::uint64_t>(max_body, available - kRecordOverhead);
+    std::size_t body_size = identity_bytes;
     for (const auto& cell : row.values) {
         const auto* string = std::get_if<std::string>(&cell);
         if (string && string->size() > kMaxTextBytes) {
@@ -254,6 +267,9 @@ Result<std::uint64_t> PagedRowSpool::append(const Row& row) try {
     take_write(header, static_cast<std::uint32_t>(row.values.size()));
     const auto body = header.subspan(sizeof(std::uint32_t));
     auto remaining = body;
+    if (identity_ == IdentityMode::row_id) {
+        take_write(remaining, row_id);
+    }
     for (const auto& cell : row.values) {
         encode_cell(remaining, cell);
     }
@@ -268,7 +284,7 @@ Result<std::uint64_t> PagedRowSpool::append(const Row& row) try {
     return row_limit();
 }
 
-Result<Row> PagedRowSpool::read(std::uint64_t offset, std::uint64_t* successor) try {
+Result<Row> PagedRowSpool::read(std::uint64_t offset, std::uint64_t* successor, std::uint64_t* row_id) try {
     if (!file_) {
         return failure_with_optional_text(ErrorCode::closed, "private SQL rows are closed");
     }
@@ -283,7 +299,8 @@ Result<Row> PagedRowSpool::read(std::uint64_t offset, std::uint64_t* successor) 
     const auto body_size = core::read_le<std::uint32_t>(metadata.first<sizeof(std::uint32_t)>());
     const auto degree = core::read_le<std::uint32_t>(metadata.last<sizeof(std::uint32_t)>());
     const auto checksum = core::read_le<std::uint32_t>(std::span{header}.last<sizeof(std::uint32_t)>());
-    if (degree > kMaxColumns || degree > body_size || body_size > kMaxBodyBytes ||
+    const auto max_body = identity_ == IdentityMode::row_id ? kMaxIdentifiedBodyBytes : kMaxBodyBytes;
+    if (degree > kMaxColumns || degree > body_size || body_size > max_body ||
         body_size > extent_ - offset - kRecordOverhead) {
         return invalid_record();
     }
@@ -299,6 +316,14 @@ Result<Row> PagedRowSpool::read(std::uint64_t offset, std::uint64_t* successor) 
     Row row;
     row.values.reserve(degree);
     std::span<const std::byte> remaining{bytes_};
+    std::uint64_t id = 0;
+    if (identity_ == IdentityMode::row_id) {
+        const auto decoded = take_read<std::uint64_t>(remaining);
+        if (!decoded || *decoded == 0) {
+            return invalid_record();
+        }
+        id = *decoded;
+    }
     for (std::uint32_t index = 0; index < degree; ++index) {
         auto cell = decode_cell(remaining);
         if (!cell) {
@@ -312,6 +337,9 @@ Result<Row> PagedRowSpool::read(std::uint64_t offset, std::uint64_t* successor) 
     if (successor) {
         // The frame extent was checked against the remaining file size before decoding.
         *successor = offset + kRecordOverhead + body_size;
+    }
+    if (row_id) {
+        *row_id = id;
     }
     return row;
 } catch (const std::bad_alloc&) {

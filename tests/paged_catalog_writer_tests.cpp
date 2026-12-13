@@ -11,8 +11,10 @@
 #include "storage/paged/primary_insert.hpp"
 #include "storage/paged/row_values.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -152,6 +154,167 @@ void publish_and_reopen(const std::filesystem::path& directory) {
                 take(detail::read_paged_catalog(*file, {}, collect_rows(rows))).table_id_high_water == 2 &&
                 rows == expected,
             "reopen verifies both tables, unary keys and overflow cells");
+}
+
+/// Publish multiple streamed versions through one WAL with row, segment and index witnesses.
+void publish_streamed_replacements(const std::filesystem::path& directory) {
+    const auto path = directory / "streamed-replacements.gsdb";
+    const auto initial =
+        catalog({"CREATE TABLE ledger (id TEXT PRIMARY KEY, payload BIGINT NOT NULL) "
+                 "STORAGE ROW",
+                 "INSERT INTO ledger VALUES ('before', 1)", "CREATE TABLE purge (n BIGINT) STORAGE ROW",
+                 "INSERT INTO purge VALUES (2)", "CREATE TABLE retained (n BIGINT) STORAGE ROW",
+                 "INSERT INTO retained VALUES (3)"});
+    const std::array ledger{Column{"id", SqlType::text, true, false},
+                            Column{"payload", SqlType::bigint, false, false}};
+    const std::array matrix{Column{"id", SqlType::bigint, false, false}, Column{"n", SqlType::bigint}};
+    const std::array purge{Column{"n", SqlType::bigint}};
+    constexpr std::size_t count = 64;
+    const auto key_at = [](std::size_t ordinal) {
+        const auto rank = count - ordinal;
+        auto value = std::to_string(1000 + rank);
+        value.append(rank % 17 == 0 ? 5000 : 3500, 'k');
+        return value;
+    };
+    const std::array expected_matrix{Row{{Value{7}, Value{70}}}, Row{{Value{9}, Value{std::monostate{}}}},
+                                     Row{{Value{10}, Value{100}}}, Row{{Value{14}, Value{140}}}};
+    const std::array<std::uint64_t, 4> matrix_ids{7, 9, 10, 14};
+    const std::array writes{
+        detail::PagedTableWrite{.name = "ledger",
+                                .columns = ledger,
+                                .primary_key_columns = {},
+                                .storage = StorageMode::row,
+                                .row_id_high_water = count * 2 + 7,
+                                .consolidated_rows = 0,
+                                .row_count = count,
+                                .read = [&](std::size_t ordinal) -> Result<detail::PagedWriteRow> {
+                                    const Row row{
+                                        {key_at(ordinal), Value{static_cast<std::int64_t>(ordinal)}}};
+                                    return detail::PagedWriteRow{2 * ordinal + 1, row};
+                                },
+                                .read_key_ordinal = [](std::size_t ordinal) -> Result<std::size_t> {
+                                    return count - 1 - ordinal;
+                                }},
+        detail::PagedTableWrite{.name = "matrix",
+                                .columns = matrix,
+                                .primary_key_columns = {},
+                                .storage = StorageMode::column,
+                                .row_id_high_water = 18,
+                                .consolidated_rows = 3,
+                                .row_count = expected_matrix.size(),
+                                .read = [&](std::size_t ordinal) -> Result<detail::PagedWriteRow> {
+                                    return detail::PagedWriteRow{matrix_ids.at(ordinal),
+                                                                 expected_matrix.at(ordinal)};
+                                },
+                                .read_key_ordinal = {}},
+        detail::PagedTableWrite{.name = "purge",
+                                .columns = purge,
+                                .primary_key_columns = {},
+                                .storage = StorageMode::row,
+                                .row_id_high_water = 1,
+                                .consolidated_rows = 0,
+                                .row_count = 0,
+                                .read = {},
+                                .read_key_ordinal = {}}};
+
+    paged::Anchor acknowledged;
+    {
+        auto file = take(paged::File::open_or_create(path, kDatabase));
+        auto seeded = take(detail::plan_catalog_additions(*file, initial));
+        success(detail::publish_paged_catalog(*file, seeded));
+        auto old = take(file->pin_root_epoch());
+        const auto base = take(detail::read_paged_catalog_metadata(*file));
+        auto malformed = writes;
+        malformed.front().read_key_ordinal = [&count](std::size_t) -> Result<std::size_t> { return count; };
+        rejects(detail::plan_paged_table_replacements(*file, *old, malformed), ErrorCode::corruption,
+                "an invalid key ordinal rejects the entire private replacement");
+        require(take(file->anchor()) == old->anchor(),
+                "a rejected replacement retains the exact base generation");
+
+        auto plan = take(detail::plan_paged_table_replacements(*file, *old, writes));
+        require(plan.base() == old->anchor() && plan.target().generation == old->anchor().generation + 1,
+                "three table revisions share one planned publication");
+        success(detail::publish_paged_catalog(*file, plan));
+        acknowledged = plan.target();
+        const auto current = take(detail::read_paged_catalog_metadata(*file));
+        require(current.tables.size() == 4 && current.tables[0].table.schema == base.tables[0].table.schema &&
+                    current.tables[1].table.table_id == base.table_id_high_water + 1 &&
+                    !current.tables[1].table.segment_manifest.is_null() &&
+                    current.tables[1].table.consolidated_rows == 3 &&
+                    current.tables[2].table.row_directory.is_null() &&
+                    current.tables[2].table.row_id_high_water == 1 &&
+                    current.tables[3].descriptor == base.tables[2].descriptor,
+                "only changed descriptors are replaced and the new table has a native segment");
+        const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_snapshot_page(*old, ref, kind, bytes);
+        };
+        const auto pinned = take(detail::read_paged_primary_row(old->anchor(), old->roots(), "ledger",
+                                                                Value{std::string{"before"}}, read));
+        require(pinned && pinned->values.back() == Value{1},
+                "the older index still resolves its original key");
+        rejects(detail::plan_paged_table_replacements(*file, *old, writes), ErrorCode::conflict,
+                "an older root cannot plan replacements against the current owner");
+    }
+
+    auto file = take(paged::File::open(path));
+    const auto key = key_at(count - 17);
+    auto row = take(detail::read_paged_primary_row(*file, "ledger", Value{key}));
+    require(row &&
+                row->values == std::vector<Value>{Value{key}, Value{static_cast<std::int64_t>(count - 17)}} &&
+                take(file->anchor()) == acknowledged,
+            "reopen resolves an external TEXT key through the streamed branch fences");
+    auto epoch = take(file->pin_root_epoch());
+    auto cursor = take(detail::PagedTableCursor::open(epoch, "matrix", *file));
+    for (std::size_t i = 0; i < expected_matrix.size(); ++i) {
+        const auto actual = take(cursor.next());
+        require(actual && actual->values == expected_matrix[i].values &&
+                    cursor.last_row_id() == matrix_ids[i],
+                "reopen preserves NULL, encounter order and every issued segment and tail RowId");
+    }
+    require(!take(cursor.next()), "the streamed matrix terminates exactly once");
+}
+
+/// Restore the same private owner after crossing a sealed offset window and rewriting its suffix.
+void restore_private_append_prefix() {
+    detail::PagedTableBuffer rows(1);
+    auto empty = rows.checkpoint();
+    success(rows.append(1, Row{{Value{std::string{"discarded first frame"}}}}));
+    rows.restore(std::move(empty));
+    require(rows.size() == 0 && rows.last_row_id() == 0 && !rows.read(0),
+            "restoring before first open hides the initial private frame");
+
+    constexpr auto prefix = detail::PagedRowOffsets::kPrefixRows;
+    constexpr auto stride = detail::PagedRowOffsets::kRowsPerPage;
+    constexpr auto stable = prefix + 2 * stride - 2;
+    constexpr auto end = stable + 2 * stride + 9;
+    const auto id = [](std::size_t ordinal) { return 2 * ordinal + 1; };
+    const auto number = [](std::size_t ordinal) { return Row{{Value{static_cast<std::int64_t>(ordinal)}}}; };
+    for (std::size_t ordinal = 0; ordinal < stable; ++ordinal) {
+        success(rows.append(id(ordinal), number(ordinal)));
+    }
+    require(take(rows.read(prefix + 3)).values.values == number(prefix + 3).values,
+            "the original sealed offset page can be cached");
+    auto partial = rows.checkpoint();
+    for (std::size_t ordinal = stable; ordinal < end; ++ordinal) {
+        success(rows.append(id(ordinal), number(ordinal)));
+    }
+    constexpr auto rewritten = stable + stride;
+    require(take(rows.read(rewritten)).values.values == number(rewritten).values,
+            "a speculative read caches a newly sealed offset page");
+    rows.restore(std::move(partial));
+    require(rows.size() == stable && rows.last_row_id() == id(stable - 1) && !rows.read(stable) &&
+                take(rows.read(stable - 1)).values.values == number(stable - 1).values &&
+                take(rows.read(prefix + 3)).values.values == number(prefix + 3).values,
+            "rollback restores the old partial offset page and keeps older sealed coordinates");
+
+    const Row updated{{Value{std::string(40, 'r')}}};
+    for (std::size_t ordinal = stable; ordinal < end; ++ordinal) {
+        success(rows.append(id(ordinal), updated));
+    }
+    const auto replacement = take(rows.read(rewritten));
+    require(replacement.id == id(rewritten) && replacement.values.values == updated.values &&
+                take(rows.read(stable - 1)).values.values == number(stable - 1).values,
+            "a later append overwrites the hidden suffix and resolves the newer variable frame offsets");
 }
 
 /// Reject inadmissible profiles and extent failures before writing the file.
@@ -663,6 +826,8 @@ void update_through_public_sql(const std::filesystem::path& directory) {
 int main() try {
     const glifistore::test::ScratchDirectory scratch;
     publish_and_reopen(scratch.path());
+    publish_streamed_replacements(scratch.path());
+    restore_private_append_prefix();
     reject_private_preparation(scratch.path());
     erase_and_reopen(scratch.path());
     erase_at_full_name_probe_budget(scratch.path());

@@ -8,6 +8,11 @@ acceptance evidence.
 
 ### Added
 
+- V3 transactions stage general INSERT, UPDATE and DELETE through private pages.
+  Reads see changes in the same transaction, and commit revalidates the
+  affected tables before publishing one WAL plan. General consolidation
+  streams typed rows and eligible BIGINT column groups through the same writer.
+  [Paged transactions](docs/spec/models/v3-private-paged-sql.md)
 - Durable autocommit CREATE TABLE and keyless INSERT prepare and publish
   through the V3 pager. Catalog accounting keeps exact per-table prefixes
   for the acknowledged root. Large indexed SQL intermediates page their

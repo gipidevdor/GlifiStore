@@ -6,6 +6,10 @@
 #include "catalog/paged_catalog_reader.hpp"
 #include "catalog/paged_primary_read.hpp"
 #include "core/state.hpp"
+#include "execution/ordered_sort_work.hpp"
+#include "execution/paged_distinct_links.hpp"
+#include "execution/paged_dml.hpp"
+#include "glifistore/sql/parser.hpp"
 #include "platform/private_scratch.hpp"
 #include "storage/paged/catalog_tree.hpp"
 #include "storage/paged/column_segment.hpp"
@@ -23,7 +27,10 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
+#include <map>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -896,6 +903,304 @@ void recover_composite_keys() {
     }
 }
 
+/// Check full private candidates, delayed transfer errors and exact RowIds across statement shapes.
+void transform_private_mutations() {
+    const paged::SchemaDefinition schema{
+        "ledger", {Column{"id", SqlType::bigint, true, false}, Column{"label", SqlType::text}}};
+    using detail::PagedWriteRow;
+    const std::array old{PagedWriteRow{17, Row{{std::int64_t{2}, std::string{"old"}}}},
+                         PagedWriteRow{23, Row{{std::int64_t{3}, std::string{"retained"}}}}};
+    std::vector<PagedWriteRow> staged;
+    const auto run = [&](std::string_view sql_text, std::span<const Value> parameters = {},
+                         std::uint64_t high_water = 31, bool reject_stage = false,
+                         std::size_t base_rows = 1) {
+        std::size_t next = 0;
+        staged.clear();
+        return detail::transform_paged_dml(
+            {schema, StorageMode::hybrid, old.size(), base_rows, high_water}, take(sql::parse(sql_text)),
+            parameters,
+            [&]() -> Result<std::optional<PagedWriteRow>> {
+                if (next == old.size()) {
+                    return std::nullopt;
+                }
+                return std::optional{old[next++]};
+            },
+            [&](std::uint64_t id, const Row& values) -> Result<void> {
+                if (reject_stage) {
+                    return std::unexpected(Error{ErrorCode::io, "test private transfer failure"});
+                }
+                staged.push_back({id, values});
+                return {};
+            },
+            [&](const detail::PagedDmlResult& candidate) -> Result<void> {
+                auto order = detail::prepare_paged_key_order(
+                    schema.columns, schema.primary_key_columns, candidate.rows,
+                    [&](std::size_t ordinal) -> Result<PagedWriteRow> { return staged.at(ordinal); });
+                if (!order) {
+                    return std::unexpected(std::move(order.error()));
+                }
+                return {};
+            });
+    };
+
+    const auto updated = take(run("UPDATE ledger SET id = id + 20, label = 'replacement' WHERE id = 2"));
+    require(updated.rows == 2 && updated.base_rows == 0 && !updated.point &&
+                updated.row_id_high_water == 31 && updated.row_bytes == updated.old_row_bytes + 8 &&
+                updated.affected_rows == 1 && staged[0].id == 17 &&
+                staged[0].values.values == std::vector<Value>{std::int64_t{22}, std::string{"replacement"}} &&
+                staged[1].id == 23 && staged[1].values.values == old[1].values.values,
+            "variable-width key UPDATE retains stable RowIds and validates the whole successor");
+    const auto deleted = take(run("DELETE FROM ledger WHERE id = 2"));
+    require(deleted.rows == 1 && deleted.base_rows == 0 && !deleted.point && deleted.affected_rows == 1 &&
+                deleted.row_id_high_water == 31 && staged.front().id == 23,
+            "DELETE retains the surviving identity and high water");
+    const auto point = take(run("UPDATE ledger SET label = 'next' WHERE 3 = id", {}, 31, false, 0));
+    require(point.affected_rows == 1 && point.point && point.point->key == 3 && point.point->row_id == 23 &&
+                point.point->ordinal == 1 && staged.back().values.values[1] == Value{std::string{"next"}},
+            "exact row-backed UPDATE carries the stable point identity and its encounter ordinal");
+    const auto erased = take(run("DELETE FROM ledger WHERE id = 2", {}, 31, false, 0));
+    require(erased.point && erased.point->key == 2 && erased.point->row_id == 17 &&
+                erased.point->ordinal == 0 && staged.size() == 1 && staged.front().id == 23,
+            "exact row-backed DELETE carries the omitted point identity");
+    const std::array null_parameter{Value{std::monostate{}}};
+    const auto absent =
+        take(run("UPDATE ledger SET label = 'absent' WHERE id = ?", null_parameter, 31, false, 0));
+    require(absent.affected_rows == 0 && !absent.point && staged.size() == old.size(),
+            "an exact NULL key leaves the rows unchanged and observes no point effect");
+    const std::array long_text{Value{std::string(paged::kInlineTextBytes + 1, 'a')}};
+    const auto external = take(run("UPDATE ledger SET label = ? WHERE id = 3", long_text, 31, false, 0));
+    require(external.affected_rows == 1 && !external.point &&
+                staged.back().values.values[1] == long_text.front(),
+            "an exact UPDATE needing external value pages keeps the general successor");
+    const auto appended = take(run("INSERT INTO ledger VALUES (5, NULL)"));
+    require(appended.rows == 3 && appended.base_rows == 1 && appended.row_id_high_water == 32 &&
+                appended.row_bytes == appended.old_row_bytes + 10 && staged.back().id == 32,
+            "INSERT retains the prior prefix and charges the new typed cells");
+
+    staged.clear();
+    std::vector<std::size_t> key_reads;
+    const auto insert = std::get<sql::Insert>(take(sql::parse("INSERT INTO ledger VALUES (5, NULL)")));
+    const auto extension = take(detail::extend_paged_insert(
+        {schema, StorageMode::hybrid, old.size(), 1, 31}, insert, appended.old_row_bytes, {},
+        [&](std::uint64_t id, const Row& values) -> Result<void> {
+            staged.push_back({id, values});
+            return {};
+        },
+        [&](const detail::PagedDmlResult& candidate) -> Result<void> {
+            const auto checked = detail::proves_paged_key_extension(
+                schema.columns, schema.primary_key_columns, old.size(), candidate.rows,
+                [&](std::size_t ordinal) -> Result<PagedWriteRow> {
+                    key_reads.push_back(ordinal);
+                    return ordinal < old.size() ? old[ordinal] : staged.at(ordinal - old.size());
+                });
+            require(take(checked), "the exact previous key and incoming tuple extend the strict proof");
+            return {};
+        }));
+    require(staged.size() == 1 && staged.front().id == 32 && key_reads == std::vector<std::size_t>{1, 2} &&
+                extension.rows == appended.rows && extension.base_rows == appended.base_rows &&
+                extension.row_bytes == appended.row_bytes,
+            "paged extension emits only incoming rows and inspects only the exact old tail");
+    for (const auto key : {std::int64_t{3}, std::int64_t{1}}) {
+        require(!take(detail::proves_paged_key_extension(
+                    schema.columns, schema.primary_key_columns, old.size(), old.size() + 1,
+                    [&](std::size_t ordinal) -> Result<PagedWriteRow> {
+                        if (ordinal < old.size()) {
+                            return old[ordinal];
+                        }
+                        return PagedWriteRow{32, Row{{key, std::monostate{}}}};
+                    })),
+                "equality and inversion request the complete key proof");
+    }
+
+    const std::array extra{Value{std::int64_t{7}}};
+    rejects(run("INSERT INTO ledger VALUES (2, 'duplicate')", extra), ErrorCode::constraint,
+            "the candidate duplicate precedes surplus parameters");
+    rejects(run("INSERT INTO ledger VALUES (2, 'duplicate')", {}, std::numeric_limits<std::uint64_t>::max()),
+            ErrorCode::constraint, "the candidate duplicate precedes exhausted RowId capacity");
+    const auto expression = run("UPDATE ledger SET id = 10 / (id - 3)", {}, 31, true);
+    require(!expression && expression.error().code == ErrorCode::invalid_argument &&
+                expression.error().message == "invalid BIGINT division",
+            "a later ordinary expression failure precedes a private scratch error");
+}
+
+/// Compare qualified native membership and paged membership at every comparator invocation.
+void paged_distinct_comparison_trace() {
+    if (!platform::has_qualified_comparison_work()) {
+        return;
+    }
+    constexpr std::size_t count = 16'384;
+
+    struct Candidate {
+        std::int64_t key;
+        std::size_t id;
+    };
+
+    using Trace = std::vector<std::pair<std::size_t, std::size_t>>;
+
+    struct Before {
+        using is_transparent = void;
+        const std::vector<std::int64_t>& values;
+        Trace& calls;
+
+        bool operator()(const Candidate& left, std::size_t right) const {
+            calls.emplace_back(left.id, right);
+            return left.key < values[right];
+        }
+
+        bool operator()(std::size_t left, const Candidate& right) const {
+            calls.emplace_back(left, right.id);
+            return values[left] < right.key;
+        }
+
+        bool operator()(std::size_t left, std::size_t right) const {
+            calls.emplace_back(left, right);
+            return values[left] < values[right];
+        }
+    };
+
+    std::vector<std::int64_t> values;
+    values.reserve(count);
+    Trace native_calls;
+    Trace page_calls;
+    const Before native_before{values, native_calls};
+    const Before page_before{values, page_calls};
+    std::set<std::size_t, Before> native(native_before);
+    auto paged_index = take(detail::PagedDistinctLinks::open(count));
+    const auto visit = [&](Candidate candidate) {
+        native_calls.clear();
+        page_calls.clear();
+        const auto native_hint = native.lower_bound(candidate);
+        const auto page_hint = take(paged_index.lower_bound(candidate, page_before));
+        const auto successor = page_hint.successor();
+        const auto expected = native_hint == native.end() ? std::nullopt : std::optional{*native_hint};
+        require(successor == expected, "paged DISTINCT returns the exact native lower bound");
+        const auto native_unique = !expected || native_before(candidate, *expected);
+        const auto page_unique = !successor || page_before(candidate, *successor);
+        require(native_unique == page_unique && native_calls == page_calls,
+                "paged DISTINCT preserves candidate comparison order before result admission");
+        if (native_unique) {
+            const auto ordinal = values.size();
+            values.push_back(candidate.key);
+            native.emplace_hint(native_hint, ordinal);
+            success(paged_index.insert(page_hint, ordinal, page_before));
+            require(native_calls == page_calls, "paged DISTINCT preserves hinted comparison order");
+        }
+    };
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto key = static_cast<std::int64_t>((index * 5483) % count) - 8192;
+        visit({key, count + index});
+        if (index % 4 == 0) {
+            visit({key, 2 * count + index});
+        }
+    }
+    require(values.size() == count, "paged DISTINCT retains every representative across scratch windows");
+}
+
+/// Match the qualified map search, insertion and group order across scratch windows.
+void paged_group_comparison_trace() {
+    if (!platform::has_qualified_comparison_work()) {
+        return;
+    }
+    constexpr std::size_t count = 12'288;
+
+    struct Key {
+        std::size_t value;
+        std::size_t encounter;
+    };
+
+    using Trace = std::vector<std::pair<std::size_t, std::size_t>>;
+
+    struct Before {
+        Trace& calls;
+
+        bool operator()(const Key& left, const Key& right) const {
+            calls.emplace_back(left.encounter, right.encounter);
+            return left.value < right.value;
+        }
+    };
+
+    struct PageBefore {
+        const std::vector<Key>& representatives;
+        Before before;
+
+        bool operator()(const Key& left, std::size_t right) const {
+            return before(left, representatives.at(right));
+        }
+
+        bool operator()(std::size_t left, const Key& right) const {
+            return before(representatives.at(left), right);
+        }
+    };
+
+    Trace native_calls;
+    Trace paged_calls;
+    std::map<Key, std::size_t, Before> native(Before{native_calls});
+    std::vector<Key> representatives;
+    representatives.reserve(count);
+    auto paged_index = take(detail::PagedDistinctLinks::open(count));
+    const PageBefore compare{representatives, Before{paged_calls}};
+    const auto visit = [&](Key candidate) {
+        native_calls.clear();
+        paged_calls.clear();
+        const bool inserted = native[candidate]++ == 0;
+        const auto [node, added] = take(paged_index.find_or_insert(candidate, compare));
+        require(added == inserted && paged_calls == native_calls,
+                "paged GROUP preserves every native map comparison in order");
+        if (added) {
+            require(node == representatives.size(),
+                    "paged GROUP assigns consecutive representative ordinals");
+            representatives.push_back(candidate);
+        } else {
+            require(representatives.at(node).value == candidate.value,
+                    "paged GROUP returns the original equivalent representative");
+        }
+    };
+    const auto key_at = [](std::size_t index) { return index * 5'483 % count; };
+    for (std::size_t index = 0; index < count; ++index) {
+        visit({key_at(index), index});
+        if (index % 4 == 0) {
+            visit({key_at(index / 3), count + index});
+        }
+    }
+    auto expected = native.cbegin();
+    success(paged_index.in_order([&](std::size_t node) -> Result<bool> {
+        require(expected != native.cend() && expected->first.encounter == representatives.at(node).encounter,
+                "paged GROUP visits the same first-encounter representatives in key order");
+        ++expected;
+        return true;
+    }));
+    require(expected == native.cend() && representatives.size() == count,
+            "paged GROUP retains all distinct representatives");
+}
+
+/// Verify typed ordering across more than one private sorted run and ordinal page.
+void paged_key_order_runs() {
+    constexpr std::size_t count = 1'025;
+    const std::array columns{Column{"label", SqlType::text, false, false},
+                             Column{"major", SqlType::bigint, false, false}};
+    constexpr std::array<std::size_t, 2> composite{1, 0};
+    const auto key_at = [](std::size_t ordinal) {
+        const auto rank = count - ordinal;
+        return Row{{std::to_string(rank % 3) + std::string(11 + rank % 13, 'x'),
+                    static_cast<std::int64_t>(rank / 3)}};
+    };
+    const auto order = take(detail::prepare_paged_key_order(
+        columns, composite, count, [&](std::size_t ordinal) -> Result<detail::PagedWriteRow> {
+            return detail::PagedWriteRow{ordinal + 1, key_at(ordinal)};
+        }));
+    require(order.size() == count && !order.encounter_order(),
+            "the key-order tape retains every source ordinal after inversion");
+    for (std::size_t rank = 0; rank < count; ++rank) {
+        require(take(order.at(rank)) == count - rank - 1, "read the exact sorted ordinal across pages");
+    }
+    rejects(detail::prepare_paged_key_order(columns, composite, count,
+                                            [&](std::size_t ordinal) -> Result<detail::PagedWriteRow> {
+                                                return detail::PagedWriteRow{
+                                                    ordinal + 1, key_at(ordinal == 900 ? 123 : ordinal)};
+                                            }),
+            ErrorCode::constraint, "a duplicate across two sorted runs rejects");
+}
+
 /// Checks branch fences compare exact names sharing a prefix beyond one page.
 void external_names_and_key() {
     std::string first_name(paged::kMaxInlineCatalogNameBytes + 100, 'n');
@@ -1076,6 +1381,10 @@ int main() try {
     recover_dense_column_tiles();
     reject_partial_packed_row();
     recover_composite_keys();
+    transform_private_mutations();
+    paged_distinct_comparison_trace();
+    paged_group_comparison_trace();
+    paged_key_order_runs();
     external_names_and_key();
     errors_and_limits();
     indexed_row_read();

@@ -1,0 +1,59 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+#pragma once
+
+#include "catalog/paged_catalog_reader.hpp"
+#include "catalog/paged_catalog_writer.hpp"
+#include "core/state.hpp"
+#include "execution/paged_dml.hpp"
+
+#include <memory>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace glifistore::detail {
+
+struct PreparedPagedWrite {
+    PagedCatalogCommitPlan plan;
+    PagedCatalogExtent extent;
+};
+
+/// Own all acknowledged changed tables from one durable transaction's retained root.
+class PagedWorkingCatalog {
+    struct State;
+
+  public:
+    /// Adopt a prepared private state. Only the factory can construct that state.
+    explicit PagedWorkingCatalog(std::unique_ptr<State>) noexcept;
+    PagedWorkingCatalog(const PagedWorkingCatalog&) = delete;
+    PagedWorkingCatalog& operator=(const PagedWorkingCatalog&) = delete;
+    ~PagedWorkingCatalog();
+
+    [[nodiscard]] static Result<std::shared_ptr<PagedWorkingCatalog>>
+    open(const storage::paged::File& file, std::shared_ptr<const storage::paged::RootEpoch> epoch,
+         const PagedCatalogExtent* checked = nullptr);
+
+    [[nodiscard]] Result<QueryResult> stage(const sql::Statement& statement,
+                                            std::span<const Value> parameters);
+
+    [[nodiscard]] Result<void> stage_consolidation(std::set<std::string, std::less<>>& observed);
+
+    /// Resolve a complete private source. The borrower serializes access for the entire query.
+    [[nodiscard]] std::optional<PagedSelectTable> select_table(std::string_view name) const;
+
+    [[nodiscard]] bool empty() const noexcept;
+
+    /// Settle conflicts, merged capacity, and physical staging against the exact current root.
+    [[nodiscard]] Result<PreparedPagedWrite> plan_commit(const storage::paged::RootEpoch& latest,
+                                                         const std::set<std::string, std::less<>>& observed,
+                                                         const PagedCatalogExtent* checked = nullptr) const;
+
+  private:
+    std::unique_ptr<State> state_;
+};
+
+} // namespace glifistore::detail

@@ -23,7 +23,18 @@
       "tests": [],
       "evidence": ["GFS-EVID-NATIVE-ALGORITHM-BOUNDS-20261202", "GFS-EVID-NATIVE-PAGED-SQL-20261204", "GFS-EVID-NATIVE-V3-KEYED-INSERT-20261205", "GFS-EVID-LEGACY-CONSOLIDATION-20261206", "GFS-EVID-NATIVE-ARCHITECTURE-PASS-20261206", "GFS-EVID-NATIVE-V3-ALGORITHM-REVIEW-20261212", "GFS-EVID-NATIVE-V3-CROSS-PATHS-20261212", "GFS-EVID-NATIVE-V3-PAGED-READS-20261212", "GFS-EVID-NATIVE-V3-DURABLE-PAGE-EXECUTION-20261212", "GFS-EVID-NATIVE-V3-PAGED-STAGING-20261212", "GFS-EVID-NATIVE-V3-PAGED-COVERAGE-20261212", "GFS-EVID-NATIVE-V3-PAGED-PLACEMENTS-20261212", "GFS-EVID-NATIVE-V3-PAGED-APPENDS-20261212"],
       "verification_scope": "Planned witnesses cover canonical wire blocks, bounded streaming WAL recovery and lazy open, restart and reclamation schedules, typed ROW migration and index ranges, snapshot-safe column consolidation and bounded SQL execution.",
-      "residual_risk": "Durable committed queries have paged sources and a page reader, with private payload paging for joins, LATERAL, expression subqueries, DISTINCT, grouping keys and sort. Explicit maintenance can reclaim unreachable content. General paged private transaction state, the remaining mutation profiles, typed column codecs and physical durability qualification remain open."
+      "residual_risk": "Durable queries have paged sources, private intermediate owners and a page reader. Explicit V3 transactions stage general mutations on pages and rebase against current table identities. Explicit maintenance can reclaim unreachable content. Further column codecs, physical compound indexes, additional toolchain qualification and physical durability qualification remain open."
+    },
+    {
+      "id": "GFS-V3-PRIVATE-SQL-001",
+      "title": "Paged private V3 SQL transactions and streamed table publication",
+      "status": "implemented",
+      "authority": ["docs/adr/0064-v3-private-paged-sql.md", "docs/adr/0065-v3-streamed-table-replacement.md", "docs/spec/models/v3-private-paged-sql.md", "docs/spec/models/v3-paged-mutation-transform.md", "docs/spec/models/v3-private-append-checkpoint.md", "docs/spec/models/v3-streamed-table-replacement.md", "docs/spec/models/v3-paged-grouping.md"],
+      "implementation": ["src/core/database.cpp", "src/core/paged_transaction.cpp", "src/catalog/paged_catalog_reader.cpp", "src/catalog/paged_catalog_writer.cpp", "src/execution/paged_table.cpp", "src/execution/executor.cpp"],
+      "tests": ["tests/v3_public_database_tests.cpp", "tests/paged_catalog_reader_tests.cpp", "tests/paged_catalog_writer_tests.cpp", "tests/engine_tests.cpp", "tests/concurrent_writer_fault_tests.cpp"],
+      "evidence": [],
+      "verification_scope": "Private multi-statement visibility, statement restore, rebased canonical accounting, typed streamed publication, stable RowIds, page-local point successors, consolidation, exact ordered operator work and detached query pages.",
+      "residual_risk": "General changes may rewrite a full changed table. Whole-operation latency and residency qualification, typed column codecs beyond BIGINT and additional native filesystem qualification remain open."
     },
     {
       "id": "GFS-V3-CATALOG-ADMISSION-001",

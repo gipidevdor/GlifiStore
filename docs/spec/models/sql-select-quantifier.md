@@ -43,7 +43,52 @@ one million cell and 64 MiB retained result bounds apply before inserting a
 representative. Candidate projection alone uses at most another result byte
 bound. The statement work counter bounds reached projection, membership and
 sorting operations. Ordered output uses the existing sort on at most `u` rows.
-There is no new file I/O, retry, publication or worker ownership.
+
+## Checked paged membership links
+
+Durable sources, including transaction overlays and cursors, and paged query
+destinations may use an integer-link red/black tree whose nodes live in private
+4 KiB scratch pages. Admission requires the pinned platform and exact
+standard-library comparison profile. Results begin with ordinary set membership.
+The representation promotes after the result stage pages its frame coordinates or
+the membership reaches 16,384 representatives. Small resident results and
+unqualified libraries retain ordinary set membership.
+Each representative still owns its encounter ordinal in the result stage.
+One cell per representative stores the tree's checked parent and children
+plus color. Zero is the absent link. Scratch windows are bounded, and the
+private owner releases them before permuting, slicing or publishing rows.
+
+| State and event | Guard and action | Successor and outcome |
+| --- | --- | --- |
+| Native representative admitted | If the actual page or membership guard holds, visit native representatives in key order and record the dense rank of each encounter ordinal. Insert the same ordinals in encounter order in the paged tree using rank comparisons. | An equivalent tree without rereading result cells or charging SQL work. Release native membership and rank scratch once the transition completes. |
+| Tree ready, candidate projected | Read one owned node at a time. Compare node before candidate once and descend left when the result is false. Remember adjacent predecessor and successor during descent. | A lower-bound witness with owned link coordinates, or a duplicate at the existing equality check. |
+| Lower bound, unique representative admitted | Preserve the separate candidate-versus-successor equality check before row, cell and byte limits. Append the representative and recheck new ordinal versus successor, then predecessor versus new ordinal, when those neighbors exist. | One proved absent leaf, with exactly the comparisons of the ordinary hinted insertion. |
+| Leaf linked | Link the next encounter ordinal, then restore black-height and red-parent invariants by identical local recoloring and rotations. Never compare keys while rebalancing. | An equivalent search topology and the same remaining logical work. |
+| Read, shape or write failure | The private tree or result stage cannot continue safely. Reject with the checked failure and release both owners. | No partial result publication or retry. |
+
+The descent follows the qualified heterogeneous set lower-bound profile.
+It finds the first equivalent key even when the path continues through its
+left subtree. The independent equality check still runs. For a strict new value the
+remembered adjacent predecessor and successor identify the same absent leaf
+as the hint's predecessor check. Topology and ordered comparator arguments
+must refine the ordinary set after every admitted representative. Check
+both operand directions, middle and end insertion, red uncle recoloring,
+both rotation directions and duplicate encounters with a comparison trace.
+
+Parent and child links address only previously installed ordinals. Checked
+metadata bounds the depth of every search and balancing walk. Time and key
+comparison space retain the ordinary O(n log(u + 1)) and one-candidate
+bounds. At promotion with `t` representatives, one O(t) rank walk and
+O(t log(t + 1)) integer comparisons reproduce the same topology. Every rank
+is assigned by the already validated strict key order, so replay takes the
+same comparison branches. Both temporary membership owners and the rank
+vector are bounded by the fixed promotion threshold. Resident paged link
+storage is a fixed window set and bounded page bookkeeping. Backing storage
+is O(u) fixed-width cells. A cold traversal may
+perform O(log(u + 1)) page operations per candidate or insertion. Scratch
+failure can reject a private execution; there is no recovery, persistence
+change or worker ownership. Native comparison-trace and protected latency
+and memory measurements govern default admission.
 
 The AT rule adds one token of lookahead to quantifier recognition. A matched
 AT token guarantees a following token or the end sentinel. Recognition keeps

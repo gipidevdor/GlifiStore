@@ -493,8 +493,8 @@ class TableScan {
 
 /// Check key and index compatibility, scan any row directory and optionally verify the index count.
 [[nodiscard]] Result<PagedCatalogTableSummary> TableScan::run() {
-    if (!schema_.primary_key_columns.empty() && limits_.verify_primary_keys && !recovery_ &&
-        !limits_.verify_ordered_composite_keys) {
+    if (!schema_.primary_key_columns.empty() && limits_.verify_primary_keys &&
+        !limits_.defer_composite_keys && !recovery_ && !limits_.verify_ordered_composite_keys) {
         return std::unexpected(Error{ErrorCode::unsupported, "paged catalog reader needs a tuple index"});
     }
     const auto key = std::ranges::find(schema_.columns, true, &Column::primary_key);
@@ -669,7 +669,7 @@ Result<void> TableScan::accept_row(const paged::RowDirectoryEntry& entry, Row&& 
             return visited;
         }
     }
-    if (!key.empty() && limits_.verify_primary_keys) {
+    if (!key.empty() && limits_.verify_primary_keys && !limits_.defer_composite_keys) {
         previous_composite_key_.clear();
         previous_composite_key_.reserve(key.size());
         for (const auto column : key) {
@@ -1053,8 +1053,8 @@ Result<void> CatalogScan::read_checked(paged::PageRef ref, paged::PageKind kind,
         return corrupt("paged schema table name differs from the catalog key");
     }
     if (metadata_) {
-        metadata_->push_back(
-            {std::move(schema->table_name), table->table_id, slot.descriptor, slot.key.overflow, *table});
+        metadata_->push_back({std::move(schema->table_name), table->table_id, slot.descriptor,
+                              slot.key.overflow, *table, !schema->primary_key_columns.empty()});
         ++counts_.tables;
         return {};
     }
@@ -1139,6 +1139,27 @@ scan_file(const paged::File& file, PagedCatalogReadLimits limits, const PagedCat
 } catch (const std::bad_alloc&) {
 
     return limit("cannot allocate paged catalog file reader");
+}
+
+/// Verify an explicitly retained logical root even after an unrelated commit advances the file.
+[[nodiscard]] Result<PagedCatalogSummary>
+scan_retained(const paged::File& file, const paged::RootEpoch& snapshot, PagedCatalogReadLimits limits,
+              const PagedCatalogVisitor& visitor,
+              std::vector<PagedCatalogTableReference>* metadata = nullptr) try {
+    if (!file.owns_epoch(snapshot)) {
+        return paged::page_error(ErrorCode::invalid_argument, "invalid paged catalog snapshot authority");
+    }
+    auto reader = [&file, &snapshot](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> out) {
+        return file.read_snapshot_page(snapshot, ref, kind, out);
+    };
+    const auto scan = std::make_unique<CatalogScan>(snapshot.anchor(), limits, reader, visitor, metadata);
+    if (auto scanned = scan->run(snapshot.roots()); !scanned) {
+        return std::unexpected(std::move(scanned.error()));
+    }
+    return scan->summary();
+} catch (const std::bad_alloc&) {
+
+    return limit("cannot allocate retained paged catalog reader");
 }
 
 } // namespace
@@ -1863,6 +1884,18 @@ read_paged_catalog(const paged::Anchor& anchor, const paged::RootSet& roots, Pag
     return metadata;
 }
 
+[[nodiscard]] Result<PagedCatalogMetadata> read_paged_catalog_metadata(const paged::File& file,
+                                                                       const paged::RootEpoch& snapshot,
+                                                                       PagedCatalogReadLimits limits) {
+    PagedCatalogMetadata metadata;
+    const auto summary = scan_retained(file, snapshot, limits, {}, &metadata.tables);
+    if (!summary) {
+        return std::unexpected(summary.error());
+    }
+    metadata.table_id_high_water = summary->table_id_high_water;
+    return metadata;
+}
+
 namespace {
 
 constexpr PagedCatalogReadLimits kSqlRecoveryReadLimits{
@@ -1880,14 +1913,11 @@ constexpr PagedCatalogReadLimits kSqlRecoveryReadLimits{
     return std::move(recovery.catalog);
 }
 
-} // namespace
-
-Result<PagedCatalogExtent> measure_paged_catalog(const paged::File& file) try {
-    const auto anchor = file.anchor();
-    if (!anchor) {
-        return std::unexpected(anchor.error());
-    }
-    PagedCatalogExtent extent{.anchor = *anchor, .bytes = kCatalogEnvelopeBytes, .cells = 0, .tables = {}};
+template <typename Scan>
+    requires std::invocable<const Scan&, const PagedCatalogVisitor&>
+[[nodiscard]] Result<PagedCatalogExtent> measure_catalog_stream(const paged::Anchor& anchor,
+                                                                const Scan& scan) try {
+    PagedCatalogExtent extent{.anchor = anchor, .bytes = kCatalogEnvelopeBytes, .cells = 0, .tables = {}};
     std::size_t width = 0;
     std::size_t rows = 0;
     const PagedCatalogVisitor visitor{
@@ -1938,23 +1968,46 @@ Result<PagedCatalogExtent> measure_paged_catalog(const paged::File& file) try {
             extent.tables.push_back({table.table_id, rows, extent.cells, extent.bytes});
             return {};
         }};
-    auto limits = kSqlRecoveryReadLimits;
-    limits.max_page_reads = std::uint64_t{1} << 24;
-    limits.verify_ordered_composite_keys = true;
-    if (auto scanned = scan_file(file, limits, visitor); !scanned) {
+    if (auto scanned = scan(visitor); !scanned) {
         return std::unexpected(std::move(scanned.error()));
-    }
-    const auto retained = file.anchor();
-    if (!retained) {
-        return std::unexpected(retained.error());
-    }
-    if (*retained != extent.anchor) {
-        return paged::page_error(ErrorCode::conflict, "paged catalog snapshot changed during verification");
     }
     return extent;
 } catch (const std::bad_alloc&) {
 
     return limit("cannot allocate paged catalog measurement");
+}
+
+} // namespace
+
+Result<PagedCatalogExtent> measure_paged_catalog(const paged::File& file) {
+    const auto anchor = file.anchor();
+    if (!anchor) {
+        return std::unexpected(anchor.error());
+    }
+    auto limits = kSqlRecoveryReadLimits;
+    limits.max_page_reads = std::uint64_t{1} << 24;
+    limits.verify_ordered_composite_keys = true;
+    auto result = measure_catalog_stream(
+        *anchor, [&](const PagedCatalogVisitor& visitor) { return scan_file(file, limits, visitor); });
+    if (!result) {
+        return result;
+    }
+    const auto retained = file.anchor();
+    if (!retained) {
+        return std::unexpected(retained.error());
+    }
+    if (*retained != result->anchor) {
+        return paged::page_error(ErrorCode::conflict, "paged catalog snapshot changed during verification");
+    }
+    return result;
+}
+
+Result<PagedCatalogExtent> measure_paged_catalog(const paged::File& file, const paged::RootEpoch& snapshot) {
+    auto limits = kSqlRecoveryReadLimits;
+    limits.defer_composite_keys = true;
+    return measure_catalog_stream(snapshot.anchor(), [&](const PagedCatalogVisitor& visitor) {
+        return scan_retained(file, snapshot, limits, visitor);
+    });
 }
 
 Result<CatalogState> recover_paged_catalog(const paged::File& file) try {

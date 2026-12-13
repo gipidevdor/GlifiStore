@@ -4,7 +4,9 @@
 #include "allocation_failure.hpp"
 #include "catalog/paged_catalog_reader.hpp"
 #include "execution/ordered_sort_work.hpp"
+#include "execution/paged_ordinal_range.hpp"
 #include "execution/paged_row_offsets.hpp"
+#include "execution/paged_sql_cells.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
 #include "glifistore/sql/parser.hpp"
@@ -16,6 +18,7 @@
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <concepts>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -6975,6 +6978,325 @@ void paged_indexed_row_offsets(const Scratch& scratch) {
     }
 }
 
+/// Check a single private view across named, derived, correlated and paged SELECT results.
+void paged_transaction_overlay_queries(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.path() / "transaction-overlay-query.gsdb";
+    const auto database = take(Database::open(path, {.max_workers = 1}));
+    take(database.execute("CREATE TABLE overlay_anchor (id BIGINT NOT NULL) STORAGE ROW"));
+    take(database.execute(
+        "CREATE TABLE overlay_value (id BIGINT NOT NULL, payload BIGINT NOT NULL) STORAGE ROW"));
+    take(database.execute(
+        "CREATE TABLE overlay_keyed (id BIGINT PRIMARY KEY, payload BIGINT NOT NULL) STORAGE ROW"));
+    take(database.execute("INSERT INTO overlay_anchor VALUES (1), (2)"));
+    take(database.execute("INSERT INTO overlay_value VALUES (1,10), (2,20)"));
+    take(database.execute("INSERT INTO overlay_keyed VALUES (1,100), (2,200)"));
+    constexpr auto range =
+        "SELECT k.id,k.payload FROM (SELECT id,payload FROM overlay_keyed WHERE id >= 1 AND id < 3) k "
+        "ORDER BY k.id";
+    const auto committed_range = take(database.query(range));
+    require(committed_range.rows.size() == 2, "committed range evidence is available before private edits");
+
+    auto earlier = take(database.begin_transaction());
+    auto writer = take(database.begin_transaction());
+    take(writer.execute("INSERT INTO overlay_value VALUES (1,30), (3,7)"));
+    take(writer.execute("UPDATE overlay_value SET payload = payload + 1 WHERE id = 1 AND payload = 30"));
+    take(writer.execute("DELETE FROM overlay_value WHERE id = 2"));
+    take(writer.execute("UPDATE overlay_keyed SET payload = 999 WHERE id = 1"));
+    take(writer.execute("DELETE FROM overlay_keyed WHERE id = 2"));
+    take(writer.execute("INSERT INTO overlay_keyed VALUES (2,888)"));
+    const auto duplicate = writer.execute("UPDATE overlay_keyed SET id = 2 WHERE id = 1");
+    require(!duplicate && duplicate.error().code == ErrorCode::constraint,
+            "a rejected private key rewrite preserves earlier admitted writes");
+    const auto private_range = take(writer.query(range));
+    const std::array expected_range{Row{{std::int64_t{1}, std::int64_t{999}}},
+                                    Row{{std::int64_t{2}, std::int64_t{888}}}};
+    require(std::ranges::equal(private_range.rows, expected_range, {}, &Row::values, &Row::values) &&
+                take(writer.query("SELECT payload FROM overlay_keyed WHERE id = 2")).rows.front().values ==
+                    std::vector<Value>{std::int64_t{888}},
+            "private range and exact key results use the transaction owner");
+
+    take(writer.execute("CREATE TABLE overlay_private (id BIGINT NOT NULL) STORAGE ROW"));
+    require(take(writer.query("SELECT id FROM overlay_private")).rows.empty(),
+            "a private CREATE supplies its schema before the first append");
+    take(writer.execute("INSERT INTO overlay_private VALUES (1), (3), (4)"));
+    const auto joined = take(writer.query("SELECT a.id,v.payload FROM overlay_anchor a "
+                                          "JOIN overlay_value v ON a.id=v.id ORDER BY a.id,v.payload"));
+    const std::array expected_join{Row{{std::int64_t{1}, std::int64_t{10}}},
+                                   Row{{std::int64_t{1}, std::int64_t{31}}}};
+    require(std::ranges::equal(joined.rows, expected_join, {}, &Row::values, &Row::values),
+            "a JOIN combines the pinned committed source with the writer's private replacement");
+    const auto summaries =
+        take(writer.query("SELECT COUNT(*), (SELECT MAX(payload) FROM overlay_value), "
+                          "EXISTS (SELECT id FROM overlay_private WHERE id = 4) FROM overlay_value"));
+    require(summaries.rows.front().values == std::vector<Value>{std::int64_t{3}, std::int64_t{31}, true},
+            "scalar and existence subqueries read the same private sources as the outer aggregate");
+    require(take(earlier.query("SELECT COUNT(*) FROM overlay_value")).rows.front().values ==
+                    std::vector<Value>{std::int64_t{2}} &&
+                !database.query("SELECT id FROM overlay_private FETCH FIRST 0 ROWS ONLY"),
+            "other readers retain the committed namespace and rows");
+
+    constexpr auto sql = "SELECT p.id, picked.n, p.id IN (SELECT v.id FROM overlay_value v) AS included "
+                         "FROM (SELECT id FROM overlay_private) p LEFT JOIN LATERAL "
+                         "(SELECT MAX(v.payload) AS n FROM overlay_value v WHERE v.id = p.id) picked ON TRUE "
+                         "ORDER BY p.id";
+    const auto direct = take(writer.query(sql));
+    const std::array expected{Row{{std::int64_t{1}, std::int64_t{31}, true}},
+                              Row{{std::int64_t{3}, std::int64_t{7}, true}},
+                              Row{{std::int64_t{4}, Value{}, false}}};
+    require(std::ranges::equal(direct.rows, expected, {}, &Row::values, &Row::values),
+            "derived, LATERAL and membership operators see the same transaction replacement");
+    auto pages = take(writer.query_pages(sql));
+    require(std::ranges::equal(pages.columns(), direct.columns), "private page output retains bound names");
+    writer.rollback();
+    const auto batch = take(pages.next());
+    require(batch && std::ranges::equal(*batch, expected, {}, &Row::values, &Row::values) &&
+                !take(pages.next()),
+            "private page output retains its admitted typed rows after rollback");
+    require(std::ranges::equal(take(earlier.query(range)).rows, committed_range.rows, {}, &Row::values,
+                               &Row::values),
+            "the pinned earlier owner retains its committed range");
+}
+
+/// Compare native and paged sort and search traces, including nontrivial Row records.
+void paged_ordinal_comparison_trace() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    constexpr std::array<std::size_t, 6> distant{0, 527, 1'054, 1'842, 2'594, 4'199};
+    for (const auto windows : std::array<std::size_t, 3>{1, 2, 3}) {
+        auto cells = take(PagedSqlCells::open(4'200, windows));
+        for (const auto position : distant) {
+            success(cells.write(position, -static_cast<std::int64_t>(position) - 1));
+        }
+        for (const auto position : distant) {
+            require(take(cells.read(position)) == -static_cast<std::int64_t>(position) - 1,
+                    "private SQL cells evict and reload within the admitted window count");
+        }
+    }
+    if (!platform::has_qualified_comparison_work()) {
+        return;
+    }
+    using Pair = std::pair<std::size_t, std::size_t>;
+    bool different_heap_traces = false;
+    for (const auto extent : std::array<std::size_t, 9>{0, 1, 7, 23, 24, 128, 129, 2048, 4114}) {
+        for (const auto pattern : {0, 1, 2, 3}) {
+            const auto key = [&](std::size_t ordinal) {
+                if (pattern == 0) {
+                    return ordinal;
+                }
+                if (pattern == 1) {
+                    return extent - ordinal;
+                }
+                if (pattern == 3) {
+                    return std::min(ordinal, extent - ordinal);
+                }
+                return (ordinal * 537 + ordinal / 7) % 31;
+            };
+            auto coordinates = take(PagedSqlCells::open(extent, 2));
+            const auto store = [&](std::size_t slot, std::size_t ordinal) {
+                success(coordinates.write(slot, static_cast<std::int64_t>(ordinal)));
+            };
+            const auto load = [&](std::size_t slot) {
+                return static_cast<std::size_t>(take(coordinates.read(slot)));
+            };
+            std::vector<std::size_t> native;
+            std::vector<Row> boxed;
+            for (std::size_t ordinal = 0; ordinal < extent; ++ordinal) {
+                native.push_back(ordinal);
+                boxed.push_back(Row{{static_cast<std::int64_t>(ordinal)}});
+            }
+            std::vector<Pair> native_trace;
+            std::vector<Pair> row_trace;
+            std::ranges::sort(native, [&](std::size_t left, std::size_t right) {
+                native_trace.emplace_back(left, right);
+                return key(left) < key(right);
+            });
+            const auto read_boxed = [](const Row& row) {
+                return static_cast<std::size_t>(std::get<std::int64_t>(row.values.front()));
+            };
+            std::ranges::sort(boxed, [&](const Row& left, const Row& right) {
+                const Pair pair{read_boxed(left), read_boxed(right)};
+                row_trace.push_back(pair);
+                return key(pair.first) < key(pair.second);
+            });
+            different_heap_traces |= pattern == 3 && native_trace != row_trace;
+            const auto verify_sort = [&](auto& range, const auto& trace, const auto& expected) {
+                static_assert(std::ranges::random_access_range<std::remove_reference_t<decltype(range)>>);
+                for (std::size_t ordinal = 0; ordinal < extent; ++ordinal) {
+                    store(ordinal, ordinal);
+                }
+                std::size_t visited = 0;
+                std::ranges::sort(range, [&](std::size_t left, std::size_t right) {
+                    require(visited < trace.size() && trace[visited] == Pair{left, right},
+                            "qualified ordinal sort retains its carrier's original ordered comparison pairs");
+                    ++visited;
+                    return key(left) < key(right);
+                });
+                require(visited == trace.size(), "paged sort finishes with its carrier's comparison count");
+                for (std::size_t ordinal = 0; ordinal < extent; ++ordinal) {
+                    require(load(ordinal) == expected(ordinal),
+                            "qualified ties preserve the corresponding ordinary sort permutation");
+                }
+            };
+            auto paged_rows = paged_row_ordinal_range(extent, load, store);
+            verify_sort(paged_rows, row_trace,
+                        [&](std::size_t ordinal) { return read_boxed(boxed[ordinal]); });
+            auto paged = PagedOrdinalRange{extent, load, store};
+            verify_sort(paged, native_trace, [&](std::size_t ordinal) { return native[ordinal]; });
+            for (const auto probe : std::array<std::size_t, 4>{0, 17, 30, extent}) {
+                std::vector<Pair> trace;
+                const auto hit = std::lower_bound(native.cbegin(), native.cend(), probe,
+                                                  [&](std::size_t other, std::size_t sought) {
+                                                      trace.emplace_back(other, sought);
+                                                      return key(other) < sought;
+                                                  });
+                std::size_t visited = 0;
+                const auto found = std::lower_bound(
+                    paged.begin(), paged.end(), probe, [&](std::size_t other, std::size_t sought) {
+                        require(visited < trace.size() && trace[visited] == Pair{other, sought},
+                                "paged search preserves midpoint order");
+                        ++visited;
+                        return key(other) < sought;
+                    });
+                require(visited == trace.size() && found - paged.begin() == hit - native.cbegin(),
+                        "paged search returns the native boundary and comparison count");
+            }
+        }
+    }
+    require(different_heap_traces, "the pathological input exercises the distinct native heap schedules");
+}
+
+/// Seed large operator fixtures within the SQL token and expression bounds.
+template <typename AppendRow>
+    requires std::invocable<const AppendRow&, std::string&, std::int64_t>
+void seed_paged_operator_rows(const glifistore::Database& database, std::string_view prefix,
+                              std::int64_t count, const AppendRow& append) {
+    constexpr std::int64_t batch_rows = 2'000;
+    auto transaction = take(database.begin_transaction());
+    for (std::int64_t first = 0; first < count; first += batch_rows) {
+        std::string insert(prefix);
+        for (auto row = first; row < std::min(first + batch_rows, count); ++row) {
+            if (row != first) {
+                insert += ',';
+            }
+            append(insert, row);
+        }
+        take(transaction.execute(insert));
+    }
+    success(transaction.commit());
+}
+
+/// Fault exact RowId coordinates on both sides of sealed sparse run pages.
+void paged_sparse_row_id_coordinates(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.path() / "paged-sparse-row-ids.gsdb";
+    constexpr auto count = std::int64_t{10'000};
+    const auto file = take(Database::open(path, {.max_workers = 1}));
+    take(file.execute("CREATE TABLE fragmented_rows (id BIGINT PRIMARY KEY, keep BOOLEAN NOT NULL, "
+                      "payload BIGINT NOT NULL) STORAGE ROW"));
+    seed_paged_operator_rows(file, "INSERT INTO fragmented_rows VALUES ", count,
+                             [&](std::string& insert, std::int64_t ordinal) {
+                                 const auto key = count - ordinal;
+                                 insert += '(' + std::to_string(key);
+                                 insert += ordinal % 2 == 0 ? ",FALSE," : ",TRUE,";
+                                 insert += std::to_string(10 * key) + ')';
+                             });
+    take(file.execute("DELETE FROM fragmented_rows WHERE NOT keep"));
+    constexpr auto sql = "SELECT d.payload FROM (SELECT payload FROM fragmented_rows WHERE id = ?) d";
+    for (const auto key : std::array<std::int64_t, 4>{9999, 717, 1, 2}) {
+        const std::array<Value, 1> parameters{key};
+        const auto result = take(file.query(sql, parameters));
+        if (key == 2) {
+            require(result.rows.empty(), "sparse RowId point lookup excludes the historical gap");
+        } else {
+            require(result.rows.size() == 1 && result.rows.front().values == std::vector<Value>{10 * key},
+                    "paged RowId runs recover the exact live encounter ordinal");
+        }
+    }
+}
+
+/// A durable preserving stage marks disjoint bitmap pages and emits every unmatched row once.
+void paged_preserved_right_membership(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.path() / "paged-preserved-right.gsdb";
+    const auto file = take(Database::open(path, {.max_workers = 1}));
+    take(file.execute("CREATE TABLE right_side (id BIGINT NOT NULL) STORAGE ROW"));
+    take(file.execute("CREATE TABLE left_side (id BIGINT NOT NULL) STORAGE ROW"));
+    take(file.execute("INSERT INTO left_side VALUES (1),(1),(32769),(65990)"));
+    constexpr auto count = std::int64_t{66'050};
+    seed_paged_operator_rows(
+        file, "INSERT INTO right_side VALUES ", count,
+        [](std::string& insert, std::int64_t row) { insert += '(' + std::to_string(row) + ')'; });
+    const auto result = take(file.query("SELECT COUNT(*),COUNT(p.id),MAX(r.id) FROM left_side p "
+                                        "RIGHT JOIN right_side r ON p.id=r.id"));
+    require(result.rows.size() == 1 &&
+                result.rows.front().values == std::vector<Value>{count + 1, std::int64_t{4}, count - 1},
+            "paged right accounting distinguishes duplicate pairs from unmatched rows");
+}
+
+/// Cross the private typed-cell page windows and check exact grouped or ordered page replay.
+void paged_operator_cells(const Scratch& scratch, std::string_view sql) {
+    using namespace glifistore;
+    const auto path = scratch.path() / "paged-operator-cells.gsdb";
+    constexpr auto options = DatabaseOptions{.max_workers = 1};
+    const auto memory = take(Database::open(":memory:", options));
+    const auto file = take(Database::open(path, options));
+    for (const auto* database : {&memory, &file}) {
+        take(database->execute("CREATE TABLE cell_source (id BIGINT NOT NULL, score BIGINT) STORAGE ROW"));
+        take(database->execute("CREATE TABLE cell_probe (id BIGINT NOT NULL, score BIGINT) STORAGE ROW"));
+        seed_paged_operator_rows(*database, "INSERT INTO cell_source VALUES ", 18'000,
+                                 [](std::string& insert, std::int64_t row) {
+                                     insert += '(' + std::to_string(row) + ',';
+                                     insert += row % 37 == 0 ? "NULL" : std::to_string((row * 37) % 199 - 99);
+                                     insert += ')';
+                                 });
+        take(database->execute("INSERT INTO cell_probe VALUES (1,-1000),(2,-99),(3,NULL),(4,50)"));
+    }
+    const auto expected = take(memory.query(sql));
+    auto pages = take(file.query_pages(sql));
+    require(std::ranges::equal(pages.columns(), expected.columns),
+            "private typed cells preserve typed page labels");
+    std::size_t visited = 0;
+    while (const auto batch = take(pages.next())) {
+        for (const auto& row : *batch) {
+            require(visited < expected.rows.size() && row.values == expected.rows[visited].values,
+                    "private typed cells preserve sorted page replay");
+            ++visited;
+        }
+    }
+    require(visited == expected.rows.size(), "private typed cells replay each admitted row");
+}
+
+bool run_paged_operator_test(std::string_view mode) {
+    using TestCase = std::pair<std::string_view, std::string_view>;
+    constexpr std::array cases{
+        TestCase{"--paged-join",
+                 "SELECT p.id,s.id FROM cell_probe p LEFT JOIN cell_source s ON p.score=s.score "
+                 "ORDER BY p.id,s.id"},
+        TestCase{"--paged-ranking", "SELECT d.id,RANK() OVER (PARTITION BY d.score ORDER BY d.id DESC), "
+                                    "DENSE_RANK() OVER (ORDER BY d.score DESC), ROW_NUMBER() OVER () "
+                                    "FROM (SELECT id,score FROM cell_source) d WHERE d.id <> 12 "
+                                    "ORDER BY d.id FETCH FIRST 9 ROWS ONLY"},
+        TestCase{"--paged-group", "SELECT d.k,MIN(d.score),ROW_NUMBER() OVER (ORDER BY d.k DESC) "
+                                  "FROM (SELECT -id AS k,score FROM cell_source) d GROUP BY d.k "
+                                  "ORDER BY d.k FETCH FIRST 9 ROWS ONLY"},
+        TestCase{"--paged-membership",
+                 "SELECT p.id,p.score IN (SELECT s.score FROM cell_source s) AS included "
+                 "FROM cell_probe p ORDER BY p.id"},
+    };
+    const auto selected = std::ranges::find(cases, mode, &TestCase::first);
+    if (selected == cases.end()) {
+        return false;
+    }
+    Scratch scratch;
+    if (mode == "--paged-join") {
+        paged_sparse_row_id_coordinates(scratch);
+        paged_preserved_right_membership(scratch);
+    }
+    paged_operator_cells(scratch, selected->second);
+    return true;
+}
+
 /// Compare spooled relational sources against the resident operator across two committed epochs.
 void paged_join_parity(const Scratch& scratch) {
     using namespace glifistore;
@@ -7059,6 +7381,11 @@ void paged_join_parity(const Scratch& scratch) {
     }
     verify(paged, "SELECT SUM(a.qty), COUNT(*), MIN(b.qty) "
                   "FROM paged_product a JOIN paged_product b ON a.id = b.id WHERE a.id > 48");
+    verify(paged, "SELECT SUM(p.qty), COUNT(r.qty), MIN(p.id), ROW_NUMBER() OVER () "
+                  "FROM paged_product p CROSS JOIN paged_right r "
+                  "WHERE p.id > 48 AND r.qty IS NOT NULL HAVING COUNT(*) > 0");
+    verify(paged, "SELECT SUM(p.qty), COUNT(r.qty), MIN(p.id) "
+                  "FROM paged_product p CROSS JOIN paged_right r WHERE p.id > 4000");
     verify(paged,
            "SELECT SUM(a.qty) FROM paged_product a JOIN paged_product b ON a.id = b.id WHERE b.id > 0");
     verify(paged, "SELECT l.id, r.rid, c.id AS last_id FROM paged_left l "
@@ -7904,6 +8231,8 @@ int main(int argc, char** argv) {
             multipage_catalog_point_queries(scratch);
             derived_join_file_ranges(scratch);
             paged_indexed_row_offsets(scratch);
+            paged_transaction_overlay_queries(scratch);
+            paged_ordinal_comparison_trace();
             paged_join_parity(scratch);
             paged_unordered_primary_work(scratch);
             paged_select_scalar_parity(scratch);
@@ -7916,6 +8245,10 @@ int main(int argc, char** argv) {
             ordered_text_key_intervals(scratch);
             cached_grouping_comparison_budget(scratch);
             std::cout << "paged execution tests passed\n";
+            return 0;
+        }
+        if (argc == 2 && run_paged_operator_test(argv[1])) {
+            std::cout << "paged operator tests passed\n";
             return 0;
         }
         require(argc == 1, "unknown engine test option");

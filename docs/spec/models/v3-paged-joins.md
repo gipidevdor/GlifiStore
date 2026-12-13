@@ -76,6 +76,130 @@ plan. The snapshot owner and transaction read observations cover both
 independently. The existing private transaction route supplies uncommitted
 rows through its transaction-local authority.
 
+## Transaction-private sources
+
+The transaction retains one pinned V3 epoch and its currently admitted table
+overrides. An override owns a complete logical version of a table, including
+its schema and the increasing live RowId order, for one synchronous SELECT.
+A table name resolves to its exact override first. A name without an override
+resolves from the original committed epoch. A private CREATE supplies its
+schema and empty row sequence even when the name is absent from that epoch.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Bind an overridden name | Borrow its checked schema and row owner from the transaction. | The ordinary binder resolves aliases, slots and types without faulting source rows. |
+| Bind any other name | Resolve the metadata through the pinned file owner. | Use the same committed source admission as an ordinary V3 SELECT. |
+| Demand an overridden input | Use the override's checked cardinality and fault a row at its live encounter ordinal when its cells are needed. | JOIN, SELECT, derived, LATERAL and expression subqueries all read from the same private source owner. One decoded row is retained for repeated cell access. |
+| Optimized source admission | An overridden name carries its transaction-private authority. | Preserve ordinary checked evaluation for it. Committed range caches, index probes and segment witnesses apply to their own committed owner. |
+| Reject or return | The ordinary work, data, and output checks finish or reject the statement. | A SELECT keeps the transaction's earlier staged rows and observations. A successful owning result or page reader owns its delivered values independently of the borrowed override. |
+
+An override lookup has statement scope. The transaction thread retains the
+overrides until the executor returns, and the caller serializes any shared
+file reads. A checked physical row failure leaves the override and earlier
+writes intact. Zero FETCH still binds its complete shape and skips source
+rows. Retained schema is bounded by the existing table limits. No duplicate
+staging is needed for an overridden table. A field lookup uses a checked
+read on cache miss and the ordinary typed cell semantics.
+
+## Filtered global group
+
+A global aggregate over a generic paged relation with a WHERE predicate
+collects the strictly increasing encounter ordinals of its selected input.
+An initial contiguous range uses two coordinates. The first gap normalizes
+the first selected ordinal to zero and promotes the preceding range and later
+coordinates through the same bounded private offset directory. The scan
+tests each predicate in encounter order and settles its work before recording
+membership. The native signed predicate keeps its existing bulk debit and
+the identity-prefix case of the resident implementation. An empty selection
+carries no coordinates. After selection,
+HAVING and projection read member ordinals in the original order, and any
+ranked projection retains the same directory through evaluation. The
+physical directory may fail during admission or replay. It contributes no
+SQL step charge. The existing typed aggregate strategies and resident
+parallel membership retain their separate admission rules.
+
+For `N` input rows and `M` selected rows, the directory admits at most `N`
+coordinates. Collection takes `O(N)` predicate visits, writes at most `O(M)`
+coordinate bytes and retains one fixed prefix and a bounded number of pages.
+Replay takes one checked lookup per visited member, with cached page windows
+for sequential visits. Each coordinate stays within its immutable source's
+row count. No aggregate input payload is copied by this membership directory.
+
+A filtered named cursor retains the same membership as a sparse bitmap of
+live encounter ordinals. It checks the existing qualifying row limit before
+recording a bit. The first 64 words and the current later word remain resident.
+Only completed nonzero later words enter the private checked cell store. A
+predicate or qualifying-extent error found during selection takes precedence
+over a deferred scratch write error. Replay rewinds the same cursor, fetches
+the next original row, then consults the corresponding membership word. It
+loads a word at the first row in that word and stops at the original final
+selected row or an earlier consumer stop. An unfiltered replay needs no
+bitmap, and an empty replay needs no cursor rewind.
+
+For `N` visited rows, the cursor bitmap retains a fixed inline prefix, one
+pending word and a bounded page cache. It uses at most `ceil(N / 64)` words
+of scratch extent, writes at most once per occupied word and loads at most
+once per visited word on each replay. Unwritten words read as zero. Neither
+the scratch representation nor replay changes the charged logical predicate
+work, cursor visit budget or cursor error order.
+
+## Fixed-width execution cells
+
+Large window rank results and the signed right JOIN key cache own private
+fixed-width pages. Their calculations keep the original comparator and
+charged comparisons. A qualifying expression membership sort keeps the
+admitted non-NULL ordinals in private fixed-width pages through sort and
+replay. Small or unqualified sorts retain their ordinary comparison strategy.
+Membership search reads the same midpoint sequence against the same checked
+value bag and preserves NULL handling and equality charges.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Admit a fixed logical extent under its operator limit | Create a fixed set of resident page windows and a bounded written-page map. | No shared file or catalog mutation occurs. An unwritten page denotes zero cells. |
+| Demand an admitted index | Borrow the matching cached window, or replace a window after transferring its dirty bytes to exclusive private scratch. | Read a written page using its checked position, identity and checksum. Initialize an unwritten page with zeros. |
+| Fill a cell | Encode its signed bits in little-endian order and mark the acquired window dirty. | The next admitted lookup sees this exact value. Arithmetic and page ranges are checked before transfer. |
+| Reject or retire | Release every window and the unlinked descriptor. | Physical failures abort only private execution. No scratch write contributes SQL work or needs a durable flush. |
+
+For `C` logical cells the scratch extent is at most `O(C)` bytes and can be
+sparse. The written-page map uses one bit per page and is bounded by the
+admitted one million cells. Each lookup can transfer one bounded page in
+and one bounded page out. The resident decoded data consists of a fixed
+number of pages, independent of `C`. Large durable JOIN, window order and
+membership on a reviewed native comparison implementation also supply their
+mutable ordinal sort through the fixed-width owner. Initial ordinals are
+the admitted input in encounter order. The random-access iterator loads ordinal values by copy
+and resolves algorithm moves, assignments and swaps through checked pages.
+The sort and binary lower bound invoke the same comparison strategy and
+keep the same operand sequence, tie breaking and work charges as the native
+vector path. The reviewed introsort uses different heap construction for
+arithmetic values. The page iterator has an arithmetic value type for
+JOIN and window permutations, and a non-arithmetic value type for ordinary
+row carriers in ORDER BY and expression membership, so its depth fallback
+has the corresponding reference trace. Only the reviewed native implementation
+admits this representation. Small, resident, worker-count and unqualified
+paths use their ordinary vector. A trace oracle compares the ordered pairs
+of ordinals visited by the native sort and search, including equal-key
+inputs. Ranking reuses its permutation owner for each nontrivial window specification.
+An ungrouped window collects WHERE-filtered source ordinals in increasing
+encounter order and uses the same range or checked directory as a filtered
+global group. The subsequent sort reads those ordinals through that owner.
+Grouped window representatives can arrive in any source-ordinal order.
+The operator retains a small resident prefix and promotes a larger list
+to fixed-width pages. Each ordinal remains within the input extent, and
+the empty global group uses a dedicated negative encoding. The projection
+and rank phases replay the same representative order. A promotion or page
+fault can abort private execution before emitting a result.
+
+A RIGHT or FULL JOIN keeps one bit per admitted right row. A successful
+candidate output sets its right ordinal's bit at the original evidence
+boundary. The final unmatched pass reads bits in encounter order and uses
+the existing NULL extension. Small and resident stages keep packed words.
+Above the durable admission threshold, those words use the fixed-width
+page owner. The bitmap contributes no SQL steps. Its byte extent is linear
+in the number of admitted right rows divided by the packed word width.
+
+## Checked source witnesses
+
 An unmerged source with a unary signed primary key can witness the
 ordinary monotone range strategy. While reading checked rows, compare live
 keys strictly in encounter order and abandon the witness at the first
@@ -93,9 +217,14 @@ the returned identity through the live runs, and compare the admitted
 source cell with the argument before using its encounter ordinal.
 A miss checks the staged keys for an omitted live row. Computation
 settles the ordinary prefix or miss work at the same point as the resident
-lookup. A dense identity span requires constant metadata. With `G` gaps
-the coordinate owner retains `O(G)` runs and resolves a hit in
-`O(log(G + 1))`. The point costs also include the checked index path and
+lookup. A dense identity span requires constant metadata. The first gap
+opens two monotone run directories for starting encounter ordinals and
+starting identities normalized to the first live identity. Each new gap
+seals both coordinates before staging the next source row. With `G` gaps,
+the directories retain a fixed cached prefix and windows, use `O(G)` scratch
+bytes, and resolve a hit in `O(log(G + 1))` checked coordinate reads. The
+lookup checks the next run's ordinal before accepting any inferred identity
+in the preceding run. The point costs also include the checked index path and
 a staged record fault. Miss verification can read all staged keys.
 Consolidated inputs keep their existing monotone witness and ordinary
 predicate rules.

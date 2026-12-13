@@ -1,0 +1,649 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include "core/paged_transaction.hpp"
+
+#include "catalog/catalog_validation.hpp"
+#include "execution/paged_create.hpp"
+#include "glifistore/core/codec.hpp"
+#include "storage/paged/epochs.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <cstddef>
+#include <limits>
+#include <map>
+#include <new>
+#include <utility>
+#include <vector>
+
+namespace glifistore::detail {
+namespace {
+
+namespace paged = storage::paged;
+
+[[nodiscard]] std::unexpected<Error> bad_geometry() noexcept {
+    return failure_with_optional_text(ErrorCode::corruption, "paged transaction geometry differs");
+}
+
+struct Footprint {
+    std::size_t cells;
+    std::size_t bytes;
+};
+
+struct Checkpoint {
+    PagedCatalogMetadata metadata;
+    PagedCatalogExtent extent;
+
+    [[nodiscard]] std::optional<std::size_t> find(std::string_view name) const noexcept {
+        const auto table =
+            std::ranges::lower_bound(metadata.tables, name, {}, &PagedCatalogTableReference::name);
+        if (table == metadata.tables.end() || table->name != name) {
+            return std::nullopt;
+        }
+        return static_cast<std::size_t>(table - metadata.tables.begin());
+    }
+
+    [[nodiscard]] Footprint footprint(std::size_t position) const noexcept {
+        const auto& table = extent.tables[position];
+        const auto prior_cells = position == 0 ? 0 : extent.tables[position - 1].cumulative_cells;
+        const auto prior_bytes =
+            position == 0 ? kCatalogEnvelopeBytes : extent.tables[position - 1].cumulative_bytes;
+        return {table.cumulative_cells - prior_cells, table.cumulative_bytes - prior_bytes};
+    }
+};
+
+/// Copy a checked source one row at a time into a discardable indexed owner.
+[[nodiscard]] Result<void> stage_cursor(PagedTableCursor& cursor, PagedTableBuffer& rows, std::size_t count) {
+    for (;;) {
+        auto row = cursor.next();
+        if (!row) {
+            return std::unexpected(std::move(row.error()));
+        }
+        if (!*row) {
+            return rows.size() == count ? Result<void>{} : bad_geometry();
+        }
+        if (rows.size() == count) {
+            return bad_geometry();
+        }
+        if (auto added = rows.append(cursor.last_row_id(), **row); !added) {
+            return added;
+        }
+    }
+}
+
+/// Check compound constraints that have no physical V3 primary index.
+[[nodiscard]] Result<void> verify_compound_keys(const paged::File& file,
+                                                const std::shared_ptr<const paged::RootEpoch>& epoch,
+                                                const Checkpoint& checkpoint) {
+    for (std::size_t index = 0; index < checkpoint.metadata.tables.size(); ++index) {
+        const auto& table = checkpoint.metadata.tables[index];
+        if (!table.compound_key) {
+            continue;
+        }
+        auto cursor = PagedTableCursor::open(epoch, table.name, file);
+        if (!cursor) {
+            return std::unexpected(std::move(cursor.error()));
+        }
+        const auto& schema = cursor->schema();
+        PagedTableBuffer rows(schema.columns.size());
+        if (auto copied = stage_cursor(*cursor, rows, checkpoint.extent.tables[index].rows); !copied) {
+            return copied;
+        }
+        const auto order = prepare_paged_key_order(
+            schema.columns, schema.primary_key_columns, rows.size(),
+            [&](std::size_t ordinal) { return rows.read(ordinal); }, ErrorCode::corruption);
+        if (!order) {
+            return std::unexpected(order.error());
+        }
+    }
+    return {};
+}
+
+[[nodiscard]] Result<Checkpoint> read_checkpoint(const paged::File& file,
+                                                 const std::shared_ptr<const paged::RootEpoch>& epoch,
+                                                 const PagedCatalogExtent* checked) {
+    auto metadata = read_paged_catalog_metadata(file, *epoch, {.schema_bytes = kMaxCatalogBytes});
+    if (!metadata) {
+        return std::unexpected(std::move(metadata.error()));
+    }
+    const bool reusable = checked && checked->anchor == epoch->anchor();
+    auto extent = reusable ? Result<PagedCatalogExtent>{*checked} : measure_paged_catalog(file, *epoch);
+    if (!extent) {
+        return std::unexpected(std::move(extent.error()));
+    }
+    if (!std::ranges::equal(extent->tables, metadata->tables, {}, &PagedCatalogTableExtent::table_id,
+                            &PagedCatalogTableReference::table_id)) {
+        return bad_geometry();
+    }
+    Checkpoint result{std::move(*metadata), std::move(*extent)};
+    if (!reusable) {
+        if (auto keys = verify_compound_keys(file, epoch, result); !keys) {
+            return std::unexpected(std::move(keys.error()));
+        }
+    }
+    return result;
+}
+
+struct PrivateTable {
+    PrivateTable(paged::SchemaDefinition definition, StorageMode layout, bool new_name)
+        : schema(std::move(definition)), storage(layout), created(new_name), rows(schema.columns.size()) {}
+
+    paged::SchemaDefinition schema;
+    StorageMode storage;
+    bool created;
+    bool physical_segment = false;
+    PagedTableBuffer rows;
+    std::optional<PagedKeyOrder> key_order;
+    std::optional<PagedPointWrite> point;
+    bool encounter_keys = true;
+    std::uint64_t row_id_high_water = 0;
+    std::size_t consolidated_rows = 0;
+    std::size_t row_bytes = 0;
+    Footprint footprint{};
+};
+
+using Changes = std::map<std::string, std::unique_ptr<PrivateTable>, std::less<>>;
+
+struct KeyProof {
+    bool encounter = true;
+    std::optional<PagedKeyOrder> ordered;
+};
+
+[[nodiscard]] Result<KeyProof> verify_private_keys(const PrivateTable& table,
+                                                   std::optional<std::size_t> strict_prefix = std::nullopt) {
+    const auto& schema = table.schema;
+    const auto unary = std::ranges::any_of(schema.columns, &Column::primary_key);
+    if (!unary && schema.primary_key_columns.empty()) {
+        return KeyProof{};
+    }
+    const PagedKeyRead read = [&](std::size_t ordinal) { return table.rows.read(ordinal); };
+    if (strict_prefix) {
+        auto strict = proves_paged_key_extension(schema.columns, schema.primary_key_columns, *strict_prefix,
+                                                 table.rows.size(), read);
+        if (!strict) {
+            return std::unexpected(std::move(strict.error()));
+        }
+        if (*strict) {
+            return KeyProof{};
+        }
+    }
+    auto order = prepare_paged_key_order(schema.columns, schema.primary_key_columns, table.rows.size(), read);
+    if (!order) {
+        return std::unexpected(std::move(order.error()));
+    }
+    KeyProof proof{.encounter = order->encounter_order(), .ordered = std::nullopt};
+    if (unary && !proof.encounter) {
+        proof.ordered.emplace(std::move(*order));
+    }
+    return proof;
+}
+
+/// Charge the current view in ordinary catalog order, with cell admission before each table's bytes.
+[[nodiscard]] Result<void>
+admit_catalog(const Checkpoint& base, const Changes& changes,
+              std::optional<std::pair<std::string_view, Footprint>> proposed = {}) {
+    std::map<std::string_view, Footprint, std::less<>> visible;
+    for (std::size_t index = 0; index < base.metadata.tables.size(); ++index) {
+        visible.emplace(base.metadata.tables[index].name, base.footprint(index));
+    }
+    for (const auto& [name, table] : changes) {
+        visible.insert_or_assign(name, table->footprint);
+    }
+    if (proposed) {
+        visible.insert_or_assign(proposed->first, proposed->second);
+    }
+    if (visible.size() > kMaxTables) {
+        return failure_with_optional_text(ErrorCode::limit, "catalog table limit exceeded");
+    }
+    auto cells = kMaxCells;
+    auto bytes = kMaxCatalogBytes - kCatalogEnvelopeBytes;
+    for (const auto& [name, footprint] : visible) {
+        if (footprint.cells > cells) {
+            return failure_with_optional_text(ErrorCode::limit, "catalog row or cell limit exceeded");
+        }
+        cells -= footprint.cells;
+        if (footprint.bytes > bytes) {
+            return failure_with_optional_text(ErrorCode::limit,
+                                              "catalog resident data exceeds 320 MiB limit");
+        }
+        bytes -= footprint.bytes;
+    }
+    return {};
+}
+
+/// Keep an acknowledged private prefix usable after any rejected suffix transfer or semantic check.
+class AppendRollback {
+  public:
+    explicit AppendRollback(PagedTableBuffer& rows) noexcept : rows_(&rows), checkpoint_(rows.checkpoint()) {}
+
+    AppendRollback(const AppendRollback&) = delete;
+    AppendRollback& operator=(const AppendRollback&) = delete;
+
+    ~AppendRollback() {
+        if (rows_) {
+            rows_->restore(std::move(checkpoint_));
+        }
+    }
+
+    void accept() noexcept {
+        rows_ = nullptr;
+    }
+
+  private:
+    PagedTableBuffer* rows_;
+    PagedTableBuffer::Checkpoint checkpoint_;
+};
+
+[[nodiscard]] Result<Footprint> mutation_footprint(const PagedDmlResult& result, std::size_t header,
+                                                   std::size_t width) {
+    const auto bytes = core::checked_add(header, result.row_bytes);
+    const auto cells = core::checked_multiply(result.rows, width);
+    if (!bytes || !cells) {
+        return failure_with_optional_text(ErrorCode::limit, "paged mutation extent exhausted");
+    }
+    return Footprint{*cells, *bytes};
+}
+
+/// Admit a completed candidate before changing the private table's published logical witnesses.
+void install_witnesses(PrivateTable& table, const PagedDmlResult& result, Footprint extent,
+                       KeyProof&& keys) noexcept {
+    table.footprint = extent;
+    table.row_bytes = result.row_bytes;
+    table.consolidated_rows = result.base_rows;
+    table.row_id_high_water = result.row_id_high_water;
+    table.encounter_keys = keys.encounter;
+    table.key_order = std::move(keys.ordered);
+}
+
+[[nodiscard]] Result<QueryResult> extend_private_table(const Checkpoint& base, const Changes& changes,
+                                                       PrivateTable& table, const sql::Insert& insert,
+                                                       std::span<const Value> parameters) {
+    const auto prior = table.rows.size();
+    const PagedDmlTable source{
+        table.schema,          table.storage, prior, table.consolidated_rows, table.row_id_high_water,
+        table.physical_segment};
+    AppendRollback undo(table.rows);
+    KeyProof keys;
+    auto transformed = extend_paged_insert(
+        source, insert, table.row_bytes, parameters,
+        [&](std::uint64_t id, const Row& row) { return table.rows.append(id, row); },
+        [&](const PagedDmlResult&) -> Result<void> {
+            auto result =
+                verify_private_keys(table, table.encounter_keys ? std::optional{prior} : std::nullopt);
+            if (!result) {
+                return std::unexpected(std::move(result.error()));
+            }
+            keys = std::move(*result);
+            return {};
+        });
+    if (!transformed) {
+        return std::unexpected(std::move(transformed.error()));
+    }
+    if (table.rows.size() != transformed->rows || table.rows.last_row_id() > transformed->row_id_high_water) {
+        return bad_geometry();
+    }
+    const auto extent = mutation_footprint(*transformed, table.footprint.bytes - table.row_bytes,
+                                           source.schema.columns.size());
+    if (!extent) {
+        return std::unexpected(extent.error());
+    }
+    if (auto admitted = admit_catalog(base, changes, std::pair{std::string_view{insert.table}, *extent});
+        !admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+    install_witnesses(table, *transformed, *extent, std::move(keys));
+    table.point.reset();
+    undo.accept();
+    QueryResult result;
+    result.affected_rows = transformed->affected_rows;
+    return result;
+}
+
+[[nodiscard]] bool dependencies_match(const Checkpoint& original, const Checkpoint& latest,
+                                      const std::set<std::string, std::less<>>& observed) noexcept {
+    for (const auto& name : observed) {
+        const auto old = original.find(name);
+        const auto now = latest.find(name);
+        if (old.has_value() != now.has_value()) {
+            return false;
+        }
+        if (old) {
+            const auto& before = original.metadata.tables[*old].table;
+            const auto& after = latest.metadata.tables[*now].table;
+            if (before.table_id != after.table_id || before.revision != after.revision ||
+                before.schema_version != after.schema_version) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/// Transfer exact prefix counts and the writer's deterministic TableId assignments before arm.
+[[nodiscard]] PagedCatalogExtent successor_extent(const Checkpoint& base, const Changes& changes,
+                                                  const paged::Anchor& target) {
+    PagedCatalogExtent result{target, kCatalogEnvelopeBytes, 0, {}};
+    result.tables.reserve(kMaxTables);
+    auto high_water = base.metadata.table_id_high_water;
+    auto add_table = [&](std::uint64_t id, std::size_t rows, Footprint footprint) {
+        assert(footprint.cells <= kMaxCells - result.cells &&
+               footprint.bytes <= kMaxCatalogBytes - result.bytes);
+        result.cells += footprint.cells;
+        result.bytes += footprint.bytes;
+        result.tables.push_back({id, rows, result.cells, result.bytes});
+    };
+    std::size_t index = 0;
+    for (const auto& [name, table] : changes) {
+        while (index < base.metadata.tables.size() && base.metadata.tables[index].name < name) {
+            add_table(base.metadata.tables[index].table_id, base.extent.tables[index].rows,
+                      base.footprint(index));
+            ++index;
+        }
+        const auto id = index < base.metadata.tables.size() && base.metadata.tables[index].name == name
+                            ? base.metadata.tables[index++].table_id
+                            : ++high_water;
+        add_table(id, table->rows.size(), table->footprint);
+    }
+    while (index < base.metadata.tables.size()) {
+        add_table(base.metadata.tables[index].table_id, base.extent.tables[index].rows,
+                  base.footprint(index));
+        ++index;
+    }
+    return result;
+}
+
+} // namespace
+
+struct PagedWorkingCatalog::State {
+    const paged::File& file;
+    std::shared_ptr<const paged::RootEpoch> epoch;
+    Checkpoint base;
+    Changes changes;
+};
+
+PagedWorkingCatalog::PagedWorkingCatalog(std::unique_ptr<State> state) noexcept : state_(std::move(state)) {
+    assert(state_);
+}
+
+PagedWorkingCatalog::~PagedWorkingCatalog() = default;
+
+Result<std::shared_ptr<PagedWorkingCatalog>>
+PagedWorkingCatalog::open(const paged::File& file, std::shared_ptr<const paged::RootEpoch> epoch,
+                          const PagedCatalogExtent* checked) try {
+    if (!epoch || !file.owns_epoch(*epoch)) {
+        return bad_geometry();
+    }
+    auto base = read_checkpoint(file, epoch, checked);
+    if (!base) {
+        return std::unexpected(std::move(base.error()));
+    }
+    auto state = std::make_unique<State>(file, std::move(epoch), std::move(*base), Changes{});
+    return std::make_shared<PagedWorkingCatalog>(std::move(state));
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
+                                               std::span<const Value> parameters) try {
+    if (std::holds_alternative<sql::Select>(statement)) {
+        return failure_with_optional_text(ErrorCode::invalid_argument, "paged mutation requires a write");
+    }
+    const auto& name = std::visit([](const auto& ast) -> const std::string& { return ast.table; }, statement);
+    const auto earlier = state_->changes.find(name);
+    const auto original = state_->base.find(name);
+    auto* previous = earlier == state_->changes.end() ? nullptr : earlier->second.get();
+    if (const auto* create = std::get_if<sql::CreateTable>(&statement)) {
+        const auto new_tables = static_cast<std::size_t>(
+            std::ranges::count_if(state_->changes, [](const auto& entry) { return entry.second->created; }));
+        const auto prepared =
+            prepare_paged_create(*create, parameters, state_->base.metadata.tables.size() + new_tables,
+                                 previous || original.has_value());
+        if (!prepared) {
+            return std::unexpected(prepared.error());
+        }
+        assert(prepared->canonical_catalog_extent &&
+               *prepared->canonical_catalog_extent >= kCatalogEnvelopeBytes);
+        auto table = std::make_unique<PrivateTable>(
+            paged::SchemaDefinition{name, create->columns, create->primary_key_columns}, create->storage,
+            true);
+        table->footprint.bytes = *prepared->canonical_catalog_extent - kCatalogEnvelopeBytes;
+        if (auto admitted = admit_catalog(state_->base, state_->changes,
+                                          std::pair{std::string_view{name}, table->footprint});
+            !admitted) {
+            return std::unexpected(std::move(admitted.error()));
+        }
+        state_->changes.emplace(name, std::move(table));
+        return QueryResult{};
+    }
+    if (!previous && !original) {
+        if (auto admitted = validate_select_parameters(parameters); !admitted) {
+            return std::unexpected(std::move(admitted.error()));
+        }
+        return std::unexpected(Error{ErrorCode::invalid_argument, "unknown table: " + name});
+    }
+    if (const auto* insert = std::get_if<sql::Insert>(&statement);
+        insert && previous &&
+        insert->rows.size() <= std::numeric_limits<std::uint64_t>::max() - previous->row_id_high_water) {
+        return extend_private_table(state_->base, state_->changes, *previous, *insert, parameters);
+    }
+
+    std::optional<PagedTableCursor> cursor;
+    const paged::TableDescriptor* descriptor = nullptr;
+    if (!previous) {
+        auto bound = PagedTableCursor::open(state_->epoch, name, state_->file);
+        if (!bound) {
+            return std::unexpected(std::move(bound.error()));
+        }
+        descriptor = &state_->base.metadata.tables[*original].table;
+        cursor.emplace(std::move(*bound));
+    }
+    const PagedDmlTable source{
+        previous ? previous->schema : cursor->schema(),
+        previous ? previous->storage : descriptor->requested_layout,
+        previous ? previous->rows.size() : state_->base.extent.tables[*original].rows,
+        previous ? previous->consolidated_rows : static_cast<std::size_t>(descriptor->consolidated_rows),
+        previous ? previous->row_id_high_water : descriptor->row_id_high_water,
+        previous ? previous->physical_segment : !descriptor->segment_manifest.is_null(),
+    };
+    auto candidate =
+        std::make_unique<PrivateTable>(source.schema, source.storage, previous && previous->created);
+    std::size_t ordinal = 0;
+    const auto next = [&]() -> Result<std::optional<PagedWriteRow>> {
+        if (previous) {
+            if (ordinal == previous->rows.size()) {
+                return std::nullopt;
+            }
+            auto row = previous->rows.read(ordinal++);
+            if (!row) {
+                return std::unexpected(std::move(row.error()));
+            }
+            return std::optional{std::move(*row)};
+        }
+        auto row = cursor->next();
+        if (!row) {
+            return std::unexpected(std::move(row.error()));
+        }
+        if (!*row) {
+            return std::nullopt;
+        }
+        return std::optional{PagedWriteRow{cursor->last_row_id(), std::move(**row)}};
+    };
+    KeyProof keys;
+    auto transformed = transform_paged_dml(
+        source, statement, parameters, next,
+        [&](std::uint64_t id, const Row& values) { return candidate->rows.append(id, values); },
+        [&](const PagedDmlResult&) -> Result<void> {
+            auto result = verify_private_keys(*candidate);
+            if (!result) {
+                return std::unexpected(std::move(result.error()));
+            }
+            keys = std::move(*result);
+            return {};
+        });
+    if (!transformed) {
+        return std::unexpected(std::move(transformed.error()));
+    }
+    if (candidate->rows.size() != transformed->rows ||
+        candidate->rows.last_row_id() > transformed->row_id_high_water) {
+        return bad_geometry();
+    }
+    const auto header =
+        measure_catalog_table_header(name, source.schema.columns, source.schema.primary_key_columns);
+    if (!header) {
+        return std::unexpected(header.error());
+    }
+    const auto extent = mutation_footprint(*transformed, *header, source.schema.columns.size());
+    if (!extent) {
+        return std::unexpected(extent.error());
+    }
+    if (auto admitted =
+            admit_catalog(state_->base, state_->changes, std::pair{std::string_view{name}, *extent});
+        !admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+    install_witnesses(*candidate, *transformed, *extent, std::move(keys));
+    candidate->physical_segment = source.consolidated_bigint_segment && transformed->base_rows != 0;
+    if (transformed->affected_rows == 0 && transformed->base_rows == source.base_rows) {
+        candidate->point = previous
+                               ? previous->point
+                               : std::optional{PagedPointWrite{PagedPointWrite::Kind::unchanged, 0, 0, 0}};
+    } else if (!previous && transformed->point) {
+        const auto kind = std::holds_alternative<sql::Update>(statement) ? PagedPointWrite::Kind::update
+                                                                         : PagedPointWrite::Kind::erase;
+        const auto& point = *transformed->point;
+        candidate->point = PagedPointWrite{kind, point.key, point.row_id, point.ordinal};
+    } else if (!previous && source.rows != 0 && source.base_rows == 0 && candidate->encounter_keys) {
+        if (const auto* insert = std::get_if<sql::Insert>(&statement); insert && insert->rows.size() == 1) {
+            const auto& columns = source.schema.columns;
+            const auto key = std::ranges::find(columns, true, &Column::primary_key);
+            if (columns.size() <= kMaxPagedPrimaryPointColumns && source.schema.primary_key_columns.empty() &&
+                key != columns.end() && key->type == SqlType::bigint &&
+                std::ranges::all_of(columns, ColumnSegment::stores_dense_bigints)) {
+                auto added = candidate->rows.read(source.rows);
+                if (!added) {
+                    return std::unexpected(std::move(added.error()));
+                }
+                const auto key_column = static_cast<std::size_t>(key - columns.begin());
+                candidate->point = PagedPointWrite{PagedPointWrite::Kind::insert,
+                                                   std::get<std::int64_t>(added->values.values[key_column]),
+                                                   added->id, source.rows};
+            }
+        }
+    }
+    state_->changes.insert_or_assign(name, std::move(candidate));
+    QueryResult result;
+    result.affected_rows = transformed->affected_rows;
+    return result;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+Result<void> PagedWorkingCatalog::stage_consolidation(std::set<std::string, std::less<>>& observed) try {
+    assert(state_->changes.empty());
+    for (std::size_t index = 0; index < state_->base.metadata.tables.size(); ++index) {
+        const auto& table = state_->base.metadata.tables[index];
+        const auto rows = state_->base.extent.tables[index].rows;
+        if (table.table.requested_layout == StorageMode::row || table.table.consolidated_rows == rows) {
+            continue;
+        }
+        auto cursor = PagedTableCursor::open(state_->epoch, table.name, state_->file);
+        if (!cursor) {
+            return std::unexpected(std::move(cursor.error()));
+        }
+        auto candidate =
+            std::make_unique<PrivateTable>(cursor->schema(), table.table.requested_layout, false);
+        if (auto copied = stage_cursor(*cursor, candidate->rows, rows); !copied) {
+            return copied;
+        }
+        auto keys = verify_private_keys(*candidate);
+        if (!keys) {
+            return std::unexpected(std::move(keys.error()));
+        }
+        candidate->footprint = state_->base.footprint(index);
+        candidate->encounter_keys = keys->encounter;
+        candidate->key_order = std::move(keys->ordered);
+        candidate->row_id_high_water = table.table.row_id_high_water;
+        candidate->consolidated_rows = rows;
+        observed.insert(table.name);
+        state_->changes.emplace(table.name, std::move(candidate));
+    }
+    return {};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+std::optional<PagedSelectTable> PagedWorkingCatalog::select_table(std::string_view name) const {
+    const auto found = state_->changes.find(name);
+    if (found == state_->changes.end()) {
+        return std::nullopt;
+    }
+    const auto& table = *found->second;
+    return PagedSelectTable{table.schema.columns, table.rows.size(), &table.rows,
+                            [](const void* owner, std::size_t ordinal) -> Result<Row> {
+                                const auto* rows = static_cast<const PagedTableBuffer*>(owner);
+                                return rows->read(ordinal).transform(
+                                    [](PagedWriteRow&& row) { return std::move(row.values); });
+                            }};
+}
+
+bool PagedWorkingCatalog::empty() const noexcept {
+    return state_->changes.empty();
+}
+
+Result<PreparedPagedWrite>
+PagedWorkingCatalog::plan_commit(const paged::RootEpoch& latest,
+                                 const std::set<std::string, std::less<>>& observed,
+                                 const PagedCatalogExtent* checked) const try {
+    const auto& owner = state_->file.published_epoch_for_writer();
+    if (owner.get() != &latest || state_->changes.empty()) {
+        return bad_geometry();
+    }
+    std::optional<Checkpoint> rebased;
+    if (latest.anchor() != state_->epoch->anchor()) {
+        auto base = read_checkpoint(state_->file, owner, checked);
+        if (!base) {
+            return std::unexpected(base.error());
+        }
+        if (!dependencies_match(state_->base, *base, observed)) {
+            return failure_with_optional_text(ErrorCode::conflict,
+                                              "observed table changed; transaction rolled back");
+        }
+        if (auto admitted = admit_catalog(*base, state_->changes); !admitted) {
+            return std::unexpected(std::move(admitted.error()));
+        }
+        rebased.emplace(std::move(*base));
+    }
+    std::vector<PagedTableWrite> writes;
+    writes.reserve(state_->changes.size());
+    for (const auto& [name, table] : state_->changes) {
+        const auto* source = table.get();
+        writes.push_back({name, source->schema.columns, source->schema.primary_key_columns, source->storage,
+                          source->row_id_high_water, source->consolidated_rows, source->rows.size(),
+                          [source](std::size_t row) { return source->rows.read(row); },
+                          [source](std::size_t sorted) -> Result<std::size_t> {
+                              if (source->encounter_keys && sorted < source->rows.size()) {
+                                  return sorted;
+                              }
+                              if (source->key_order) {
+                                  return source->key_order->at(sorted);
+                              }
+                              return bad_geometry();
+                          },
+                          source->point});
+    }
+    auto plan = plan_paged_table_replacements(state_->file, latest, writes);
+    if (!plan) {
+        return std::unexpected(std::move(plan.error()));
+    }
+    auto extent = successor_extent(rebased ? *rebased : state_->base, state_->changes, plan->target());
+    return PreparedPagedWrite{std::move(*plan), std::move(extent)};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+} // namespace glifistore::detail

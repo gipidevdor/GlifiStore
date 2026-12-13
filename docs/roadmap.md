@@ -27,11 +27,11 @@ The executable baseline integrates parts of Foundation, SQL and Transactions.
 SQL opens V3 catalog metadata and reads the admitted relational sources
 through checked table pages. The result reader delivers bounded SQL
 batches. Durable BIGINT segments and eligible point writes share unchanged
-pages. General writes can rebuild changed tables with large after-image
-plans staged on disk. Explicit maintenance can certify unreachable pages
-for reuse. General paged private transaction state, additional mutation
-profiles, column codecs beyond BIGINT, a cost optimizer and AUTO policy
-remain open.
+pages. General writes stage changed table rows and after-images on disk.
+Explicit transactions query their private pages before committing a checked
+set of changes to the current root. Explicit maintenance can certify
+unreachable pages for reuse. Column codecs beyond BIGINT, a cost optimizer
+and AUTO policy remain open.
 
 ## Completed implementation steps
 
@@ -39,7 +39,7 @@ remain open.
 | --- | --- | --- |
 | 02 Storage | V3 qualified references, checked records and explicit content page reclamation within the reader horizon | Automatic maintenance and persisted free ranges |
 | 03 SQL frontend | Structural IR import with pinned SQL/Foundation provenance | Full grammar and semantic admission |
-| 04 Transactions | [V3 SQL publication](spec/models/v3-public-sql-publication.md) with one WAL, checked reopen, stable row identities, paged reads and admitted direct writes | General private paged mutation and rebase |
+| 04 Transactions | [V3 SQL publication](spec/models/v3-public-sql-publication.md) with one WAL, checked reopen, stable row identities and [paged private mutations and rebase](spec/models/v3-private-paged-sql.md) | Native durability qualification across filesystems and crash schedules |
 | 06 Columns | Durable BIGINT segments, projected lanes and the checked [V3 block codec](spec/models/v3-bigint-column-page.md) | Typed encodings and placement for additional SQL types |
 | 09 Optimization | [Native scans and reductions](development/macos-optimization.md) with checked scalar equivalence | Matched end-to-end file workloads under V3 |
 
@@ -126,10 +126,10 @@ delta and for admitted point replacements.
 
 | Area | Paged coverage | Remaining work |
 | --- | --- | --- |
-| Durable SELECT | Checked input cursors, private result payloads and a forward-only public page reader. Large indexed row intermediates page their frame offsets. | JOIN, DISTINCT, GROUP BY and window operators still own other bounded resident coordinates. |
-| Durable autocommit SQL | Paged CREATE TABLE and keyless INSERT with exact canonical accounting. Paged DELETE covers full-table operations, keyless filters and ordered row-backed compound key filters. Fixed-width non-key UPDATE covers row-backed and consolidated BIGINT NOT NULL tables. | Keyed INSERT, other filtered DELETE, variable-width or key-changing UPDATE, and fallback for old catalog shapes without a checked paged accounting proof. |
-| Explicit transactions | Read-only transactions retain and read the pinned V3 root. The paged result reader detaches completed output. | Private write state and reads through its transaction overlay. |
-| Storage maintenance | Explicit reclamation reuses unreachable V3 pages. [Opt-in paged consolidation](spec/models/v3-paged-consolidation.md) prepares eligible BIGINT NOT NULL tables in bounded groups. | General consolidation across layouts and types, default qualification, physical compound indexes and background maintenance. |
+| Durable SELECT | Checked input cursors, private result payloads and a forward-only public page reader. Large indexed row intermediates page their frame offsets. Qualified native paths page additional comparison coordinates. | Native qualification for further toolchains and end-to-end resource measurements by operator. |
+| Durable autocommit SQL | Paged CREATE, INSERT, UPDATE and DELETE with canonical accounting, typed row staging and a streamed writer. Eligible point writes preserve their existing page-local publication. | More copy-on-write mutation profiles and a physical compound index. |
+| Explicit transactions | Retained V3 roots, paged private writes and read-your-writes, including relational sources. A single WAL publishes the checked changes. The paged result reader owns completed output. | Native limits for extensive private write sets and retained reader horizons. |
+| Storage maintenance | Explicit reclamation reuses unreachable V3 pages. [Streamed table replacement](spec/models/v3-streamed-table-replacement.md) provides general paged consolidation with column groups for eligible BIGINT prefixes. | Wider column encodings, placement policy and background maintenance. |
 
 | Gate | Implementation order | Required witnesses |
 | --- | --- | --- |

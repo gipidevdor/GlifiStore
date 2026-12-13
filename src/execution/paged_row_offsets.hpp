@@ -7,7 +7,9 @@
 #include "storage/crc32c.hpp"
 #include "vfs/native_file.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -31,6 +33,28 @@ class PagedRowOffsets {
     static constexpr std::size_t kPrefixRows = 4096;
     static constexpr std::size_t kRowsPerPage = (kPageBytes - kHeaderBytes) / sizeof(std::uint64_t);
 
+    class Checkpoint {
+      public:
+        Checkpoint(Checkpoint&& other) noexcept
+            : owner_(std::exchange(other.owner_, nullptr)), count_(other.count_), previous_(other.previous_),
+              partial_(std::move(other.partial_)) {}
+
+        Checkpoint& operator=(Checkpoint&&) = delete;
+        Checkpoint(const Checkpoint&) = delete;
+        Checkpoint& operator=(const Checkpoint&) = delete;
+
+      private:
+        friend class PagedRowOffsets;
+
+        explicit Checkpoint(const PagedRowOffsets& owner) noexcept
+            : owner_(&owner), count_(owner.count_), previous_(owner.previous_) {}
+
+        const PagedRowOffsets* owner_;
+        std::size_t count_;
+        std::uint64_t previous_;
+        std::optional<Page> partial_;
+    };
+
     PagedRowOffsets(std::size_t row_limit, std::uint64_t row_bytes) noexcept
         : row_limit_(row_limit), row_bytes_(row_bytes) {}
 
@@ -39,7 +63,38 @@ class PagedRowOffsets {
     }
 
     [[nodiscard]] bool has_pages() const noexcept {
-        return backing_ && static_cast<bool>(backing_->file);
+        return sealed_pages(count_) != 0;
+    }
+
+    /// Only the unsealed page can be overwritten by further appends.
+    [[nodiscard]] Checkpoint checkpoint() const noexcept {
+        Checkpoint saved(*this);
+        if (count_ > kPrefixRows && (count_ - kPrefixRows) % kRowsPerPage != 0) {
+            assert(backing_);
+            saved.partial_.emplace(backing_->tail);
+        }
+        return saved;
+    }
+
+    /// Hide discarded pages and restore the old partial window without native I/O.
+    void restore(Checkpoint&& saved) noexcept {
+        assert(saved.owner_ == this && saved.count_ <= count_);
+        const auto retained = std::min(saved.count_, kPrefixRows);
+        prefix_.erase(prefix_.begin() + static_cast<std::ptrdiff_t>(retained), prefix_.end());
+        if (backing_) {
+            if (saved.partial_) {
+                backing_->tail = *saved.partial_;
+            }
+            const auto sealed = sealed_pages(saved.count_);
+            for (auto& window : backing_->windows) {
+                if (window.block && *window.block >= sealed) {
+                    window.block.reset();
+                }
+            }
+        }
+        count_ = saved.count_;
+        previous_ = saved.previous_;
+        saved.owner_ = nullptr;
     }
 
     /// Accept a coordinate only after any completed page transfer succeeds.
@@ -86,7 +141,7 @@ class PagedRowOffsets {
         const auto relative = ordinal - kPrefixRows;
         const auto block = relative / kRowsPerPage;
         const auto slot = relative % kRowsPerPage;
-        const auto sealed = (count_ - kPrefixRows) / kRowsPerPage;
+        const auto sealed = sealed_pages(count_);
         if (block == sealed) {
             return coordinate(backing_->tail, slot);
         }
@@ -98,6 +153,10 @@ class PagedRowOffsets {
     }
 
   private:
+    [[nodiscard]] static std::size_t sealed_pages(std::size_t count) noexcept {
+        return count > kPrefixRows ? (count - kPrefixRows) / kRowsPerPage : 0;
+    }
+
     struct Window {
         std::optional<std::size_t> block;
         Page bytes{};

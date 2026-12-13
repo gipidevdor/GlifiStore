@@ -1,0 +1,62 @@
+# Streamed V3 table replacement publication
+
+- Status **[I]** for the prepared writer.
+- Requirements GFS-FINAL-PAGED-HTAP-001, GFS-SQL-001 and GFS-TX-001.
+- Decision [ADR 0065](../../adr/0065-v3-streamed-table-replacement.md).
+- Composition [checked rows](v3-paged-table-read.md),
+  [catalog accounting](v3-paged-catalog-accounting.md),
+  [private WAL stages](v3-private-commit-staging.md), and
+  [file authority](v3-file-root-ownership.md).
+
+The caller owns immutable typed successor rows and their exact catalog
+admission, including ordered SQL errors, geometry, canonical bytes and
+tuple uniqueness. It verifies dependencies against the current epoch
+under the write authority. It then lends a sorted list of changed
+tables. Each row callback returns the same owning typed row and stable
+RowId for every read of its ordinal. A unary key callback supplies the
+same row ordinals in strictly increasing canonical key order. All
+callbacks finish synchronously before the transfer ends.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Current owner and ordered change set | Check the registered latest root, table names, layout, schema, live and consolidated counts, absolute RowId high water and minimum frame geometry. Allocate TableIds for new names in encounter order. | One private sequence of checked table bindings, or definite rejection. |
+| Exactly one existing table with a checked point change | Bind the key through the predecessor index and confirm its checked RowId and descriptor. A right-edge append also copies the preceding row witness from the immutable input. For an update of a native column row retain its segment witness. An unchanged operation retains all previous data roots. | The ordinary checked sparse row, index and name paths stage the same successor. Out-of-shape points use general replacement. |
+| Read a replacement | Resolve typed rows in increasing RowId order and encode the existing record roles. Keep the requested logical placement prefix, including a physically row-backed prefix for data outside the BIGINT segment shape. For eligible prefixes encode one bounded column group at a time through the ordinary column role. | A checked row directory and optional segment root with the exact successor RowId association. |
+| Build a unary index | Resolve one checked key ordinal at a time. Require in-range ordinals and strict canonical key increase. Bind a large TEXT key to its exact newly encoded row overflow. Emit bounded groups into leaves, then read checked private fence streams for branch levels. | A unary index transports each physical key and matching RowId exactly once. Optional compound keys keep their schema authority. |
+| Complete replacement set | Encode fresh descriptors only for changed tables. Retain the checked references of every other descriptor. Advance the catalog, identity and root through the existing allocation profile. | A complete private after-image sequence for one WAL or a definite failure that leaves the base untouched. |
+| Current root still owned when publishing | Apply the single checked WAL through the existing commit authority. | Both anchors acknowledge the exact target or the I/O result is indeterminate and follows ordinary recovery. Older retained roots continue to resolve their original contents. |
+
+Empty successors retain their schema, storage and absolute RowId high
+water. Returned rows preserve gaps and encounter order. An existing name
+keeps its TableId and schema version and reference. A new name records
+one fresh schema version. Local schema, value and index bounds are
+checked before deriving addresses or borrowing lane spans. The checked
+input must remain unchanged across the additional indexed and column
+passes.
+
+For `N` reached rows, `C` columns, `V` typed bytes and `I` index pages,
+row writing uses `O(NC + V)` encoding work plus the existing catalog
+and directory construction. An eligible segment reads its prefix once
+more to transpose bounded groups. Unary traversal adds the caller's
+sort and ordinal-read work, one key pass and one checked transfer per
+promoted fence. Under the existing node occupancy and maximum height,
+the number of promoted fences is `O(I)`. TEXT comparisons account for
+the compared bytes. Resident payload is limited to the largest
+admitted row or one column group and bounded index packing buffers.
+Directory fences, staged images, metadata and private scratch remain
+within their finite existing or derived limits. A sparse ordinal
+scratch record retains only overflow witnesses required by large keys.
+Every failure before WAL arm discards the private file owners.
+
+For an admitted point, the caller proves that the successor differs
+only by the supplied operation and binds it to the observed table
+revision. Point publication reads and copies the already bounded physical
+tree paths. A column point update leaves the original manifest and index
+root visible in the successor and writes one row overlay. A no-op keeps
+all data roots while advancing its descriptor revision.
+
+Verify stable and exhausted RowIds, mixed typed rows, empty and
+consolidated successors, compound schema, ascending and descending
+source keys, oversized TEXT with its row overflow owner, malformed
+ordinal streams, multiple tables in one WAL, unchanged descriptor
+references, pinned readers and full redo after installation failure.

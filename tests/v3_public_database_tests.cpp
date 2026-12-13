@@ -198,6 +198,30 @@ void transact_and_reopen(const std::filesystem::path& path) {
     }
 }
 
+/// A rebased private write transfers canonical counts for old and newly assigned table identities.
+void paged_commit_accounting(const std::filesystem::path& path) {
+    const auto db = take(Database::open(path));
+    take(db.execute("CREATE TABLE a (n BIGINT)"));
+    take(db.execute("CREATE TABLE z (n BIGINT)"));
+    auto private_write = take(db.begin_transaction());
+    take(private_write.execute("CREATE TABLE y (body TEXT)"));
+    take(private_write.execute("INSERT INTO y VALUES ('one'), ('two')"));
+    take(private_write.execute("CREATE TABLE a_middle (n BIGINT)"));
+    take(private_write.execute("INSERT INTO a_middle VALUES (6)"));
+    take(private_write.execute("INSERT INTO a VALUES (1), (2)"));
+    take(db.execute("INSERT INTO z VALUES (8)"));
+    success(private_write.commit());
+    take(db.execute("INSERT INTO y VALUES ('three')"));
+    take(db.execute("INSERT INTO z VALUES (9)"));
+    require(take(db.query("SELECT COUNT(*) FROM a")).rows.front().values == std::vector<Value>{Value{2}} &&
+                take(db.query("SELECT COUNT(*) FROM a_middle")).rows.front().values ==
+                    std::vector<Value>{Value{1}} &&
+                take(db.query("SELECT COUNT(*) FROM y")).rows.front().values ==
+                    std::vector<Value>{Value{3}} &&
+                take(db.query("SELECT COUNT(*) FROM z")).rows.front().values == std::vector<Value>{Value{2}},
+            "acknowledged prefix counts remain usable on the merged root");
+}
+
 /// Check consolidated summary, ownership and bounded record replacement through the public API.
 void consolidated_point_update(const std::filesystem::path& path, bool paged_consolidation = false) {
     constexpr std::int64_t rows = 321;
@@ -1241,6 +1265,7 @@ int main() try {
     stable_identity_runs();
     reject_prior_format(scratch.path() / "prior.gsdb");
     transact_and_reopen(scratch.path() / "public-v3.gsdb");
+    paged_commit_accounting(scratch.path() / "commit-accounting.gsdb");
     consolidated_point_update(scratch.path() / "consolidated-point.gsdb");
     consolidated_point_update(scratch.path() / "paged-consolidated-point.gsdb", true);
     ordered_point_append(scratch.path() / "ordered-point-append.gsdb");

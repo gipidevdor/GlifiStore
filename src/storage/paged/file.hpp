@@ -115,6 +115,8 @@ class File {
     /// Borrow the current root owner. Requires a healthy file, active epoch ownership and serialization.
     /// The caller captures its own strong copy before releasing serialization.
     [[nodiscard]] const std::shared_ptr<const RootEpoch>& published_epoch_for_writer() const noexcept;
+    /// Validate the epoch's exact registry while the caller serializes the file owner.
+    [[nodiscard]] bool owns_epoch(const RootEpoch& epoch) const noexcept;
     /// Copies one checked page. A rejected call leaves the destination untouched.
     [[nodiscard]] Result<void> read_page(PageRef ref, PageKind kind, std::span<std::byte> destination) const;
     /// Copy a reached page or the epoch's own RootSet. Failure leaves destination untouched.

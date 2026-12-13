@@ -8,6 +8,7 @@
 #include "catalog/paged_catalog_writer.hpp"
 #include "concurrency/work_ranges.hpp"
 #include "core/memory_primary_key.hpp"
+#include "core/paged_transaction.hpp"
 #include "core/state.hpp"
 #include "execution/memory_point_update.hpp"
 #include "execution/paged_create.hpp"
@@ -55,38 +56,10 @@ namespace {
     return {};
 }
 
-/// Prepare the checked resident view of the current root under the held file lock.
-[[nodiscard]] Result<void> materialize_current_catalog(detail::DatabaseState& state) try {
-    assert(state.file && state.recovery_pending.load(std::memory_order_relaxed));
-    auto recovered = detail::recover_paged_catalog(*state.file);
-    if (!recovered) {
-        return std::unexpected(std::move(recovered.error()));
-    }
-    auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(
-        std::make_shared<detail::CatalogState>(std::move(*recovered)));
-    if (!prepared) {
-        return std::unexpected(std::move(prepared.error()));
-    }
-    state.current.publish(std::move(*prepared));
-    state.recovery_pending.store(false, std::memory_order_release);
-    return {};
-} catch (const std::bad_alloc&) {
-
-    return std::unexpected(Error{ErrorCode::limit, {}});
-}
-
 /// Acquires a catalog snapshot and rechecks poison after pinning its owner.
 [[nodiscard]] Result<std::shared_ptr<const detail::CatalogState>> pin_catalog(detail::DatabaseState* state) {
     if (auto healthy = require_healthy_database(state); !healthy) {
         return std::unexpected(std::move(healthy.error()));
-    }
-    if (state->recovery_pending.load(std::memory_order_acquire)) {
-        const std::lock_guard lock(state->commit_mutex);
-        if (state->recovery_pending.load(std::memory_order_relaxed)) {
-            if (auto ready = materialize_current_catalog(*state); !ready) {
-                return std::unexpected(std::move(ready.error()));
-            }
-        }
     }
     auto snapshot = state->current.snapshot();
     if (!snapshot) {
@@ -273,12 +246,40 @@ struct PreparedPagedGeneration {
 }
 
 /// Publish compatible writes and release the context only after a terminal outcome.
+[[nodiscard]] Result<void> publish_paged_mutation(detail::DatabaseState& database,
+                                                  const detail::PagedCatalogCommitPlan& plan);
+
 [[nodiscard]] Result<void> publish(std::unique_ptr<detail::TransactionState>& context) {
     assert(context);
     auto& transaction = *context;
     // The local owner keeps the authority alive through the writer lock after context release.
     const auto owner = transaction.database;
     auto& database = *owner;
+    if (transaction.paged_working && !transaction.paged_working->empty()) {
+        const std::lock_guard lock(database.commit_mutex);
+        if (auto healthy = require_healthy_database(&database); !healthy) {
+            return healthy;
+        }
+        const auto& latest = database.file->published_epoch_for_writer();
+        const auto* extent = database.paged_catalog_extent ? &*database.paged_catalog_extent : nullptr;
+        auto plan = transaction.paged_working->plan_commit(*latest, transaction.observed_tables, extent);
+        if (!plan) {
+            if (plan.error().code == ErrorCode::conflict) {
+                context.reset();
+            }
+            return std::unexpected(std::move(plan.error()));
+        }
+        if (auto committed = publish_paged_mutation(database, plan->plan); !committed) {
+            if (committed.error().code == ErrorCode::indeterminate) {
+                context.reset();
+            }
+            return committed;
+        }
+        static_assert(std::is_nothrow_move_constructible_v<detail::PagedCatalogExtent>);
+        database.paged_catalog_extent.emplace(std::move(plan->extent));
+        context.reset();
+        return {};
+    }
     if (!transaction.working) {
         if (database.poisoned.load(std::memory_order_acquire)) {
             return detail::failure_with_optional_text(ErrorCode::indeterminate,
@@ -291,11 +292,6 @@ struct PreparedPagedGeneration {
     if (database.poisoned.load(std::memory_order_acquire)) {
         return detail::failure_with_optional_text(ErrorCode::indeterminate,
                                                   "database requires close and reopen after I/O failure");
-    }
-    if (database.recovery_pending.load(std::memory_order_relaxed)) {
-        if (auto ready = materialize_current_catalog(database); !ready) {
-            return ready;
-        }
     }
     const auto& current = database.current.current_for_writer();
     const bool unchanged = current == transaction.snapshot;
@@ -364,87 +360,15 @@ struct PreparedPagedGeneration {
             working.validated_extent = *valid;
         }
     }
-    std::optional<detail::PagedCatalogCommitPlan> file_plan;
-    if (database.file) {
-        if ((working.point_update_ordinal || working.point_append) &&
-            transaction.written_tables.size() == 1) {
-            const auto& name = *transaction.written_tables.begin();
-            const auto before = transaction.snapshot->tables.find(name);
-            const auto after = merged->tables.find(name);
-            if (before == transaction.snapshot->tables.end() || after == merged->tables.end()) {
-                return detail::failure_with_optional_text(ErrorCode::execution,
-                                                          "missing SQL point write witness");
-            }
-            auto plan =
-                working.point_append
-                    ? detail::plan_catalog_primary_append(*database.file, name, before->second, after->second)
-                    : detail::plan_catalog_primary_update(*database.file, name, before->second, after->second,
-                                                          *working.point_update_ordinal);
-            if (!plan) {
-                return std::unexpected(std::move(plan.error()));
-            }
-            if (*plan) {
-                if ((**plan).target().generation != merged->generation) {
-                    return detail::failure_with_optional_text(ErrorCode::corruption,
-                                                              "paged point write successor differs");
-                }
-                file_plan.emplace(std::move(**plan));
-            }
-        } else if (working.point_erase && transaction.written_tables.size() == 1) {
-            const auto& erase = *working.point_erase;
-            auto plan = detail::plan_catalog_primary_erase(
-                *database.file, *transaction.written_tables.begin(), erase.key, erase.row_id);
-            if (!plan) {
-                return std::unexpected(std::move(plan.error()));
-            }
-            if (!*plan || (**plan).target().generation != merged->generation) {
-                return detail::failure_with_optional_text(ErrorCode::corruption,
-                                                          "paged point erase successor differs");
-            }
-            file_plan.emplace(std::move(**plan));
-        }
-        if (!file_plan) {
-            const auto change = working.consolidation ? detail::PagedCatalogChange::consolidation
-                                                      : detail::PagedCatalogChange::logical;
-            auto plan =
-                detail::plan_catalog_publication(*database.file, *merged, transaction.written_tables, change);
-            if (!plan) {
-                return std::unexpected(std::move(plan.error()));
-            }
-            file_plan.emplace(std::move(*plan));
-        }
-    }
     // Prepare all publication storage before crossing the persistence boundary. The merged
     // catalog has one mutable local owner; after publication it is only accessed as const.
     auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(merged);
     if (!prepared) {
         return std::unexpected(std::move(prepared.error()));
     }
-    std::optional<PreparedPagedGeneration> paged_prepared;
-    if (database.paged_sql) {
-        auto admitted = prepare_paged_generation();
-        if (!admitted) {
-            return std::unexpected(std::move(admitted.error()));
-        }
-        paged_prepared.emplace(std::move(*admitted));
-    }
-    if (file_plan) {
-        auto committed = detail::publish_paged_catalog(*database.file, *file_plan);
-        if (!committed) {
-            if (committed.error().code == ErrorCode::indeterminate) {
-                database.poisoned.store(true, std::memory_order_release);
-                context.reset();
-            }
-            // Return the existing diagnostic without allocating after persistence.
-            return std::unexpected(std::move(committed.error()));
-        }
-    }
     merged->canonical_catalog_extent = validated_extent;
     metadata.armed = false;
     database.current.publish(std::move(*prepared));
-    if (paged_prepared) {
-        std::move(*paged_prepared).publish(database);
-    }
     context.reset();
     return {};
 }
@@ -546,10 +470,6 @@ static_assert(std::is_nothrow_move_constructible_v<WorkingCatalog>);
         return std::nullopt;
     }
 
-    const bool point_append = !working && transaction.database->file && row_count == 1 &&
-                              !table.delta.empty() && table.delta.stores_bigints() &&
-                              detail::has_ordered_memory_primary_key(table) &&
-                              width <= detail::kMaxPagedPrimaryPointColumns;
     auto candidate = working ? working->catalog : std::make_shared<detail::CatalogState>(visible);
     auto& target = working ? editable->second : candidate->tables.find(found->first)->second;
     auto identities = target.row_ids;
@@ -571,11 +491,11 @@ static_assert(std::is_nothrow_move_constructible_v<WorkingCatalog>);
     if (composite) {
         target.composite_key_order = std::move(batch.composite_key_order);
     }
-    transaction.working.emplace(WorkingCatalog{.catalog = std::move(candidate),
-                                               .validated_extent = *extent,
-                                               .append_order_table = composite ? nullptr : &target,
-                                               .append_remaining_cells = remaining_cells - row_count * width,
-                                               .point_append = point_append});
+    transaction.working.emplace(
+        WorkingCatalog{.catalog = std::move(candidate),
+                       .validated_extent = *extent,
+                       .append_order_table = composite ? nullptr : &target,
+                       .append_remaining_cells = remaining_cells - row_count * width});
     write.finish();
     QueryResult result;
     result.affected_rows = row_count;
@@ -606,14 +526,7 @@ static_assert(std::is_nothrow_move_constructible_v<WorkingCatalog>);
         return std::unexpected(std::move(next_extent.error()));
     }
 
-    const auto& source = found->second;
     const bool point_only = !transaction.working || transaction.working->memory_point_only;
-    const bool native_key =
-        source.base ? source.base->ordered_bigint_primary.has_value() : source.memory_primary_key.has_value();
-    const auto native_ordinal = !transaction.working && source.row_ids.active() && native_key &&
-                                        source.columns.size() <= detail::kMaxPagedPrimaryPointColumns
-                                    ? edit.row
-                                    : std::nullopt;
     auto candidate =
         transaction.working ? transaction.working->catalog : std::make_shared<detail::CatalogState>(visible);
     WriteRegistration write{transaction, found->first};
@@ -639,10 +552,8 @@ static_assert(std::is_nothrow_move_constructible_v<WorkingCatalog>);
                 [replacements](std::size_t i) noexcept -> Value& { return replacements[i].value; });
         }
     }
-    transaction.working.emplace(WorkingCatalog{.catalog = std::move(candidate),
-                                               .validated_extent = *next_extent,
-                                               .memory_point_only = point_only,
-                                               .point_update_ordinal = native_ordinal});
+    transaction.working.emplace(WorkingCatalog{
+        .catalog = std::move(candidate), .validated_extent = *next_extent, .memory_point_only = point_only});
     write.finish();
     QueryResult result;
     result.affected_rows = edit.row.has_value() ? 1 : 0;
@@ -672,16 +583,6 @@ static_assert(std::is_nothrow_move_constructible_v<WorkingCatalog>);
     }
     const auto& deletion = **prepared;
     const auto row = deletion.row;
-    const auto& source = found->second;
-    std::optional<detail::TransactionState::PointErase> point_erase;
-    // At most 32 bounded schema names and cell payloads fit the native point read budgets.
-    if (!working && row && !deletion.composite_rank && source.row_ids.active() && source.memory_primary_key &&
-        source.columns.size() <= detail::kMaxPagedPrimaryPointColumns) {
-        const auto column = source.memory_primary_key->column;
-        if (source.columns[column].type == SqlType::bigint) {
-            point_erase.emplace(source.delta.bigint_cell_at(*row, column), source.row_ids.id_at(*row));
-        }
-    }
     std::optional<detail::MemoryPrimaryKeyLookup> successor;
     std::optional<detail::MemoryKeyOrder> composite_successor;
     if (row) {
@@ -728,10 +629,8 @@ static_assert(std::is_nothrow_move_constructible_v<WorkingCatalog>);
         table.memory_primary_key = std::move(successor);
         table.composite_key_order = std::move(composite_successor);
     }
-    transaction.working.emplace(WorkingCatalog{.catalog = std::move(candidate),
-                                               .validated_extent = *next_extent,
-                                               .memory_point_only = point_only,
-                                               .point_erase = point_erase});
+    transaction.working.emplace(WorkingCatalog{
+        .catalog = std::move(candidate), .validated_extent = *next_extent, .memory_point_only = point_only});
     write.finish();
     QueryResult result;
     result.affected_rows = row.has_value() ? 1 : 0;
@@ -875,7 +774,7 @@ struct StatementCache {
 [[nodiscard]] Result<QueryResult>
 read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storage::paged::RootEpoch> snapshot,
                    const sql::Select& select, std::span<const Value> parameters,
-                   detail::QueryPageState* page_state) {
+                   detail::QueryPageState* page_state, const detail::PagedSelectOverlay* overlay = nullptr) {
     const std::lock_guard lock(database.commit_mutex);
     if (auto healthy = require_healthy_database(&database); !healthy) {
         return std::unexpected(std::move(healthy.error()));
@@ -884,7 +783,7 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
         return std::unexpected(std::move(admitted.error()));
     }
     return detail::run_paged_query(*database.file, std::move(snapshot), select, parameters,
-                                   database.paged_join_ranges, page_state);
+                                   database.paged_join_ranges, page_state, overlay);
 }
 
 /// Evaluate an autocommit query from a committed generation.
@@ -909,35 +808,21 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
     return read_catalog(database, **snapshot, select, parameters, true);
 }
 
-/// Check the transaction's original epoch before using a resident operator.
-[[nodiscard]] Result<void> materialize_transaction_catalog(detail::TransactionState& transaction) try {
-    if (transaction.snapshot) {
-        return {};
-    }
+/// Acquire a private write owner under the retained root and held writer lock.
+[[nodiscard]] Result<void> prepare_paged_working(detail::TransactionState& transaction) {
     auto& database = *transaction.database;
-    const std::lock_guard lock(database.commit_mutex);
-    const auto anchor = database.file->anchor();
-    if (!anchor) {
-        return std::unexpected(anchor.error());
+    if (auto healthy = require_healthy_database(&database); !healthy) {
+        return healthy;
     }
-    if (*anchor == transaction.paged_snapshot->anchor()) {
-        if (database.recovery_pending.load(std::memory_order_relaxed)) {
-            if (auto ready = materialize_current_catalog(database); !ready) {
-                return ready;
-            }
+    if (!transaction.paged_working) {
+        const auto* extent = database.paged_catalog_extent ? &*database.paged_catalog_extent : nullptr;
+        auto working = detail::PagedWorkingCatalog::open(*database.file, transaction.paged_snapshot, extent);
+        if (!working) {
+            return std::unexpected(std::move(working.error()));
         }
-        transaction.snapshot = database.current.current_for_writer();
-    } else {
-        auto recovered = detail::recover_paged_catalog(*database.file, *transaction.paged_snapshot);
-        if (!recovered) {
-            return std::unexpected(std::move(recovered.error()));
-        }
-        transaction.snapshot = std::make_shared<detail::CatalogState>(std::move(*recovered));
+        transaction.paged_working = std::move(*working);
     }
     return {};
-} catch (const std::bad_alloc&) {
-
-    return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 /// Acknowledge one prepared mutation and publish only its checked durable generation.
@@ -953,8 +838,6 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
         }
         return committed;
     }
-    database.recovery_pending.store(true, std::memory_order_release);
-    database.current.clear_for_writer();
     std::move(*prepared).publish(database);
     return {};
 }
@@ -1202,17 +1085,22 @@ template <typename Mutation>
         if (auto observed = observe_select(transaction->observed_tables, *select); !observed) {
             return std::unexpected(std::move(observed.error()));
         }
-        if (transaction->paged_snapshot && !transaction->working && detail::supports_paged_select(*select)) {
+        if (transaction->paged_working && !transaction->paged_working->empty()) {
+            const detail::PagedSelectOverlay overlay =
+                [working = transaction->paged_working.get()](std::string_view name) {
+                    return working->select_table(name);
+                };
+            return read_paged_sources(*transaction->database, transaction->paged_snapshot, *select,
+                                      parameters, page_state, &overlay);
+        }
+        if (transaction->paged_snapshot && detail::supports_paged_select(*select)) {
             const std::lock_guard lock(transaction->database->commit_mutex);
             return read_paged_select(*transaction->database, transaction->paged_snapshot, *select, parameters,
                                      page_state);
         }
-        if (transaction->paged_snapshot && !transaction->working) {
+        if (transaction->paged_snapshot) {
             return read_paged_sources(*transaction->database, transaction->paged_snapshot, *select,
                                       parameters, page_state);
-        }
-        if (auto ready = materialize_transaction_catalog(*transaction); !ready) {
-            return std::unexpected(std::move(ready.error()));
         }
         const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
         return read_catalog(*transaction->database, visible, *select, parameters, !transaction->working,
@@ -1241,11 +1129,18 @@ template <typename Mutation>
             return std::move(**result);
         }
     }
-    if (auto ready = materialize_transaction_catalog(*transaction); !ready) {
-        return std::unexpected(std::move(ready.error()));
+    const auto& table = std::visit([](const auto& ast) -> const std::string& { return ast.table; }, parsed);
+    if (transaction->paged_snapshot) {
+        const std::lock_guard lock(transaction->database->commit_mutex);
+        if (auto ready = prepare_paged_working(*transaction); !ready) {
+            return std::unexpected(std::move(ready.error()));
+        }
+        if (auto observed = observe(transaction->observed_tables, table); !observed) {
+            return std::unexpected(std::move(observed.error()));
+        }
+        return transaction->paged_working->stage(parsed, parameters);
     }
     const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
-    const auto& table = std::visit([](const auto& ast) -> const std::string& { return ast.table; }, parsed);
     if (auto observed = observe(transaction->observed_tables, table); !observed) {
         return std::unexpected(std::move(observed.error()));
     }
@@ -1284,18 +1179,6 @@ template <typename Mutation>
     auto result = detail::run_statement(*candidate, parsed, parameters, write_workers);
     if (!result) {
         return result;
-    }
-    if (transaction->database->file) {
-        auto& identities = candidate->tables.find(table)->second.row_ids;
-        if (std::holds_alternative<sql::CreateTable>(parsed)) {
-            if (auto active = identities.finish_recovery(0); !active) {
-                return std::unexpected(std::move(active.error()));
-            }
-        } else if (std::holds_alternative<sql::Insert>(parsed)) {
-            if (auto appended = identities.append(result->affected_rows); !appended) {
-                return std::unexpected(std::move(appended.error()));
-            }
-        }
     }
     auto valid = detail::validate_memory_catalog(*candidate, table);
     if (!valid) {
@@ -1468,7 +1351,6 @@ detail::acquire_executor(detail::DatabaseState& database) {
         }
         state->file = std::move(*file);
         state->paged_sql = true;
-        state->recovery_pending.store(true, std::memory_order_release);
         state->paged_current.publish(std::move(*paged));
         return Database(std::move(state));
     }
@@ -1779,8 +1661,7 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
     // move between two segments whose row counts both occupy fixed-width fields.
     auto& working = context.working.emplace(detail::TransactionState::WorkingCatalog{
         .catalog = std::make_shared<detail::CatalogState>(*context.snapshot),
-        .validated_extent = context.snapshot->canonical_catalog_extent,
-        .consolidation = true});
+        .validated_extent = context.snapshot->canonical_catalog_extent});
     auto& tables = working.catalog->tables;
     std::array<detail::Table*, detail::kMaxTables> selection;
     std::size_t selected_count = 0;
@@ -2003,20 +1884,7 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
             if (!plan) {
                 return std::unexpected(std::move(plan.error()));
             }
-            auto publication = prepare_paged_generation();
-            if (!publication) {
-                return std::unexpected(std::move(publication.error()));
-            }
-            if (auto committed = detail::publish_paged_catalog(*state_->file, *plan); !committed) {
-                if (committed.error().code == ErrorCode::indeterminate) {
-                    state_->poisoned.store(true, std::memory_order_release);
-                }
-                return committed;
-            }
-            state_->recovery_pending.store(true, std::memory_order_release);
-            state_->current.clear_for_writer();
-            std::move(*publication).publish(*state_);
-            return {};
+            return publish_paged_mutation(*state_, *plan);
         }
     }
     auto transaction = begin_transaction();
@@ -2024,14 +1892,24 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
         return std::unexpected(std::move(transaction.error()));
     }
     auto& context = *transaction->state_;
-    if (auto ready = materialize_transaction_catalog(context); !ready) {
-        return ready;
-    }
-    if (auto prepared = prepare_consolidation(context); !prepared) {
-        return prepared;
-    }
-    if (!context.working) {
-        return {};
+    if (context.paged_snapshot) {
+        const std::lock_guard lock(state_->commit_mutex);
+        if (auto ready = prepare_paged_working(context); !ready) {
+            return ready;
+        }
+        if (auto staged = context.paged_working->stage_consolidation(context.observed_tables); !staged) {
+            return staged;
+        }
+        if (context.paged_working->empty()) {
+            return {};
+        }
+    } else {
+        if (auto prepared = prepare_consolidation(context); !prepared) {
+            return prepared;
+        }
+        if (!context.working) {
+            return {};
+        }
     }
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
     detail::consolidation_testing::observe_before_commit();
@@ -2064,7 +1942,6 @@ Result<std::size_t> Database::reclaim_pages() const try {
     }
     if (*reclaimed != 0) {
         successor->epoch = state_->file->published_epoch_for_writer();
-        state_->recovery_pending.store(true, std::memory_order_release);
         state_->paged_current.publish(std::move(*prepared));
     }
     return *reclaimed;

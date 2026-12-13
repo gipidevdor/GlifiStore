@@ -42,6 +42,8 @@ class RootEpoch;
 
 namespace glifistore::detail {
 
+class PagedWorkingCatalog;
+
 inline constexpr std::size_t kMaxTables = 128;
 inline constexpr std::size_t kMaxRows = 1'000'000;
 inline constexpr std::size_t kMaxCells = 30'000'000;
@@ -264,7 +266,6 @@ struct DatabaseState {
     std::optional<PagedCatalogExtent> paged_catalog_extent;
     // Chosen once at open. The file pins roots and serializes I/O under commit_mutex.
     bool paged_sql = false;
-    std::atomic<bool> recovery_pending{false};
     std::atomic<bool> poisoned{false};
     std::size_t max_workers = 1;
     bool enable_parallel_queries = false;
@@ -280,11 +281,6 @@ struct DatabaseState {
 
 /// Owns one active transaction until its handle releases the context.
 struct TransactionState {
-    struct PointErase {
-        std::int64_t key;
-        std::uint64_t row_id;
-    };
-
     struct WorkingCatalog {
         std::shared_ptr<CatalogState> catalog;
         // Checked logical extent of the working SQL catalog.
@@ -294,10 +290,6 @@ struct TransactionState {
         // Exact remaining catalog cells after a successful checked append to this owner.
         std::optional<std::size_t> append_remaining_cells{};
         bool memory_point_only = false;
-        bool consolidation = false;
-        std::optional<PointErase> point_erase{};
-        std::optional<std::size_t> point_update_ordinal{};
-        bool point_append = false;
     };
 
     /// Retain the checked authority and snapshot together for the entire transaction.
@@ -320,6 +312,7 @@ struct TransactionState {
     std::shared_ptr<const CatalogState> snapshot;
     std::shared_ptr<const storage::paged::RootEpoch> paged_snapshot;
     std::optional<WorkingCatalog> working;
+    std::shared_ptr<PagedWorkingCatalog> paged_working;
     std::set<std::string, std::less<>> observed_tables;
     std::set<std::string, std::less<>> written_tables;
 };
@@ -385,11 +378,23 @@ struct PagedDeleteSelection {
                                                                 std::span<const Value> parameters);
 
 [[nodiscard]] bool supports_paged_select(const sql::Select& statement) noexcept;
+
+/// A checked replacement for one named source through the end of the synchronous query.
+struct PagedSelectTable {
+    std::span<const Column> columns;
+    std::size_t row_count;
+    const void* owner;
+    Result<Row> (*read_row)(const void*, std::size_t);
+};
+
+/// Empty lookup delegates to the original pinned epoch. Each replacement preserves live encounter order.
+using PagedSelectOverlay = std::function<std::optional<PagedSelectTable>(std::string_view)>;
+
 /// Execute a checked relational query under the serialized file owner.
 [[nodiscard]] Result<QueryResult>
 run_paged_query(const storage::paged::File& file, std::shared_ptr<const storage::paged::RootEpoch> epoch,
                 const sql::Select& statement, std::span<const Value> parameters, PagedJoinRangeCache& ranges,
-                QueryPageState* page_state = nullptr);
+                QueryPageState* page_state = nullptr, const PagedSelectOverlay* overlay = nullptr);
 /// Admit bound values before the caller opens a page-backed source.
 [[nodiscard]] Result<void> validate_select_parameters(std::span<const Value> parameters);
 /// Consume the checked cursor and previously admitted bound values.
