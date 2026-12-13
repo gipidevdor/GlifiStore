@@ -61,7 +61,7 @@ unchanged. The compound memory DELETE is a separate 21-pair control.
 | Composite memory DELETE, 21 pairs | µs | 15.167 | 10.083 | 0.655 |
 | Composite file write peak RSS | MiB | 35.594 | 35.562 | 0.999 |
 
-[Decisions](gate/qualification.json) · [Provenance](gate/provenance.json) ·
+[Decisions](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-quality-refinements-local-2026-12-07/gate/qualification.json) · [Provenance](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-quality-refinements-local-2026-12-07/gate/provenance.json) ·
 [Seven-pair summary](https://github.com/gipidevdor/GlifiStore/blob/73f89538cdf30abf457e2d88c93a2208eb7804c9/engineering/evidence/native-quality-refinements-local-2026-12-07/gate/summary-7.csv) · [Seven-pair observations](https://github.com/gipidevdor/GlifiStore/blob/73f89538cdf30abf457e2d88c93a2208eb7804c9/engineering/evidence/native-quality-refinements-local-2026-12-07/gate/paired-7.jsonl.gz) ·
 [Twenty-one-pair summary](https://github.com/gipidevdor/GlifiStore/blob/73f89538cdf30abf457e2d88c93a2208eb7804c9/engineering/evidence/native-quality-refinements-local-2026-12-07/gate/summary-21.csv) · [Twenty-one-pair observations](https://github.com/gipidevdor/GlifiStore/blob/73f89538cdf30abf457e2d88c93a2208eb7804c9/engineering/evidence/native-quality-refinements-local-2026-12-07/gate/paired-21.jsonl.gz)
 

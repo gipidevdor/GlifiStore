@@ -43,7 +43,7 @@ limits, instrumentation and provenance rejection. Reproduce it with
 ## Native qualification
 
 Both arms use a clean native Release checkout from the recorded revision.
-The [qualification record](gate/qualification.json) covers the protected
+The [qualification record](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-algebra-refinement-local-2026-12-06/gate/qualification.json) covers the protected
 cases from the [pinned contract](../../native-performance-invariants.json).
 The 21-pair trace includes the protected unary DELETE and a separate
 composite control. The contract reference revision and its latency and RSS
@@ -70,7 +70,7 @@ revision against the same fixed limits.
 
 [Paired SQL summary](https://github.com/gipidevdor/GlifiStore/blob/8a004c20f530151a4fdf59fbe01f997856e1c95d/engineering/evidence/native-algebra-refinement-local-2026-12-06/archive.md#summary-7-csv) · [Seven-pair observations](https://github.com/gipidevdor/GlifiStore/blob/8a004c20f530151a4fdf59fbe01f997856e1c95d/engineering/evidence/native-algebra-refinement-local-2026-12-06/archive.md#paired-7-jsonl-gz) ·
 [DELETE confirmation summary](https://github.com/gipidevdor/GlifiStore/blob/8a004c20f530151a4fdf59fbe01f997856e1c95d/engineering/evidence/native-algebra-refinement-local-2026-12-06/archive.md#summary-21-csv) · [Twenty-one-pair observations](https://github.com/gipidevdor/GlifiStore/blob/8a004c20f530151a4fdf59fbe01f997856e1c95d/engineering/evidence/native-algebra-refinement-local-2026-12-06/archive.md#paired-21-jsonl-gz) ·
-[Build and probe provenance](gate/provenance.json)
+[Build and probe provenance](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-algebra-refinement-local-2026-12-06/gate/provenance.json)
 
 The standalone [composite](boxed/README.md) and [unary](boxed-unary/README.md)
 boxed block controls time the private physical mutation with the predecessor pinned. It excludes SQL preparation

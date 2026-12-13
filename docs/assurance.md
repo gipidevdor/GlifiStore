@@ -51,6 +51,9 @@ Keep the final observations and their required provenance; remove older raw samp
 superseded runs and duplicate benchmark archives. Point older verification records
 to immutable Git revisions containing their original measurements, so their
 historical scope remains inspectable without retaining every run locally.
+The [V3 private-paging checkpoint](https://github.com/gipidevdor/GlifiStore/tree/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence)
+holds the archived benchmark measurements and performance qualification
+artifacts from the December 2026 cleanup.
 
 Correctness tests, useful failure evidence and benchmark/test source code have
 separate value and are not deleted merely because a benchmark result expires.

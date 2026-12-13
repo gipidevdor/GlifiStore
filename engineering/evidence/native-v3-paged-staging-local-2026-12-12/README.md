@@ -47,7 +47,7 @@ il consolidamento. [Ambiente](environment.log)
 | 1.000.000 | Consolidato | 1.466,45 MiB | 493,74 MiB | 533,56 ms | 942,34 ms |
 
 La qualificazione prestazionale storica si ferma sul controllo
-dell'impronta del benchmark RSS. [Log](protected-profile.log)
+dell'impronta del benchmark RSS. [Log](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-v3-paged-staging-local-2026-12-12/protected-profile.log)
 
 ## Verifica nativa
 

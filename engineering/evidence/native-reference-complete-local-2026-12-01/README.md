@@ -8,7 +8,7 @@ ordinarie usano un partecipante per motore. I dati grezzi riportano
 la configurazione effettiva, con nove coppie per scenario e tre
 serie per gli UPDATE puntuali in memoria.
 [Ambiente](environment-before.log) [Identità sorgente](SOURCE_SHA256SUMS)
-[Compilazione](compile-commands.json) [Riproduzione](reproduction.txt)
+[Compilazione](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-reference-complete-local-2026-12-01/compile-commands.json) [Riproduzione](reproduction.txt)
 
 ## INSERT, aggregazione e UPDATE
 

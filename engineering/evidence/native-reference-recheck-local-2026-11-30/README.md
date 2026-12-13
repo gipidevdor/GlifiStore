@@ -59,5 +59,5 @@ The stock comparator source and temporary paged adapter match the
 previous campaign. Only the driver source was adapted for the paged
 fixture. It links the exact same measured Release libraries.
 [Comparison checks](comparison-tests.log) · [Commands](reproduction.txt) ·
-[Stock compile database](compile-commands.json) · [Paged commands](paged-compile-commands.json) ·
+[Stock compile database](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-reference-recheck-local-2026-11-30/compile-commands.json) · [Paged commands](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-reference-recheck-local-2026-11-30/paged-compile-commands.json) ·
 [Paged build record](paged-build.log) · [Comparison contract](../../../docs/development/reference-comparison.md)

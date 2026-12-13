@@ -64,6 +64,6 @@ RSS separately. The bounded fixtures leave broader SQL performance,
 capacity and physical durability qualification open.
 
 - [Measured source hashes](SOURCE_SHA256SUMS)
-- [Reconstructed compile commands](compile-commands-reconstructed.json)
+- [Reconstructed compile commands](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-reference-paired-local-2026-11-30/compile-commands-reconstructed.json)
 - [Paged adapter patch](paged-probe.patch)
 - [Replay and verification log](verification.log)

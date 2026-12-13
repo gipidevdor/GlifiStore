@@ -1,4 +1,4 @@
-ba116e911976c82786bc768c85679096a287b292e23c06af839b87a3fed2b215  ./README.md
+6e2c01da85d655bc3673ab6fc2d10ac3d6587b26dd7aa4badd74b3586ef1b96b  ./README.md
 419b0e29eb7fa9254ea3111c6091868970fb08e290e3b1770ab04cbc6cf6bf4a  ./SOURCE_SHA256SUMS
 ce50e2b787353a7784df3de96808317c1dc4b0447fb395ff002264a92914ce74  ./analytical/analytical-scale.cpp
 b77f256dac2bc8718132e0ec2663f168c875d99157ebc27040c51b6df447c9d0  ./analytical/build-analytical-scale.sh
@@ -15,7 +15,6 @@ cd083ec172099f8a5d757bcffa26f66a163e5349aa63554f478830ab7f65a5a1  ./campaign.log
 daad08c5ddc0985cab16b90865f19c2bb8fec89a121ef15f372d64e2c7ddd15a  ./cleanup.log
 fd76f1e017b57fcbabd70f5203fe199d964699c9d655143142a7e64d2fbf9494  ./configuration/binaries.sha256
 9bdaa8ba4c4236cbf6b469ebe9ba03c3f2da8dacf8294dcfe5ddbd7be4588e3b  ./configuration/cache.log
-87eac689a1a1590ea5027f82fe03b029203dc759bc2e270c72c54af3523eeaea  ./configuration/compile-commands.json.gz
 02bc1471f4f11038529c0983e85696ab188716356f7b5a42c95ac69b430c5285  ./configuration/extended.build-argv.json
 ac6c50eb7def78bf3a760804ee28b3b46957c7e3a5fac1fc1a4dc45062de29e1  ./configuration/keyed-delete.build-argv.json
 3897f032b1f0f76b6e35d5a6266442f24b6762c439768c376094e4de71a2ca2a  ./configuration/lifecycle.build-argv.json

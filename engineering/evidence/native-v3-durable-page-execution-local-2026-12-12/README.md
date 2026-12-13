@@ -49,7 +49,7 @@ dello spazio restano obiettivi aperti.
 
 La qualificazione prestazionale storica si ferma prima dei test per
 l'impronta incompatibile del benchmark RSS.
-[Log della qualificazione](protected-profile.log)
+[Log della qualificazione](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-v3-durable-page-execution-local-2026-12-12/protected-profile.log)
 
 [Sorgenti verificati](SOURCE_SHA256SUMS) · [Comandi di riproduzione](commands.txt)
 · [Impronte del report e dei log](SHA256SUMS)

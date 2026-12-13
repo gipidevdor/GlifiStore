@@ -71,7 +71,7 @@ measured cases cover the protected workloads.
 | Composite memory DELETE, 21 pairs | µs | 13.168 | 12.750 | 0.914 |
 | Composite file write peak RSS | MiB | 35.594 | 35.594 | 1.000 |
 
-[Decisions](gate/qualification.json) · [Provenance](gate/provenance.json) ·
+[Decisions](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-tool-quality-local-2026-12-07/gate/qualification.json) · [Provenance](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-tool-quality-local-2026-12-07/gate/provenance.json) ·
 [Seven-pair summary](https://github.com/gipidevdor/GlifiStore/blob/73f89538cdf30abf457e2d88c93a2208eb7804c9/engineering/evidence/native-tool-quality-local-2026-12-07/gate/summary-7.csv) · [Seven-pair observations](https://github.com/gipidevdor/GlifiStore/blob/73f89538cdf30abf457e2d88c93a2208eb7804c9/engineering/evidence/native-tool-quality-local-2026-12-07/gate/paired-7.jsonl.gz) ·
 [Twenty-one-pair summary](https://github.com/gipidevdor/GlifiStore/blob/73f89538cdf30abf457e2d88c93a2208eb7804c9/engineering/evidence/native-tool-quality-local-2026-12-07/gate/summary-21.csv) · [Twenty-one-pair observations](https://github.com/gipidevdor/GlifiStore/blob/73f89538cdf30abf457e2d88c93a2208eb7804c9/engineering/evidence/native-tool-quality-local-2026-12-07/gate/paired-21.jsonl.gz)
 

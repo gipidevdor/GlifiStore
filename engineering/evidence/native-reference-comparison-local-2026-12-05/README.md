@@ -7,7 +7,7 @@ used the internal solid-state APFS volume on AC power. Timed processes ran
 serially between 07:46:12 and 07:48:43 UTC. The result identifies the bounded
 fixtures and their effective API and file settings.
 [Host and library](environment.log) · [Release settings](configure-release.log) ·
-[Compile commands](compile-commands.json) · [Complete comparison matrix](https://github.com/gipidevdor/GlifiStore/blob/75921210afc332481c7781d1dc782163900d274a/engineering/evidence/native-reference-comparison-local-2026-12-05/matrix.csv)
+[Compile commands](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-reference-comparison-local-2026-12-05/compile-commands.json) · [Complete comparison matrix](https://github.com/gipidevdor/GlifiStore/blob/75921210afc332481c7781d1dc782163900d274a/engineering/evidence/native-reference-comparison-local-2026-12-05/matrix.csv)
 
 This completed campaign's timed results are preserved in the
 [immutable benchmark archive](https://github.com/gipidevdor/GlifiStore/tree/75921210afc332481c7781d1dc782163900d274a/engineering/evidence/native-reference-comparison-local-2026-12-05). The reproduction method, source
@@ -105,7 +105,7 @@ sh reproduce.sh "$CANDIDATE_TREE" "$REFERENCE_PREFIX" "$NEW_RESULTS_DIRECTORY"
 ```
 
 [Stock timing order](stock-run.log) · [Read timing order](reads/runner.log) ·
-[Write timing order](writes/timed-run.utc) · [Write reproduction](writes/reproduction.md)
+[Write timing order](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-reference-comparison-local-2026-12-05/writes/timed-run.utc) · [Write reproduction](writes/reproduction.md)
 
 Exact DECIMAL, typed temporal and interval behavior run in the native suites.
 The text range uses sortable calendar text on both engines. Joins, subqueries,

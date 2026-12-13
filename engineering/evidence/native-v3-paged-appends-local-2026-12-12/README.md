@@ -35,7 +35,7 @@ formattazione e la generazione della documentazione Doxygen.
 · [Documentazione](doxygen.log)
 
 Il profilo prestazionale protetto si ferma sul controllo dell'impronta
-del benchmark RSS. [Controllo](protected-profile.log)
+del benchmark RSS. [Controllo](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-v3-paged-appends-local-2026-12-12/protected-profile.log)
 
 ## Misura diagnostica degli inserimenti
 

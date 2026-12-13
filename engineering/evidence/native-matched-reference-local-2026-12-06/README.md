@@ -89,7 +89,7 @@ Configure an out-of-tree native Ninja Release build with the installed
 reference development library, the pinned formatter, the opt-in reference
 and comparison CMake flags shown in the [cache record](configuration/cache.log).
 Build the default targets and `glifistore_reference_scale`.
-The [compile database](configuration/compile-commands.json.gz) and
+The [compile database](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-matched-reference-local-2026-12-06/configuration/compile-commands.json.gz) and
 [adapter arguments](configuration/) preserve the selected configuration.
 
 Use a fresh scratch directory with empty `tools`, `data` and `results`

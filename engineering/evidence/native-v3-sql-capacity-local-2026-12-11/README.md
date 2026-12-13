@@ -26,8 +26,8 @@ over the recorded [base revision](base-revision.txt). The [archive hashes](ARCHI
 pin the libraries from the [Release build](build-configuration.txt).
 [Working diff paths](working-diff.txt).
 
-- [Delta observation](delta.json), [native time log](delta.time.log).
-- [Consolidated observation](consolidated.json), [native time log](consolidated.time.log).
+- [Delta observation](delta.json), [native time log](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-v3-sql-capacity-local-2026-12-11/delta.time.log).
+- [Consolidated observation](consolidated.json), [native time log](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-v3-sql-capacity-local-2026-12-11/consolidated.time.log).
 
 ## Reproduce
 

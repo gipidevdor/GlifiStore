@@ -72,7 +72,7 @@ salvaguardie per gli snapshot. La qualificazione su perdita di
 alimentazione resta aperta.
 
 Il profilo prestazionale storico si ferma sul controllo dell'impronta
-del benchmark RSS. [Log](protected-profile.log)
+del benchmark RSS. [Log](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-v3-paged-coverage-local-2026-12-12/protected-profile.log)
 
 [Comandi](commands.txt) · [Impronte del codice](SOURCE_SHA256SUMS)
 · [Impronte delle evidenze](SHA256SUMS)

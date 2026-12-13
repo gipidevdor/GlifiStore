@@ -100,7 +100,7 @@ I dati conservano anche i carichi separati di UPDATE e rollback.
 Il profilo storico delle prestazioni si ferma prima dei test per
 l'impronta incompatibile del benchmark RSS. I risultati si applicano ai
 carichi, alle impostazioni e all'host misurati.
-[Log della qualificazione](protected-profile.log)
+[Log della qualificazione](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-v3-algorithm-review-local-2026-12-12/protected-profile.log)
 
 ## Verifica nativa
 

@@ -80,7 +80,7 @@ RSS vale per l'intero processo. La serie separata di UPDATE su 100.000
 righe usa sette campioni per motore e variante.
 
 Il profilo prestazionale storico si ferma all'impronta del benchmark
-RSS della codifica snapshot rimossa. [Log dell'ammissione](protected-profile.log)
+RSS della codifica snapshot rimossa. [Log dell'ammissione](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-v3-critical-review-local-2026-12-12/protected-profile.log)
 
 ## Verifica nativa
 

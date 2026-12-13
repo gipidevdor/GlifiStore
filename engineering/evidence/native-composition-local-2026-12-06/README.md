@@ -72,7 +72,7 @@ GROUP BY or grammar generation latency.
 | Composite memory DELETE, 21 pairs | µs | 14.251 | 12.917 | 0.890 |
 | Composite file write peak RSS | MiB | 35.594 | 35.625 | 1.001 |
 
-[Decisions](gate/qualification.json) · [Provenance](gate/provenance.json) ·
+[Decisions](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-composition-local-2026-12-06/gate/qualification.json) · [Provenance](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-composition-local-2026-12-06/gate/provenance.json) ·
 [Seven-pair summary](https://github.com/gipidevdor/GlifiStore/blob/e5c26efa4f48145f7ab05b0e353060a8bf155705/engineering/evidence/native-composition-local-2026-12-06/gate/summary-7.csv) · [Seven-pair observations](https://github.com/gipidevdor/GlifiStore/blob/e5c26efa4f48145f7ab05b0e353060a8bf155705/engineering/evidence/native-composition-local-2026-12-06/gate/paired-7.jsonl.gz) ·
 [Twenty-one-pair summary](https://github.com/gipidevdor/GlifiStore/blob/e5c26efa4f48145f7ab05b0e353060a8bf155705/engineering/evidence/native-composition-local-2026-12-06/gate/summary-21.csv) · [Twenty-one-pair observations](https://github.com/gipidevdor/GlifiStore/blob/e5c26efa4f48145f7ab05b0e353060a8bf155705/engineering/evidence/native-composition-local-2026-12-06/gate/paired-21.jsonl.gz)
 

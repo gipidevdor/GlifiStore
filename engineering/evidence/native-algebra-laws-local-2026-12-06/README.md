@@ -66,7 +66,7 @@ memory DELETE remains an additional 21-pair control.
 | Composite memory DELETE, 21 pairs | µs | 14.917 | 12.876 | 0.858 |
 | Composite file write peak RSS | MiB | 35.578 | 35.578 | 1.000 |
 
-[Qualification decisions](gate/qualification.json) · [Provenance](gate/provenance.json) ·
+[Qualification decisions](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-algebra-laws-local-2026-12-06/gate/qualification.json) · [Provenance](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-algebra-laws-local-2026-12-06/gate/provenance.json) ·
 [Seven-pair summary](https://github.com/gipidevdor/GlifiStore/blob/8e062930367d1816f5731bf4cc4343543635b242/engineering/evidence/native-algebra-laws-local-2026-12-06/gate/summary-7.csv) · [Seven-pair observations](https://github.com/gipidevdor/GlifiStore/blob/8e062930367d1816f5731bf4cc4343543635b242/engineering/evidence/native-algebra-laws-local-2026-12-06/gate/paired-7.jsonl.gz) ·
 [Twenty-one-pair summary](https://github.com/gipidevdor/GlifiStore/blob/8e062930367d1816f5731bf4cc4343543635b242/engineering/evidence/native-algebra-laws-local-2026-12-06/gate/summary-21.csv) · [Twenty-one-pair observations](https://github.com/gipidevdor/GlifiStore/blob/8e062930367d1816f5731bf4cc4343543635b242/engineering/evidence/native-algebra-laws-local-2026-12-06/gate/paired-21.jsonl.gz)
 

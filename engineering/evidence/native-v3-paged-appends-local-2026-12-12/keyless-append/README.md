@@ -74,5 +74,5 @@ python3 run_pair.py measure
 python3 run_pair.py verify
 ~~~
 
-Le misure sono in exact-verified.jsonl. Il file build-env.txt registra
+Le misure sono nelle [osservazioni archiviate](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-v3-paged-appends-local-2026-12-12/keyless-append/exact-verified.jsonl). Il file build-env.txt registra
 gli strumenti, le opzioni e le verifiche di compilazione.

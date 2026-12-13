@@ -114,4 +114,4 @@ I risultati riguardano il carico sintetico, le configurazioni e l'host
 misurati. Il profilo storico delle prestazioni si ferma al controllo
 dell'impronta del benchmark RSS, che misurava la codifica snapshot
 rimossa con V2. La durabilità dopo perdita fisica di alimentazione
-resta aperta. [Log della qualificazione](protected-profile.log)
+resta aperta. [Log della qualificazione](https://github.com/gipidevdor/GlifiStore/blob/8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae/engineering/evidence/native-v3-storage-gaps-local-2026-12-12/protected-profile.log)
