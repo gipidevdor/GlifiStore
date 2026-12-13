@@ -75,6 +75,12 @@ acceptance evidence.
 
 ### Changed
 
+- Identified V3 transaction rows transfer through bounded private read and
+  write windows. Unary TEXT primary-key hits can use the typed V3 index
+  when the comparison work is bounded. An admitted inline non-key TEXT
+  point UPDATE keeps the index and untouched row locations.
+  [Row windows](docs/spec/models/v3-private-append-checkpoint.md)
+  · [Indexed reads](docs/spec/models/v3-paged-select-execution.md)
 - Durable SELECTs page the admitted sources of LATERAL, derived tables and
   expression subqueries. SQL can spill DISTINCT, grouping representatives and
   ORDER BY keys. The C++ API and CLI consume bounded result pages.

@@ -1,0 +1,2 @@
+delta: committed_rows=1000000; columns=30; rejected_next_row=true; wal_bytes=0; peak_rss_bytes=16531456; main_bytes=372228096; queries={'count': (1, 'e0a0a27a32b9948'), 'point': (1, '156eb350f94f78f9')}
+consolidated: committed_rows=1000000; columns=30; rejected_next_row=true; wal_bytes=0; peak_rss_bytes=19611648; main_bytes=780058624; queries={'count': (1, 'e0a0a27a32b9948'), 'point': (1, '156eb350f94f78f9')}

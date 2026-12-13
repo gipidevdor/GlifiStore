@@ -22,6 +22,10 @@ only in a successful append on that owner. The checksum detects accidental
 changes. The unlinked private descriptor and process boundary enforce access.
 There is no helper thread, published scratch name, or durability dependency.
 
+Identified transaction frames use the same checked record format with
+bounded private transfer windows and a reversible logical extent.
+[Transaction append checkpoints](v3-private-append-checkpoint.md)
+
 When a durable SELECT has ORDER BY, a strict subset of projected cells is
 needed for comparisons. Above the resident staging threshold, SQL can move
 the whole candidate payload to one scratch owner and keep the compared cells
