@@ -1,14 +1,31 @@
 # C++ API and transaction semantics v1
 
-This specification covers the relational prototype. The old TCP protocol and client
-SDK semantics are retired by [ADR 0001](../adr/0001-relational-htap-reset.md).
+This specification covers the embedded C++23 API, its executable SQL subset and
+the V3 file-backed execution paths. See the [SQL:2023 conformance plan](sql-conformance.md)
+for the selected standard and the remaining qualification work.
+
+## Statement entry points
+
+| API on `Database` and `Transaction` | Admitted operation | Result |
+| --- | --- | --- |
+| `query` | One SELECT | Owning column labels and rows in a `QueryResult` |
+| `execute` | One admitted SQL statement | Owning SELECT result or the mutation's affected-row count in a `QueryResult` |
+| `query_pages` | One SELECT | Move-only `QueryPages` for the completed statement |
+| `execute_pages` | One admitted SQL statement | The same page reader for a SELECT. A successful mutation has an affected-row count and an empty stream. |
+
+`Database` uses a committed snapshot and commits mutations on the implicit
+transaction before returning success. `Transaction` uses its pinned view plus
+earlier successful statements and makes mutations visible to other callers at
+explicit commit. A valid mutation sent through either query method returns
+`invalid_argument`. See [snapshots and commits](#snapshots-and-commits).
 
 ## Ownership and failures
 
 The public include is `<glifistore/database.hpp>` and the namespace is `glifistore`.
-Fallible operations return `Result<T>` (`std::expected<T, Error>`). Results own row
-values; they do not borrow storage pages or the caller's SQL text. Standard memory
-allocation failures can still throw; a Result API is not a blanket no-throw promise.
+Fallible operations return `Result<T>` (`std::expected<T, Error>`). Result rows own
+their values independently of the SQL input, transaction and database. Ordinary
+C++ allocation exceptions can still propagate from operations outside the
+documented error handlers.
 
 `Row::get<T>(index)` returns `Result<std::reference_wrapper<const T>>`, without
 copying the stored value. An invalid index or mismatched type returns
@@ -23,20 +40,29 @@ at the same location. Row/value mutation, relocation or destruction can invalida
 it. A reference wrapper does not extend a row or result lifetime; retain the owning
 QueryResult before retaining a reference obtained from it.
 
-`Database::query_pages` and `Transaction::query_pages` complete a SELECT and
-return a move-only result reader. Each `next()` produces an owned batch of up
-to 256 rows under a 2 MiB logical payload budget. An admitted row above that
-budget is returned alone. A successful empty optional means end of stream.
-A failed pull keeps the current position. The result reader carries its
-own label and row storage after the database or transaction is released.
-Ordinary SELECT result, work and parameter limits apply at statement time.
+`QueryPages` owns the labels and result storage after the database or transaction
+is released. `columns()` borrows the labels while that reader owns them. Each
+`next()` produces an owned batch of up to 256 rows under a 2 MiB logical payload
+budget. An admitted row above that budget is returned alone. A successful empty
+optional means end of stream. A failed pull keeps the current position. Calls
+on the reader are confined to one thread.
+
+Statement binding, evaluation and global result limits settle before the page
+reader is returned. A file-backed SELECT can stage its output in checked
+private storage and transfer a bounded batch at a time. An in-memory query
+keeps its result in memory. A later pull can fail during transfer even after
+the statement and earlier pulls succeeded. `OFFSET` and `FETCH` establish the SQL
+window independently of the API's batch boundaries.
 [Paged statement results](models/v3-paged-statement-results.md)
 
-Errors distinguish syntax, unsupported operations, invalid arguments, constraints,
-write conflicts, I/O, corruption, busy files, bounds, closed transactions and
-indeterminate outcomes. A conflict means the optimistic write snapshot cannot be
-committed. An indeterminate persistence error requires reopen/reconciliation; retry
-must not assume the first commit rolled back.
+Use `Error::code` for programmatic handling and `Error::message` for display.
+A supplied `offset` is a zero-based byte position. `limit` covers capacity,
+work or handled allocation exhaustion. `busy` can indicate file locking
+or bounded concurrent resource admission. `io` reports a failed storage
+operation and `corruption` reports failed integrity or format checks.
+`conflict` closes the rejected optimistic write transaction.
+`indeterminate` requires closing the owner, reopening and reconciling the
+observed outcome before any retry. See [the complete error codes](../../include/glifistore/error.hpp).
 
 Allocation exhaustion during open, transaction creation, statement evaluation or
 the private merge of disjoint writes returns `limit`. Statement rejection keeps
@@ -74,7 +100,8 @@ authority: the versioned file magic and checksums determine whether a file is va
 
 `execute` accepts typed scalar arguments or a range convertible to
 `std::span<const Value>`, including `vector<Value>`, arrays and mutable/const spans.
-`query` accepts the span form. The variadic overload is constrained to supported
+`query`, `query_pages` and `execute_pages` accept the span form.
+The `execute` variadic overload is constrained to supported
 scalar types so it cannot capture an entire parameter range as one value.
 When `execute` receives a single `Value` lvalue, it borrows that cell until
 the call completes. Keep the lvalue alive and unchanged during execution.
@@ -109,6 +136,20 @@ from a user conversion returns `execution` before the statement runs. If
 allocating the error message fails, the adapter returns the same code with an
 empty message. Earlier arguments passed by move can already have transferred
 their storage.
+
+### Preparation and reuse
+
+Positional `?` markers bind one supplied value each in SQL encounter order,
+including markers in nested SELECTs. Each call checks its own parameter
+values and resolves its sources and expressions against its own snapshot.
+The engine can reuse immutable syntax for an exact byte match in a
+one-entry cache on the calling thread. ASCII statements up to 1 KiB and
+ASCII positional INSERTs up to 2 KiB qualify for retention after repeated
+parsing. The larger INSERT shape omits the column list, has equal-width
+VALUES rows and contains at most 512 bare sequential markers.
+The 512-marker threshold governs the cache only. Internal lateral captures
+come from the supplying row and have their own binding domain.
+[Exact syntax reuse model](models/parser-token-text.md#repeated-sql-syntax-at-the-execution-boundary-i) · [LATERAL model](models/sql-lateral.md)
 
 ## Snapshots and commits
 
@@ -192,6 +233,11 @@ explicit flag.
 - `enable_catalog_wide_consolidation` runs eligible `(table, column)` tasks in
   one explicit consolidation batch, including tasks from one-column tables.
   One commit publishes the finished candidate catalog.
+
+`enable_paged_consolidation` separately opts into bounded private staging for
+eligible durable BIGINT consolidation. It applies to explicit consolidation
+and uses the same transaction authority. See the
+[paged consolidation contract](models/v3-paged-consolidation.md).
 
 `parallel_thresholds` accepts positive minimum workload sizes at open. Zero
 returns `invalid_argument`.
@@ -307,21 +353,19 @@ appear, OFFSET comes first. A count is an unsigned decimal token in BIGINT range
 positional `?` bound to a nonnegative BIGINT. Omitted FETCH count means one.
 Explicit zero FETCH returns empty rows with the selected columns. Wrong parameter
 types, negative counts supplied as parameters and incorrect parameter arity
-return `invalid_argument`.
+return `invalid_argument`. FETCH PERCENT and FETCH WITH TIES return
+`unsupported`.
 
-Paging counts filtered result rows or completed groups. For example,
+SQL windowing counts filtered result rows or completed groups. For example,
 `SELECT client, COUNT(*) AS n FROM invoices GROUP BY client ORDER BY n DESC, client FETCH FIRST ROW ONLY`
 returns one aggregate result while counting every row in its group. An ordered
-query with positive FETCH evaluates and bounds all candidate projections before
-applying OFFSET and FETCH. The candidate caps are 100,000 rows, 1,000,000 cells and
-64 MiB of accounted result bytes. Table widths, expanded SELECT projections and
-ORDER BY admit up to 10,000 columns/keys. The parser admits up to 8,192 expression
-nodes and 128 levels in each expression tree. Each grouping, DISTINCT or ordering key
-examined during comparison draws from the existing 10-million-unit statement
-work budget. TEXT comparisons in expressions, grouping and ordering also charge
-for potential shared-prefix comparisons. An unordered SELECT ALL skips
-projections before its OFFSET. An unordered SELECT DISTINCT projects those
-rows to resolve identities and can stop once its distinct FETCH is complete. See the
+query with positive FETCH accounts for candidate projections and their
+required evaluations before slicing. Checked ordered strategies may defer
+physical projection of discarded rows when their evaluations, work and
+failure order are preserved. An unordered SELECT ALL skips projections before
+its OFFSET. An unordered SELECT DISTINCT projects those rows to resolve
+identities and can stop once its distinct FETCH is complete. The separate
+[execution limits](#scope-limits) apply before any output is delivered. See the
 [ordering model](models/select-ordering.md) and
 [paging model](models/frontend-tooling.md#select-result-window-contract-i).
 
@@ -390,8 +434,8 @@ Zoned calendar arithmetic applies to the normalized UTC coordinate.
 
 | SQL form | Observable behavior |
 | --- | --- |
-| `[INNER] JOIN`, `LEFT/RIGHT/FULL [OUTER] JOIN`, `CROSS JOIN` and comma-separated sources | Qualified joins accept `ON` or `USING`. Each TRUE match contributes one row per pair. Preserved unmatched rows receive NULLs for the absent side. Explicit joins bind before commas. Parentheses group joined operands. A SELECT block admits 64 named or derived sources. Each materialized join stage admits 100,000 rows, one million cells and 64 MiB of accounted payload. [Join model](models/relational-joins.md) |
-| `JOIN … USING (column, …) [AS alias]` and `NATURAL [INNER\|LEFT\|RIGHT\|FULL] JOIN` | Compare named keys with ordinary typed equality. NATURAL uses common visible column names in left operand order. A bare `*` exposes merged keys once, followed by the remaining left and right columns. Qualified references and stars still expose the original operand keys. The optional USING alias qualifies only the merged keys. [Join model](models/relational-joins.md#visible-columns-and-matching) |
+| `[INNER] JOIN`, `LEFT/RIGHT/FULL [OUTER] JOIN`, `CROSS JOIN` and comma-separated sources | Qualified joins accept `ON` or `USING`. Each TRUE match contributes one row per pair, including duplicates. FALSE and UNKNOWN are nonmatches. Preserved unmatched rows receive NULLs for the absent side. Explicit joins bind before commas. Parentheses group joined operands. [Join model](models/relational-joins.md) |
+| `JOIN … USING (column, …) [AS alias]` and `NATURAL [INNER\|LEFT\|RIGHT\|FULL] JOIN` | Compare named keys with ordinary typed equality. NATURAL uses common visible column names in left operand order and matches every pair if there are no common names. A bare `*` exposes merged keys once, followed by the remaining left and right columns. A merged key comes from the present side for an unmatched outer row. Qualified references and stars still expose the original operand keys. The optional USING alias qualifies only the merged keys. [Join model](models/relational-joins.md#visible-columns-and-matching) |
 | Named tables and `(SELECT …) [AS] alias` as FROM operands | A derived SELECT binds independently against the same snapshot and parameter sequence. A table correlation name hides the base name. A named or derived table alias may supply a parenthesized column list with one distinct name per column. |
 | `LATERAL (SELECT …) [AS] alias` | The SELECT can use columns supplied by earlier comma operands and by the left side of an enclosing join. Local names take precedence. Each supplying row runs the dependent SELECT with its own captured values. A LEFT join emits a NULL-extended row when no candidate satisfies the join condition. A RIGHT or FULL join rejects a lateral dependency on that join's left operand. [LATERAL model](models/sql-lateral.md) |
 | Scalar `(SELECT …)`, `EXISTS`, `IN` and `NOT IN` subqueries | Each inner SELECT resolves its own FROM names on the same snapshot. A scalar subquery requires one result column and returns NULL on zero rows. Multiple rows cause a cardinality error. An empty IN result yields FALSE even for a NULL probe. A nonempty result with a NULL and no match yields UNKNOWN. A statement admits 16 nested SELECTs and four nested levels, including derived tables. [Subquery model](models/sql-subqueries.md) |
@@ -431,19 +475,62 @@ bind independently, including inside the lateral SELECT.
 Every syntactically referenced source table counts toward a writing
 transaction's existing read dependencies, including a table inside a skipped
 branch. See [ADR 0041](../adr/0041-relational-read-dependencies.md).
-Partitioned joins, correlated expression subqueries, named windows, explicit
-window frames, foreign keys, stored ARRAY/JSON/ROW columns and full-text indexes
-remain open.
+The executable subset leaves partitioned joins, correlated expression
+subqueries, named windows, explicit window frames, set operations, common
+table expressions, INSERT SELECT, foreign keys, stored ARRAY/JSON/ROW columns
+and full-text indexes open.
 
-ROW, COLUMN and HYBRID are physical intent metadata. AUTO must return unsupported
-until the policy and migration protocol are implemented. A single statement is
-atomic: a validation error on a later row cannot retain earlier rows from that
-statement inside the transaction.
+ROW, COLUMN and HYBRID record physical intent. Explicit `consolidate()`
+can build column layouts for eligible COLUMN and HYBRID deltas. AUTO returns
+`unsupported`. A single statement is atomic. Rejection on a later row
+discards the entire statement's changes and preserves earlier successful
+statements in the transaction.
+
+## V3 SELECT execution
+
+File-backed reads bind to a retained V3 root or the transaction's owning
+table overrides. A scalar source reads checked row, index and column pages as
+needed. Nested and joined sources use checked private owners for admitted
+intermediates. The engine can keep small inputs and key metadata resident and
+page larger row payloads, sort records, grouping and join intermediates on
+their qualified paths. Memory, scratch I/O and SQL work remain separate costs.
+[Scalar cursor](models/v3-paged-select-execution.md) · [Relational executor](models/v3-paged-joins.md) · [Paged results](models/v3-paged-statement-results.md)
+
+Eligible unary BIGINT and TEXT primary-key equality can seek the checked
+index and verify the reached row. An index miss requires directory
+confirmation. An admitted native TEXT miss can reuse a previously checked
+open absence interval for the exact owning epoch. Some bounded BIGINT
+ranges and inline TEXT scans avoid materializing excluded rows after
+validation. An unfiltered eligible `COUNT(*)` can count checked live
+locators without reading record payloads. Required row checks occur when
+a statement requests those payloads.
+[Checked table reader](models/v3-paged-table-read.md) · [Scalar ordering and aggregation](models/v3-paged-ordered-and-aggregate-select.md)
+
+Native scalar SELECTs can reuse checked table metadata, completed counts
+and small ordered windows when each entry's exact file, epoch, table and
+query guards hold. Each call still performs its required SQL bindings and
+resource accounting. A different owner or generation requires its own
+checks. A first probe or scan, a repeated call and a cold database reopen
+have different physical costs.
 
 ## Scope limits
 
-The engine bounds input, SQL catalog size and parser recursion. The
-V3 file checks a separate WAL byte limit and page extents. Large overflow
-workloads can exhaust the WAL budget before the logical catalog limit.
-Result ordering is unspecified without ORDER BY. An ordered query currently
-sorts its bounded projected rows in memory.
+| Boundary | Current admission limits |
+| --- | --- |
+| SQL input | 1 MiB of SQL text, 65,536 tokens, 8,192 expression nodes per statement and 128 levels per expression tree. |
+| Query shape | 64 sources per SELECT block, 16 joined-table parenthesis levels, 16 nested SELECTs in one statement and four nested SELECT levels. |
+| Stored catalog | 128 tables, 1,000,000 live rows per table, 30,000,000 cells and 320 MiB of accounted catalog bytes. Table width is at most 10,000 columns. |
+| Scalar and parameter text | 1 MiB per TEXT value or parameter. |
+| Projection and ordering | 10,000 expanded projection columns and 10,000 ORDER BY keys. |
+| Results, ordered candidates and materialized join stages | 100,000 rows, 1,000,000 cells and 64 MiB of accounted payload at the applicable boundary. Specialized paths preserve the admitted logical bounds. |
+| SQL work | 10,000,000 units per statement. Reached grouping, DISTINCT and ordering key comparisons draw from this budget. TEXT comparisons also account for potential shared prefixes. |
+| V3 persistence | Separate main-file and WAL extent checks. The public file owner admits up to 1 GiB of WAL bytes. Large overflow workloads can reach it before the logical catalog limit. |
+
+These are independent limits. A narrow query can scan a million admitted
+rows and return a small result. Fetching pages of a result still uses the
+result limits above. A larger table can exceed the work budget for a query
+whose per-row cost is higher. Without ORDER BY the result order is
+unspecified. Equal ORDER BY keys have unspecified relative positions.
+Compare current limits, measured workloads and open targets in the
+[capacity specification](capacity-performance-targets.md) and
+[native reference comparison](../development/reference-comparison.md).

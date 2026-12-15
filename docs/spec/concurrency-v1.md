@@ -35,7 +35,7 @@ are separate properties with no current guarantee.
 | --- | --- | --- |
 | `SpscQueue<T, Capacity>` | One producer, one consumer; endpoints quiescent for destruction or reassignment | Fixed payload storage; constant cursor work per attempt; native index atomics checked separately |
 | `ImmutablePublication<T>` | One serialized publisher; concurrent acquisition; immutable shared snapshot values | Database uses 128 acquisition slots and 16 validation attempts; `busy` on exhaustion |
-| Database readers | Shared database state, separate thread-confined transactions | No commit mutex for pinning/evaluating SELECT; allocation and shared ownership can block |
+| Database readers | Shared database state, separate thread-confined transactions | Pin acquisition and in-memory SELECT evaluation proceed without the commit mutex. File-backed SELECT evaluation holds it for the checked file authority. |
 | Database writers | One commit mutex and private transaction working state | Serialized table-dependency validation, merge, I/O and publication; disjoint-table writers may both commit |
 | `ParallelExecutor` | One admitted batch; owned workers, borrowed callback batch until completion | Bounded participants; blocking control plane; busy before callbacks |
 
@@ -107,13 +107,14 @@ operations have no formal lock-free guarantee.
 
 ## Database publication and failures
 
-One commit mutex serializes dependency comparison, merge/encoding,
-persistence and publication. All required catalog/publication owning allocations
-are prepared before the persistence layer may commit. When generations match,
-the private working catalog is shared into a const prepared view with a metadata
-restoration guard; stale disjoint writers instead build a private merged catalog.
-The committing transaction is thread-confined and must not mutate that candidate
-while the prepared alias exists.
+One commit mutex serializes dependency comparison, preparation, durable
+commit and publication. The owner prepares the successor before committing
+persistence. In memory, a matching generation can use the private catalog
+with a metadata restoration guard. A stale disjoint writer builds a private
+merge. In file mode the writer prepares changed table roots against the
+current checked catalog and publishes the successor epoch after the V3 commit.
+The committing transaction is thread-confined and preserves immutable owners
+through both paths.
 
 A known persistence rejection leaves the prior published generation intact and
 retains the transaction's private working state under the existing retry contract.
@@ -128,19 +129,24 @@ before and after pinning. An operation observing poison returns the specified
 indeterminate error. Operations already running are not forcibly cancelled; a
 concurrent error does not retroactively retract a previously returned result.
 
-Readers do not acquire the commit mutex to pin a committed generation or evaluate
-SELECT. A begin operation overlapping writer I/O may observe the previous committed
-generation. It never observes an unpublished candidate. A transaction's own pinned
-generation stays fixed, and table-level dependency validation applies to writing
-transactions. See [ADR 0013](../adr/0013-concurrent-table-writers.md).
+Snapshot acquisition uses immutable publication without acquiring the commit
+mutex. A begin operation overlapping writer I/O can pin the previously
+published generation. File-backed SELECTs acquire the commit mutex before
+using the shared file authority, including its cursor and reuse state. The
+acquired pin still supplies visibility if publication advances before
+evaluation begins. A transaction keeps that pin across statements and
+writing transactions validate table dependencies at commit.
+[Concurrent writers](../adr/0013-concurrent-table-writers.md) ·
+[Durable snapshots](models/v3-durable-sql-snapshots.md)
 
 ## Read and mutation ownership
 
-SELECT evaluates against a const pinned catalog. Delta-only tables can be read
-through a span. The default mixed column/delta path reads cells directly from
-stable base and delta storage. Opt-in materialization keeps temporary rows live
-through evaluation. Result rows own their values and remain valid after the
-transaction or source state is destroyed.
+An in-memory SELECT borrows a const pinned catalog and stable delta or
+column storage. File-backed evaluation uses the retained epoch and any
+transaction-private table overlays. Checked cursors and private row owners
+keep their borrows within evaluation. Own the returned rows or the completed
+page reader independently of the transaction and the file pin.
+[Paged statement results](models/v3-paged-statement-results.md)
 
 Validation borrows existing values. UPDATE evaluates and coerces all assigned
 expressions against the original row before moving the prepared values into that

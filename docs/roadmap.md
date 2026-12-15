@@ -108,7 +108,9 @@ reuse of durable reserved addresses through the existing WAL. The
 [catalog row revision planner](spec/models/paged-catalog-row-revision.md)
 composes a checked replacement row directory with a fresh descriptor and name
 path. It preserves the previous root and schema-backed names through
-publication and reopen. Content retirement under reader and recovery horizons remains open.
+publication and reopen. Explicit reclamation has a checked live-page census and
+reader and recovery horizon guards. Long-retention and native recovery
+qualification remain open.
 
 V3 envelope, replay, reads and mutation plans use one reference geometry.
 V3 indexed reads follow the bound catalog, index and row directory through
@@ -126,10 +128,11 @@ delta and for admitted point replacements.
 
 | Area | Paged coverage | Remaining work |
 | --- | --- | --- |
-| Durable SELECT | Checked input cursors, private result payloads and a forward-only public page reader. Large indexed row intermediates page their frame offsets. Qualified native paths page additional comparison coordinates. | Native qualification for further toolchains and end-to-end resource measurements by operator. |
+| Durable SELECT | Checked input cursors, private result payloads and a forward-only public page reader. Large indexed row intermediates page their frame offsets. Eligible reads reuse exact-epoch bindings and validated window or count information. | Broader bounded execution coverage and end-to-end resource measurements by operator. |
 | Durable autocommit SQL | Paged CREATE, INSERT, UPDATE and DELETE with canonical accounting, typed row staging and a streamed writer. Eligible point writes preserve their existing page-local publication. | More copy-on-write mutation profiles and a physical compound index. |
 | Explicit transactions | Retained V3 roots, paged private writes and read-your-writes, including relational sources. A single WAL publishes the checked changes. The paged result reader owns completed output. | Native limits for extensive private write sets and retained reader horizons. |
 | Storage maintenance | Explicit reclamation reuses unreachable V3 pages. [Streamed table replacement](spec/models/v3-streamed-table-replacement.md) provides general paged consolidation with column groups for eligible BIGINT prefixes. | Wider column encodings, placement policy and background maintenance. |
+| Durable replay | The checked four-frame read window can group contiguous page writes. Rejection preserves the verified prefix and recovery stays under the single WAL authority. [Transfer model](spec/models/v3-bulk-commit-transfer.md) | Native durability qualification, including crash schedules and filesystem combinations. |
 
 | Gate | Implementation order | Required witnesses |
 | --- | --- | --- |

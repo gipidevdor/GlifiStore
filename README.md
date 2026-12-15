@@ -2,15 +2,16 @@
 
 Embedded relational database for macOS, implemented in C++23.
 
-[First SQL and C++ session](docs/doxygen/using-glifistore.md) · [Build guide](docs/development/building.md) · [Architecture](docs/architecture.md) · [Published API](https://gipidevdor.github.io/GlifiStore/api/)
+[First SQL and C++ session](docs/doxygen/using-glifistore.md) · [SQL features](docs/spec/sql-conformance.md) · [Architecture](docs/architecture.md) · [Published API](https://gipidevdor.github.io/GlifiStore/api/)
 
 <p align="center">
 <img src="docs/assets/one-gesture-hero.png" width="520" alt="A continuous frame with three inner planes: the GlifiStore visual identity.">
 </p>
 
-GlifiStore provides a bounded SQL subset with joins and lateral inputs, snapshot
-transactions and manual consolidation under one catalog. File-backed SQL uses
-the V3 paged format and one redo WAL through a private Darwin layer.
+GlifiStore provides a bounded SQL subset with inner, outer, cross and
+correlated lateral joins, snapshot transactions, and manual consolidation
+under one catalog. File-backed SQL uses the V3 paged format and one redo WAL
+through a private Darwin layer.
 
 **Architectural prototype.** Native macOS is the current build target. Complete
 HTAP functionality, other Apple platforms and Swift packaging remain open work.
@@ -18,13 +19,13 @@ See the [current behavior and limits](docs/spec/client-semantics-v1.md).
 
 ## Transactions and storage
 
-The target architecture brings recent row changes and consolidated column data
-into the same snapshot. The current prototype supports snapshot transactions and
-manual consolidation. Disjoint-table writers can prepare changes concurrently.
-The V3 pager is the sole durable authority for SQL. It commits typed pages
-and their catalog roots through one redo WAL. Earlier file formats are
-rejected before opening their sidecars. See the
-[file format guide](docs/doxygen/storage-format.md).
+Recent row changes and consolidated column data share snapshot visibility.
+Disjoint-table transactions can overlap and both commit when their dependencies
+permit. The V3 owner serializes file access and publication of typed pages and
+catalog roots. Reopen validates the root, replays a pending WAL when required,
+and loads table pages on demand.
+Explicit reclamation makes eligible unreachable pages available for reuse.
+[File format and recovery](docs/doxygen/storage-format.md)
 
 ```sql
 CREATE TABLE readings (
@@ -40,8 +41,20 @@ FROM readings;
 
 Follow the [first session](docs/doxygen/using-glifistore.md) to commit, reopen,
 join and consolidate from the CLI, then use an installed C++ client with bound values.
-The [API and transaction contract](docs/spec/client-semantics-v1.md) records
-exact semantics, ownership and current limits.
+The C++ `query_pages()` API delivers a completed SELECT in bounded, owned batches.
+Use `query()` to obtain all result rows in one owning object.
+[API and transaction contract](docs/spec/client-semantics-v1.md)
+
+## Capacity and measurements
+
+The current SQL envelope admits up to 1,000,000 stored rows per table and
+30,000,000 stored cells across the catalog, subject to the 320 MiB logical
+catalog limit and separate file, WAL, and statement limits. Native campaigns
+exercise a table of 1,000,000 rows and 30 BIGINT columns in both the delta and
+consolidated layouts. The comparison records commit, reopen, query latency,
+peak RSS, and disk usage by layout and workload.
+[Capacity contract](docs/spec/capacity-performance-targets.md) ·
+[Native comparison](docs/development/reference-comparison.md)
 
 ## Native macOS
 

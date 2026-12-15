@@ -9,17 +9,17 @@ the behavior from the CLI and C++ API.
 ## The engine that runs today
 
 ```text
-CLI and C++ API -> parser -> owning syntax tree -> bind and evaluate
-                                                        |
-                                     visible catalog and table schemas
-                                           /                     \
-                                  private/visible delta     immutable column base
-                                                        |
-                             write candidate -> one commit authority
-                                                     /            \
-                                      publish in memory      main + redo WAL
-                                                                    |
-                                                          publish after success
+CLI and C++ API -> checked SQL syntax and typed binding
+                              |
+                retained committed or private view
+                  /                          \
+      immutable memory catalog           exact V3 root epoch
+                  \                          /
+            checked evaluation and private staging
+              /                           \
+    owned rows or QueryPages     serialized commit authority
+                                  /                      \
+                       publish memory catalog   WAL, main, then publish epoch
 ```
 
 Grammar, Storage and Engine are independently buildable components. The grammar
@@ -28,12 +28,14 @@ bytes. Engine owns the catalog and transaction policies and invokes storage
 when a file-backed writer publishes a change. The supported query shapes select
 checked execution paths during binding and evaluation.
 
-| Area | Current implementation | Target design |
-| --- | --- | --- |
-| Query execution | Bounded SQL frontend, typed binding, shape-specific scans, probes, joins and reductions | General typed batch execution and cost-based plan selection |
-| Visibility | Immutable catalog generations and table-level write-dependency checks | Stable record identities, page-backed visibility and retirement |
-| Placement | Delta rows and explicit consolidation of eligible column data | Automatic placement, background consolidation and bounded reclamation |
-| File ownership | Native V3 pages and redo WAL, with a checked SQL catalog reconstructed on open | Lazy table admission, demand-paged execution and durable page retirement |
+| Area | Implemented path |
+| --- | --- |
+| File ownership | One exclusive V3 main/WAL pair. Open admits the roots and SQL catalog metadata. Row, index, segment and overflow payloads are checked as they are reached. |
+| Visibility | Memory databases pin an immutable catalog. File transactions pin a registered root epoch and read changed tables through their private staged view. Stable RowIds and table revision dependencies govern visibility and publication. |
+| Query execution | Scalar cursors and typed point, range and reduction strategies share binding, comparison and work accounting. Relational sources and eligible intermediates can use private pages. |
+| SQL output | The owning API returns rows in memory. The paged API delivers owned batches from a completed statement and can stage file-backed output in private pages. |
+| Writes and placement | Checked sparse autocommit plans and streamed private replacements feed one commit authority. Delta rows and explicit consolidation share stable row identities and visibility. |
+| Reclamation | The explicit maintenance operation checks the current graph and retained-reader horizon before making unreachable addresses available as durable Reserve credits. |
 
 ## The first complete product target
 
@@ -42,9 +44,10 @@ complete product. The target contracts cover the [v3 wire format](spec/storage-v
 [publication, recovery and retirement](spec/models/final-paged-htap.md), and
 [SQL, HTAP and migration](spec/final-htap-integration.md). Implementation and native
 acceptance follow the [final integration gates](roadmap.md#final-integration-gates).
-The internal [v3 file foundation](spec/models/v3-file-foundation.md) implements
-the canonical envelopes, root-only open, checked page reads and an append-only
-WAL profile. The SQL engine uses this owner for file databases.
+The [V3 file foundation](spec/models/v3-file-foundation.md) implements
+canonical envelopes and boundary admission. The active file owner adds
+checked page reads, retained roots, durable Reserve credit reuse and explicit
+reclamation to that foundation.
 
 ## Apple-only platform boundary
 
@@ -83,25 +86,30 @@ format and public semantics; a port must not create an OS-specific format or
 serialize a native ABI layout. Binary C++ ABI compatibility across operating
 systems, compilers or standard libraries is not implied.
 
-## Hybrid storage target
+## Hybrid storage and visibility
 
-The target combines immutable column segments and a transactionally visible
-row delta. Each table owns a versioned row directory. Its stable row IDs resolve
-to one record, segment position or tombstone in the visible generation. Indexes
-use those IDs. A logical update creates a new visible version, and consolidation
-preserves the row identity while changing its location.
+A durable table's descriptor binds its schema, versioned row directory,
+optional unary primary index and optional column segment. A stable RowId
+resolves to one row record, segment position or tombstone in that generation.
+Typed row records carry the other scalar layouts and overflow witnesses.
+Rows in an admitted consolidated BIGINT prefix can resolve through an
+immutable segment directory and column blocks. The reader checks the RowId
+and version witness before using a reached segment value. A checked point
+update can place a newer row overlay at the same directory position. Other
+changes can stream a replacement layout. [Checked rows](spec/models/v3-paged-table-read.md) ·
+[Durable column segments](spec/models/v3-durable-column-segments.md) ·
+[Streamed table replacement](spec/models/v3-streamed-table-replacement.md)
 
-A scan must resolve visibility at one snapshot and emit each visible row once.
-Consolidation publishes a new physical generation atomically and retains older
-versions until active snapshots no longer need them. Reclamation and visibility are
-separate decisions. No target design permits two independently committed copies.
+A scan resolves one snapshot and emits each selected live row once.
+Consolidation publishes a physical successor atomically and preserves each
+row's identity. Pinned older snapshots retain their roots. Their reachable
+pages remain protected until those readers release their owners.
 
-The first engine uses immutable whole-catalog generations with table dependency
-validation. Disjoint-table writers may prepare concurrently and commit from the same
-snapshot; observed-table revisions and existence are checked before a private merge
-into the current catalog. Same-table writers still conflict. This demonstrates
-snapshot retention and integration, not scalable record-level MVCC. Explicit consolidation is a prototype;
-background scheduling, retention accounting and GC require additional proofs.
+The memory catalog shares immutable schema, row-directory sections and
+column blocks across snapshots. File-backed SQL resolves rows and metadata
+from checked pages and bounds row payload throughout private preparation.
+Automatic placement, background consolidation and record-level write
+conflict detection remain product work.
 
 ## Storage modes
 
@@ -119,45 +127,61 @@ workload statistics, policy stability, migration and snapshot safety are impleme
 
 ## Current persistence
 
-[Storage V3](spec/storage-v3.md) defines 16 KiB pages, checked references,
-catalog and row-directory roots, typed records, overflow, unary key indexes
-and a separate redo WAL. The SQL publisher prepares one generation for the
-transaction's complete write set and keeps unrelated table roots reachable.
-On open, the catalog walker checks the selected graph and reconstructs the
-SQL tables. Stable row identities are independent of ordinal positions and
-column placement. [Public SQL publication](spec/models/v3-public-sql-publication.md)
+[Storage V3](spec/storage-v3.md) defines 16 KiB pages, references qualified
+by physical ID and birth generation, two main-file anchors and a separate
+redo WAL. The pager recovers any admitted complete WAL before exposing the
+selected RootSet. SQL open checks the catalog metadata and pins its root
+epoch. Reopening leaves row data and column payloads on disk. Subsequent
+reads check the pages needed for their bound query.
 
-SQL consolidation builds immutable column data in memory and persists
-the consolidated prefix through the same V3 descriptor. Reopen rebuilds
-those column owners from the checked typed rows. Page-native column
-segments, streaming SQL and content-page reclamation remain subsequent
-[architecture milestones](roadmap.md#final-integration-gates).
+Autocommit has checked shape-specific create, insert, update and delete
+plans. Other file writes use the private paged catalog and streamed
+replacement publisher. It publishes one generation for the entire write
+set and keeps unchanged table descriptors reachable. Explicit consolidation
+can persist a native segment for an admitted BIGINT shape. The
+`enable_paged_consolidation` option admits a separate bounded direct
+preparation path for eligible durable BIGINT consolidation.
+[Public SQL publication](spec/models/v3-public-sql-publication.md) ·
+[Explicit consolidation](spec/models/v3-paged-consolidation.md)
+
+The writer admits destination pages before arming the WAL. It synchronizes
+the complete WAL, installs the after-images, synchronizes each target anchor
+and retires the WAL before publishing the new epoch. Staged commit and
+recovery read up to four WAL frames per window and coalesce checked
+consecutive destinations inside that window. Gaps and singleton writes keep
+their exact order. The protocol keeps a recoverable redo authority across
+partial native transfers. [Bounded commit transfers](spec/models/v3-bulk-commit-transfer.md) ·
+[Native observations](../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md)
+
+`reclaim_pages()` makes selected unreachable internal addresses eligible for
+reuse. It requires a checked graph and a safe reader horizon, publishes the
+credits through the same WAL protocol and leaves the file high water intact.
+[Explicit reclamation](spec/models/v3-page-reclamation.md)
 
 ## Transactions
 
-The intended initial isolation level is Snapshot Isolation. MVCC alone is not a
-serializability claim. Serializable requires a specified conflict protocol and
-anomaly tests. The baseline retains immutable generations and rejects conflicting
-writers conservatively; transactions roll back on destruction unless committed.
-Persistence succeeds before a new committed generation is published to readers.
-An ambiguous I/O outcome is reconciled by reopen rather than automatic retry.
+Transactions retain one committed view and can read their own successful
+statements. Durable private tables own checked row frames or an admitted sparse
+replacement over the retained root. A failed statement preserves the prior
+transaction view. Commit checks observed table existence and revisions under
+one authority. Compatible disjoint changes can rebase, while a changed
+dependency conflicts. Destruction discards uncommitted changes. A returned
+post-arm transfer or synchronization failure is indeterminate and requires
+reopen to reconcile the durable outcome.
+[Private paged SQL transactions](spec/models/v3-private-paged-sql.md) ·
+[Concurrent table writers](adr/0013-concurrent-table-writers.md)
 
 Committed generations use bounded hazard-protected atomic publication, as specified
 in [concurrency v1](spec/concurrency-v1.md) and [ADR 0003](adr/0003-cpp23-concurrency.md).
-Readers pin immutable shared snapshots without the commit mutex. The writer
-authority serializes persistence. A lazy, bounded executor can prepare eligible
-scans, writes, column ranges, checksums and other independent work. Its workload
-and participant bounds decide admission. Optional modes can also materialize
-SELECT input or batch consolidation across tables. Native atomic metadata, shared-owner lifetime, blocking worker coordination
-and storage I/O have separate progress contracts. Each worker accepts one
-borrowed batch job through a handoff slot. Persistence retains its serialized
-authority.
-
-The baseline SELECT reads a const pinned catalog. Private working catalogs
-share const publication ownership prepared before commit I/O, and published
-values remain immutable. [ADR 0013](adr/0013-concurrent-table-writers.md) changes conflict admission to
-table dependencies. WAL writes and publication remain ordered by one commit
-authority. Performance benefits remain benchmark hypotheses.
+Readers acquire immutable snapshot owners without the commit mutex. On a
+file database, durable page access and private durable preparation use the
+file's serialization boundary, so pinning a snapshot and completing a
+file-backed statement have different progress properties. The writer
+serializes commit and publication. Native atomic metadata, shared-owner
+lifetime, blocking worker coordination and storage I/O each have their
+own progress contract. The dependency protocol uses table granularity.
+Serializable isolation remains a separate verification obligation.
+[Durable SQL snapshots](spec/models/v3-durable-sql-snapshots.md)
 
 ## Parallel execution
 
@@ -222,42 +246,59 @@ implemented; current runtime syntax and behavior are unchanged by that decision.
 The grammar subproject targets EBNF analysis, NULLABLE/FIRST/FOLLOW computation,
 conflict diagnostics and generated C++ artifacts. The runtime frontend combines
 recursive descent for statements with Pratt parsing for expressions. Lexing borrows
-input for the duration of parsing; the resulting AST owns its strings and values.
+input for the duration of parsing. The resulting AST owns its strings and values.
+A bounded per-thread entry can share immutable syntax for repeated eligible
+ASCII statements after an exact byte comparison. Parameters, catalog lookup
+and execution work remain specific to the current call.
 AST/visitor generation through annotations remains a separate feature until proven.
 Import must preserve every source construct and textual-rule marker, with reviewed
 correction provenance. The current handwritten parser's equivalence to generated
 grammar artifacts remains unproven.
 
-The supported SQL subset and explicit rejections are documented in the frontend
-and client specification. DATE, TIMESTAMP and exact DECIMAL must receive real value
-representations; they must not silently become approximate doubles or untyped text.
+The [SQL surface](spec/sql-conformance.md) and
+[client semantics](spec/client-semantics-v1.md) define the supported operators
+and the resource limits at the public boundary. DATE, TIMESTAMP and exact
+DECIMAL use typed coordinates. [Scalar representations](spec/scalars-v1.md)
 
-## Execution and optimization target
+## Paged execution and remaining limits
 
-The [execution target](spec/final-htap-integration.md) uses a bounded pull
-executor with typed batches, validity bitmaps and selection vectors. A portable
-scalar path supplies the semantic reference. Oversized values use pinned chunk
-readers, and sort and aggregation can spill within a per-query budget. The
-existing owning result API collects a complete result within its bounds.
-Current segments can store dense non-null BIGINT columns in native cells and
-use tagged `Value` cells for other supported layouts. Eligible loops use
-measured native paths under the platform policy. The opt-in Metal experiments
-have their own equivalence and measurement gates. See the
-[native optimization guide](development/macos-optimization.md) for the current
-kernels, dispatch conditions and evidence.
+A native scalar cursor retains the checked source schema and can reuse its
+binding only under the exact registered file, epoch owner and generation,
+table name and schema allowance. It charges the ordinary metadata requests.
+Each statement binds its own parameters, initializes fresh cursor and result
+state, and checks reached data pages. The checked shortcuts include unary
+typed point reads, reusable negative TEXT gaps, completed ordered windows and
+eligible unfiltered counts. An admitted narrow BIGINT interval can validate
+the whole inline record and read only the key lane on a nonmatching row.
+For eligible inline TEXT scans, a borrowed view supports binary comparison
+before allocating matching rows. The ordinary decoder handles declined
+carriers with its checked evaluation order. [Paged table reads](spec/models/v3-paged-table-read.md) ·
+[Ordered and aggregate SELECT](spec/models/v3-paged-ordered-and-aggregate-select.md)
 
-Ordered `TEXT` primary keys use the immutable delta's existing string bytes
-and a checked row-order witness. Typed byte comparisons locate a unary key,
-a full composite key, or the bounds of an ordered range. Positional batches
-check new rows and the boundary with their predecessor before staging private
-blocks. The SQL execution witnesses belong to the checked catalog.
-[Key lookup](spec/models/memory-primary-key-lookup.md) ·
-[TEXT ranges](spec/models/ordered-text-range-select.md)
+File-backed joins, derived tables, LATERAL and supported expression subqueries
+resolve their sources under the retained statement view. Large admitted
+relation payloads and eligible DISTINCT, ORDER BY and GROUP BY intermediates
+can promote to private pages. These owners retain bounded resident prefixes
+and operator-specific metadata, including ordinal state where random access
+requires it. The owning result still allocates its emitted payload.
+`QueryPages` delivers a completed result with a bounded row and byte batch
+and independent ownership. [Paged relational execution](spec/models/v3-paged-joins.md) ·
+[Paged statement results](spec/models/v3-paged-statement-results.md)
 
-The cost optimizer will require cardinalities and statistics for predicate and
-projection pushdown, constant folding, join order, segment pruning, index choice
-and parallel operators. Template specialization is a measured implementation
-choice, not a substitute for a cost model or profiling.
+The present SQL envelope admits up to 1,000,000 stored rows in a table and
+30,000,000 catalog cells, subject to the 320 MiB logical catalog byte limit.
+The native witness exercised 1,000,000 rows and 30 BIGINT columns in one
+file. Query result, logical work and physical storage budgets apply
+independently. [Capacity and measured envelope](spec/capacity-performance-targets.md)
+
+The [execution target](spec/final-htap-integration.md) calls for a general
+bounded pull executor with typed batches, validity bitmaps, selection vectors
+and budgeted spill. The current specializations preserve scalar semantics
+and include measured native kernels under the platform policy. Opt-in Metal
+experiments have separate equivalence and measurement gates. General
+cost-based planning, query-wide memory governance, automatic layout and
+broader native qualification remain open.
+[Native optimization guide](development/macos-optimization.md)
 
 ## Scope and references to study
 

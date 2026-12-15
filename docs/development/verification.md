@@ -59,6 +59,30 @@ Apply the union when a change spans several rows. Record why a profile does or
 does not apply; do not infer impact solely from a filename. Scheduled execution
 provides additional campaigns, not a substitute for the relevant local checks.
 
+### Documentation and retained measurements
+
+Check the source naming policy and generate the same Doxygen guides, diagrams
+and C++ pages used by publication.
+
+```sh
+cmake -P scripts/check-documentation.cmake
+cmake -P scripts/build-pages.cmake
+```
+
+Open the generated site at `build/pages/index.html`. Run changed CLI examples
+against a fresh V3 file and close and reopen it where the guide describes
+persistence. The installed-package smoke check compiles and runs the C++ example
+included in the generated first-session guide.
+[Build and preview](building.md#preview-the-runtime-guide-and-c-api) ·
+[Installed package](building.md#verify-the-installed-cmake-package)
+
+For a measurement summary, tie each value to its source revision, layout and
+timed boundary. Keep first-call, repeated-call and process peak RSS observations
+distinct. The [comparison guide](reference-comparison.md) identifies campaign
+records and their original commands. The
+[retention registry](../../engineering/benchmark-retention.json) identifies
+the campaigns with accepted raw observations in the checkout.
+
 ## Extended campaigns
 
 On macOS the full native suite includes `paged_fault` and

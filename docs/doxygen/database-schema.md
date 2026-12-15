@@ -80,11 +80,11 @@ INSERT INTO readings VALUES (NULL, 4, NULL);
 SELECT COUNT(*) FROM readings;
 ```
 
-The first insert returns `constraint` because `(1, 'north')` already exists.
-The new east reading belongs to the rejected statement and is never installed.
-The second insert also returns `constraint` because `sensor` is part of the
-key. The count remains `3`. In an explicit transaction, an error in a statement
-also preserves that transaction's earlier accepted statements.
+The CLI reports `duplicate PRIMARY KEY` because `(1, 'north')` already
+exists. Rejection discards the entire insert, including the new east reading.
+The second insert reports `NULL violates constraint on sensor`. Both failures
+carry `ErrorCode::constraint` in C++. The count remains `3`. In an explicit
+transaction, a failed statement preserves earlier accepted statements.
 
 ## Types, NULL and keys {#schema_scalar_types}
 
@@ -133,14 +133,18 @@ how the change becomes visible.
 V3 stores each table's schema and uses a row directory to locate typed
 records by stable row identity. An UPDATE or consolidation preserves that
 identity. The table descriptor records the storage mode and the number of
-live rows belonging to the consolidated prefix. Reopen rebuilds the column
-base from that prefix and the delta from the remaining rows. The
-@ref storage_format guide describes the durable page graph.
+live rows belonging to the consolidated prefix. An eligible BIGINT prefix
+can be stored directly as immutable column blocks. The selected root and
+descriptor define layout after reopen. Page-backed operations resolve the
+reached values on demand, while a resident table owner materializes the
+checked prefix and delta when needed. The @ref storage_format guide
+describes the durable page graph.
 
 A populated table with a single-column primary key persists a checked
 physical index. A composite key persists its declared ordinal order in the
-schema. SQL enforces tuple uniqueness in that order during writes and on
-reopen.
+schema. SQL enforces tuple uniqueness in that order during writes.
+Ordinary reopen checks catalog metadata and leaves row validation to paths
+that read or verify those rows.
 [V3 SQL catalog recovery model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-sql-catalog-recovery.md)
 
 ## Order, probes and result ownership {#schema_order_and_keys}
@@ -153,7 +157,10 @@ pagination within a snapshot.
 An eligible delta-only table can retain a checked composite key order and
 use a complete-key row equality as a point probe against the SQL catalog.
 The shape, typed values and work budget determine whether the probe applies.
-See @ref runtime_read_paths for read strategy selection.
+An eligible file-backed scalar SELECT can use a persisted unary index.
+The cursor checks the row witness before serving a hit. Durable composite
+key enforcement and resident probing keep the declared tuple comparison
+order. See @ref runtime_read_paths for read strategy selection.
 
 @ref glifistore::QueryResult owns the projected values and column labels.
 @ref glifistore::Row::get borrows one cell of the requested type from its row.
@@ -162,14 +169,18 @@ the same value.
 
 ## Capacity and query limits {#schema_capacity}
 
-The catalog admits up to 128 tables, 10,000 columns per table and
-1,000,000 rows per table, with a shared budget of 30,000,000 stored cells.
-A single 1,000,000-row table with 30 columns uses the entire cell budget.
-TEXT values are limited to 1 MiB and any tighter column bound. The 320 MiB
-logical catalog extent has separate accounting from the V3 main file and
-WAL limits. [Native capacity witness](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-sql-capacity-local-2026-12-11/README.md)
+| Boundary | Current admission limits |
+| --- | --- |
+| Catalog | 128 tables, 10,000 columns per table, 1,000,000 rows per table, 30,000,000 stored cells across the catalog, and 320 MiB of accounted logical catalog extent. |
+| TEXT value | 1 MiB per value or any tighter VARCHAR bound. |
+| Statement | Up to 1 MiB of SQL input. Expression, token, source, join and evaluation bounds can reject a shape before output is produced. |
+| SELECT output | 100,000 rows, 1,000,000 cells and 64 MiB of accounted result bytes. Blocking operators can reach a candidate or work limit before applying the output window. |
+| Result batch | Up to 256 rows and 2 MiB of logical payload, or one admitted row above the batch payload allowance. |
 
-SELECT results have independent caps of 100,000 rows, 1,000,000 cells and
-64 MiB of accounted result bytes. A query can reach its statement work
-limit before it builds that much output.
+A table with 1,000,000 rows and 30 columns consumes the entire shared cell
+budget. The retained native capacity case used BIGINT. A workload can
+reach the logical byte, result, work or WAL limit earlier, depending on
+the values and transaction or query shape. Result batches still draw
+from one admitted statement result.
+[Native capacity witness](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-sql-capacity-local-2026-12-11/README.md) ·
 [Client contract for shape-specific limits](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/client-semantics-v1.md)

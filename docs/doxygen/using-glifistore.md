@@ -93,6 +93,15 @@ column base for subsequent snapshots and records the layout for reopen.
 See @ref database_schema for placement rules and @ref runtime_architecture
 for supported execution paths.
 
+The admitted join forms include INNER, LEFT, RIGHT, FULL and CROSS.
+`ON` selects matches by predicate, `USING` compares named keys, and
+`NATURAL` derives keys from common visible names. A dependent right-side
+`LATERAL` can read supplying rows from its left in an admitted join.
+RIGHT and FULL require that operand to be independent of that join's
+left side. An outer join supplies NULL for the missing operand.
+[JOIN rules](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/relational-joins.md) ·
+[LATERAL scopes](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/sql-lateral.md)
+
 ## Embed the library
 
 Include `<glifistore/database.hpp>`, link CMake target `GlifiStore::Engine`
@@ -133,25 +142,62 @@ unchanged while using that reference. SQL NULL is a `std::monostate` in
 `Value`. Use a value copy if the caller needs to keep the cell independently
 of its row.
 
-Use `query_pages` to consume a SELECT incrementally on the calling thread.
-Check the statement result, then call `next()` until it returns an empty
-optional. Each successful pull owns up to 256 rows and observes a 2 MiB
-payload allowance, with an oversized admitted row delivered by itself.
-The reader includes fixed column labels and can outlive its transaction or
-database. For a durable result, private storage holds the remaining rows.
-The CLI uses `execute_pages` to print the same rows one batch at a time.
-
-For durable databases, `DatabaseOptions::enable_paged_consolidation` opts
-into checked private grouping for eligible BIGINT NOT NULL tables. The
-same `Database::consolidate` operation prepares the selected column segments
-and publishes them together after checking that the observed tables retain
-their revisions. [Placement model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-paged-consolidation.md)
-
 Keep each transaction on its calling thread. Concurrent application requests
 can share one open `Database` and use distinct transactions. The runtime
 holds immutable snapshots and serializes write publication. An unfinished
 transaction releases its private work when its handle is destroyed.
 See @ref runtime_architecture for the visibility timeline.
+
+## Choose SQL windows and result batches
+
+A SQL window limits the statement's output. `OFFSET … ROWS` skips filtered
+rows or completed groups, and `FETCH FIRST … ROWS ONLY` caps the remaining
+rows. `FETCH NEXT` uses the same count rule. Use a unique ORDER BY key or key
+tuple when separate calls must follow one deterministic order. To continue
+within one view under concurrent writes, run those calls in the same explicit
+transaction.
+
+For the file example, the following separate window queries return reading
+1 and reading 2, respectively.
+
+```sql
+SELECT id, amount FROM readings ORDER BY id FETCH FIRST ROW ONLY;
+SELECT id, amount FROM readings WHERE id > 1 ORDER BY id FETCH FIRST ROW ONLY;
+```
+
+In the second query, replace `1` with a positional `?` and bind the last
+seen BIGINT key on each call. If no stable continuation key is available,
+`ORDER BY id OFFSET 1 ROW FETCH NEXT ROW ONLY` illustrates a positional
+window. The shape and ordering still govern how much work the engine
+must complete before it can return a short window.
+
+Use `query_pages` to pull batches from one completed SELECT on the
+calling thread. Execution and its binding, work and output checks finish
+before the reader is returned. Each successful `next()` owns up to 256
+rows under a 2 MiB logical payload budget. An admitted row above the
+budget is delivered alone. A failed pull keeps the current position. A
+successful empty optional means the reader is finished.
+
+The reader owns the result and can outlive its transaction or database.
+The `columns()` span borrows its labels. File-backed output can live in
+private scratch until pulled, while a memory database keeps its result in
+memory. Mutation results from `execute_pages` have an affected-row count
+and an empty row stream. The CLI uses this entry point and can report
+an output or pull error after writing completed batches.
+[Paged result model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-paged-statement-results.md)
+
+## Run file maintenance from C++
+
+`Database::consolidate` prepares eligible tables and publishes their
+column segments together. For file-backed databases,
+`DatabaseOptions::enable_paged_consolidation` opts into bounded grouping
+for supported BIGINT NOT NULL shapes. Existing transactions retain their
+prior view. [Placement model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-paged-consolidation.md)
+
+`Database::reclaim_pages` returns the number of newly reusable file
+pages certified by the V3 owner. An older pinned snapshot can make it
+return `busy`. Later writes consume credits through their ordinary commit
+path. See @ref storage_format for how they become durable.
 
 ## Diagnose failures and choose the next action
 

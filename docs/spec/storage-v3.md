@@ -12,6 +12,10 @@ binds the catalog root, reusable and retired extent ledger roots, and up to
 256 ordered allocator credit IDs in one committed generation. Page and tree
 codecs define the contents of the reachable objects. SQL opens and writes
 V3 through the [public publication model](models/v3-public-sql-publication.md).
+The active allocator uses Reserve credits and a predecessor RootSet witness.
+Active reusable-space and retirement trees are reserved for the final
+profile. The current owner rejects a nonnull ledger root before write or
+replay. [Final profile](models/final-paged-htap.md)
 The [V3 file foundation](models/v3-file-foundation.md) implements the canonical
 envelopes and append-only write and replay. The
 [durable reserve profile](models/v3-durable-reserved-credits.md) admits
@@ -23,10 +27,11 @@ credits at addresses outside a checked base graph.
 
 ## Encoding and address admission
 
-All integers are unsigned little-endian fields. Each record is encoded by
-field width, independent of C++ object layout. CRC32C uses the Castagnoli
-polynomial. When computing a CRC
-for a record, its own checksum field is zero. The stored CRC fields of nested
+Integers in the outer records below are unsigned little-endian fields.
+Each record is encoded by field width, independent of C++ object layout.
+Role-specific codecs define the typed scalar payloads. CRC32C uses the
+Castagnoli polynomial. When computing a CRC for a record, its own checksum
+field is zero. The stored CRC fields of nested
 records participate in enclosing checksums. Reserved bytes and unused payload
 bytes are zero. The file identity is a nonzero 128-bit binding token stored
 as two 64-bit words. It binds files and pages and supplies no authentication.
@@ -40,6 +45,21 @@ conversion. The resulting representational maximum is
 `floor((INT64_MAX - A) / B)` pages. Admission establishes addressability.
 Actual file size, quota, available space and platform qualification constrain
 practical capacity independently.
+
+| Active internal default | Bound |
+| --- | ---: |
+| Main byte quota | `INT64_MAX` |
+| Addressable page IDs within that quota | 562,949,953,421,309 |
+| WAL byte quota | 1 GiB |
+| WAL frames in one transaction at that quota | 65,440 |
+| Cached page frames per file owner | 64 |
+| Raw page pin budget per file owner | 256 |
+| Registered root epochs per file owner | 4,096 |
+
+These are storage limits. The public SQL open uses the default pager and
+has independent schema, row, cell, byte, work and output limits.
+The [client limits](client-semantics-v1.md) and
+[capacity witness](capacity-performance-targets.md) describe their scope.
 
 A `PageRef` is `(id u64, birth u64)`. `(0, 0)` is the only null reference.
 A nonnull reference has positive fields, `id <= H` for its owner, and
@@ -81,8 +101,11 @@ incarnation and generation. With this additional witness, the root boundary
 uses at most five data pages apart from the two anchors and any necessary WAL replay.
 Deeper validation follows the [operational model](models/final-paged-htap.md).
 An invalid page or graph edge returns `corruption`. The selected generation
-remains the authority for acknowledged SQL state. Full graph verification
-is an explicit scrub operation.
+remains the authority for acknowledged SQL state. SQL open also reads and
+checks the catalog metadata. Checked payload traversal happens on demand,
+or during operations that explicitly require a full graph proof.
+[SQL file admission](models/v3-sql-file-admission.md) ·
+[Catalog accounting](models/v3-paged-catalog-accounting.md)
 
 ## Full-page images
 
@@ -126,6 +149,25 @@ and tree invariants remain reusable, while v3 node slot and payload capacities
 follow this envelope. Unassigned kinds and role mismatches reject before using
 any count, length, offset or child ID from the payload.
 
+| Reachable object | Checked role contract |
+| --- | --- |
+| Catalog, table metadata and schema | [Name tree](models/v3-catalog-name-tree.md), [table descriptor](models/v3-table-descriptor.md) and [schema stream](models/v3-schema-stream.md) |
+| Stable RowId and visible version | [Row directory cursor](models/v3-row-cursor.md) and [row records](models/v3-row-pages.md) |
+| SQL scalar values and out-of-row data | [Typed row values](models/v3-row-values.md) and [overflow chunks](models/v3-overflow-leaf.md) |
+| Unary physical primary-key index | [Primary index](models/v3_primary_index.md) |
+| Consolidated BIGINT prefix | [Segment, column directory, witness and block codecs](models/v3-durable-column-segments.md) |
+
+An immutable root epoch keeps its generation's references valid while the
+reader owns it. A reached page must match the admitted image identity,
+birth and role before the caller can interpret its payload. The current
+profile can reuse checked credits and rotate one predecessor RootSet when
+its reader horizon permits. Explicit reclamation proves that selected
+addresses are outside the current graph and protected roots, then publishes
+them as Reserve frames in ascending physical order. The main extent remains
+unchanged. [Root epochs](models/v3-root-epochs.md) ·
+[RootSet retirement](models/v3-root-set-retirement.md) ·
+[Reclamation census](models/v3-page-reclamation.md)
+
 ## WAL wire records
 
 The WAL is empty or holds one pending transaction. A complete transaction
@@ -136,9 +178,12 @@ arithmetic in the signed file-offset domain and the configured WAL byte
 quota before admission. The host API and storage quota may impose further
 limits. If an admitted existing header requires more than the current recovery
 quota, open returns `limit` before further WAL validation and preserves both
-files. The caller may retry open with sufficient resources. Reopening can stream validation and
-replay through bounded buffers and an externally staged frame index. Scratch
-storage supplies staging only, with no authority on crash or reopen.
+files. An internal reopen may use a sufficient quota. Validation and replay
+stream through fixed windows. The checked old-address prefix has at most
+256 entries, and all newly allocated frame destinations follow from their
+ordinal in the contiguous tail. Neither case needs a frame index sized to the
+whole WAL. The live writer's private scratch supplies after-images before
+WAL arm. The admitted durable redo governs recovery after reopen.
 
 | Header offset | Bytes | Field |
 | --- | ---: | --- |
@@ -206,20 +251,52 @@ resident prefix and stage their after-images in a private, unlinked file.
 Both sources use the same WAL encoding and recovery protocol.
 [Private commit staging](models/v3-private-commit-staging.md)
 
-Validate target bounds, frames and
-resources independently of the native write result. Before arm a rejection
-preserves the acknowledged state and durable files. Once armed the owner
-poisons on a returned write or sync failure and reports `indeterminate`.
-Ordinary calls require a successful reopen before retry.
+Validate target bounds, frames and resources before the native writes.
+A pre-arm rejection preserves the acknowledged state and durable files.
+Once armed the owner poisons on a returned write or sync failure and reports
+`indeterminate`. Ordinary calls require a successful reopen before retry.
 
 1. Truncate the WAL, write the header, frames and footer, then synchronize it.
 2. Apply the complete page after-images to main. Write the first target
    anchor and synchronize the main file. Choose slot `target_generation % 2`
-   when both anchors match the base. During replay preserve a sole matching
-   anchor until the peer has been written and synchronized.
+   when both anchors match the base. During replay, write the invalid slot
+   first if only one anchor is valid. With one base and one target anchor,
+   keep the target while replacing the base.
 3. Write and synchronize the other target anchor. After both durable anchors
    agree, truncate and synchronize the WAL. Publish the acknowledged target
    to readers only after these operations succeed.
+
+### Checked frame transfers
+
+The WAL writer encodes at most eight frame prefixes per group and lends the
+ordered prefixes and immutable images to a positional transfer. A live
+resident plan can install its admitted images directly. A scratch-backed
+commit and recovery both install from the durable WAL. Inspection and
+installation use windows of up to four frames. Within each successful read
+window, installation checks each frame and its exact admitted physical
+destination. It groups only consecutive destinations, writes singleton runs
+through the ordinary positional path, and flushes before a gap or the next
+window. Only the complete page image reaches main.
+
+A failed grouped WAL read is resolved in scalar frame order within that
+window. If every scalar read, check and applicable write completes, report
+the original grouped-read error. If a later frame fails after a checked
+prefix, apply that prefix first and report an earlier prefix transfer failure
+if it occurs. The ordered prefix rule also covers allocation failure while
+constructing a later diagnostic. A failed install stops before target anchor
+publication and WAL retirement.
+
+For `F` frames of `B` page bytes, validation and transfer work is
+`O(FB)`. Each successful no-retry WAL inspection or apply pass reads
+`ceil(F / 4)` frame windows, apart from the header, footer and boundary
+reads required by that pass. The apply pass performs one main transfer per
+contiguous run within a window, between `ceil(F / 4)` and `F`. Its
+transport scratch holds four frames and four borrowed slices. Synchronization,
+wire bytes, anchor order and recovery authority follow the same publication
+protocol. [Bounded commit transfers](models/v3-bulk-commit-transfer.md) ·
+[Native WAL apply campaign](../../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md)
+
+### Recovery admission
 
 Read both anchors, classify the WAL, and apply these guards in order. An
 invalid complete log or inconsistent anchor pair returns `corruption` and
@@ -238,8 +315,10 @@ this profile. Validating the selected boundary and the full WAL does not
 load the transitive catalog or all unframed data at open. Lazy reads validate
 the descendants they use. Page checksum and reachability errors remain
 distinct from the deterministic old/target outcomes of a valid interruption.
-Native process cuts and injected returned errors require their own campaign.
-Physical persistence qualification remains separate.
+The native Darwin file synchronization path requests `F_FULLFSYNC`.
+Process interruption and returned-error witnesses cover the tested
+boundaries. Power-loss and storage-device persistence require separate
+qualification. [Native I/O admission](models/native-io-admission.md)
 
 An existing WAL obtains a nonblocking exclusive handle lock before inspection.
 If the WAL is absent, a writable owner creates and locks it exclusively,
@@ -261,8 +340,12 @@ ambiguous installation outcome requires inspecting the destination before
 retry. An earlier envelope is rejected before accessing its WAL.
 [SQL file admission](models/v3-sql-file-admission.md) defines this boundary.
 
-Qualification tests include V3 codec goldens, malformed
-headers and roots, foreign identity and stale incarnations, frame ordering
-and target extent coverage, pre-footer abort, torn apply, anchor and WAL
-sync cuts, and exact idempotent replay. Page-backed SQL execution needs
-separate scratch-budget and lazy-read witnesses.
+Native verification includes V3 codec goldens, malformed headers and roots,
+foreign identity and stale incarnations, frame ordering and target extent
+coverage, pre-footer abort, torn apply, anchor and WAL sync cuts and exact
+idempotent replay. The batched apply tests also exercise gaps between
+destinations, partial writes inside a run and rejection after an already
+checked prefix. Use the separate reader, epoch, reclamation and SQL fixtures
+for their page and scratch bounds. [Storage tests](../../tests/paged_storage_tests.cpp) ·
+[Foundation tests](../../tests/foundation_tests.cpp) ·
+[Public file SQL tests](../../tests/v3_public_database_tests.cpp)

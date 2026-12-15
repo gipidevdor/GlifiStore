@@ -61,6 +61,27 @@ Security-relevant properties to assess include:
 
 These are review requirements, not a claim that all cases have been proven safe.
 
+## V3 review points
+
+- File admission checks the V3 anchors before opening the WAL of an existing
+  database. Later reads validate reached pages and typed records. A successful
+  open establishes root admission. A full graph check is a separate operation.
+  [Storage contract](docs/spec/storage-v3.md)
+- WAL recovery validates frames, target addresses and publication order.
+  Grouped replay writes only a verified contiguous prefix. An uncertain
+  publication requires the current owner to be closed and the file reopened.
+  [WAL transfer model](docs/spec/models/v3-bulk-commit-transfer.md)
+- The paged execution path checks statement work and byte limits before
+  publishing an owning result. On-disk query and commit scratch use private,
+  unlinked descriptors. Their contents remain application data and rely
+  on the process and filesystem boundaries.
+  [Private SQL rows](docs/spec/models/v3-private-sql-rows.md) ·
+  [Private commit staging](docs/spec/models/v3-private-commit-staging.md)
+- Shared SELECT metadata is eligible only for a checked owner and epoch.
+  Each execution still binds its input parameters, checks file health and
+  charges work against the statement's resource budgets.
+  [Binding model](docs/spec/models/v3-paged-table-read.md#reusable-native-select-binding)
+
 ## Reportability and severity
 
 Report reachable memory corruption, unintended data disclosure or modification,

@@ -44,6 +44,14 @@ logical catalog byte limit. The V3 pager applies separate file and WAL
 budgets. Query execution has separate work and materialization bounds.
 The [single-file V3 witness](../../engineering/evidence/native-v3-sql-capacity-local-2026-12-11/README.md)
 exercises a table at both row and cell bounds.
+The [native scale comparison](../development/reference-comparison.md#one-durable-table-at-1000000-rows-and-30-columns)
+exercises this dataset in both the delta and consolidated layouts. Keeping the
+same rows across those layouts preserves the logical catalog charge while
+physical file extent, WAL traffic and peak RSS can differ. The tested
+10,000-column table width and million-row count are independent ceilings.
+The catalog-wide cell and byte budgets bound the shapes that can combine them.
+For example, 10,000 columns already reach the cell ceiling at 3,000 rows,
+before assessing the logical byte charge.
 
 A release may describe a narrower tested envelope precisely. An unqualified
 capacity-parity claim requires reviewing both the default profile and

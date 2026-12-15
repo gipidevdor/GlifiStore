@@ -1,9 +1,9 @@
 # SQL conformance and determinism contract
 
-**Normative target, not a statement of current conformance.** Accepted direction:
-[ADR 0002](../adr/0002-sql-standard-determinism.md). The current executable subset
-continues to follow [client semantics v1](client-semantics-v1.md) until versioned
-implementation changes explicitly replace those contracts.
+**Status** SQL:2023 is the selected conformance target. Core qualification
+remains open. [ADR 0002](../adr/0002-sql-standard-determinism.md)
+records the decision and [client semantics v1](client-semantics-v1.md)
+specifies the executable subset and native API.
 
 ## Baseline and authority
 
@@ -38,8 +38,8 @@ the normative feature taxonomy and makes no verified clause-level claim.
 | Character values | Character lengths, padding, comparison and versioned collations | Current VARCHAR byte limits need normative audit |
 | Expressions and predicates | NULL, three-valued logic, type inference and defined evaluation semantics | Typed arithmetic, scalar CASE, scalar and row comparison, IN value lists and BETWEEN, row NULL tests, null-safe comparison, Boolean tests, temporal OVERLAPS, character LIKE and bounded SIMILAR TO with ESCAPE, strict JSON member/index existence and JSON syntax tests. GlifiStore extensions include quantified comparisons on enumerated arrays of scalars or rows and whole-term text search. |
 | Queries | Duplicates, grouping, ordering, joins, subqueries, windows and diagnostics | Named and derived sources, lateral SELECT operands, parenthesized joined operands, inner and outer joins with ON, USING or NATURAL, cross joins and comma-separated references, uncorrelated scalar and predicate subqueries, ALL/DISTINCT, WHERE, grouping, HAVING, COUNT/SUM/MIN/MAX, inline ranking windows and ordered pagination |
-| Schema and constraints | Catalog visibility, DDL, keys, constraints and information schemas | Prototype CREATE and unary or composite primary keys |
-| Transactions | Isolation levels, statement/transaction outcomes and diagnostics | Coarse snapshot prototype; scalable MVCC and Serializable pending |
+| Schema and constraints | Catalog visibility, DDL, keys, constraints and information schemas | CREATE TABLE, INSERT VALUES, UPDATE and DELETE with typed values, nullability and unary or composite primary keys |
+| Transactions | Isolation levels, statement/transaction outcomes and diagnostics | The native API exposes pinned snapshots, statement atomicity and checked table-level writer dependencies. Broader standard transaction syntax and Serializable qualification remain open. |
 | Diagnostics | SQLSTATE, conditions, warnings and native-API mapping | Custom ErrorCode today; SQLSTATE implementation pending |
 | Optional features and parts | Explicit scope, dependencies and independent acceptance | Selection and normative inventory pending |
 
@@ -52,6 +52,22 @@ direct subtraction of same-type datetimes and `AT TIME ZONE 'name'` for
 timestamp conversion. Named rules follow the native macOS rule version.
 [Scalar evaluation model](models/sql-scalar-completion.md)
 [Temporal operations model](models/temporal-operations.md)
+
+## Executable relational profile
+
+| Area | Admitted behavior and verification boundary |
+| --- | --- |
+| JOIN surface | INNER, LEFT, RIGHT, FULL, CROSS, NATURAL and comma products operate on named, derived or parenthesized sources. ON uses three-valued predicates. USING and NATURAL use typed equality and expose merged keys. Duplicates retain their multiplicity and preserved unmatched rows are NULL-extended. [Binding and result rules](models/relational-joins.md) |
+| Lateral SELECT | A FROM operand marked LATERAL can capture columns supplied by prior operands. The engine executes a dependent operand for each supplying row. LEFT retains an unmatched supplying row. RIGHT and FULL reject a dependency on their own left operand. [Capture and dependency rules](models/sql-lateral.md) |
+| Expression subqueries | Scalar, EXISTS and membership subqueries bind independently. A scalar subquery returns NULL for zero rows and rejects multiple rows. Membership accounts for empty inputs, matches and NULLs. A statement shares bounds across derived and expression SELECTs. [Subquery rules](models/sql-subqueries.md) |
+| Grouping, window and result order | GROUP BY and HAVING use checked group keys and COUNT, SUM, MIN and MAX. Inline ROW_NUMBER, RANK and DENSE_RANK use their window order. Final ORDER BY and OFFSET/FETCH control delivery. Use a distinguishing final key when ties must have a defined sequence. [SELECT contract](client-semantics-v1.md#sql-subset) |
+| V3 execution | File-backed SELECTs use a pinned epoch and any transaction-private sources. Scalar cursors and eligible index paths read checked pages. Relational operators can page private intermediates while applying the same SQL limits and ordered diagnostics. The owning and page-result APIs expose completed statement results. [V3 query execution](client-semantics-v1.md#v3-select-execution) · [Paged JOIN model](models/v3-paged-joins.md) |
+
+The [verification matrix](../development/sql-logic-testing.md#implemented-sql-verification-matrix)
+links parser checks, native result and rejection tests, property cases and
+the shared SQL logic corpus. It provides executable witnesses for these
+forms. Clause-level review still requires the normative rules and the
+specific Core or optional feature classification.
 
 ## Coverage increments
 

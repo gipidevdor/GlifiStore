@@ -10,9 +10,11 @@ verification limits before depending on a behavior or database format.
 | Create, reopen, join, and consolidate a V3 database | [First SQL and C++ session](doxygen/using-glifistore.md) and [build prerequisites](development/building.md). |
 | Embed GlifiStore and handle results or errors | [Installed-package example](../examples/quickstart/README.md), [public C++ reference](https://gipidevdor.github.io/GlifiStore/api/) and [client contract](spec/client-semantics-v1.md). |
 | Understand a query, snapshot or writer conflict | [Runtime architecture](doxygen/architecture.md) and [concurrent transactions](spec/models/concurrent-table-writers.md). |
-| Design a table or choose how it stores rows | [Database schema and placement](doxygen/database-schema.md) and [SQL conformance](spec/sql-conformance.md). |
+| Design a table, write a join, or choose how rows are stored | [Database schema and placement](doxygen/database-schema.md) and [SQL features and limits](spec/sql-conformance.md). |
+| Pull a result in batches or understand a spill to disk | [Client contract](spec/client-semantics-v1.md) and [paged statement results](spec/models/v3-paged-statement-results.md). |
 | Understand file layout, commit order or recovery | [File format and recovery](doxygen/storage-format.md), [storage V3](spec/storage-v3.md) and the [native recovery model](spec/models/v3-file-foundation.md). |
-| Distinguish the live engine from the target architecture | [Architecture](architecture.md) and [cutover gates](roadmap.md#final-integration-gates). |
+| Check paging coverage and remaining integration work | [Architecture](architecture.md) and [integration gates](roadmap.md#final-integration-gates). |
+| Compare delta and consolidated layouts on macOS | [Scale and performance comparison](development/reference-comparison.md) and [capacity profile](spec/capacity-performance-targets.md). |
 | Verify a change | [Verification profiles](development/verification.md), [status and residual risks](status.md) and [retained evidence](../engineering/evidence/). |
 | Generate Doxygen or preview the website | [Local documentation preview](development/building.md#preview-the-runtime-guide-and-c-api) and [GitHub publication](development/github-publication.md). |
 
@@ -34,24 +36,24 @@ verification limits before depending on a behavior or database format.
 - [SQL standard baseline and conformance limits](spec/sql-conformance.md)
 - [Bounded concurrency and ownership](spec/concurrency-v1.md)
 - [Operational states, modes and refinement obligations](spec/operational-model-v1.md)
+- [Checked reads and reusable SELECT bindings](spec/models/v3-paged-table-read.md)
+- [Private paged transactions](spec/models/v3-private-paged-sql.md)
+- [Bulk WAL transfer and failure order](spec/models/v3-bulk-commit-transfer.md)
+- [Durable page reclamation](spec/models/v3-page-reclamation.md)
 - [Native platform boundary](spec/models/platform-boundary.md) and
   [Apple target admission](spec/models/apple-only-admission.md)
 - [Architecture decision records](adr/README.md)
 
 ## Planning and evidence
 
-- [Roadmap](roadmap.md): planned milestones and acceptance criteria.
-- [Capacity and performance baseline](spec/capacity-performance-targets.md): minimum
-  reference, fivefold targets and remaining architecture gaps.
-- [Paired comparison experiment](development/reference-comparison.md): paired native
-  measurements with exact result checks.
-- [Historical V3 comparison and algorithm review](../engineering/evidence/native-v3-cross-paths-local-2026-12-12/README.md)
-- [Cold V3 SQL reads with demand paging](../engineering/evidence/native-v3-paged-reads-local-2026-12-12/README.md)
-- [Paged V3 primary-key reads, erasure and compound validation](../engineering/evidence/native-v3-paged-keys-2026-12-13/README.md)
-- [Paged V3 sort candidates and reclamation census](../engineering/evidence/native-v3-paged-sort-census-2026-12-13/README.md)
-- [Durable V3 snapshots and column execution](../engineering/evidence/native-v3-durable-page-execution-local-2026-12-12/README.md)
+- [Roadmap and acceptance criteria](roadmap.md)
+- [Capacity and performance baseline](spec/capacity-performance-targets.md)
+- [V3 and external reference results by layout](development/reference-comparison.md)
+- [Native V3 WAL replay, commit, and reopen](../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md)
+- [Native V3 read binding reuse and first-call controls](../engineering/evidence/native-v3-binding-reuse-2026-12-15/README.md)
+- [Accepted benchmark retention registry](../engineering/benchmark-retention.json)
 - [Bounded V3 commit-cost experiment](development/commit-benchmark.md)
-- [Assurance approach](assurance.md): requirements, evidence and claim limits.
+- [Assurance approach and evidence limits](assurance.md)
 - [Machine-readable project record](../engineering/project.json)
 - [Committed source-tree verification](development/immutable-verification.md)
 - [Changelog](../CHANGELOG.md) and [release process](development/releases.md)

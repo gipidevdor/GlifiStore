@@ -8,8 +8,13 @@
 The [durable SQL read model](models/v3-durable-sql-snapshots.md) describes
 the implemented read path across committed generations. A
 [BIGINT segment](models/v3-durable-column-segments.md) provides physical
-column ownership for the supported domain. The general execution and
-storage contracts below retain their own acceptance obligations.
+column ownership for the supported domain. V3 also provides
+[private paged writes](models/v3-private-paged-sql.md),
+[explicit reclamation](models/v3-page-reclamation.md), and a
+[reader for completed result pages](models/v3-paged-statement-results.md).
+The [implementation map](../architecture.md) records current paths and the
+[integration gates](../roadmap.md#final-integration-gates) track the remaining
+acceptance obligations.
 
 ## Binding and planning
 
@@ -135,9 +140,12 @@ have explicit terminal outcomes. Public results carry owners or scoped handles
 with a documented close boundary. Cached page memory stays private to the
 engine.
 
-The existing owning query API collects batches under its admitted result
-limits and returns either the complete result or an error. An explicit pull
-API can deliver earlier batches before a later terminal error. End-of-stream,
+The target preserves the existing owning query API. It collects batches
+under its admitted result limits and returns the complete result or an
+error. A future query-execution cursor can deliver earlier batches before
+a later evaluation error. The current `QueryPages` reader only pulls from
+completed statement output and can report failures during private result
+delivery. End-of-stream,
 error, cancellation and close release operator state, spill resources and pins
 under the cursor's lifetime contract. An in-flight I/O or native batch keeps
 its ticket until it no longer reads borrowed memory. Cancellation cannot make

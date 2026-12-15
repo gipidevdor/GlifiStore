@@ -25,8 +25,8 @@ acceptance evidence.
   original record locators. Opt-in consolidation stages eligible BIGINT NOT NULL
   tables in checked groups. [Paged consolidation](docs/spec/models/v3-paged-consolidation.md)
 - V3 file-backed SQL with checked 16 KiB pages, typed records, overflow values,
-  stable row identities and one redo WAL. Reopen reconstructs the checked SQL
-  catalog, including the consolidated layout. [Storage format](docs/spec/storage-v3.md)
+  stable row identities and one redo WAL. Reopen checks the catalog root and
+  loads row and consolidated column pages on demand. [Storage format](docs/spec/storage-v3.md)
 - An external capacity/performance reference, explicit fivefold stretch targets and
   optional paired native comparisons with exact SQL result checks. The V3 campaign
   records time, peak RSS and file length with and without explicit consolidation
@@ -75,6 +75,17 @@ acceptance evidence.
 
 ### Changed
 
+- File-backed SELECT reuses a bounded set of checked table bindings for the
+  same file and exact live epoch. Parsing can reuse immutable shape data
+  for exact SQL bytes. Each call binds its own parameters and validates its
+  limits. [Read model](docs/spec/models/v3-paged-table-read.md)
+- Repeated absent TEXT lookups can reuse a verified key interval. Eligible
+  inline TEXT checks borrow record bytes, and narrow BIGINT ranges decode
+  selected fields under checked traversal. [Row values](docs/spec/models/v3-row-values.md)
+- Contiguous WAL apply groups checked after-images from the existing four-frame
+  read window. Verification and write failures preserve the ordered prefix.
+  [Transfer model](docs/spec/models/v3-bulk-commit-transfer.md)
+  · [Native results](engineering/evidence/native-v3-wal-apply-2026-12-15/README.md)
 - Identified V3 transaction rows transfer through bounded private read and
   write windows. Unary TEXT primary-key hits can use the typed V3 index
   when the comparison work is bounded. An admitted inline non-key TEXT

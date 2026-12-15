@@ -29,6 +29,6 @@ digraph FilePair {
            label=<<B>V3 catalog root</B><BR/>Table descriptors, schemas and row directories>];
 
   {rank=same; main; wal;}
-  wal:frames:w -> main:pages:e [constraint=false, label="validated replay on open"];
+  wal:frames:w -> main:pages:e [constraint=false, label="checked windows of up to four frames"];
   main -> payload [label="selected RootSet"];
 }

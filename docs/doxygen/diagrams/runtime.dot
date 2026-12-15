@@ -12,16 +12,16 @@ digraph runtime {
 
     caller [label="Application or CLI\nDatabase call or explicit transaction"];
     syntax [label="Owning SQL syntax\nParse or use exact cache hit"];
-    visible [label="Visible catalog\nPinned generation or own writes",
+    visible [label="Visible SQL view\nPinned catalog or V3 epoch + private writes",
              color="#0f766e", fillcolor="#f0fdfa"];
-    current [label="Current published generation\nShared schema, delta rows, column base",
+    current [label="Current published generation\nMemory catalog or checked V3 epoch",
              color="#0f766e", fillcolor="#f0fdfa", group="writer"];
-    execute [label="Bind and evaluate\nUse the visible schema and bound values"];
+    execute [label="Bind and evaluate\nBorrow memory rows or reach checked file pages"];
     batch [label="Admitted synchronous batch\nDisjoint tasks join before return",
            color="#0f766e", fillcolor="#f0fdfa"];
-    result [label="Owning statement result\nRows or affected-row count",
+    result [label="Completed statement result\nOwned rows, page reader or mutation count",
             color="#0f766e", fillcolor="#f0fdfa"];
-    candidate [label="Private write candidate\nPrior successful writes remain visible",
+    candidate [label="Private write candidate\nMemory catalog or V3 overlay and staged pages",
                color="#a16207", fillcolor="#fffbeb", group="writer"];
     commit [label="Serialized write commit\nCheck dependencies and prepare publication\nFile mode: commit V3 WAL and main file",
             color="#a16207", fillcolor="#fffbeb", group="writer"];
@@ -32,7 +32,7 @@ digraph runtime {
     syntax -> execute;
     visible -> execute [label=" borrow"];
     execute -> batch [label=" if eligible"];
-    execute -> result [label=" SELECT"];
+    execute -> result [label=" SELECT completes"];
     execute -> candidate [label=" stage successful write"];
     candidate -> result [label=" explicit statement"];
     candidate -> commit [label=" explicit or implicit commit"];

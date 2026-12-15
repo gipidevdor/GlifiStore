@@ -15,8 +15,8 @@ checks; their existence alone is not a reason to change a default.
 | Column layout, arithmetic and projections | Checked seven-bit BIGINT blocks compare eight packed deltas in one unsigned word. On macOS ARM64, partial ranges over byte-aligned deltas use fixed-width ordinal masks. Complete vectors use NEON, and the one-byte path also admits short blocks. Tagged `Value` cells require safe alternative access or packing. Check integer overflow and NULLs and establish floating-point order before replacing a numeric reduction. |
 | Grouping and `ORDER BY` | Measure typed ordinals, radix, and bounded sorting before moving result rows. Keep key direction, NULL placement, ties, comparator work and result window in the SQL model. The Metal ordering experiment isolates the ordinal stage. |
 | Catalog and transactions | Profile fixed-width encoding, allocation and snapshot copy costs separately from file synchronization. Integrate new typed batches under the common catalog and visibility rules. Compare aggregate memory traffic as well as per-row compute. |
-| Snapshot, WAL, pager and index pages | Use the same CRC32C adapter for wire checksums, NEON for contiguous reserved padding and bit scans for pager allocation maps. Retained index views use conditional selection for binary routing and normalize fixed 2- and 8-byte keys for unsigned lexicographic comparison. Measure page residency independently from lookup arithmetic. |
-| Native file and buffer management | Separate CPU checks from APFS transfer, file sync and lock waits. Large sequential I/O and read-ahead require paged workloads, thresholds and native measurements. Keep the VFS faults, ordering and durability contracts in the I/O path. |
+| Snapshot, WAL, pager and index pages | The pager validates checked page pins and uses the CRC32C adapter for wire checksums. NEON handles eligible zero padding and nullable tag spans. Index routing and fixed-width comparisons preserve the key order of the ordinary path. Measure page residency independently from lookup arithmetic. |
+| Native file and buffer management | WAL apply borrows checked adjacent images from its four-frame read window and groups their positional writes. The scalar path preserves the first checked failure and the written prefix when window reads fail. Measure APFS transfer, file synchronization and lock waits separately. |
 | Worker and publication paths | Measure queue, ownership and scheduling overhead per batch, alongside actual query latency. Preserve resource bounds, lifetime and publication ordering. |
 | Metal compute | Use the opt-in filter, ordering and fused-count experiments for GPU placement. Evaluate reusable typed inputs, expensive independent work and compact outputs. Include packing, command encoding, wait and readback in the comparison. |
 
@@ -26,6 +26,24 @@ tail with scalar comparisons. The SQL caller consumes matching ordinals in
 encounter order and charges inspected rows through the last required result.
 The ordered lookup and ordinary predicate routes remain available for other
 admitted shapes and targets. [LATERAL query model](../spec/models/sql-lateral.md)
+
+## V3 work reuse and transfer costs
+
+The file-backed SELECT path can reuse checked table metadata for the same file,
+registered epoch and table. Exact admitted SQL bytes can reuse parsed shape
+data. Each call checks its binding and budgets and builds an independent
+result. Narrow eligible BIGINT reads decode the selected fields after checking
+the record, and eligible inline TEXT scans compare borrowed bytes. Overflow
+TEXT cases use their checked owning decoder.
+[Paged table reads](../spec/models/v3-paged-table-read.md) ·
+[Row values](../spec/models/v3-row-values.md)
+
+On the staged 4,097-frame control, the no-retry WAL apply path issues 1,025 data
+transfers for contiguous destinations. Read, validation, WAL synchronization
+and anchor publication retain their own costs. The native campaign separates
+this control from public SQL commit, opt-in consolidation and identical-file
+reopen. [Transfer contract](../spec/models/v3-bulk-commit-transfer.md) ·
+[Native measurements](../../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md)
 
 ## Branchless execution and prediction
 

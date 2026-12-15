@@ -218,7 +218,7 @@ struct DatabaseOptions {
     bool enable_parallel_queries = false;
     /// Opt in to one batch spanning eligible tables during explicit consolidation.
     bool enable_catalog_wide_consolidation = false;
-    /// Enable parallel projections, bound predicates, and exact reductions for eligible SELECTs.
+    /// Enable parallel projections, bound predicates and exact reductions on eligible resident inputs.
     bool enable_parallel_select_scans = true;
     /// Split tall columns into row ranges during explicit consolidation.
     bool enable_parallel_consolidation_ranges = true;
@@ -234,7 +234,8 @@ struct DatabaseOptions {
 /// @ingroup api_database
 ///
 /// The reader owns its result independently of the database and transaction.
-/// Calls on a reader are confined to one thread. Delivered rows own their values.
+/// Statement execution completes before the reader is returned. Calls on a
+/// reader are confined to one thread. Delivered rows own their values.
 class QueryPages {
   public:
     /// Transfer the result reader and close the source handle.
@@ -246,14 +247,16 @@ class QueryPages {
     QueryPages(const QueryPages&) = delete;
     QueryPages& operator=(const QueryPages&) = delete;
 
-    /// Borrow the result labels for the lifetime of this reader.
+    /// Borrow the result labels while this reader retains its result.
     [[nodiscard]] std::span<const std::string> columns() const noexcept;
 
     /// Return the statement's mutation count, or zero for a SELECT.
     [[nodiscard]] std::uint64_t affected_rows() const noexcept;
 
     /// Return the next owned batch, or an empty optional at end of stream.
-    /// A failed pull keeps the current position. A moved-from reader is closed.
+    /// A batch has up to 256 rows and a 2 MiB logical payload budget. An admitted
+    /// row above that budget is returned alone. A failed pull keeps the current
+    /// position. A moved-from reader is closed.
     [[nodiscard]] Result<std::optional<std::vector<Row>>> next();
 
   private:
@@ -380,14 +383,13 @@ class Database {
     ///
     /// An existing main file must have a valid V3 anchor before the redo log
     /// is opened. An earlier envelope returns ErrorCode::corruption and preserves
-    /// the main file and any log. On an append-only V3 checkpoint, open recovers
-    /// admitted redo and checks names, descriptors and schemas. Supported
-    /// SELECT statements fault in reached row, index and column pages.
-    /// A descendant may therefore report a read error after open succeeds.
+    /// the main file and any log. File open recovers admitted redo, checks
+    /// catalog names, descriptors and schemas, and publishes the selected epoch.
+    /// SELECT statements read the row, index and column pages required by their
+    /// shape. A descendant can report a read error after open succeeds.
     /// A durable transaction retains its epoch and can fault in its own
-    /// pages after a later commit. Resident reads acquire their checked
-    /// source tables. General write preparation can recover the complete
-    /// catalog.
+    /// pages after a later commit. It sees successful private writes through
+    /// its own overlay.
     /// An absent path can create a fresh V3 database. The `:memory:` name
     /// uses process memory only.
     [[nodiscard]] static Result<Database> open(const std::filesystem::path& path, DatabaseOptions options);
@@ -410,9 +412,11 @@ class Database {
     /// @return Owned SELECT rows or a mutation count after success, or an error
     /// from snapshot acquisition, statement execution, or commit.
     ///
-    /// Repeating SQL of at most 1 KiB can reuse a parsed statement from the
-    /// one-entry cache on the calling thread. Bindings and catalog-dependent
-    /// evaluation occur on each call.
+    /// Repeating admitted ASCII SQL of at most 1 KiB can reuse a parsed
+    /// statement from the calling thread's one-entry cache. Eligible
+    /// positional INSERT statements can qualify up to 2 KiB. Reuse requires
+    /// an exact byte match. Bindings and catalog-dependent evaluation occur
+    /// on each call.
     [[nodiscard]] Result<QueryResult> execute(std::string_view sql,
                                               std::span<const Value> parameters = {}) const;
 
@@ -463,13 +467,16 @@ class Database {
     /// preparing column segments returns ErrorCode::limit. Existing transactions
     /// retain their pinned snapshots.
     ///
-    /// A successful call with eligible rows publishes their column layout. The
-    /// file-backed commit records that layout and reopen rebuilds its columns.
+    /// A successful call with eligible rows publishes their column layout. A
+    /// file-backed commit records that layout in the next V3 generation.
     /// An empty eligible set returns success without publishing a generation.
     [[nodiscard]] Result<void> consolidate() const;
 
-    /// Certify currently unreachable file pages and make them available for later commits.
-    /// Returns the number of new Reserve credits. An older retained snapshot can return busy.
+    /// @brief Certify unreachable V3 file pages for reuse by later commits.
+    /// @return Number of new Reserve credits, or a checked error. An older retained
+    /// snapshot can return ErrorCode::busy. Memory databases return ErrorCode::unsupported.
+    ///
+    /// Reclamation preserves the main file extent and the logical catalog.
     [[nodiscard]] Result<std::size_t> reclaim_pages() const;
 
   private:

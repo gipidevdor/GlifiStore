@@ -40,41 +40,85 @@ and without consolidation and the reference engine. It records query latency,
 process RSS, durability phases and exact admission outcomes. One-table and
 client-partitioned layouts have separate result series.
 The [scale model](../spec/models/native-reference-scale.md) defines the procedure.
+After enabling the optional comparison and building the target, run one fresh
+process per profile with a distinct prefix under an existing disposable
+directory `$SCRATCH`. Start with a short fixture to verify the setup.
+
+```sh
+build/glifistore_reference_scale delta        durable single 1000 3 "$SCRATCH/delta"
+build/glifistore_reference_scale consolidated durable single 1000 3 "$SCRATCH/consolidated"
+build/glifistore_reference_scale reference    durable single 1000 3 "$SCRATCH/reference"
+```
+
+The direct probe leaves its fixture files in the chosen scratch directory.
+The [campaign driver](../../engineering/evidence/native-v3-paged-reference-2026-12-13/commands.txt)
+isolates and cleans up each trial and records the pairs, environment and
+capacity witnesses for report generation.
 Append `--paged-consolidation` to a native consolidated durable scale command
 to request the opt-in fixed-width route. The record includes
 `"paged_consolidation":true` for that request. The ordinary route still
 handles unsupported shapes. Add `--one-worker` for a single-participant control
 within that opt-in profile.
 
-The [current native V3 comparison](../../engineering/evidence/native-v3-paged-reference-2026-12-13/README.md)
-reports first and repeated reads, durability phases, file allocation and RSS
-for one table through 1,000,000 rows and 30 columns. Separate controls verify
-rejection of the next row in both V3 layouts, in-memory aggregates, committed
-point updates and an ordered window without an index.
+### One durable table at 1,000,000 rows and 30 columns
 
-The [paired V3 optimization campaign](../../engineering/evidence/native-v3-paged-efficiency-2026-12-13/README.md)
-measures the effect of checked ordered-window reuse, point staging, durable
-aggregates and WAL transfers. It reports first reads and repeated calls
-separately and retains the reference-engine control at the million-row shape.
+These are medians from the first integration of the December 13 V3
+optimization campaign on Apple M4 with macOS 27.2.1 (26B131) and APFS.
+Each layout and reference profile uses three processes. Repeated reads
+summarize five calls per process. The first call follows fixture preparation,
+which can warm the operating system's file cache. The reference commit interval
+combines commit and checkpoint in each sample. Peak RSS covers the whole process.
+[Measurement record and full scale matrix](../../engineering/evidence/native-v3-paged-efficiency-2026-12-13/README.md)
 
-The [paired V3 read reuse campaign](../../engineering/evidence/native-v3-paged-read-reuse-2026-12-13/README.md)
-measures repeated absent TEXT keys after a verified directory traversal and
-the first narrow BIGINT interval over wide delta rows. It includes a range-only
-TEXT control and reports the selected historical latency criteria separately.
+| Phase or result | V3 delta | V3 consolidated | External reference |
+| --- | ---: | ---: | ---: |
+| Ordered 128-row window, first call | 181.14 ms | 409.52 ms | 0.172 ms |
+| Ordered 128-row window, repeated | 0.061 ms | 0.062 ms | 0.136 ms |
+| Filtered SUM, repeated | 455.24 ms | 306.32 ms | 61.14 ms |
+| Grouped COUNT, repeated | 245.17 ms | 176.95 ms | 224.95 ms |
+| BEGIN, point UPDATE and rollback | 0.184 ms | 0.446 ms | 0.021 ms |
+| Commit through WAL retirement | 2,007.78 ms | 1,841.87 ms | 138.78 ms |
+| Process peak RSS | 16.34 MiB | 19.36 MiB | 11.73 MiB |
 
-The [native inline TEXT campaign](../../engineering/evidence/native-v3-inline-text-2026-12-15/README.md)
-measures the first absence scan and isolated 16-row intervals before and after
-the allocation-free inline check. It includes a fixture with an overflow key
-and records the host difference that prevented the pinned historical comparison.
+Consolidation improved the two repeated aggregates in this fixture. The
+reference led on the first window, filtered SUM, point UPDATE and rollback,
+and commit. V3's repeated window reused a verified window for the same
+file, epoch, table and SQL input. The [earlier direct comparison](../../engineering/evidence/native-v3-paged-reference-2026-12-13/README.md)
+records setup, reopen, file allocation and additional SQL cases, including
+the next-row rejection in both V3 layouts. Its figures describe its own revision.
 
-The [native V3 binding reuse campaign](../../engineering/evidence/native-v3-binding-reuse-2026-12-15/README.md)
-measures repeated point lookups, unfiltered counts and zero-row SELECTs. It
-isolates the effect of sharing checked metadata on the same file and exact
-epoch, with per-process latency and peak RSS.
+### Later paired native changes
 
-The [native V3 WAL apply campaign](../../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md)
-measures contiguous redo transfers in staged commits and paged consolidation.
-It retains durable commit, reopen and RSS observations independently.
+The December 15 campaigns compare successive GlifiStore revisions on the same
+Apple M4, macOS 27.3 (26C62) and APFS host. The values below are medians for
+each arm. The original reports give medians of paired ratios and raw
+observations separately.
+[Binding reuse](../../engineering/evidence/native-v3-binding-reuse-2026-12-15/README.md) ·
+[WAL apply](../../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md)
+
+| Workload and boundary | Size | Before | Candidate |
+| --- | ---: | ---: | ---: |
+| Present TEXT lookup, repeated | 100,000 × 2 | 52.92 µs | 35.29 µs |
+| Absent TEXT lookup in a verified interval, repeated | 100,000 × 2 | 30.79 µs | 12.71 µs |
+| Unfiltered COUNT(*), repeated | 100,000 × 2 | 19.00 µs | 0.583 µs |
+| Initial durable delta commit | 100,000 × 30 | 198.87 ms | 188.80 ms |
+| Opt-in paged consolidation | 100,000 × 30 | 147.07 ms | 137.69 ms |
+| Prepared contiguous WAL images, commit through retirement | 4,097 frames | 117.15 ms | 98.47 ms |
+| First isolated open of identical consolidated files with empty WAL | 100,000 × 30 | 3.97 ms | 4.49 ms |
+
+Checked bindings reduce repeated-read overhead. The first COUNT(*) controls
+still pay for directory traversal and validation. The large staged
+WAL case reduced transfer calls with the same 3.81 MiB process peak RSS in
+both arms. The small durable delta commit increased from 15.02 to 16.90 ms.
+First isolated reopen varied widely, with a paired median ratio of 1.027.
+The host build change prevented admission to the pinned historical profile.
+[Protected native invariants](../spec/models/native-performance-invariants.md)
+
+Earlier steps isolate [absent TEXT interval reuse and narrow BIGINT reads](../../engineering/evidence/native-v3-paged-read-reuse-2026-12-13/README.md)
+and [inline TEXT decoding with overflow fallback](../../engineering/evidence/native-v3-inline-text-2026-12-15/README.md).
+Those reports link to the original observations at immutable Git revisions.
+The [retention registry](../../engineering/benchmark-retention.json) identifies
+the two campaigns with raw accepted results in the current checkout.
 
 The [historical V3 results](../../engineering/evidence/native-v3-cross-paths-local-2026-12-12/README.md)
 cover one durable table of up to 1,000,000 rows and 30 columns, with and without
