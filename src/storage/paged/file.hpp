@@ -118,6 +118,8 @@ class File {
     [[nodiscard]] const std::shared_ptr<const RootEpoch>& published_epoch_for_writer() const noexcept;
     /// Validate the epoch's exact registry while the caller serializes the file owner.
     [[nodiscard]] bool owns_epoch(const RootEpoch& epoch) const noexcept;
+    /// Validate the registered epoch control block under the same serialization.
+    [[nodiscard]] bool owns_epoch_owner(const std::shared_ptr<const RootEpoch>& epoch) const noexcept;
     /// Copies one checked page. A rejected call leaves the destination untouched.
     [[nodiscard]] Result<void> read_page(PageRef ref, PageKind kind, std::span<std::byte> destination) const;
     /// Copy a reached page or the epoch's own RootSet. Failure leaves destination untouched.

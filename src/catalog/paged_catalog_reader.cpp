@@ -1170,6 +1170,39 @@ scan_retained(const paged::File& file, const paged::RootEpoch& snapshot, PagedCa
 
 } // namespace
 
+bool PagedTextPrimaryGap::tighten(std::string_view key, int order) noexcept {
+    assert(order != 0);
+    auto& endpoint = order < 0 ? lower_ : upper_;
+    if (endpoint && (order < 0 ? key <= endpoint->view() : key >= endpoint->view())) {
+        return true;
+    }
+    if (key.size() > kMaxKeyBytes) {
+        return false;
+    }
+    auto& stored = endpoint.emplace();
+    stored.size = key.size();
+    std::ranges::copy(key, stored.bytes.begin());
+    return true;
+}
+
+bool PagedTextPrimaryGap::contains(std::string_view key) const noexcept {
+    return (!lower_ || lower_->view() < key) && (!upper_ || key < upper_->view());
+}
+
+struct PagedTableBindingCache::Entry {
+    std::weak_ptr<const paged::RootEpoch> epoch;
+    std::uint64_t generation{};
+    paged::TableDescriptor table;
+    paged::SchemaDefinition schema;
+    TableColumns columns;
+    std::uint64_t page_reads{};
+    std::size_t schema_budget{};
+    std::size_t schema_extent{};
+    std::optional<std::size_t> primary_column;
+    std::optional<paged::InlineTextRowShape> inline_text;
+    bool projected_bigints{};
+};
+
 struct PagedTableCursor::Impl {
     enum class State { active, ended, rejected };
 
@@ -1223,7 +1256,15 @@ struct PagedTableCursor::Impl {
         if (auto admitted = admit_read(ref, bytes.size()); !admitted) {
             return admitted;
         }
-        return read(ref, kind, bytes);
+        return file ? file->read_snapshot_page(*epoch, ref, kind, bytes) : read(ref, kind, bytes);
+    }
+
+    [[nodiscard]] std::size_t schema_budget() const noexcept {
+        return std::min(limits.schema_bytes, kMaxCatalogBytes);
+    }
+
+    [[nodiscard]] const paged::SchemaDefinition& schema() const noexcept {
+        return *schema_view;
     }
 
     /// Qualify the exact table definition without consulting its data pages.
@@ -1263,32 +1304,82 @@ struct PagedTableCursor::Impl {
         }
         auto definition =
             paged::read_schema(table.schema, anchor.identity, {table.table_id, table.schema_version},
-                               std::min(limits.schema_bytes, kMaxCatalogBytes), checked_reader);
+                               schema_budget(), checked_reader);
         if (!definition) {
             return std::unexpected(std::move(definition.error()));
         }
         if (definition->table_name != name) {
             return corrupt("paged schema table name differs from the catalog key");
         }
-        schema = std::move(*definition);
-        if (table.consolidated_rows > kMaxRows ||
-            table.consolidated_rows > kMaxCells / schema.columns.size()) {
+        owned_schema = std::move(*definition);
+        const auto& columns = owned_schema.columns;
+        if (table.consolidated_rows > kMaxRows || table.consolidated_rows > kMaxCells / columns.size()) {
             return limit("paged consolidated prefix exceeds its row or cell budget");
         }
-        const auto primary = std::ranges::find(schema.columns, true, &Column::primary_key);
-        if (primary != schema.columns.end()) {
-            primary_column = static_cast<std::size_t>(primary - schema.columns.begin());
+        const auto primary = std::ranges::find(columns, true, &Column::primary_key);
+        if (primary != columns.end()) {
+            primary_column = static_cast<std::size_t>(primary - columns.begin());
         } else if (!table.primary_index.is_null()) {
             return corrupt("paged table has a primary index without a key column");
         }
         // The entire decoded schema stream already fits the catalog byte ceiling.
-        schema_extent = schema.table_name.size();
-        for (const auto& column : schema.columns) {
+        schema_extent = owned_schema.table_name.size();
+        for (const auto& column : columns) {
             schema_extent += column.name.size();
         }
-        projected_bigints = std::ranges::all_of(schema.columns, ColumnSegment::stores_dense_bigints);
+        projected_bigints = std::ranges::all_of(columns, ColumnSegment::stores_dense_bigints);
+        if (!projected_bigints && table.consolidated_rows == 0) {
+            inline_text = paged::InlineTextRowShape::bind(columns);
+        }
         binding_page_reads = initial_reads - limits.max_page_reads;
         return rewind();
+    }
+
+    [[nodiscard]] Result<void>
+    reuse_binding(const std::shared_ptr<const PagedTableBindingCache::Entry>& entry) {
+        // The recorded nonzero charge has already fit. The first page would check file health.
+        if (auto healthy = file->anchor(); !healthy) {
+            return std::unexpected(std::move(healthy.error()));
+        }
+        table = entry->table;
+        binding_page_reads = entry->page_reads;
+        limits.max_page_reads -= binding_page_reads;
+        schema_extent = entry->schema_extent;
+        primary_column = entry->primary_column;
+        inline_text = entry->inline_text;
+        projected_bigints = entry->projected_bigints;
+        retained_binding = entry;
+        schema_view = &entry->schema;
+        return rewind();
+    }
+
+    void remember_binding(PagedTableBindingCache& cache) try {
+        constexpr std::size_t kMaxColumnsInBinding = 128;
+        constexpr std::size_t kMaxNameBytesInBinding = 16 * 1024;
+        if (owned_schema.columns.size() > kMaxColumnsInBinding || schema_extent > kMaxNameBytesInBinding ||
+            !file->owns_epoch_owner(epoch)) {
+            return;
+        }
+        auto entry = std::make_shared<PagedTableBindingCache::Entry>();
+        entry->columns = owned_schema.columns;
+        static_assert(std::is_nothrow_move_assignable_v<paged::SchemaDefinition>);
+        entry->schema = std::move(owned_schema);
+        entry->epoch = epoch;
+        entry->generation = epoch->anchor().generation;
+        entry->table = table;
+        entry->page_reads = binding_page_reads;
+        entry->schema_budget = schema_budget();
+        entry->schema_extent = schema_extent;
+        entry->primary_column = primary_column;
+        entry->inline_text = inline_text;
+        entry->projected_bigints = projected_bigints;
+        schema_view = &entry->schema;
+        retained_binding = entry;
+        cache.entries_[cache.next_] = std::move(entry);
+        cache.next_ = (cache.next_ + 1) % cache.entries_.size();
+    } catch (const std::bad_alloc&) {
+
+        // Optional retention allocates before moving the ordinary cursor's schema.
     }
 
     [[nodiscard]] Result<void> rewind() {
@@ -1339,7 +1430,7 @@ struct PagedTableCursor::Impl {
     }
 
     [[nodiscard]] Result<void> admit_shape() const {
-        if (rows == kMaxRows || schema.columns.size() > kMaxCells - cells) {
+        if (rows == kMaxRows || schema().columns.size() > kMaxCells - cells) {
             return limit("paged catalog exceeds its row or cell budget");
         }
         return {};
@@ -1372,7 +1463,7 @@ struct PagedTableCursor::Impl {
     [[nodiscard]] Result<void> bind_segment() {
         if (!segment) {
             auto opened =
-                paged::BigintSegmentReader::open(epoch->anchor(), table, schema.columns, checked_reader);
+                paged::BigintSegmentReader::open(epoch->anchor(), table, schema().columns, checked_reader);
             if (!opened) {
                 return std::unexpected(std::move(opened.error()));
             }
@@ -1381,9 +1472,14 @@ struct PagedTableCursor::Impl {
         return {};
     }
 
+    void remember_location(const LocatedRecord& record) noexcept {
+        last_row_id = record.entry.row_id;
+        last_row_is_segment = !record.image;
+    }
+
     /// Decode and admit one borrowed record before handing out its values.
     [[nodiscard]] Result<Row> decode_record(const LocatedRecord& record) {
-        auto row = record.image ? records.decode(*record.image, record.page, table.table_id, schema.columns,
+        auto row = record.image ? records.decode(*record.image, record.page, table.table_id, schema().columns,
                                                  row_budget())
                                 : read_segment_row(*segment, record.entry, row_budget());
         if (!row) {
@@ -1397,9 +1493,8 @@ struct PagedTableCursor::Impl {
             return std::unexpected(std::move(extent.error()));
         }
         resident_bytes = *extent;
-        cells += schema.columns.size();
-        last_row_id = record.entry.row_id;
-        last_row_is_segment = !record.image;
+        cells += schema().columns.size();
+        remember_location(record);
         ++rows;
         return std::move(*row);
     }
@@ -1415,15 +1510,8 @@ struct PagedTableCursor::Impl {
         return decode_record(**record).transform([](Row&& row) { return std::optional{std::move(row)}; });
     }
 
-    /// Settle the original complete record width after a checked selective read.
-    [[nodiscard]] Result<void> admit_projected_record() {
-        const auto width = schema.columns.size();
-        static_assert(paged::kMaxSchemaColumns <=
-                      std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
-        const auto bytes = width * kCatalogBigintCellBytes;
-        if (bytes > row_budget()) {
-            return limit("paged column row exceeds its byte budget");
-        }
+    /// Settle the ordinary catalog charges after verifying the complete record.
+    [[nodiscard]] Result<void> admit_checked_extent(std::size_t bytes) {
         if (auto admitted = admit_shape(); !admitted) {
             return std::unexpected(std::move(admitted.error()));
         }
@@ -1431,16 +1519,73 @@ struct PagedTableCursor::Impl {
             return limit("catalog resident data exceeds 320 MiB limit");
         }
         resident_bytes += bytes;
-        cells += width;
+        cells += schema().columns.size();
         ++rows;
         return {};
+    }
+
+    /// Settle the original complete record width after a checked selective read.
+    [[nodiscard]] Result<void> admit_projected_record() {
+        static_assert(paged::kMaxSchemaColumns <=
+                      std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
+        const auto bytes = schema().columns.size() * kCatalogBigintCellBytes;
+        if (bytes > row_budget()) {
+            return limit("paged column row exceeds its byte budget");
+        }
+        return admit_checked_extent(bytes);
+    }
+
+    [[nodiscard]] Result<void> admit_inline_text(const LocatedRecord& record, std::size_t bytes) {
+        static_assert(paged::kInlineBigintCellBytes == kCatalogBigintCellBytes);
+        if (auto admitted = admit_checked_extent(bytes); !admitted) {
+            return admitted;
+        }
+        remember_location(record);
+        return {};
+    }
+
+    [[nodiscard]] std::optional<paged::BorrowedInlineText>
+    read_inline_text(const LocatedRecord& record) const noexcept {
+        return record.image ? inline_text->read(record.image->bytes, row_budget()) : std::nullopt;
+    }
+
+    [[nodiscard]] Result<std::optional<TextSelection>> advance_inline_text(const TextMatcher& matches) {
+        auto next = next_record();
+        if (!next) {
+            return std::unexpected(std::move(next.error()));
+        }
+        if (!*next) {
+            return std::nullopt;
+        }
+        const auto& record = **next;
+        if (const auto text = read_inline_text(record)) {
+            const auto length = text->text.size();
+            if (matches(text->text)) {
+                return decode_record(record).transform(
+                    [length](Row&& row) { return std::optional{TextSelection{std::move(row), length}}; });
+            }
+            if (auto admitted = admit_inline_text(record, text->stream_bytes); !admitted) {
+                return std::unexpected(std::move(admitted.error()));
+            }
+            return TextSelection{std::nullopt, length};
+        }
+        auto row = decode_record(record);
+        if (!row) {
+            return std::unexpected(std::move(row.error()));
+        }
+        const auto& text = std::get<std::string>(row->values[inline_text->column()]);
+        const auto length = text.size();
+        if (!matches(text)) {
+            return TextSelection{std::nullopt, length};
+        }
+        return TextSelection{std::move(*row), length};
     }
 
     [[nodiscard]] Result<Row> decode_projected_record(const LocatedRecord& record) {
         if (record.image) {
             if (projected_inline_values) {
                 const std::span values{*projected_inline_values};
-                if (paged::decode_inline_bigint_projection(record.image->bytes, schema.columns.size(),
+                if (paged::decode_inline_bigint_projection(record.image->bytes, schema().columns.size(),
                                                            *projection, values, row_budget())) {
                     if (auto admitted = admit_projected_record(); !admitted) {
                         return std::unexpected(std::move(admitted.error()));
@@ -1488,15 +1633,37 @@ struct PagedTableCursor::Impl {
             [](Row&& row) { return std::optional{std::move(row)}; });
     }
 
-    [[nodiscard]] Result<bool> advance_dense_bigints(std::span<std::int64_t> output) {
+    [[nodiscard]] Result<void> admit_dense_record(const LocatedRecord& record) {
+        if (auto admitted = admit_projected_record(); !admitted) {
+            return admitted;
+        }
+        remember_location(record);
+        return {};
+    }
+
+    [[nodiscard]] Result<DenseBigintStep> advance_dense_bigints(std::span<std::int64_t> output,
+                                                                const DenseBigintRange* range) {
         auto record = next_record();
         if (!record) {
             return std::unexpected(std::move(record.error()));
         }
         if (!*record) {
-            return false;
+            return DenseBigintStep::end;
         }
         const auto& located = **record;
+        if (range && located.image) {
+            const std::array ordinal{range->column};
+            std::array<std::int64_t, 1> key;
+            if (paged::decode_inline_bigint_projection(located.image->bytes, output.size(), ordinal, key,
+                                                       row_budget()) &&
+                !range->contains(key.front())) {
+                return admit_dense_record(located).transform([] { return DenseBigintStep::outside; });
+            }
+        }
+        const auto selected = [&] {
+            return !range || range->contains(output[range->column]) ? DenseBigintStep::selected
+                                                                    : DenseBigintStep::outside;
+        };
         if (!located.image) {
             if (auto copied = segment->copy_dense_row(located.entry, output); !copied) {
                 return std::unexpected(std::move(copied.error()));
@@ -1508,14 +1675,9 @@ struct PagedTableCursor::Impl {
             }
             std::ranges::transform(row->values, output.begin(),
                                    [](const Value& cell) { return std::get<std::int64_t>(cell); });
-            return true;
+            return selected();
         }
-        if (auto admitted = admit_projected_record(); !admitted) {
-            return std::unexpected(std::move(admitted.error()));
-        }
-        last_row_id = located.entry.row_id;
-        last_row_is_segment = !located.image;
-        return true;
+        return admit_dense_record(located).transform(selected);
     }
 
     /// Walk checked locators and count live rows using only directory pages.
@@ -1531,7 +1693,7 @@ struct PagedTableCursor::Impl {
             if (auto admitted = admit_shape(); !admitted) {
                 return std::unexpected(std::move(admitted.error()));
             }
-            cells += schema.columns.size();
+            cells += schema().columns.size();
             ++rows;
         }
     }
@@ -1541,8 +1703,8 @@ struct PagedTableCursor::Impl {
     }
 
     [[nodiscard]] std::optional<std::size_t> row_only_primary_column() const noexcept {
-        if (table.consolidated_rows != 0 || !schema.primary_key_columns.empty() || !primary_column ||
-            schema.columns[*primary_column].nullable) {
+        if (table.consolidated_rows != 0 || !schema().primary_key_columns.empty() || !primary_column ||
+            schema().columns[*primary_column].nullable) {
             return std::nullopt;
         }
         return primary_column;
@@ -1561,7 +1723,7 @@ struct PagedTableCursor::Impl {
         }
         static_assert(paged::kMaxSchemaColumns <= std::numeric_limits<std::uint32_t>::max());
         const paged::PrimaryIndexBinding binding{table.table_id, table.schema_version,
-                                                 schema.columns[*column].type,
+                                                 schema().columns[*column].type,
                                                  static_cast<std::uint32_t>(*column)};
         return paged::lookup_primary_index(table.primary_index, epoch->anchor().identity, binding, key,
                                            checked_reader);
@@ -1571,12 +1733,13 @@ struct PagedTableCursor::Impl {
         if (!fresh() || !primary_column || table.primary_index.is_null()) {
             return std::nullopt;
         }
-        const auto type = schema.columns[*primary_column].type;
+        const auto type = schema().columns[*primary_column].type;
         return type == SqlType::bigint || type == SqlType::text ? primary_column : std::nullopt;
     }
 
     /// Prove absence using the directory, reusing native scratch for exact inline BIGINT records.
-    [[nodiscard]] Result<void> verify_absent_primary(const Value& key) {
+    [[nodiscard]] Result<void> verify_absent_primary(const Value& key,
+                                                     std::optional<PagedTextPrimaryGap>& gap) {
         const auto walk =
             [&]<std::invocable<const LocatedRecord&> Match>(const Match& match) -> Result<void> {
             for (;;) {
@@ -1596,14 +1759,40 @@ struct PagedTableCursor::Impl {
                 }
             }
         };
+        if (const auto* text = std::get_if<std::string>(&key)) {
+            const auto matches = [&](std::string_view value) {
+                if (!gap) {
+                    return value == *text;
+                }
+                const auto order = value.compare(*text);
+                if (order != 0 && !gap->tighten(value, order)) {
+                    gap.reset();
+                }
+                return order == 0;
+            };
+            const bool can_borrow = inline_text && inline_text->column() == *primary_column;
+            return walk([&](const LocatedRecord& record) -> Result<bool> {
+                if (can_borrow) {
+                    if (const auto value = read_inline_text(record)) {
+                        if (auto admitted = admit_inline_text(record, value->stream_bytes); !admitted) {
+                            return std::unexpected(std::move(admitted.error()));
+                        }
+                        return matches(value->text);
+                    }
+                }
+                return decode_record(record).transform([&](Row&& row) {
+                    const auto* value = std::get_if<std::string>(&row.values[*primary_column]);
+                    return value && matches(*value);
+                });
+            });
+        }
         const auto decode_key = [&](const LocatedRecord& record) {
             return decode_record(record).transform(
                 [&](Row&& row) { return row.values[*primary_column] == key; });
         };
         const auto* integer = std::get_if<std::int64_t>(&key);
-        const auto width = schema.columns.size();
-        if (!integer || width > paged::kMaxInlineBigintRowColumns ||
-            !std::ranges::all_of(schema.columns, ColumnSegment::stores_dense_bigints)) {
+        const auto width = schema().columns.size();
+        if (!integer || width > paged::kMaxInlineBigintRowColumns || !projected_bigints) {
             return walk(decode_key);
         }
         std::array<std::int64_t, paged::kMaxInlineBigintRowColumns> scratch{};
@@ -1613,15 +1802,9 @@ struct PagedTableCursor::Impl {
                 !paged::decode_inline_bigint_row(record.image->bytes, values, row_budget())) {
                 return decode_key(record);
             }
-            if (auto admitted = admit_shape(); !admitted) {
+            if (auto admitted = admit_checked_extent(width * kCatalogBigintCellBytes); !admitted) {
                 return std::unexpected(std::move(admitted.error()));
             }
-            if (width > (kMaxCatalogBytes - resident_bytes) / kCatalogBigintCellBytes) {
-                return limit("catalog resident data exceeds 320 MiB limit");
-            }
-            resident_bytes += width * kCatalogBigintCellBytes;
-            cells += width;
-            ++rows;
             return values[*primary_column] == *integer;
         });
     }
@@ -1629,10 +1812,10 @@ struct PagedTableCursor::Impl {
     /// Settle the ordinary binding charge before borrowing retained metadata from the file cursor.
     [[nodiscard]] Result<std::optional<Row>> read_primary(std::size_t column, const Value& key) {
         if (!file) {
-            return read_paged_primary_row(epoch->anchor(), epoch->roots(), schema.table_name, key,
+            return read_paged_primary_row(epoch->anchor(), epoch->roots(), schema().table_name, key,
                                           checked_reader,
                                           {.max_page_reads = std::numeric_limits<std::uint64_t>::max(),
-                                           .schema_bytes = std::min(limits.schema_bytes, kMaxCatalogBytes),
+                                           .schema_bytes = schema_budget(),
                                            .row_bytes = row_budget()});
         }
         // The first charged metadata read would check file health before the second charge.
@@ -1646,19 +1829,47 @@ struct PagedTableCursor::Impl {
             return limit("paged catalog page read budget exhausted");
         }
         limits.max_page_reads -= binding_page_reads;
-        return read_bound_paged_primary_row(epoch->anchor(), table, schema, column, key, checked_reader,
+        return read_bound_paged_primary_row(epoch->anchor(), table, schema(), column, key, checked_reader,
                                             row_budget());
     }
 
     /// Resolve a checked hit or confirm absence against the authoritative row directory.
-    [[nodiscard]] Result<std::optional<Row>> find_primary(std::size_t column, const Value& key) {
+    [[nodiscard]] Result<std::optional<Row>> find_primary(std::size_t column, const Value& key,
+                                                          const PagedTextPrimaryGaps* gaps,
+                                                          std::optional<PagedTextPrimaryGap>* learned) {
         auto row = read_primary(column, key);
         if (!row) {
             return row;
         }
         if (!*row) {
-            if (auto absent = verify_absent_primary(key); !absent) {
+            std::optional<PagedTextPrimaryGap> candidate;
+            const auto* text = file && !rewound && gaps ? std::get_if<std::string>(&key) : nullptr;
+            if (text && text->size() <= PagedTextPrimaryGap::kMaxKeyBytes) {
+                const auto hit = std::ranges::find_if(gaps->gaps, [&](const auto& proof) {
+                    return proof && !proof->epoch_.owner_before(epoch) &&
+                           !epoch.owner_before(proof->epoch_) && proof->table_ == table.table_id &&
+                           proof->row_visits_ == limits.max_row_visits && proof->row_bytes_ == row_budget() &&
+                           proof->directory_reads_ <= limits.max_page_reads && proof->contains(*text);
+                });
+                if (hit != gaps->gaps.end()) {
+                    limits.max_page_reads -= (*hit)->directory_reads_;
+                    return std::nullopt;
+                }
+                if (learned) {
+                    candidate.emplace(PagedTextPrimaryGap{});
+                }
+            }
+            const auto directory_allowance = limits.max_page_reads;
+            if (auto absent = verify_absent_primary(key, candidate); !absent) {
                 return std::unexpected(std::move(absent.error()));
+            }
+            if (candidate) {
+                candidate->epoch_ = epoch;
+                candidate->table_ = table.table_id;
+                candidate->directory_reads_ = directory_allowance - limits.max_page_reads;
+                candidate->row_visits_ = limits.max_row_visits;
+                candidate->row_bytes_ = row_budget();
+                learned->emplace(std::move(*candidate));
             }
             return std::nullopt;
         }
@@ -1679,7 +1890,9 @@ struct PagedTableCursor::Impl {
     const paged::File* const file;
     PagedTableReadLimits limits;
     paged::TableDescriptor table{};
-    paged::SchemaDefinition schema;
+    paged::SchemaDefinition owned_schema;
+    const paged::SchemaDefinition* schema_view = &owned_schema;
+    std::shared_ptr<const PagedTableBindingCache::Entry> retained_binding;
     PagedCatalogPageReader checked_reader;
     RecordPageReader record_reader;
     TableRecordReader records;
@@ -1695,7 +1908,9 @@ struct PagedTableCursor::Impl {
     std::uint64_t last_row_id{};
     bool last_row_is_segment{};
     std::optional<std::size_t> primary_column;
+    std::optional<paged::InlineTextRowShape> inline_text;
     bool projected_bigints = false;
+    bool rewound = false;
     State state = State::active;
 };
 
@@ -1708,27 +1923,22 @@ PagedTableCursor::~PagedTableCursor() = default;
 Result<PagedTableCursor> PagedTableCursor::open(std::shared_ptr<const paged::RootEpoch> epoch,
                                                 std::string_view table, PagedCatalogPageReader reader,
                                                 PagedTableReadLimits limits) {
-    return bind_source(std::move(epoch), table, std::move(reader), limits, nullptr);
+    return bind_source(std::move(epoch), table, std::move(reader), limits, nullptr, nullptr);
 }
 
 Result<PagedTableCursor> PagedTableCursor::open(std::shared_ptr<const paged::RootEpoch> epoch,
                                                 std::string_view table, const paged::File& file,
-                                                PagedTableReadLimits limits) try {
-    const auto reader = [&file, retained = epoch](paged::PageRef ref, paged::PageKind kind,
-                                                  std::span<std::byte> bytes) {
-        return file.read_snapshot_page(*retained, ref, kind, bytes);
-    };
-    return bind_source(std::move(epoch), table, reader, limits, &file);
-} catch (const std::bad_alloc&) {
-
-    return limit("cannot allocate paged file reader");
+                                                PagedTableReadLimits limits,
+                                                PagedTableBindingCache* bindings) {
+    return bind_source(std::move(epoch), table, {}, limits, &file, bindings);
 }
 
 Result<PagedTableCursor> PagedTableCursor::bind_source(std::shared_ptr<const paged::RootEpoch> epoch,
                                                        std::string_view table, PagedCatalogPageReader reader,
-                                                       PagedTableReadLimits limits,
-                                                       const paged::File* native) try {
-    if (!epoch || !reader || table.empty() || !valid_catalog_snapshot(epoch->anchor(), epoch->roots())) {
+                                                       PagedTableReadLimits limits, const paged::File* native,
+                                                       PagedTableBindingCache* bindings) try {
+    if (!epoch || (!reader && !native) || table.empty() ||
+        !valid_catalog_snapshot(epoch->anchor(), epoch->roots())) {
         return paged::page_error(ErrorCode::invalid_argument, "invalid paged table cursor binding");
     }
     if (table.size() > paged::kMaxCatalogNameBytes) {
@@ -1738,8 +1948,25 @@ Result<PagedTableCursor> PagedTableCursor::bind_source(std::shared_ptr<const pag
         return paged::page_error(ErrorCode::unsupported, "paged table cursor needs an append-only epoch");
     }
     auto impl = std::make_unique<Impl>(std::move(epoch), std::move(reader), limits, native);
-    if (auto bound = impl->bind(table); !bound) {
+    const bool may_retain = bindings && native && native->owns_epoch(*impl->epoch);
+    const auto* witness = [&]() -> const std::shared_ptr<const PagedTableBindingCache::Entry>* {
+        if (!may_retain) {
+            return nullptr;
+        }
+        const auto matching = std::ranges::find_if(bindings->entries_, [&](const auto& entry) {
+            return entry && entry->page_reads <= limits.max_page_reads &&
+                   entry->schema_budget == impl->schema_budget() &&
+                   entry->generation == impl->epoch->anchor().generation &&
+                   !entry->epoch.owner_before(impl->epoch) && !impl->epoch.owner_before(entry->epoch) &&
+                   entry->schema.table_name == table && entry->epoch.lock().get() == impl->epoch.get();
+        });
+        return matching != bindings->entries_.end() ? &*matching : nullptr;
+    }();
+    if (auto bound = witness ? impl->reuse_binding(*witness) : impl->bind(table); !bound) {
         return std::unexpected(std::move(bound.error()));
+    }
+    if (may_retain && !witness) {
+        impl->remember_binding(*bindings);
     }
     return PagedTableCursor(std::move(impl));
 } catch (const std::bad_alloc&) {
@@ -1749,7 +1976,17 @@ Result<PagedTableCursor> PagedTableCursor::bind_source(std::shared_ptr<const pag
 
 const paged::SchemaDefinition& PagedTableCursor::schema() const& noexcept {
     assert(impl_);
-    return impl_->schema;
+    return impl_->schema();
+}
+
+TableColumns PagedTableCursor::sql_columns() const {
+    assert(impl_);
+    if (impl_->retained_binding) {
+        return impl_->retained_binding->columns;
+    }
+    TableColumns columns;
+    columns = impl_->schema().columns;
+    return columns;
 }
 
 std::size_t PagedTableCursor::consolidated_rows() const noexcept {
@@ -1812,18 +2049,63 @@ bool PagedTableCursor::supports_projected_bigints(BigintProjection mode) const n
            (mode == BigintProjection::include_row_records || !impl_->table.segment_manifest.is_null());
 }
 
-Result<bool> PagedTableCursor::next_dense_bigints(std::span<std::int64_t> output) try {
+Result<bool> PagedTableCursor::next_dense_bigints(std::span<std::int64_t> output) {
+    return read_dense_bigints(output, nullptr).transform([](auto row) {
+        return row != DenseBigintStep::end;
+    });
+}
+
+Result<PagedTableCursor::DenseBigintStep>
+PagedTableCursor::next_dense_bigints(std::span<std::int64_t> output, const DenseBigintRange& range) {
+    return read_dense_bigints(output, &range);
+}
+
+Result<PagedTableCursor::DenseBigintStep>
+PagedTableCursor::read_dense_bigints(std::span<std::int64_t> output, const DenseBigintRange* range) try {
     if (!impl_ || impl_->state == Impl::State::rejected) {
         return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
     }
     if (impl_->state == Impl::State::ended) {
-        return false;
+        return DenseBigintStep::end;
     }
-    if (!impl_->projected_bigints || impl_->projection || output.size() != impl_->schema.columns.size()) {
+    if (!impl_->projected_bigints || impl_->projection || output.size() != impl_->schema().columns.size() ||
+        (range && range->column >= output.size())) {
         return paged::page_error(ErrorCode::invalid_argument,
                                  "paged dense BIGINT row differs from the cursor schema");
     }
-    auto next = impl_->advance_dense_bigints(output);
+    auto next = impl_->advance_dense_bigints(output, range);
+    if (!next) {
+        impl_->finish(Impl::State::rejected);
+    } else if (*next == DenseBigintStep::end) {
+        impl_->finish(Impl::State::ended);
+    }
+    return next;
+} catch (const std::bad_alloc&) {
+
+    impl_->finish(Impl::State::rejected);
+    return limit("cannot allocate paged table row");
+}
+
+std::optional<std::size_t> PagedTableCursor::inline_text_column() const noexcept {
+    if (!impl_ || !impl_->inline_text || impl_->projection) {
+        return std::nullopt;
+    }
+    return impl_->inline_text->column();
+}
+
+Result<std::optional<PagedTableCursor::TextSelection>>
+PagedTableCursor::next_inline_text(const TextMatcher& matches) try {
+    if (!impl_ || impl_->state == Impl::State::rejected) {
+        return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
+    }
+    if (impl_->state == Impl::State::ended) {
+        return std::nullopt;
+    }
+    if (!inline_text_column() || !matches) {
+        return paged::page_error(ErrorCode::invalid_argument,
+                                 "paged TEXT match requires a bound inline shape");
+    }
+    auto next = impl_->advance_inline_text(matches);
     if (!next) {
         impl_->finish(Impl::State::rejected);
     } else if (!*next) {
@@ -1845,7 +2127,7 @@ Result<void> PagedTableCursor::prepare_projected_bigints(std::span<const std::si
         return paged::page_error(ErrorCode::invalid_argument,
                                  "paged BIGINT projection requires a fresh fixed-width cursor");
     }
-    const auto width = impl_->schema.columns.size();
+    const auto width = impl_->schema().columns.size();
     if (ordinals.size() > width || (!ordinals.empty() && ordinals.back() >= width) ||
         std::ranges::adjacent_find(ordinals, std::ranges::greater_equal{}) != ordinals.end()) {
         return paged::page_error(ErrorCode::invalid_argument, "invalid paged BIGINT projection ordinals");
@@ -1906,6 +2188,7 @@ Result<void> PagedTableCursor::rewind() {
     if (!impl_ || impl_->state == Impl::State::rejected) {
         return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
     }
+    impl_->rewound = true;
     auto restarted = impl_->rewind();
     if (!restarted) {
         impl_->finish(Impl::State::rejected);
@@ -1917,18 +2200,30 @@ std::optional<std::size_t> PagedTableCursor::indexed_primary_column() const noex
     return impl_ ? impl_->indexed_primary_column() : std::nullopt;
 }
 
-Result<std::optional<Row>> PagedTableCursor::find_primary(const Value& key) try {
+Result<std::optional<Row>> PagedTableCursor::find_primary(const Value& key) {
+    return seek_primary(key, nullptr, nullptr);
+}
+
+Result<std::optional<Row>> PagedTableCursor::find_primary(const Value& key, const PagedTextPrimaryGaps& gaps,
+                                                          std::optional<PagedTextPrimaryGap>& learned) && {
+    auto source = std::move(*this);
+    learned.reset();
+    return source.seek_primary(key, &gaps, &learned);
+}
+
+Result<std::optional<Row>> PagedTableCursor::seek_primary(const Value& key, const PagedTextPrimaryGaps* gaps,
+                                                          std::optional<PagedTextPrimaryGap>* learned) try {
     if (!impl_ || impl_->state == Impl::State::rejected) {
         return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
     }
     const auto column = impl_->indexed_primary_column();
-    if (!column || (impl_->schema.columns[*column].type == SqlType::bigint
+    if (!column || (impl_->schema().columns[*column].type == SqlType::bigint
                         ? !std::holds_alternative<std::int64_t>(key)
                         : !std::holds_alternative<std::string>(key))) {
         return paged::page_error(ErrorCode::invalid_argument,
                                  "paged table point lookup requires a fresh index and a matching key type");
     }
-    auto row = impl_->find_primary(*column, key);
+    auto row = impl_->find_primary(*column, key, gaps, learned);
     impl_->finish(row ? Impl::State::ended : Impl::State::rejected);
     return row;
 } catch (const std::bad_alloc&) {

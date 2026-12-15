@@ -31,6 +31,7 @@ with the file owner and the writer's allocation plan.
 | Empty or populated registry, register | Validate the descriptor and remove expired entries. Reject an already registered generation. | `invalid_argument` for bad descriptors, `conflict` for a duplicate observed during admission. |
 | Valid distinct registration, reserve | Require room for the new entry. Allocate an immutable descriptor copy and insert its weak record before returning the strong owner. | Strong root owner, or `busy` at the epoch bound and `limit` on allocation failure. |
 | Registry, inspect floor | Scan in ascending generation order. Return the first generation whose weak owner can acquire a strong reference. | The earliest retained generation at that acquisition, or an empty result if all entries have expired. |
+| Registry, inspect candidate owner under file serialization | Require its scope, search the bounded sorted generations, then compare the registered and supplied control blocks for the same generation. | An exact-owner witness for optional borrowing. It holds no epoch and changes no registry state. |
 | Owner, release | Destruction of the final strong reference expires its weak record. The next registration may reclaim that slot. | Other epochs remain registered; release has no registry access or callback. |
 | Registry, destroy | End all registry operations and release its weak records. | Strong owners keep their immutable descriptors alive. |
 

@@ -1293,6 +1293,10 @@ bool File::owns_epoch(const RootEpoch& epoch) const noexcept {
     return impl_->epochs && impl_->epochs->owns(epoch);
 }
 
+bool File::owns_epoch_owner(const std::shared_ptr<const RootEpoch>& epoch) const noexcept {
+    return impl_->epochs && impl_->epochs->owns_epoch_owner(epoch);
+}
+
 Result<void> File::read_snapshot_page(const RootEpoch& epoch, PageRef ref, PageKind kind,
                                       std::span<std::byte> destination) const {
     if (auto admitted = admit_snapshot_read(epoch, ref, kind, destination.size()); !admitted) {

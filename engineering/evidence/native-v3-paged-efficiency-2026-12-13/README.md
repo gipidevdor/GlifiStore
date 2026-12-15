@@ -5,7 +5,7 @@ Il confronto primario usa la revisione [`1b75825`](https://github.com/gipidevdor
 Ogni processo della matrice crea un file nuovo. Le repliche di scala alternano l'ordine delle due revisioni.
 Il motore SQL di riferimento usa WAL con sincronizzazione piena e checkpoint esplicito.
 
-[Tabella completa](summary.csv) · [Osservazioni](raw.jsonl.gz) · [UPDATE puntuali](point.jsonl.gz) · [Ambiente](environment.json) · [Impronte del primo candidato](STAGE_ONE_SOURCE_SHA256SUMS)
+[Tabella completa](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-efficiency-2026-12-13/summary.csv) · [Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-efficiency-2026-12-13/raw.jsonl.gz) · [UPDATE puntuali](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-efficiency-2026-12-13/point.jsonl.gz) · [Ambiente](environment.json) · [Impronte del primo candidato](STAGE_ONE_SOURCE_SHA256SUMS)
 
 ## 1.000.000 righe × 30 colonne su disco
 
@@ -85,7 +85,7 @@ ordinaria, preparazione tipizzata seriale e quattro partecipanti. La suite
 corrente confronta i file completi su una fixture ridotta e tutte le pagine
 canoniche di quattro gruppi più la coda scalare con uno e quattro
 partecipanti. Le due verifiche conservano la copertura con meno I/O nelle
-build strumentate. [Matrice della seconda integrazione](followup.csv) · [Osservazioni](followup.jsonl.gz) · [Sorgenti finali](SOURCE_SHA256SUMS)
+build strumentate. [Matrice della seconda integrazione](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-efficiency-2026-12-13/followup.csv) · [Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-efficiency-2026-12-13/followup.jsonl.gz) · [Sorgenti finali](SOURCE_SHA256SUMS)
 
 ## Perimetro e correttezza
 
@@ -114,7 +114,9 @@ la mediana di un lookup mancante è 416 ns nel riferimento storico e
 directory V3 quando la ricerca nell'indice manca. I vantaggi misurati sui
 carichi BIGINT del confronto principale hanno un perimetro distinto.
 
-[Decisioni del profilo](protected-qualification.json) · [Mediane](protected-summary-7.csv) · [Controllo a 21 coppie](protected-summary-21.csv) · [Provenienza](protected-provenance.json)
+[Decisioni del profilo](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-efficiency-2026-12-13/protected-qualification.json) · [Mediane](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-efficiency-2026-12-13/protected-summary-7.csv) · [Controllo a 21 coppie](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-efficiency-2026-12-13/protected-summary-21.csv) · [Provenienza](protected-provenance.json)
+
+[Coppie del profilo](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-efficiency-2026-12-13/protected-paired-7.jsonl) · [Coppie del controllo](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-efficiency-2026-12-13/protected-paired-21.jsonl)
 
 ## Verifica finale
 

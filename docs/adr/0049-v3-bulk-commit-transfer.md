@@ -10,6 +10,12 @@ persisted WAL. Live installation does not reread WAL bytes that it has
 just supplied from the same immutable owner. This relies on the native
 exclusive-handle and completed-transfer contract.
 
+Scratch-backed installation and recovery reread and check the actual
+WAL. Contiguous verified after-images can share a positional transfer
+inside one existing read window. This uses the same prefix semantics
+and synchronizations as the live path. Failed reads and checked
+rejections keep the original ordered progress described in the model.
+
 Use the existing checked positional slice API with a fixed maximum window.
 Wave boundaries are transfer boundaries only. Before a successful return
 the two anchors are synchronized and the WAL is retired in the same order.

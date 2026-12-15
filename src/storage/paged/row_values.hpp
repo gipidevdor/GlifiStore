@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace glifistore::storage::paged {
@@ -79,6 +80,35 @@ struct EncodedRowValues {
                                                    std::span<const std::size_t> ordinals,
                                                    std::span<std::int64_t> values,
                                                    std::size_t byte_budget) noexcept;
+
+struct BorrowedInlineText {
+    std::string_view text;
+    std::size_t stream_bytes;
+};
+
+/// Bind exactly one NOT NULL TEXT column and otherwise NOT NULL BIGINT columns.
+class InlineTextRowShape {
+  public:
+    [[nodiscard]] static std::optional<InlineTextRowShape> bind(std::span<const Column> schema) noexcept;
+
+    [[nodiscard]] std::size_t column() const noexcept {
+        return prefix_bytes_ / kInlineBigintCellBytes;
+    }
+
+    /// Validate the complete inline stream and lend its TEXT for the lifetime of the record bytes.
+    /// On a decline the owning decoder supplies the ordinary outcome for this checked row witness.
+    [[nodiscard]] std::optional<BorrowedInlineText> read(std::span<const std::byte> record,
+                                                         std::size_t byte_budget) const noexcept;
+
+  private:
+    InlineTextRowShape(std::size_t prefix_bytes, std::size_t suffix_bytes,
+                       std::size_t max_text_bytes) noexcept
+        : prefix_bytes_(prefix_bytes), suffix_bytes_(suffix_bytes), max_text_bytes_(max_text_bytes) {}
+
+    std::size_t prefix_bytes_;
+    std::size_t suffix_bytes_;
+    std::size_t max_text_bytes_;
+};
 
 /// Fills the exact output from the same checked snapshot. The buffer is private on any failure.
 using RowValueOverflowReader = std::function<Result<void>(PageRef, OverflowOwner, std::span<std::byte>)>;

@@ -38,6 +38,9 @@ namespace {
 
 using glifistore::ErrorCode;
 namespace paged = glifistore::storage::paged;
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+namespace fault = glifistore::vfs::detail::testing;
+#endif
 
 template <typename Pin>
 concept BorrowsPage = requires(Pin&& pin) { std::forward<Pin>(pin).bytes(); };
@@ -405,13 +408,45 @@ void replay_binds_admitted_destination(const Scratch& scratch, const RecoveryFix
     require(checked.state == paged::WalState::complete && checked.header.has_value(),
             "admit the complete ordered redo");
     auto data = std::span{frames}.subspan(kWalHeaderBytes);
-    std::ranges::copy(data.first(kFrameBytes), data.subspan(kFrameBytes).begin());
-    success(wal.write(kWalHeaderBytes + kFrameBytes, data.subspan(kFrameBytes, kFrameBytes)));
+    const auto displaced = data.subspan(2 * kFrameBytes, kFrameBytes);
+    std::ranges::copy(data.first(kFrameBytes), displaced.begin());
+    success(wal.write(kWalHeaderBytes + 2 * kFrameBytes, displaced));
+
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+    struct PrefixCut {
+        const std::filesystem::path& path;
+        std::uint64_t offset;
+        std::uint64_t requested = 0;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& cut = *static_cast<PrefixCut*>(context);
+            if (event.path == cut.path && event.operation == fault::Operation::write &&
+                event.boundary == fault::Boundary::before && event.offset == cut.offset) {
+                cut.requested = event.requested;
+                return {fault::Effect::fail_no_space, 0};
+            }
+            return {};
+        }
+    } cut{path, expected.size()};
+
+    fault::Observer observer{&cut, PrefixCut::observe};
+    {
+        const fault::ObserverScope scope(observer);
+        const auto failure = paged::apply_wal_frames(main, wal, *checked.header, checked.locations);
+        require(cut.requested == 2 * kPageBytes && !failure && failure.error().code == ErrorCode::io &&
+                    failure.error().message == "injected VFS no-space failure",
+                "a failed vector prefix takes precedence over the later invalid destination");
+    }
+    expect_pair(path, expected, frames);
+#endif
 
     const auto outcome = paged::apply_wal_frames(main, wal, *checked.header, checked.locations);
-    require(!outcome && outcome.error().code == ErrorCode::corruption,
+    require(!outcome && outcome.error().code == ErrorCode::corruption &&
+                outcome.error().message == "paged redo frame differs from admitted destination",
             "a self-consistent frame for an earlier address is rejected at the next ordinal");
-    expected.insert(expected.end(), fixture.added.front().begin(), fixture.added.front().end());
+    for (const auto& image : std::span{fixture.added}.first(2)) {
+        expected.insert(expected.end(), image.begin(), image.end());
+    }
     expect_pair(path, expected, frames);
 }
 
@@ -1534,8 +1569,6 @@ void rejected_archives_preserve_files(const Scratch& scratch, const RecoveryFixt
 }
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
-namespace fault = glifistore::vfs::detail::testing;
-
 /// A torn private window preserves its admitted marks and can retry the same slot.
 void interrupted_reclamation_census() {
     constexpr std::uint64_t bitmap_addresses = 8 * kPageBytes;
@@ -1671,21 +1704,29 @@ void interrupted_staged_commit(const Scratch& scratch, const RecoveryFixture& fi
         success(staged.append(image));
     }
 
-    constexpr CutPoint cut{"staged install recovery",   false, write, before,
-                           kDataStart + 3 * kPageBytes, 1,     0,     true};
+    constexpr CutPoint cut{"staged-install-recovery",   false, write,           before,
+                           kDataStart + 3 * kPageBytes, 1,     kPageBytes + 19, true};
     Injection injection{cut, path};
     fault::Observer install_observer{&injection, Injection::observe};
     {
         const fault::ObserverScope scope(install_observer);
         const auto outcome = file->commit(wire_anchor(fixture, fixture.target), staged);
-        require(injection.fired && !outcome && outcome.error().code == ErrorCode::indeterminate,
-                "interrupted staged install poisons the durable owner");
+        require(injection.fired && injection.wrote_prefix && !outcome &&
+                    outcome.error().code == ErrorCode::indeterminate,
+                "a torn replay run crosses a page boundary and poisons the durable owner");
     }
+    const auto poisoned = file->anchor();
+    require(!poisoned && poisoned.error().code == ErrorCode::indeterminate,
+            "interrupted staged install cannot expose an anchor");
     const auto retry = file->commit(wire_anchor(fixture, fixture.target), staged);
     require(!retry && retry.error().code == ErrorCode::indeterminate, "staged retry requires reopen");
     file.reset();
-    expect_pair(path, base, fixture.complete_wal());
-    expect_ready(path, fixture, fixture.target, fixture.target_main());
+    const auto target = fixture.target_main();
+    const auto prefix = std::span{target}.subspan(base.size(), cut.prefix_bytes);
+    auto torn = base;
+    torn.insert(torn.end(), prefix.begin(), prefix.end());
+    expect_pair(path, torn, fixture.complete_wal());
+    expect_ready(path, fixture, fixture.target, target);
 }
 
 /// Checks that interrupted create preserves exact anchors and the observed WAL namespace.

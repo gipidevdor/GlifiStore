@@ -462,6 +462,7 @@ void wal_frame_inspection_contract() {
     using glifistore::ErrorCode;
     using glifistore::Result;
     using glifistore::storage::detail::inspect_wal_frame_batches;
+    using glifistore::storage::detail::visit_wal_frame_batches;
     constexpr std::size_t kWidth = 3;
     constexpr std::uint64_t kStart = 11;
 
@@ -474,6 +475,7 @@ void wal_frame_inspection_contract() {
     struct Event {
         std::uint64_t offset;
         std::size_t read_width;
+        std::size_t visited_width{};
         bool operator==(const Event&) const = default;
     };
 
@@ -564,6 +566,54 @@ void wal_frame_inspection_contract() {
     verify(4, {.batch = 11, .single = 14, .frame = 17}, "single read", {{11, 12}, {11, 3}, {11, 0}, {14, 3}});
     verify(4, {.batch = 11, .single = 14, .frame = 11}, "malformed frame", {{11, 12}, {11, 3}, {11, 0}});
     verify(9, {.frame = 14}, "malformed frame", {{11, 12}, {11, 0}, {14, 0}});
+
+    const auto verify_windows = [&](std::size_t count, const Faults& faults, std::string_view diagnostic,
+                                    std::initializer_list<Event> expected) {
+        std::vector<Event> trace;
+        const auto admitted = std::span{bytes}.first(count * kWidth);
+        const auto visit = [&](std::span<const std::byte> window) -> Result<void> {
+            require(!window.empty() && window.size() % kWidth == 0, "visit borrows complete WAL frames");
+            const auto begin = std::to_integer<std::size_t>(window.front());
+            require(begin < admitted.size() && begin % kWidth == 0 &&
+                        window.size() <= admitted.size() - begin &&
+                        std::ranges::equal(window, admitted.subspan(begin, window.size())),
+                    "visit borrows the exact admitted window or one complete retried frame");
+            const auto offset = kStart + begin;
+            trace.push_back({offset, 0, window.size()});
+            if (offset == faults.frame) {
+                return std::unexpected(Error{ErrorCode::corruption, "malformed frame"});
+            }
+            return {};
+        };
+        const auto result =
+            visit_wal_frame_batches<kWidth>(Source{admitted, trace, faults}, kStart, count, visit);
+        if (diagnostic.empty()) {
+            require(result.has_value(), "successful WAL window visit");
+        } else {
+            const auto code = diagnostic == "malformed frame" ? ErrorCode::corruption : ErrorCode::io;
+            require(!result && result.error().code == code && result.error().message == diagnostic,
+                    "WAL window visit preserves the first applicable diagnostic");
+        }
+        require(std::ranges::equal(trace, expected),
+                "WAL window reads and visits follow the prescribed prefix");
+    };
+
+    verify_windows(9, {}, "", {{11, 12}, {11, 0, 12}, {23, 12}, {23, 0, 12}, {35, 3}, {35, 0, 3}});
+    verify_windows(9, {.batch = 23}, "batch read",
+                   {{11, 12},
+                    {11, 0, 12},
+                    {23, 12},
+                    {23, 3},
+                    {23, 0, 3},
+                    {26, 3},
+                    {26, 0, 3},
+                    {29, 3},
+                    {29, 0, 3},
+                    {32, 3},
+                    {32, 0, 3}});
+    verify_windows(4, {.batch = 11, .single = 14}, "single read", {{11, 12}, {11, 3}, {11, 0, 3}, {14, 3}});
+    verify_windows(4, {.batch = 11, .single = 17, .frame = 14}, "malformed frame",
+                   {{11, 12}, {11, 3}, {11, 0, 3}, {14, 3}, {14, 0, 3}});
 }
 
 /// Checks that empty padding is canonical.

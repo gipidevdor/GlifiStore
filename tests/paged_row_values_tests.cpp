@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -141,6 +142,103 @@ void inline_bigint_lanes() {
             "a wide packed row requires the ordinary stream path");
     require(paged::inline_bigint_row_extent(0) == 0 && paged::inline_bigint_row_extent(wide.size()) == 0,
             "shape admission rejects empty and wide records before sizing scratch");
+}
+
+/// Verify borrowed TEXT against owning decode across both fixed spans and the exact budget.
+void borrowed_inline_text() {
+    constexpr std::size_t width = 18;
+    constexpr auto carrier_bytes = paged::kMaxInlineRowBytes - paged::kMaxInlineRowValueStreamBytes;
+    constexpr auto text_header_bytes = 1 + sizeof(std::uint32_t);
+    constexpr std::array<std::size_t, 3> positions{0, 8, width - 1};
+    const Column bigint{"number", SqlType::bigint, false, false};
+    const Column text{"label", SqlType::text, false, false, 3};
+    const std::string binary{"a\0\xff", 3};
+    for (const auto ordinal : positions) {
+        std::vector columns(width, bigint);
+        std::vector<Value> values(width, std::numeric_limits<std::int64_t>::min());
+        columns[ordinal] = text;
+        values[ordinal] = binary;
+        const auto shape = paged::InlineTextRowShape::bind(columns);
+        require(shape && shape->column() == ordinal, "admit single nonnullable TEXT at its true ordinal");
+        const auto stream_bytes =
+            (width - 1) * paged::kInlineBigintCellBytes + text_header_bytes + binary.size();
+        const auto budget = stream_bytes + binary.size();
+        const auto encoded =
+            take(paged::encode_row_values(values, columns, kRowPage, {}, std::nullopt, stream_bytes));
+        std::vector<std::byte> unaligned(1);
+        unaligned.insert(unaligned.end(), encoded.record.begin(), encoded.record.end());
+        const auto record = std::span{unaligned}.subspan(1);
+        const auto text_tag = carrier_bytes + ordinal * paged::kInlineBigintCellBytes;
+        const auto borrowed = shape->read(record, budget);
+        const auto owns = take(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, budget, {}));
+        require(borrowed && borrowed->stream_bytes == stream_bytes && owns.values == values &&
+                    borrowed->text == std::get<std::string>(owns.values[ordinal]) &&
+                    static_cast<const void*>(borrowed->text.data()) ==
+                        record.data() + text_tag + text_header_bytes,
+                "borrow exact binary TEXT from an unaligned carrier with no BIGINT payload copies");
+        require(!shape->read(record, budget - 1) && !shape->read(record.first(record.size() - 1), budget),
+                "decline a tight byte budget and a truncated record");
+        rejects(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, budget - 1, {}),
+                ErrorCode::limit, "owning decoder charges stream bytes and the complete TEXT length");
+        for (std::size_t index = 0; index < width; ++index) {
+            const auto offset = index <= ordinal ? carrier_bytes + index * paged::kInlineBigintCellBytes
+                                                 : text_tag + text_header_bytes + binary.size() +
+                                                       (index - ordinal - 1) * paged::kInlineBigintCellBytes;
+            const auto prior = std::exchange(record[offset], std::byte{0});
+            require(!shape->read(record, budget), "both fixed spans and the TEXT tag are checked");
+            record[offset] = prior;
+        }
+        record[text_tag + 1] = std::byte{4};
+        require(!shape->read(record, budget), "an overstated TEXT length cannot borrow trailing cells");
+        record[text_tag + 1] = std::byte{3};
+        columns[ordinal].max_length = 2;
+        const auto shorter = paged::InlineTextRowShape::bind(columns);
+        require(shorter && !shorter->read(record, budget), "declared TEXT limit is enforced independently");
+        columns[ordinal].nullable = true;
+        require(!paged::InlineTextRowShape::bind(columns), "nullable TEXT uses owning decode");
+    }
+
+    const std::array single{text};
+    const std::array<Value, 1> empty{std::string{}};
+    const auto empty_record =
+        take(paged::encode_row_values(empty, single, kRowPage, {}, std::nullopt, text_header_bytes));
+    const auto shape = paged::InlineTextRowShape::bind(single);
+    require(shape.has_value(), "TEXT-only row is a checked shape");
+    const auto borrowed = shape->read(empty_record.record, text_header_bytes);
+    require(borrowed && borrowed->text.empty() && borrowed->stream_bytes == text_header_bytes,
+            "zero-length TEXT is distinct from a declined borrow");
+    auto trailing = empty_record.record;
+    trailing.push_back(std::byte{0});
+    require(!shape->read(trailing, text_header_bytes + 1), "trailing bytes require owning diagnostics");
+    trailing.pop_back();
+    trailing[5] = std::byte{1};
+    require(!shape->read(trailing, text_header_bytes), "invalid carrier cannot lend a view");
+    require(!paged::InlineTextRowShape::bind(std::array{bigint}) &&
+                !paged::InlineTextRowShape::bind(std::array{text, text}) &&
+                !paged::InlineTextRowShape::bind(std::array{text, Column{"number", SqlType::bigint}}),
+            "missing or repeated TEXT and nullable BIGINT leave the ordinary decoder in charge");
+
+    const std::array unlimited{Column{"label", SqlType::text, false, false}};
+    const std::array<Value, 1> large{std::string(paged::kInlineTextBytes + 1, 'x')};
+    constexpr std::array refs{paged::RowValueOverflow{0, {7, 3}}};
+    const auto overflow =
+        take(paged::encode_row_values(large, unlimited, kRowPage, refs, std::nullopt, 1024));
+    const auto large_shape = paged::InlineTextRowShape::bind(unlimited);
+    require(large_shape && !large_shape->read(overflow.record, 2048),
+            "overflow TEXT leaves ownership and reads to the ordinary decoder");
+
+    std::vector wide_columns(paged::kMaxInlineBigintRowColumns + 2, bigint);
+    wide_columns.front() = unlimited.front();
+    require(!paged::InlineTextRowShape::bind(wide_columns), "the minimum width must have an inline carrier");
+    wide_columns.resize(paged::kMaxInlineBigintRowColumns, bigint);
+    std::vector<Value> wide_values(wide_columns.size(), std::int64_t{0});
+    wide_values.front() = std::string(paged::kInlineTextBytes, 'x');
+    const auto external = take(paged::encode_row_values(
+        wide_values, wide_columns, kRowPage, {}, paged::PageRef{8, 3}, paged::kMaxRowValueStreamBytes));
+    const auto wide_shape = paged::InlineTextRowShape::bind(wide_columns);
+    require(wide_shape && !external.external_stream.empty() &&
+                !wide_shape->read(external.record, paged::kMaxRowValueStreamBytes),
+            "a qualified inline shape can decline a whole-stream carrier");
 }
 
 /// Checks that exact typed values preserve signed zero and embedded bytes.
@@ -460,6 +558,7 @@ int main() {
     try {
         inline_cells();
         inline_bigint_lanes();
+        borrowed_inline_text();
         temporal_decimal_and_overflow_tags();
         time_and_interval_cells();
         checked_temporal_row_modifiers();

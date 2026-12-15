@@ -294,7 +294,9 @@ struct PagedCheckedCount {
 
 /// Retain checked scalar reads under the owning file's commit mutex.
 struct PagedScalarSelectCache {
+    PagedTableBindingCache bindings;
     PagedOrderedRangeCache ranges;
+    PagedTextPrimaryGaps text_primary_gaps;
     std::array<std::optional<PagedCheckedCount>, 4> counts{};
     std::size_t next_count = 0;
 };

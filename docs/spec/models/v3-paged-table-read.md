@@ -18,6 +18,7 @@ domains and overflow values use the common typed row reader.
 | Fresh bound source, a caller needs only an unfiltered count | Walk the same checked live locators, admit each row and its schema width against the row/cell limits, then apply the same directory end witnesses. | One exact live-directory count. The source reaches end. |
 | Fresh bound source and the selected column has a nonempty unary BIGINT or TEXT index | Expose the primary column and the checked RowId high water for the caller's admission. An admitted point probe uses an argument of the exact key type and the existing checked comparator and index/directory/record witness under the same epoch and page budget. A native file cursor checks the file's health and settles the recorded metadata charge before borrowing its qualified binding. A callback cursor repeats metadata binding through its reader. | One owning hit, or an index miss that requires directory confirmation. |
 | Index miss | Visit checked rows in directory order under the remaining page budget. Check the same typed key in each row. Reject the first reached failure or a row with an unindexed matching key. | Confirmed absence at directory end or terminal rejection. |
+| Indexed TEXT miss on a fresh native SELECT cursor | After the ordinary index probe, admit a retained open interval only if the query key, exact epoch owner and table, row-byte and visit allowances, and remaining page allowance agree with its directory witness. Settle the recorded page requests. | The directory confirms absence through a previous successful traversal. An unavailable witness or a tighter allowance takes the ordinary directory path. |
 | Active, directory exhausted | Check available table witnesses, including the consolidated prefix and unary index presence. Release traversal scratch. | End. Later calls return end. |
 | First failure | Return the selected binding, page, slot, format or capacity diagnostic and stop before visiting another row. | Terminal rejection. Later calls return closed. |
 
@@ -60,6 +61,55 @@ same checked point path resolves the reached index, directory, row payload
 and stored key. A caller-provided page reader retains its full callback
 sequence and first failure behavior.
 
+## Reusable native SELECT binding
+
+The scalar file SELECT owner may keep four checked bindings under its
+commit mutex. A binding is admitted by successful ordinary cursor open.
+It owns the decoded table and schema, the derived column facts and an
+immutable SQL column lookup. It records the effective schema allowance and
+the number of metadata page requests. The canonical table name is the one
+verified during that binding. Reuse requires the exact RootEpoch owner,
+object and generation. These checks cover an internal alias that shares
+a control block and an address that is later reused. An entry does not
+keep the file or epoch alive. The statement cursor owns its own epoch
+and shares the selected immutable binding for its lifetime.
+
+| State and guard | Action | Result |
+| --- | --- | --- |
+| Open, ordinary input, file and append-only root admission succeeds, matching native entry, the file owns this epoch, schema allowance is identical and the metadata charge fits | Check the file's current health. Settle the original metadata page requests in the statement allowance without rereading those immutable pages. Adopt the checked binding, then run ordinary directory initialization with the current visit allowance. | Fresh cursor or the first required health or cursor-initialization error. |
+| Open, absent or incompatible entry, foreign owner or not enough allowance | Run the ordinary checked metadata reads and directory initialization. | Ordinary success or first diagnostic, including zero and partial page budgets. |
+| Successful ordinary selective binding, at most 128 columns and at most 16 KiB of admitted name bytes, exact registered epoch owner | Prepare the shared metadata privately and install it in the next slot after preparation succeeds. | Future SELECT can reuse the proof. Allocation failure leaves the ordinary cursor available. |
+| Successful directory initialization | Bind SQL parameters, predicates and output for this call. | Reuse has no authority over SQL admission, projection or any data page. |
+
+The record reader, directory, byte and row counters, and all query state
+start fresh for every cursor. Native primary probes still settle the
+second recorded metadata charge before their checked index path. A
+callback reader keeps its original read sequence. The binding assumes
+immutability of already checked pages under that native file and epoch,
+as for the existing verified windows and negative gaps. Any required
+data page is checked on demand and a poisoned file rejects before reuse.
+Changing generation, reopening, or using the same numeric coordinates in
+another file requires its own authority.
+An internal alias with a different epoch control block can use the
+ordinary reader under its caller's lifetime precondition. It cannot
+publish binding evidence. The registry checks this on retention by a
+logarithmic search over its bounded sorted generations.
+Native cursor reads dispatch through the existing file borrow and epoch
+owner after ordinary request admission. Callback cursors retain their
+reader. This avoids creating a second native epoch owner in a callback.
+
+For M metadata page requests and C decoded columns with B name bytes,
+the ordinary open keeps its existing traversal cost. A replacement adds
+O(C + B) bounded preparation for the shared SQL columns after binding.
+A reuse compares at most four canonical names and exact owner tokens,
+shares the binding in constant space and performs no metadata page I/O
+or schema decoding. The initial directory setup, exact SQL binding and
+data work remain. The entry and statement borrow have O(C + B) retained
+space per distinct admitted binding. They retain no row or page image.
+Verify pointer sharing and bounded replacement, exact and insufficient
+requests, changed schema allowances, poisoned or foreign file authority,
+pinned and new epochs, and ordinary indexed hit and miss outcomes.
+
 For an all-`BIGINT NOT NULL` schema within the inline codec width, a
 miss witness can decode the checked row into one reusable native span.
 The existing codec verifies the complete inline prefix, length, byte
@@ -101,3 +151,60 @@ Compare earlier and later epochs as immutable root views and verify that
 the copying file reader's contracts remain unchanged. Compare native and
 callback cursors at the exact page allowance and at cuts inside the metadata
 and data requests, with a second lookup after rewinding the same binding.
+
+## Checked TEXT gaps
+
+An unconsolidated schema may admit the borrowed inline TEXT strategy in
+[typed row values](v3-row-values.md). On a miss, the first traversal checks
+each reached record carrier, all tags and the original decode budget. A
+successful view settles the ordinary row, cell and resident byte charges
+before comparing the binary key or tightening the candidate gap. A declined
+view uses the ordinary checked owning decoder on that record. In both
+cases an omitted live key rejects at its ordinary encounter position.
+This changes neither physical requests nor proof publication. The scan
+avoids boxing inline cells on the admitted shape, including on an omitted
+key, and retains the original directory bound. Each TEXT comparison is
+bounded by the shorter compared length and each retained endpoint by the
+existing gap limit.
+
+The file's scalar SELECT cache can retain four open intervals over the unary
+TEXT key. Each interval comes from a successful directory confirmation after
+an ordinary index miss. The cursor proves the nearest live lower and upper
+keys by comparing each decoded key in binary byte order. The absence of an
+endpoint allows the interval to extend to infinity in that direction. A match
+in the directory still rejects as an omitted live key. Prior to reaching the
+end, the candidate interval is private and authorizes no lookup.
+
+The probe and retained endpoints each use at most 64 bytes with a separate
+length. The cursor declines retention if a nearer endpoint would exceed that
+bound. Comparisons include embedded zero bytes. The fixed number of interval
+slots is serialized by the database commit mutex. Each witness identifies its
+exact native epoch owner through a weak reference and carries its table ID.
+The weak reference lets the file and epoch release their own resources. The same epoch
+qualifies the catalog binding, index, locator sequence and stored bytes.
+Reopen or another epoch requires its own witness, including for a new snapshot
+that retains identical logical rows.
+
+Only a first statement-local traversal on a native file cursor uses the
+witness. Catalog admission and the index probe still happen in their
+ordinary order. The directory check charged on the learning call includes
+every reached page request under that cursor's ordinary budget. Subsequent
+probes reuse it only for the same row-byte and locator-visit limits and with
+enough remaining page requests after their own index path. A tighter page
+allowance invokes the directory reader to preserve its first error. On a hit
+the cursor releases the traversal as it does after ordinary confirmation. The
+SQL executor installs a candidate after successful result staging and the
+final parameter check. The candidate describes the checked immutable source.
+The empty result owns no row payload and needs no result page writes during
+publication. The witness carries no result rows, columns or parameter values.
+
+The directory may contain a key that the index omits outside a proven
+interval. Each later probe must therefore still use the checked index path.
+An omitted matching row outside the interval still needs ordinary
+confirmation. The existing hit path reads and validates the reached row.
+A fixed-cap lookup compares at most four intervals with at most 64 bytes per
+endpoint. A learned gap uses constant retained memory and `O(R)` bounded
+comparisons after decoding `R` reached rows, with no additional I/O or
+allocation. An admitted reuse removes the complete directory scan while
+keeping its logical page charge. Cold and fragmented cases retain their
+original read bounds.

@@ -1,0 +1,86 @@
+{
+  "started": "2026-12-15T17:08:23.271735+01:00",
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3\nBuildVersion:\t\t26C62",
+  "cpu": "Apple M4",
+  "memory_bytes": 17179869184,
+  "toolchain": "Apple clang version 21.0.0 (clang-2100.4.1.1)\nTarget: arm64-apple-darwin27.3.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "shapes": [
+    [
+      "delta",
+      1000,
+      3,
+      5
+    ],
+    [
+      "delta",
+      100000,
+      30,
+      5
+    ],
+    [
+      "consolidated",
+      100000,
+      30,
+      5
+    ]
+  ],
+  "mode": "durable",
+  "layout": "single",
+  "arms": {
+    "prior": {
+      "source": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-wal.xcKv1I18/prior",
+      "revision": "911bf5a97cd1f82f45d8d5760e9c5120e424402c",
+      "release": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      },
+      "archive_sha256": {
+        "libglifistore_engine.a": "3d60dd352784363ffcef248a33f03d4fe78db29c48e98dc5bf2a0f96887193d3",
+        "libglifistore_storage.a": "11ddbe8ee821fc968065a2b27dcaafb0bf4e035d9def0ce6cfcff708ce6b98b2",
+        "libglifistore_grammar.a": "f58e11241e17de17516a4093a072cada14382249ce55cb287178d096a2830f86",
+        "libglifistore_foundation.a": "fa45b7964580197fd67d4af9e973c8fdd8a09becd2a2c25f2f06989ecd27f0cc"
+      },
+      "binary": {
+        "path": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-wal.xcKv1I18/prior/build/glifistore_reference_scale",
+        "sha256": "9f6f40b9d8c2c7a7a3335f1b77ac438452c9e0722c72d91f172ba76b84e9f9e0",
+        "linkage": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-wal.xcKv1I18/prior/build/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+      }
+    },
+    "candidate": {
+      "source": "/Users/gpicchiarelli/Documents/GlifiStore",
+      "revision": "911bf5a97cd1f82f45d8d5760e9c5120e424402c",
+      "release": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      },
+      "archive_sha256": {
+        "libglifistore_engine.a": "74e4b2a491a7bcbc593aa87ef2007134bc843ae9e21e870715b1876d3d2e3e22",
+        "libglifistore_storage.a": "7563749fb3d61800b95786e71f0cf09cd4a2d1a25d0b7692617b064ab129a043",
+        "libglifistore_grammar.a": "d362701bf1be5585f94298203086f0b6c8019e415fe3f44e4f486164fa1f54cf",
+        "libglifistore_foundation.a": "01c339aeeea028209fbca5ca2c122d28c5f9a6d5813599ead4b3a393600059a1"
+      },
+      "binary": {
+        "path": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_scale",
+        "sha256": "fa2796e77ac4e5be42686903750d25905df105de430a7e95d47e018ce72b8e8f",
+        "linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+      }
+    }
+  },
+  "input_sha256": {
+    "runner": "510d582fd8a049125d8002d27fa10ab5e9101236f434ab158dfbfc03971988a3",
+    "scale_oracle": "73e1f24fa333bf34653e4f4888b1f3238ca9d844125fcb20e74fe98504182f51",
+    "support": "750aa45439ea9f8ea1b60a69a190328881ba7c30f880435b5352586deab7bfa2",
+    "prior_manifest": "eaf308f1f63cbffa6a0b244834ed6d4762c967482b9d7b9447695c2060364369"
+  },
+  "finished": "2026-12-15T17:08:48.371995+01:00"
+}

@@ -79,6 +79,54 @@ ordinary projector and sorter. This adds O(C) bounded scratch, avoids
 per-row ownership of nonmatches and keeps the complete original input
 read on a miss. A projected-lane cursor retains its own demand order.
 
+For an unconsolidated source with at least eight fixed BIGINT columns, a
+nonempty interval of at most 128 signed keys can settle rejection before
+copying every payload value. Normalize admitted endpoints to inclusive
+bounds only after checking signed extremes and the unsigned distance.
+The selective inline decoder checks the complete record carrier, extent,
+byte budget and every tag before reading the one key lane. All payload
+words in this domain encode a valid signed integer. For a checked key
+outside the interval, settle the same original full-width row, cell and
+byte admissions and advance the same cursor. The caller charges the
+original predicate work before advancing again. For a key inside the
+interval, decode the complete row while the same record remains borrowed.
+A declined selective decode uses the original complete reader, which
+retains its first diagnostic. A failure closes the cursor and exposes no
+partial output. The segment and mixed routes, wider intervals and empty
+normalized ranges keep the ordinary complete reader.
+
+The selective route preserves the number and order of all storage reads.
+For N rows, C source columns and K matching rows, it checks N × C tags,
+decodes at most N + K × C payload words on fully inline input and adds
+constant key scratch. The valid unary-key domain limits K to 128. Even
+with duplicate keys in damaged content, the attempted decode and any
+fallback together remain bounded by O(NC). Result admission, encounter
+order, comparison count and slice stay with the ordinary operator.
+
+An ordinary scalar TEXT range can use the same checked inline TEXT shape as
+negative primary lookup. Prepare the range from the ordinary bound residual
+and apply a pure binary comparison over the identified column, with the
+ordinary inclusive or exclusive endpoints. The comparison borrows only a
+checked record or a complete fallback row. Its results are private until the
+ordinary row, cell and byte admissions succeed. A selected inline row is
+materialized and admitted through the ordinary decoder on the same record.
+An excluded inline row settles the same charges without allocation, then
+returns its text length. A declined view uses the full decoder first.
+
+Each successful step reports the length and either one owning selected row
+or an exclusion. The executor debits the original seven units and the
+combined two length charges before appending or making another read. The
+same comparison and charge apply to the owning residual. The current sort,
+slice, DISTINCT staging and early stop consume only the admitted rows. An
+error rejects the scan before visiting any later record. Grouping and
+ranking scans retain the ordinary ordinal-bearing path. All original page
+requests and fallback diagnostics remain in order. With R rows, C columns,
+L bytes examined by TEXT comparisons and M selected rows, the inline
+strategy requires O(RC + L) validation and comparison work plus O(MC)
+cell materialization and the checked matching payload bytes. Additional
+strategy state is constant and does not retain record views between steps.
+Actual allocation failure remains possible on paths that allocate.
+
 The cache is serialized with the file under its commit mutex. It keeps
 at most four sets of values and projection ordinals, with at most 64 KiB
 of BIGINTs and 256 projection ordinals per entry. It does not pin roots

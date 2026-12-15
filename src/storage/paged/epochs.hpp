@@ -61,6 +61,8 @@ class EpochRegistry {
                                                                           const RootSet& roots);
     /// Check that this exact registry minted the supplied epoch.
     [[nodiscard]] bool owns(const RootEpoch& epoch) const noexcept;
+    /// Check that the supplied control block owns the registered epoch.
+    [[nodiscard]] bool owns_epoch_owner(const std::shared_ptr<const RootEpoch>& epoch) const noexcept;
     [[nodiscard]] std::optional<std::uint64_t> oldest_live_generation() const noexcept;
 
   private:

@@ -763,7 +763,8 @@ struct StatementCache {
     constexpr auto request_limit = std::uint64_t{1} << 22;
     auto cursor =
         detail::PagedTableCursor::open(snapshot, select.table, *database.file,
-                                       {.max_page_reads = request_limit, .max_row_visits = request_limit});
+                                       {.max_page_reads = request_limit, .max_row_visits = request_limit},
+                                       &database.paged_scalar_select.bindings);
     if (!cursor) {
         return std::unexpected(std::move(cursor.error()));
     }

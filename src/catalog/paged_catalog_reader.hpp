@@ -8,6 +8,7 @@
 #include "storage/paged/schema.hpp"
 #include "storage/paged/table_descriptor.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -27,6 +28,7 @@ class RootEpoch;
 namespace glifistore::detail {
 
 struct CatalogState;
+class TableColumns;
 
 struct PagedCatalogReadLimits {
     std::uint64_t max_page_reads = std::numeric_limits<std::uint64_t>::max();
@@ -114,6 +116,53 @@ struct PagedTableReadLimits {
     std::size_t row_bytes = std::numeric_limits<std::size_t>::max();
 };
 
+/// One completed native directory check under its exact epoch and allowances.
+class PagedTextPrimaryGap {
+  public:
+    PagedTextPrimaryGap(PagedTextPrimaryGap&&) noexcept = default;
+    PagedTextPrimaryGap& operator=(PagedTextPrimaryGap&&) noexcept = default;
+
+  private:
+    friend class PagedTableCursor;
+    static constexpr std::size_t kMaxKeyBytes = 64;
+
+    struct Bound {
+        std::array<char, kMaxKeyBytes> bytes{};
+        std::size_t size{};
+
+        [[nodiscard]] std::string_view view() const noexcept {
+            return {bytes.data(), size};
+        }
+    };
+
+    PagedTextPrimaryGap() = default;
+    [[nodiscard]] bool tighten(std::string_view key, int order) noexcept;
+    [[nodiscard]] bool contains(std::string_view key) const noexcept;
+
+    std::weak_ptr<const storage::paged::RootEpoch> epoch_;
+    std::uint64_t table_{};
+    std::uint64_t directory_reads_{};
+    std::uint64_t row_visits_{};
+    std::size_t row_bytes_{};
+    std::optional<Bound> lower_;
+    std::optional<Bound> upper_;
+};
+
+/// Retained native SELECT intervals, serialized by the owning file's SQL mutex.
+struct PagedTextPrimaryGaps {
+    std::array<std::optional<PagedTextPrimaryGap>, 4> gaps{};
+    std::size_t next{};
+};
+
+/// Bounded immutable binding witnesses, serialized by the native SELECT owner.
+class PagedTableBindingCache {
+    friend class PagedTableCursor;
+    struct Entry;
+
+    std::array<std::shared_ptr<const Entry>, 4> entries_{};
+    std::size_t next_{};
+};
+
 /// Read one bound row-backed table under an immutable append-only epoch.
 /// The caller retains and serializes the file reader's dependencies through the cursor's lifetime.
 class PagedTableCursor {
@@ -121,6 +170,25 @@ class PagedTableCursor {
 
   public:
     enum class BigintProjection { segment_only, include_row_records };
+
+    enum class DenseBigintStep { end, outside, selected };
+
+    struct DenseBigintRange {
+        std::size_t column;
+        std::int64_t lower;
+        std::int64_t upper;
+
+        [[nodiscard]] bool contains(std::int64_t value) const noexcept {
+            return lower <= value && value <= upper;
+        }
+    };
+
+    struct TextSelection {
+        std::optional<Row> row;
+        std::size_t text_bytes;
+    };
+
+    using TextMatcher = std::function<bool(std::string_view)>;
 
     /// Resolve catalog and schema only. Directory and record pages remain unread.
     [[nodiscard]] static Result<PagedTableCursor> open(std::shared_ptr<const storage::paged::RootEpoch> epoch,
@@ -131,7 +199,8 @@ class PagedTableCursor {
     [[nodiscard]] static Result<PagedTableCursor> open(std::shared_ptr<const storage::paged::RootEpoch> epoch,
                                                        std::string_view table,
                                                        const storage::paged::File& file,
-                                                       PagedTableReadLimits limits = {});
+                                                       PagedTableReadLimits limits = {},
+                                                       PagedTableBindingCache* bindings = nullptr);
 
     PagedTableCursor(PagedTableCursor&&) noexcept;
     PagedTableCursor& operator=(PagedTableCursor&&) noexcept;
@@ -142,6 +211,9 @@ class PagedTableCursor {
     /// Borrow the schema for the life of this unmoved cursor.
     [[nodiscard]] const storage::paged::SchemaDefinition& schema() const& noexcept;
     const storage::paged::SchemaDefinition& schema() const&& = delete;
+
+    /// Share the immutable SQL column lookup when retained, or prepare it for this statement.
+    [[nodiscard]] TableColumns sql_columns() const;
 
     /// Return the admitted number of records in the consolidated source prefix.
     [[nodiscard]] std::size_t consolidated_rows() const noexcept;
@@ -165,6 +237,16 @@ class PagedTableCursor {
 
     /// Decode all columns of the next dense BIGINT row into checked, caller-owned scratch.
     [[nodiscard]] Result<bool> next_dense_bigints(std::span<std::int64_t> output);
+
+    /// Validate the complete reached row. All output lanes are usable only on selection.
+    [[nodiscard]] Result<DenseBigintStep> next_dense_bigints(std::span<std::int64_t> output,
+                                                             const DenseBigintRange& range);
+
+    /// Identify the single TEXT column supported by the checked inline shape.
+    [[nodiscard]] std::optional<std::size_t> inline_text_column() const noexcept;
+
+    /// Advance one checked row. The pure matcher borrows only during its invocation.
+    [[nodiscard]] Result<std::optional<TextSelection>> next_inline_text(const TextMatcher& matches);
 
     /// Admit compact reads on a durable table with only BIGINT NOT NULL columns.
     [[nodiscard]] bool
@@ -190,11 +272,21 @@ class PagedTableCursor {
     /// Resolve an exact key on a fresh indexed source. The hit, miss or rejection ends the source.
     [[nodiscard]] Result<std::optional<Row>> find_primary(const Value& key);
 
+    /// Consume the statement cursor. Only a native first traversal can use or supply a gap.
+    [[nodiscard]] Result<std::optional<Row>> find_primary(const Value& key, const PagedTextPrimaryGaps& gaps,
+                                                          std::optional<PagedTextPrimaryGap>& learned) &&;
+
   private:
+    [[nodiscard]] Result<std::optional<Row>> seek_primary(const Value& key, const PagedTextPrimaryGaps* gaps,
+                                                          std::optional<PagedTextPrimaryGap>* learned);
+
+    [[nodiscard]] Result<DenseBigintStep> read_dense_bigints(std::span<std::int64_t> output,
+                                                             const DenseBigintRange* range);
+
     [[nodiscard]] static Result<PagedTableCursor>
     bind_source(std::shared_ptr<const storage::paged::RootEpoch> epoch, std::string_view table,
                 PagedCatalogPageReader reader, PagedTableReadLimits limits,
-                const storage::paged::File* native);
+                const storage::paged::File* native, PagedTableBindingCache* bindings);
 
     explicit PagedTableCursor(std::unique_ptr<Impl> impl) noexcept;
 

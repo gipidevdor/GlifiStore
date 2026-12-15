@@ -576,6 +576,65 @@ bool decode_inline_bigint_projection(std::span<const std::byte> record, std::siz
     return true;
 }
 
+std::optional<InlineTextRowShape> InlineTextRowShape::bind(std::span<const Column> schema) noexcept {
+    if (schema.size() > kMaxInlineBigintRowColumns + 1 || !valid_schema(schema)) {
+        return std::nullopt;
+    }
+    constexpr auto text_header_bytes = fixed_cell_bytes(Tag::text);
+    const auto fixed_bytes = (schema.size() - 1) * kInlineBigintCellBytes;
+    if (fixed_bytes > kMaxInlineRowValueStreamBytes - text_header_bytes) {
+        return std::nullopt;
+    }
+    auto text_column = schema.size();
+    for (std::size_t ordinal = 0; ordinal < schema.size(); ++ordinal) {
+        const auto& column = schema[ordinal];
+        if (column.nullable) {
+            return std::nullopt;
+        }
+        if (column.type == SqlType::text && text_column == schema.size()) {
+            text_column = ordinal;
+        } else if (column.type != SqlType::bigint) {
+            return std::nullopt;
+        }
+    }
+    if (text_column == schema.size()) {
+        return std::nullopt;
+    }
+    const auto maximum = schema[text_column].max_length;
+    const auto prefix = text_column * kInlineBigintCellBytes;
+    return InlineTextRowShape{prefix, fixed_bytes - prefix,
+                              maximum == 0 ? kInlineTextBytes
+                                           : std::min<std::size_t>(maximum, kInlineTextBytes)};
+}
+
+std::optional<BorrowedInlineText> InlineTextRowShape::read(std::span<const std::byte> record,
+                                                           std::size_t byte_budget) const noexcept {
+    if (!valid_record_prefix(record) || record[4] != std::byte{0}) {
+        return std::nullopt;
+    }
+    constexpr auto text_header_bytes = fixed_cell_bytes(Tag::text);
+    const auto stream = record.subspan(kRecordPrefixBytes);
+    const auto fixed_bytes = prefix_bytes_ + text_header_bytes + suffix_bytes_;
+    if (stream.size() < fixed_bytes || stream.size() > byte_budget) {
+        return std::nullopt;
+    }
+    const auto header = stream.subspan(prefix_bytes_, text_header_bytes);
+    const auto text_bytes = get<std::uint32_t>(header, 1);
+    if (header.front() != static_cast<std::byte>(Tag::text) || text_bytes != stream.size() - fixed_bytes ||
+        text_bytes > max_text_bytes_ || text_bytes > byte_budget - stream.size()) {
+        return std::nullopt;
+    }
+    constexpr auto bigint_tag = static_cast<std::byte>(Tag::bigint);
+    if ((prefix_bytes_ != 0 &&
+         !detail::matches_inline_bigint_tags(stream.first(prefix_bytes_), bigint_tag)) ||
+        (suffix_bytes_ != 0 && !detail::matches_inline_bigint_tags(stream.last(suffix_bytes_), bigint_tag))) {
+        return std::nullopt;
+    }
+    const auto text = stream.subspan(prefix_bytes_ + text_header_bytes, text_bytes);
+    // The checked span supplies the byte extent and remains borrowed from the record owner.
+    return BorrowedInlineText{{reinterpret_cast<const char*>(text.data()), text.size()}, stream.size()};
+}
+
 /// Resolve the record's carrier, then decode checked cells in schema order within budget.
 [[nodiscard]] Result<Row> decode_row_values(std::span<const std::byte> record, std::span<const Column> schema,
                                             PageRef row_page, std::uint64_t table, std::uint64_t row,

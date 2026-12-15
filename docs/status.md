@@ -80,6 +80,10 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-V3-WAL-APPLY-20261215** passed on macOS 27.3 (26C62) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md).
+- **GFS-EVID-NATIVE-V3-BINDING-REUSE-20261215** passed on macOS 27.3 (26C62) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-binding-reuse-2026-12-15/README.md).
+- **GFS-EVID-NATIVE-V3-INLINE-TEXT-20261215** passed on macOS 27.3 (26C62) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-inline-text-2026-12-15/README.md).
+- **GFS-EVID-NATIVE-V3-PAGED-READ-REUSE-20261213** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-paged-read-reuse-2026-12-13/README.md).
 - **GFS-EVID-NATIVE-V3-PAGED-EFFICIENCY-20261213** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-paged-efficiency-2026-12-13/README.md).
 - **GFS-EVID-NATIVE-V3-PAGED-REFERENCE-20261213** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-paged-reference-2026-12-13/README.md).
 - **GFS-EVID-NATIVE-V3-PAGED-SORT-CENSUS-20261213** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-paged-sort-census-2026-12-13/README.md).

@@ -57,6 +57,25 @@ measures the effect of checked ordered-window reuse, point staging, durable
 aggregates and WAL transfers. It reports first reads and repeated calls
 separately and retains the reference-engine control at the million-row shape.
 
+The [paired V3 read reuse campaign](../../engineering/evidence/native-v3-paged-read-reuse-2026-12-13/README.md)
+measures repeated absent TEXT keys after a verified directory traversal and
+the first narrow BIGINT interval over wide delta rows. It includes a range-only
+TEXT control and reports the selected historical latency criteria separately.
+
+The [native inline TEXT campaign](../../engineering/evidence/native-v3-inline-text-2026-12-15/README.md)
+measures the first absence scan and isolated 16-row intervals before and after
+the allocation-free inline check. It includes a fixture with an overflow key
+and records the host difference that prevented the pinned historical comparison.
+
+The [native V3 binding reuse campaign](../../engineering/evidence/native-v3-binding-reuse-2026-12-15/README.md)
+measures repeated point lookups, unfiltered counts and zero-row SELECTs. It
+isolates the effect of sharing checked metadata on the same file and exact
+epoch, with per-process latency and peak RSS.
+
+The [native V3 WAL apply campaign](../../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md)
+measures contiguous redo transfers in staged commits and paged consolidation.
+It retains durable commit, reopen and RSS observations independently.
+
 The [historical V3 results](../../engineering/evidence/native-v3-cross-paths-local-2026-12-12/README.md)
 cover one durable table of up to 1,000,000 rows and 30 columns, with and without
 consolidation. Both layouts verify the derived self-join at that size.

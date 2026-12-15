@@ -1,9 +1,0 @@
-phase,mode,workload,metric,prior_median,current_median,median_paired_current_over_prior,min_paired_ratio,max_paired_ratio
-writes,memory,single,delete_ns,10249,8666,0.839011,0.657366,1.214147
-writes,memory,single,insert_ns,4007959,4047292,1.016341,0.955819,1.050991
-writes,memory,single,peak_rss_bytes,20103168,20299776,1.009780,1.006499,1.011429
-writes,memory,single,update_ns,31583,40208,1.305895,0.649173,1.775386
-writes,memory,composite,delete_ns,17876,16750,0.942110,0.660250,2.828042
-writes,memory,composite,insert_ns,6871126,6832958,0.997966,0.959962,1.043906
-writes,memory,composite,peak_rss_bytes,28311552,28491776,1.005784,1.003468,1.007532
-writes,memory,composite,update_ns,37541,44874,1.160179,0.770368,1.513944

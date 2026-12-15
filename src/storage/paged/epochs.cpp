@@ -90,6 +90,16 @@ bool EpochRegistry::owns(const RootEpoch& epoch) const noexcept {
     return scope_ == epoch.scope_;
 }
 
+bool EpochRegistry::owns_epoch_owner(const std::shared_ptr<const RootEpoch>& epoch) const noexcept {
+    if (!epoch || !owns(*epoch)) {
+        return false;
+    }
+    const auto generation = epoch->anchor().generation;
+    const auto entry = std::ranges::lower_bound(entries_, generation, {}, &Entry::generation);
+    return entry != entries_.end() && entry->generation == generation && !entry->owner.owner_before(epoch) &&
+           !epoch.owner_before(entry->owner);
+}
+
 /// Promote the first live weak owner to observe the exact minimum generation.
 std::optional<std::uint64_t> EpochRegistry::oldest_live_generation() const noexcept {
     for (const auto& entry : entries_) {

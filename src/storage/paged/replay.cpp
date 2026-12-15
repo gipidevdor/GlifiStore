@@ -8,6 +8,8 @@
 #include "vfs/native_file.hpp"
 
 #include <algorithm>
+#include <array>
+#include <new>
 #include <utility>
 
 namespace glifistore::storage::paged {
@@ -235,7 +237,7 @@ Result<PageHeader> read_wal_overlay_page(const NativeFile& main, const NativeFil
 Result<void> apply_wal_frames(NativeFile& main, const NativeFile& wal, const WalHeader& header,
                               const WalFrameLocations& locations) {
     std::uint64_t ordinal = 0;
-    const auto apply_frame = [&](std::span<const std::byte, kWalFrameBytes> frame) -> Result<void> {
+    const auto destination = [&](std::span<const std::byte, kWalFrameBytes> frame) -> Result<std::uint64_t> {
         auto page = decode_wal_frame(frame, header.target);
         if (!page) {
             return std::unexpected(std::move(page.error()));
@@ -243,18 +245,53 @@ Result<void> apply_wal_frames(NativeFile& main, const NativeFile& wal, const Wal
         if (page->ref.id != wal_frame_id(header, locations, ordinal)) {
             return page_error(ErrorCode::corruption, "paged redo frame differs from admitted destination");
         }
-        const auto offset = page_offset(page->ref.id);
-        if (!offset) {
-            return std::unexpected(offset.error());
-        }
-        if (auto written = main.write(*offset, frame.last<kPageBytes>()); !written) {
-            return written;
-        }
-        ++ordinal;
-        return {};
+        return page_offset(page->ref.id);
     };
-    return detail::inspect_wal_frame_batches<kWalFrameBytes>(wal, kWalHeaderBytes, header.frame_count,
-                                                             apply_frame);
+    const auto apply_batch = [&](std::span<const std::byte> frames) -> Result<void> {
+        static_assert(detail::kWalReadBatchFrames <= NativeFile::kMaxWriteSlices);
+        std::array<std::span<const std::byte>, detail::kWalReadBatchFrames> slices;
+        std::size_t count = 0;
+        std::uint64_t start = 0;
+        const auto flush = [&]() -> Result<void> {
+            if (count == 0) {
+                return {};
+            }
+            const auto run = std::span{slices}.first(std::exchange(count, 0));
+            return run.size() == 1 ? main.write(start, run.front()) : main.write_slices(start, run);
+        };
+        try {
+            for (std::size_t position = 0; position < frames.size(); position += kWalFrameBytes) {
+                const auto frame = frames.subspan(position).first<kWalFrameBytes>();
+                auto offset = destination(frame);
+                if (!offset) {
+                    if (auto written = flush(); !written) {
+                        return written;
+                    }
+                    return std::unexpected(std::move(offset.error()));
+                }
+                // Every checked page ends in the signed file domain, including the end of this run.
+                if (count != 0 && *offset != start + count * kPageBytes) {
+                    if (auto written = flush(); !written) {
+                        return written;
+                    }
+                }
+                if (count == 0) {
+                    start = *offset;
+                }
+                slices[count++] = frame.last<kPageBytes>();
+                ++ordinal;
+            }
+        } catch (const std::bad_alloc&) {
+            // Preserve the installed prefix even when constructing a later diagnostic fails.
+            if (auto written = flush(); !written) {
+                return written;
+            }
+            throw;
+        }
+        return flush();
+    };
+    return detail::visit_wal_frame_batches<kWalFrameBytes>(wal, kWalHeaderBytes, header.frame_count,
+                                                           apply_batch);
 }
 
 } // namespace glifistore::storage::paged

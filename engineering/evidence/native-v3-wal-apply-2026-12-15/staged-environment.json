@@ -1,0 +1,81 @@
+{
+  "started": "2026-12-15T17:08:51.742726+01:00",
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3\nBuildVersion:\t\t26C62",
+  "cpu": "Apple M4",
+  "shapes": [
+    [
+      "staged",
+      3
+    ],
+    [
+      "staged",
+      4097
+    ],
+    [
+      "resident",
+      4097
+    ]
+  ],
+  "pairs": 3,
+  "arms": {
+    "prior": {
+      "source": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-wal.xcKv1I18/prior",
+      "revision": "911bf5a97cd1f82f45d8d5760e9c5120e424402c",
+      "source_manifest": "eaf308f1f63cbffa6a0b244834ed6d4762c967482b9d7b9447695c2060364369",
+      "release": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      },
+      "archives": {
+        "libglifistore_engine.a": "3d60dd352784363ffcef248a33f03d4fe78db29c48e98dc5bf2a0f96887193d3",
+        "libglifistore_storage.a": "11ddbe8ee821fc968065a2b27dcaafb0bf4e035d9def0ce6cfcff708ce6b98b2",
+        "libglifistore_grammar.a": "f58e11241e17de17516a4093a072cada14382249ce55cb287178d096a2830f86",
+        "libglifistore_foundation.a": "fa45b7964580197fd67d4af9e973c8fdd8a09becd2a2c25f2f06989ecd27f0cc"
+      },
+      "binary": {
+        "path": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-wal.xcKv1I18/staged-trials/native-staged-probes-419cyvug/prior/staged-wal",
+        "sha256": "40bfc2d1bebb9a2f92a413ac7c9e306cc2a761ff2652558636efa8d80b961b1a",
+        "linkage": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-wal.xcKv1I18/staged-trials/native-staged-probes-419cyvug/prior/staged-wal:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+      }
+    },
+    "candidate": {
+      "source": "/Users/gpicchiarelli/Documents/GlifiStore",
+      "revision": "911bf5a97cd1f82f45d8d5760e9c5120e424402c",
+      "source_manifest": "0211a1f66aa4b055aadd800a66e950aaec793c60f78bcf0f7c82d778d7bfeda2",
+      "release": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      },
+      "archives": {
+        "libglifistore_engine.a": "74e4b2a491a7bcbc593aa87ef2007134bc843ae9e21e870715b1876d3d2e3e22",
+        "libglifistore_storage.a": "7563749fb3d61800b95786e71f0cf09cd4a2d1a25d0b7692617b064ab129a043",
+        "libglifistore_grammar.a": "d362701bf1be5585f94298203086f0b6c8019e415fe3f44e4f486164fa1f54cf",
+        "libglifistore_foundation.a": "01c339aeeea028209fbca5ca2c122d28c5f9a6d5813599ead4b3a393600059a1"
+      },
+      "binary": {
+        "path": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-wal.xcKv1I18/staged-trials/native-staged-probes-419cyvug/candidate/staged-wal",
+        "sha256": "9d996f89030ae218661b576cbce7002aa7559ad36d1f359e957536ed288dfd0f",
+        "linkage": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-wal.xcKv1I18/staged-trials/native-staged-probes-419cyvug/candidate/staged-wal:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+      }
+    }
+  },
+  "input_sha256": {
+    "runner": "c0d1d1ee530a6ab89e1514cf27310212fd85aafd99ed13a402edbdf93fb11b2e",
+    "probe": "452393b73672ec152422a70235543abaa524bf6b95fbc66646dac2467d09f740",
+    "fixture": "cf685ff95dd6828add157c6245c7133c1b3807c10339c13ef84880b2a9d623fa",
+    "scale_oracle": "73e1f24fa333bf34653e4f4888b1f3238ca9d844125fcb20e74fe98504182f51",
+    "adapter": "a7e88d5f10b378ca062b157b8eb2a732c71fa90bfc285c266b7434885b4d727f"
+  },
+  "independent_fixture_sha256": "d83e35ff110fa3732658c2eadd322664215d89bcf3f082977c4366bbd82487e0",
+  "finished": "2026-12-15T17:09:06.992972+01:00"
+}

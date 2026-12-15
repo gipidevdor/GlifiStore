@@ -1,0 +1,25 @@
+Set repo to GlifiStore and evidence to the evidence directory that contains
+cold-count.py. Build glifistore_reference_scale in each of the separate
+native arm64 Release trees prepared for the binding campaign. Set prior
+and candidate to those checkout paths.
+
+Use a fresh output directory and create the scratch parent named by
+trials before running.
+
+python3 -B "$evidence/cold-count.py" \
+  --repo "$repo" --prior-build "$prior/build" --candidate-build "$candidate/build" \
+  --scratch "$trials" --output "$measured"
+
+The stock scale fixture admits at least three columns because its group
+oracle reads a bucket column. This control uses delta at 1,000 rows and
+three columns and consolidated at 100,000 rows and 30 columns. Both
+cases are single durable tables, with three alternating-order pairs per
+case and a fresh file per measured process. The stock probe checks its
+six query results internally and against the independent digest oracle,
+checks rollback and reopen, and retires the WAL.
+
+The first COUNT is the first timed read on the seeded owner after commit
+and any consolidation. The operating system may cache these pages.
+The warm statistic per process is the median of five repeated calls.
+Setup sums open, insert, commit and any consolidation. The file,
+allocation and peak RSS columns use the whole mixed control process.

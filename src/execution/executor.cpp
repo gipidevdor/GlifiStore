@@ -2156,8 +2156,8 @@ void consume_work(std::size_t& budget, std::size_t units) {
 constexpr std::size_t kTextBytesPerWorkUnit = 64;
 
 /// Charge text comparison in complete units of the shorter byte length.
-std::size_t text_comparison_units(const std::string& left, const std::string& right) noexcept {
-    return std::min(left.size(), right.size()) / kTextBytesPerWorkUnit;
+std::size_t text_comparison_units(std::size_t left, std::size_t right) noexcept {
+    return std::min(left, right) / kTextBytesPerWorkUnit;
 }
 
 /// Apply the text-specific work charge before comparing bound compatible operands.
@@ -2166,7 +2166,7 @@ int compare_expression_operands(const Value& left, const Value& right, std::size
         // Binding admitted a compatible pair and expression evaluation has excluded NULL.
         const auto& right_text = std::get<std::string>(right);
         if (work_budget) {
-            consume_work(*work_budget, text_comparison_units(*left_text, right_text));
+            consume_work(*work_budget, text_comparison_units(left_text->size(), right_text.size()));
         }
         return left_text->compare(right_text);
     }
@@ -3034,7 +3034,7 @@ struct BoundTextWhere {
             return false;
         }
         if (mode == TextWhereMode::comparison) {
-            consume_work(work, text_comparison_units(*subject, constant));
+            consume_work(work, text_comparison_units(subject->size(), constant.size()));
             return (*subject == constant) != negated;
         }
         const auto predicate = mode == TextWhereMode::like ? "LIKE" : "SIMILAR TO";
@@ -5140,7 +5140,7 @@ std::vector<BoundSortKey> bind_sort_keys(std::span<const sql::SortKey> keys,
 
 /// Charge one key comparison plus an allowance for the shorter text operand.
 void charge_key_comparison(std::size_t& work_budget, const std::string* left, const std::string* right) {
-    const auto text_units = left && right ? text_comparison_units(*left, *right) : 0;
+    const auto text_units = left && right ? text_comparison_units(left->size(), right->size()) : 0;
     consume_work(work_budget, 1 + text_units);
 }
 
@@ -6484,16 +6484,31 @@ template <typename T> struct RangeEndpoints {
 
 struct BoundSelectRange {
     static constexpr std::size_t kWork = 1 + 2 * kComparisonPredicateWork;
+    using TextBounds = RangeEndpoints<const std::string*>;
 
     std::size_t column;
     bool lower_inclusive;
     bool upper_inclusive;
-    std::variant<RangeEndpoints<std::int64_t>, RangeEndpoints<const std::string*>> endpoints;
+    std::variant<RangeEndpoints<std::int64_t>, TextBounds> endpoints;
 
     [[nodiscard]] bool matches_bigint(std::int64_t value,
                                       const RangeEndpoints<std::int64_t>& bounds) const noexcept {
         return (lower_inclusive ? value >= bounds.lower : value > bounds.lower) &&
                (upper_inclusive ? value <= bounds.upper : value < bounds.upper);
+    }
+
+    [[nodiscard]] static std::size_t text_work(std::size_t bytes, const TextBounds& bounds) noexcept {
+        return text_comparison_units(bytes, bounds.lower->size()) +
+               text_comparison_units(bytes, bounds.upper->size());
+    }
+
+    [[nodiscard]] bool matches_text(std::string_view value, const TextBounds& bounds) const noexcept {
+        const auto lower_order = value.compare(*bounds.lower);
+        if (lower_order < 0 || (lower_order == 0 && !lower_inclusive)) {
+            return false;
+        }
+        const auto upper_order = value.compare(*bounds.upper);
+        return upper_order < 0 || (upper_order == 0 && upper_inclusive);
     }
 
     /// Visit the shared column once and settle both original comparisons before returning.
@@ -6510,15 +6525,9 @@ struct BoundSelectRange {
         if (!value) {
             return false;
         }
-        const auto [lower, upper] = std::get<RangeEndpoints<const std::string*>>(endpoints);
-        consume_work(*evaluation.work_budget,
-                     text_comparison_units(*value, *lower) + text_comparison_units(*value, *upper));
-        const auto lower_order = value->compare(*lower);
-        if (lower_order < 0 || (lower_order == 0 && !lower_inclusive)) {
-            return false;
-        }
-        const auto upper_order = value->compare(*upper);
-        return upper_order < 0 || (upper_order == 0 && upper_inclusive);
+        const auto& bounds = std::get<TextBounds>(endpoints);
+        consume_work(*evaluation.work_budget, text_work(value->size(), bounds));
+        return matches_text(*value, bounds);
     }
 };
 
@@ -11471,6 +11480,25 @@ bind_paged_ordered_window(const PagedTableCursor& cursor, const storage::paged::
                                 prepared.offset,        prepared.remaining};
 }
 
+/// Admit bounded selective decoding only when the signed interval contains at most 128 keys.
+[[nodiscard]] std::optional<PagedTableCursor::DenseBigintRange>
+selective_paged_bigint_range(const PagedTableCursor& cursor, const PagedOrderedRangeKey& key,
+                             std::size_t width) noexcept {
+    constexpr std::size_t kMinColumns = 8;
+    constexpr std::uint64_t kMaxKeys = 128;
+    if (cursor.consolidated_rows() != 0 || width < kMinColumns ||
+        (!key.lower_inclusive && key.lower == std::numeric_limits<std::int64_t>::max()) ||
+        (!key.upper_inclusive && key.upper == std::numeric_limits<std::int64_t>::min())) {
+        return std::nullopt;
+    }
+    const auto lower = key.lower + (key.lower_inclusive ? 0 : 1);
+    const auto upper = key.upper - (key.upper_inclusive ? 0 : 1);
+    if (lower > upper || bigint_key_distance(lower, upper) >= kMaxKeys) {
+        return std::nullopt;
+    }
+    return PagedTableCursor::DenseBigintRange{key.primary, lower, upper};
+}
+
 void replay_paged_ordered_window(const PagedOrderedRange& cached, QueryResult& result,
                                  QueryPageState* page_state, std::size_t& work) {
     consume_work(work, cached.work);
@@ -11533,7 +11561,7 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
         return failure_with_optional_text(ErrorCode::invalid_argument, "invalid paged SELECT binding");
     }
     Table table;
-    table.columns = cursor.schema().columns;
+    table.columns = cursor.sql_columns();
     std::size_t parameter_count = 0;
     auto prepared = prepare_select(statement, table, parameters, parameter_count, nullptr, nullptr, {});
     const bool ranked = !prepared.ranking.slots.empty();
@@ -11548,6 +11576,7 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
     auto& ranges = cache.ranges;
     std::optional<PagedOrderedRange> pending;
     std::optional<PagedCheckedCount> pending_count;
+    std::optional<PagedTextPrimaryGap> pending_text_gap;
     if (remaining != std::uint64_t{0}) {
         std::size_t work = kStatementWorkBudget;
         std::optional<PagedOrderedRangeKey> ordered_key;
@@ -11641,7 +11670,7 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
             bigint->column = find_column(table, cursor.schema().columns[bigint->column].name);
         }
         const auto next = projected ? &PagedTableCursor::next_projected_bigints : &PagedTableCursor::next;
-        const auto scan = [&](const auto& accept) {
+        const auto scan = [&](const auto& accept, bool allow_inline_text = false) {
             const auto visit = [&]<std::predicate<const Evaluation&> Matches>(const Matches& matches) {
                 std::size_t ordinal = 0;
                 while (const auto row = checked_result((cursor.*next)())) {
@@ -11673,6 +11702,29 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                     });
             } else {
                 auto residual = bind_residual_where(table, statement.where, parameters);
+                // This cursor emits no ordinal for an excluded row.
+                if (allow_inline_text) {
+                    if (const auto* range = std::get_if<BoundSelectRange>(&residual);
+                        range && cursor.inline_text_column() == range->column) {
+                        const auto& bounds = std::get<BoundSelectRange::TextBounds>(range->endpoints);
+                        const PagedTableCursor::TextMatcher matches = [&](std::string_view value) noexcept {
+                            return range->matches_text(value, bounds);
+                        };
+                        while (const auto step = checked_result(cursor.next_inline_text(matches))) {
+                            consume_work(work, BoundSelectRange::kWork);
+                            consume_work(work, BoundSelectRange::text_work(step->text_bytes, bounds));
+                            if (step->row) {
+                                const InputRows input{std::span<const Row>{&*step->row, 1}};
+                                const Evaluation evaluation{&table, &input, parameters,        nullptr,
+                                                            &work,  0,      &prepared.bindings};
+                                if (!accept(evaluation, 0)) {
+                                    return;
+                                }
+                            }
+                        }
+                        return;
+                    }
+                }
                 with_select_residual(residual, statement.where, visit);
             }
         };
@@ -11772,7 +11824,11 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                 return remaining != std::uint64_t{0};
             });
         } else if (point) {
-            if (const auto row = checked_result(cursor.find_primary(*point))) {
+            const auto row = checked_result(
+                parameter_count == parameters.size() && std::holds_alternative<std::string>(*point)
+                    ? std::move(cursor).find_primary(*point, cache.text_primary_gaps, pending_text_gap)
+                    : cursor.find_primary(*point));
+            if (row) {
                 const InputRows input{std::span<const Row>{&*row, 1}};
                 append(Evaluation{&table, &input, parameters, nullptr, &work, 0, &prepared.bindings});
             }
@@ -11783,23 +11839,42 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
             const BoundSelectRange range{key.primary, key.lower_inclusive, key.upper_inclusive, bounds};
             std::array<std::int64_t, storage::paged::kMaxInlineBigintRowColumns> scratch{};
             const auto cells = std::span{scratch}.first(table.columns.size());
-            while (checked_result(cursor.next_dense_bigints(cells))) {
-                consume_work(work, BoundSelectRange::kWork);
-                if (range.matches_bigint(cells[key.primary], bounds)) {
-                    Row row;
-                    row.values.reserve(cells.size());
-                    for (const auto cell : cells) {
-                        row.values.emplace_back(cell);
+            const auto project = [&] {
+                Row row;
+                row.values.reserve(cells.size());
+                for (const auto cell : cells) {
+                    row.values.emplace_back(cell);
+                }
+                const InputRows input{std::span<const Row>{&row, 1}};
+                append(Evaluation{&table, &input, parameters, nullptr, &work, 0, &prepared.bindings});
+            };
+            if (const auto narrow = selective_paged_bigint_range(cursor, key, cells.size())) {
+                using Step = PagedTableCursor::DenseBigintStep;
+                for (;;) {
+                    const auto step = checked_result(cursor.next_dense_bigints(cells, *narrow));
+                    if (step == Step::end) {
+                        break;
                     }
-                    const InputRows input{std::span<const Row>{&row, 1}};
-                    append(Evaluation{&table, &input, parameters, nullptr, &work, 0, &prepared.bindings});
+                    consume_work(work, BoundSelectRange::kWork);
+                    if (step == Step::selected) {
+                        project();
+                    }
+                }
+            } else {
+                while (checked_result(cursor.next_dense_bigints(cells))) {
+                    consume_work(work, BoundSelectRange::kWork);
+                    if (range.matches_bigint(cells[key.primary], bounds)) {
+                        project();
+                    }
                 }
             }
         } else {
-            scan([&](const Evaluation& evaluation, std::size_t) {
-                append(evaluation);
-                return remaining != std::uint64_t{0};
-            });
+            scan(
+                [&](const Evaluation& evaluation, std::size_t) {
+                    append(evaluation);
+                    return remaining != std::uint64_t{0};
+                },
+                true);
         }
         distinct_rows.reset();
         if (!prepared.streaming) {
@@ -11822,6 +11897,11 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
     if (pending_count) {
         cache.counts[cache.next_count] = pending_count;
         cache.next_count = (cache.next_count + 1) % cache.counts.size();
+    }
+    if (pending_text_gap) {
+        auto& gaps = cache.text_primary_gaps;
+        gaps.gaps[gaps.next] = std::move(pending_text_gap);
+        gaps.next = (gaps.next + 1) % gaps.gaps.size();
     }
     return result;
 } catch (ExecutionFailure& failure) {

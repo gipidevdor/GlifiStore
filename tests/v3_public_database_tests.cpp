@@ -780,8 +780,12 @@ void paged_count_reuse(const std::filesystem::path& path) {
 /// Completed ordered windows retain only the exact generation, input and bound shape.
 void paged_ordered_window_reuse(const std::filesystem::path& path) {
     const auto db = take(Database::open(path));
-    take(db.execute("CREATE TABLE ordered_windows (id BIGINT PRIMARY KEY, payload BIGINT NOT NULL)"));
-    take(db.execute("INSERT INTO ordered_windows VALUES (7, 70), (-2, -20), (4, 40), (0, 0), (12, 120)"));
+    take(db.execute("CREATE TABLE ordered_windows (id BIGINT PRIMARY KEY, payload BIGINT NOT NULL, "
+                    "a BIGINT NOT NULL, b BIGINT NOT NULL, c BIGINT NOT NULL, "
+                    "d BIGINT NOT NULL, e BIGINT NOT NULL, f BIGINT NOT NULL)"));
+    take(db.execute("INSERT INTO ordered_windows VALUES (7, 70, 0, 1, 2, 3, 4, 5), "
+                    "(-2, -20, 0, 1, 2, 3, 4, 5), (4, 40, 0, 1, 2, 3, 4, 5), "
+                    "(0, 0, 0, 1, 2, 3, 4, 5), (12, 120, 0, 1, 2, 3, 4, 5)"));
     constexpr auto sql = "SELECT id, payload FROM ordered_windows WHERE ? <= id AND id < ? "
                          "ORDER BY id OFFSET 1 ROW FETCH NEXT 2 ROWS ONLY";
     constexpr auto aliased =
@@ -912,6 +916,42 @@ void cold_text_point_reads(const std::filesystem::path& directory) {
                 "the admitted hit leaves both parameter diagnostics in their ordinary order");
     }
     require(read_bytes(damaged_path) == damaged, "the read paths leave the damaged checkpoint unchanged");
+}
+
+/// A checked binary interval keeps ordering, projected ownership and overflow fallback.
+void cold_text_range_reads(const std::filesystem::path& path) {
+    const std::string first{"a\0a", 3};
+    const std::string second{"a\0c", 3};
+    const std::string upper{"a\0z", 3};
+    const auto overflow = std::string{"a\0d", 3} + std::string(1024, 'x');
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1}));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE keyed (id BIGINT NOT NULL, code TEXT NOT NULL PRIMARY KEY, "
+                          "payload BIGINT NOT NULL) STORAGE ROW"));
+        take(seed.execute("INSERT INTO keyed VALUES (30, ?, 300), (20, ?, -20), (10, ?, 100), "
+                          "(40, 'outside', 400), (50, ?, 500)",
+                          upper, second, first, overflow));
+        success(seed.commit());
+    }
+
+    constexpr std::string_view sql = "SELECT code AS chosen, payload FROM keyed WHERE ? <= code AND code < ? "
+                                     "ORDER BY chosen OFFSET 1 ROW FETCH NEXT 2 ROWS ONLY";
+    const std::array<Value, 2> bounds{first, upper};
+    const std::vector<std::string> columns{"chosen", "payload"};
+    const std::vector<std::vector<Value>> expected{{second, std::int64_t{-20}},
+                                                   {overflow, std::int64_t{500}}};
+    const auto db = take(Database::open(path, {.max_workers = 1}));
+    const auto result = take(db.query(sql, bounds));
+    require(result.columns == columns &&
+                std::ranges::equal(result.rows, expected, {}, &glifistore::Row::values),
+            "binary bounds, ordered slicing and the overflow row produce the exact owning result");
+    auto pages = take(db.query_pages(sql, bounds));
+    const auto page = take(pages.next());
+    require(page && std::ranges::equal(*page, expected, {}, &glifistore::Row::values) && !take(pages.next()),
+            "the paged SQL entry point preserves the same projection, order and terminal state");
+    const std::array<Value, 2> null_bound{std::monostate{}, upper};
+    require(take(db.query(sql, null_bound)).rows.empty(), "a NULL lower bound retains SQL UNKNOWN");
 }
 
 /// A checked index page alone cannot justify a missing SQL row.
@@ -1648,6 +1688,7 @@ int main() try {
     paged_count_reuse(scratch.path() / "count-reuse.gsdb");
     paged_ordered_window_reuse(scratch.path() / "ordered-window-reuse.gsdb");
     cold_text_point_reads(scratch.path());
+    cold_text_range_reads(scratch.path() / "cold-text-range.gsdb");
     cold_index_miss_checks_live_rows(scratch.path() / "cold-index-directory-check.gsdb");
     paged_delete_composite_keys(scratch.path() / "paged-delete-composite.gsdb");
     paged_delete_demotes_keyless_segments(scratch.path() / "paged-delete-segment.gsdb");

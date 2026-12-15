@@ -3,7 +3,7 @@
 Release nativa su Apple M4 arm64. macOS 27.2.1 26B131. Libreria di riferimento `3.54.1`.
 Scala con **72/72 processi riusciti**, 8 forme misurate e fino a 1.000.000 righe × 30 colonne nella sezione principale.
 
-[Dati grezzi](raw.jsonl.gz) · [Tabella completa](summary.csv) · [Ambiente](environment.json)
+[Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-reference-2026-12-13/raw.jsonl.gz) · [Tabella completa](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-reference-2026-12-13/summary.csv) · [Ambiente](environment.json)
 
 ## 1.000.000 × 30 · File durevole · Tabella singola
 
@@ -86,7 +86,7 @@ Controllo a parte con una sola riga modificata e due colonne. Il totale somma, p
 | 10.000 × 2 | **25,00 ms** [22,94 ms–25,69 ms] | **11,92 ms** [11,88 ms–12,00 ms] |
 | 100.000 × 2 | **70,21 ms** [68,31 ms–71,20 ms] | **11,97 ms** [11,84 ms–12,09 ms] |
 
-[Campioni UPDATE](point-updates.jsonl.gz)
+[Campioni UPDATE](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-reference-2026-12-13/point-updates.jsonl.gz)
 
 ## Ordinamento senza indice · 30 colonne
 
@@ -101,7 +101,7 @@ Controllo su file con `ORDER BY score DESC, id ASC`, offset 13, 16 righe materia
 | 100.000 | V3 consolidato | 630,77 ms | 630,22 ms | 7,55 MiB |
 | 100.000 | Riferimento SQL | 9,72 ms | 8,90 ms | 8,66 MiB |
 
-[Campioni ordinamento](order_raw.jsonl) · [Mediane ordinamento](order_summary.json)
+[Campioni ordinamento](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-reference-2026-12-13/order_raw.jsonl) · [Mediane ordinamento](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-reference-2026-12-13/order_summary.json)
 
 ## Andamento alla scala maggiore
 

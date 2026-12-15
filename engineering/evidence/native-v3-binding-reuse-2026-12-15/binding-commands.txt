@@ -1,0 +1,62 @@
+Run on native macOS arm64 with a scratch parent on the measured volume.
+Set repo to GlifiStore and evidence to the directory holding this probe
+runner and patch. Build equivalent Release trees for the prior and the
+candidate. The prior source must match the candidate source manifest of
+the inline TEXT campaign dated 2026-12-15. Create disposable checkouts of
+911bf5a97cd1f82f45d8d5760e9c5120e424402c, addressed by the absolute paths
+prior and candidate. Apply the corresponding complete source patch and
+check the manifest.
+
+gzip -dc "$evidence/prior-source.patch.gz" | git -C "$prior" apply
+gzip -dc "$evidence/candidate-source.patch.gz" | git -C "$candidate" apply
+(cd "$prior" && shasum -c "$evidence/prior-source-sha256.txt")
+(cd "$candidate" && shasum -c "$evidence/candidate-source-sha256.txt")
+
+Run the same build commands from each checkout.
+
+export CLANG_FORMAT="$repo/.tools/venv/bin/clang-format"
+cmake --preset release -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build build --parallel 3 --target glifistore_reference_scale
+
+Use absolute paths to the two build trees and the campaign files.
+Create the scratch parent named by trials before running. The output
+directory named by measured must be new.
+
+python3 -B "$evidence/paired-binding.py" \
+  --repo "$repo" --prior-build "$prior/build" --candidate-build "$candidate/build" \
+  --scratch "$trials" --output "$measured" --patch "$evidence/binding-reads.patch.gz"
+
+Each process creates one disposable V3 database with a TEXT primary key
+and one BIGINT payload column. Setup and the seed commit run outside the
+read timer. The probe checks 64 warmups before timing 1,024 separate SQL
+queries, including returned labels and every ordered value. Each measured
+process runs one case. A hit alternates 64 known keys. Misses cycle
+between 64 keys above the fixture maximum. The warmups can establish the
+prior source's verified absent-key interval and the unfiltered count.
+FETCH FIRST 0 ROWS ONLY checks the zero-row query on the same table.
+Processes alternate prior/candidate order on successive pairs. Peak RSS
+includes the seed and the result checks. The runner admits only exact
+stock native Release flags and writes source and archive fingerprints.
+
+Run the integrated verification on the candidate after timing. Use the
+same explicit development library when configuring static analysis.
+
+cmake --build build --parallel 3
+ctest --output-on-failure --timeout 60 --parallel 2 --no-tests=error --test-dir build
+scripts/dev.sh format
+scripts/dev.sh format-check
+scripts/dev.sh verify
+scripts/dev.sh races
+cmake --preset analyze \
+  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+scripts/dev.sh analyze
+cmake -P scripts/check-documentation.cmake
+cmake -P scripts/build-pages.cmake
+
+The pinned performance runner checks the host before resolving source trees.
+Its documented admission diagnostic on the measured host is retained in
+protected-admission.log. The original host contract still requires 26B131.
