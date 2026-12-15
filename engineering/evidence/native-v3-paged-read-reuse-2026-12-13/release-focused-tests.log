@@ -1,0 +1,15 @@
+Test project /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-rationalize.1vgy6Rcg/fixed/build
+    Start 85: native_format
+1/2 Test #85: native_format ....................   Passed    3.14 sec
+    Start 34: paged_catalog_reader
+2/2 Test #34: paged_catalog_reader .............   Passed    1.01 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+concurrency    =   1.01 sec*proc (1 test)
+quick          =   4.15 sec*proc (2 tests)
+storage        =   1.01 sec*proc (1 test)
+tooling        =   3.14 sec*proc (1 test)
+
+Total Test time (real) =   4.16 sec

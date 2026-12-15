@@ -1,0 +1,14 @@
+{"arm": "prior", "mode": "file", "observation": {"point_hit": 667, "point_miss": 459, "range_16": 1895}, "order": ["prior", "current"], "pair": 1, "phase": "reads", "workload": "single"}
+{"arm": "current", "mode": "file", "observation": {"point_hit": 53084, "point_miss": 30917, "range_16": 20768479}, "order": ["prior", "current"], "pair": 1, "phase": "reads", "workload": "single"}
+{"arm": "current", "mode": "file", "observation": {"point_hit": 53500, "point_miss": 31125, "range_16": 20778771}, "order": ["current", "prior"], "pair": 2, "phase": "reads", "workload": "single"}
+{"arm": "prior", "mode": "file", "observation": {"point_hit": 583, "point_miss": 416, "range_16": 1583}, "order": ["current", "prior"], "pair": 2, "phase": "reads", "workload": "single"}
+{"arm": "prior", "mode": "file", "observation": {"point_hit": 542, "point_miss": 417, "range_16": 1583}, "order": ["prior", "current"], "pair": 3, "phase": "reads", "workload": "single"}
+{"arm": "current", "mode": "file", "observation": {"point_hit": 52958, "point_miss": 30834, "range_16": 20389729}, "order": ["prior", "current"], "pair": 3, "phase": "reads", "workload": "single"}
+{"arm": "current", "mode": "file", "observation": {"point_hit": 53333, "point_miss": 30875, "range_16": 20802854}, "order": ["current", "prior"], "pair": 4, "phase": "reads", "workload": "single"}
+{"arm": "prior", "mode": "file", "observation": {"point_hit": 583, "point_miss": 416, "range_16": 1667}, "order": ["current", "prior"], "pair": 4, "phase": "reads", "workload": "single"}
+{"arm": "prior", "mode": "file", "observation": {"point_hit": 583, "point_miss": 417, "range_16": 1667}, "order": ["prior", "current"], "pair": 5, "phase": "reads", "workload": "single"}
+{"arm": "current", "mode": "file", "observation": {"point_hit": 53083, "point_miss": 30708, "range_16": 20482229}, "order": ["prior", "current"], "pair": 5, "phase": "reads", "workload": "single"}
+{"arm": "current", "mode": "file", "observation": {"point_hit": 53333, "point_miss": 31084, "range_16": 17356958}, "order": ["current", "prior"], "pair": 6, "phase": "reads", "workload": "single"}
+{"arm": "prior", "mode": "file", "observation": {"point_hit": 542, "point_miss": 375, "range_16": 1562}, "order": ["current", "prior"], "pair": 6, "phase": "reads", "workload": "single"}
+{"arm": "prior", "mode": "file", "observation": {"point_hit": 583, "point_miss": 417, "range_16": 1667}, "order": ["prior", "current"], "pair": 7, "phase": "reads", "workload": "single"}
+{"arm": "current", "mode": "file", "observation": {"point_hit": 53291, "point_miss": 31125, "range_16": 20416416}, "order": ["prior", "current"], "pair": 7, "phase": "reads", "workload": "single"}

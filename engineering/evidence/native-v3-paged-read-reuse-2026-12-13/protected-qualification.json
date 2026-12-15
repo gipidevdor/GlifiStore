@@ -1,0 +1,41 @@
+{
+  "decisions": [
+    {
+      "case": {
+        "metric": "point_hit",
+        "mode": "file",
+        "phase": "reads",
+        "workload": "single"
+      },
+      "limit": "11/10",
+      "pairs": 7,
+      "ratio": "53333/583",
+      "result": "regression"
+    },
+    {
+      "case": {
+        "metric": "point_miss",
+        "mode": "file",
+        "phase": "reads",
+        "workload": "single"
+      },
+      "limit": "11/10",
+      "pairs": 7,
+      "ratio": "2375/32",
+      "result": "regression"
+    },
+    {
+      "case": {
+        "metric": "range_16",
+        "mode": "file",
+        "phase": "reads",
+        "workload": "single"
+      },
+      "limit": "11/10",
+      "pairs": 7,
+      "ratio": "20482229/1667",
+      "result": "regression"
+    }
+  ],
+  "result": "regression"
+}

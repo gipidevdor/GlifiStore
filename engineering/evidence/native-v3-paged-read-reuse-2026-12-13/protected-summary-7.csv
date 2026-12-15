@@ -1,0 +1,4 @@
+phase,mode,workload,metric,prior_median,current_median,median_paired_current_over_prior,min_paired_ratio,max_paired_ratio
+reads,file,single,point_hit,583,53291,91.480274,79.586207,98.400369
+reads,file,single,point_miss,417,30917,74.218750,67.357298,82.890667
+reads,file,single,range_16,1667,20482229,12286.880024,10959.619525,13126.197726
