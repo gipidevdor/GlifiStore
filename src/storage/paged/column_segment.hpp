@@ -34,6 +34,16 @@ struct SegmentRowWitness {
     bool operator==(const SegmentRowWitness&) const = default;
 };
 
+struct DenseBigintRange {
+    std::size_t column;
+    std::int64_t lower;
+    std::int64_t upper;
+
+    [[nodiscard]] bool contains(std::int64_t value) const noexcept {
+        return lower <= value && value <= upper;
+    }
+};
+
 using SegmentPageReader = std::function<Result<void>(PageRef, PageKind, std::span<std::byte>)>;
 using SegmentPageEncoder = std::function<Result<PageImage>(PageRef)>;
 using SegmentPageAppender = std::function<Result<PageRef>(const SegmentPageEncoder&)>;
@@ -99,12 +109,15 @@ class BigintSegmentReader {
     /// Resolve every cell in schema order and return an owning SQL row.
     [[nodiscard]] Result<Row> row(const RowDirectoryEntry& entry);
 
-    /// Resolve every nonnullable BIGINT lane into caller-owned scratch in schema order.
-    [[nodiscard]] Result<void> copy_dense_row(const RowDirectoryEntry& entry, std::span<std::int64_t> output);
+    /// Resolve every nonnullable BIGINT lane in schema order, or exclude a checked row by range.
+    /// The caller consumes output only after a successful true result.
+    [[nodiscard]] Result<bool> copy_dense_row(const RowDirectoryEntry& entry, std::span<std::int64_t> output,
+                                              const DenseBigintRange* range = nullptr);
 
-    /// Return only the named lanes in supplied order after checking the exact row witness.
-    [[nodiscard]] Result<Row> projected_row(const RowDirectoryEntry& entry,
-                                            std::span<const std::size_t> ordinals);
+    /// Replace the private result with named lanes after checking the exact row witness.
+    /// The caller discards the destination's contents on error.
+    [[nodiscard]] Result<void> project_row_into(const RowDirectoryEntry& entry,
+                                                std::span<const std::size_t> ordinals, Row& result);
 
   private:
     explicit BigintSegmentReader(std::unique_ptr<Impl> impl) noexcept;

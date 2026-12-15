@@ -490,8 +490,7 @@ write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLoca
                     const WalHeaderImage& log_header, const Window& window) {
     std::array<WalFramePrefix, kCommitFrames> prefixes;
     std::array<std::span<const std::byte>, 2 * kCommitFrames> slices;
-    detail::StorageCrc32c ordered_crc;
-    ordered_crc.update(log_header);
+    auto ordered_crc = detail::storage_crc32c(log_header);
     std::uint64_t offset = kWalHeaderBytes;
     for (std::uint64_t first = 0; first < header.frame_count;) {
         const auto count =
@@ -506,8 +505,7 @@ write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLoca
             prefixes[index] = encode_prepared_wal_prefix(image, ref);
             slices[2 * index] = prefixes[index];
             slices[2 * index + 1] = image;
-            ordered_crc.update(prefixes[index]);
-            ordered_crc.update(image);
+            ordered_crc = append_checked_wal_frame_crc(ordered_crc, prefixes[index]);
         }
         if (auto written = wal.write_slices(offset, std::span{slices}.first(2 * count)); !written) {
             return std::unexpected(std::move(written.error()));
@@ -516,7 +514,7 @@ write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLoca
         offset += count * kWalFrameBytes;
         first += count;
     }
-    return ordered_crc.checksum();
+    return ordered_crc;
 }
 
 /// Write live after-images in physical ID order without spanning an omitted address.

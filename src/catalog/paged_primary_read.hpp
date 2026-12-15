@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -37,6 +38,11 @@ struct PagedPrimaryReadWitness {
     std::optional<storage::paged::SegmentRowLocation> segment;
 };
 
+struct PagedPrimaryLocation {
+    std::uint64_t row_id{};
+    std::optional<storage::paged::SegmentRowLocation> segment;
+};
+
 /// Read one typed row through its bound unary index. The reader retains the admitted checkpoint.
 /// A witness is installed only after validating the exact row and its stored key.
 /// A nonempty expected record also binds the canonical inline bytes of the owning SQL snapshot.
@@ -52,7 +58,9 @@ read_paged_primary_row(const storage::paged::Anchor& anchor, const storage::page
 read_bound_paged_primary_row(const storage::paged::Anchor& anchor,
                              const storage::paged::TableDescriptor& table,
                              const storage::paged::SchemaDefinition& schema, std::size_t primary_column,
-                             const Value& key, const PagedCatalogPageReader& reader, std::size_t row_bytes);
+                             const Value& key, const PagedCatalogPageReader& reader, std::size_t row_bytes,
+                             std::uint64_t page_reads = std::numeric_limits<std::uint64_t>::max(),
+                             PagedPrimaryLocation* location = nullptr);
 
 /// Borrow the current checkpoint. The caller serializes access to the file during this call.
 [[nodiscard]] Result<std::optional<Row>>

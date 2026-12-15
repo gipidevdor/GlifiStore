@@ -1612,6 +1612,14 @@ void private_dense_point_update(const std::filesystem::path& path, bool consolid
         }
         {
             auto transaction = take(db.begin_transaction());
+            const std::array<Value, 1> absent{std::int64_t{3}};
+            require(take(transaction.execute(update, absent)).affected_rows == 0 &&
+                        take(transaction.query(point)).rows.at(0).values == before,
+                    "a checked absent key leaves the private view unchanged");
+            transaction.rollback();
+        }
+        {
+            auto transaction = take(db.begin_transaction());
             const std::array<Value, 2> surplus{std::int64_t{4}, std::int64_t{0}};
             const auto failed = transaction.execute("UPDATE edits SET a = 1 / 0 WHERE id = ?", surplus);
             require(!failed && failed.error().message == "invalid BIGINT division",
@@ -1629,6 +1637,11 @@ void private_dense_point_update(const std::filesystem::path& path, bool consolid
         success(writer.commit());
         require(take(prior.query(point)).rows.at(0).values == before,
                 "multi-table publication retains the earlier record for a pinned reader");
+        require(take(prior.execute("UPDATE edits SET a = a + 1 WHERE id = ?", key)).affected_rows == 1 &&
+                    take(prior.query(point)).rows.at(0).values ==
+                        std::vector<Value>{std::int64_t{8}, std::int64_t{8}},
+                "the point probe follows the writer's retained epoch after a newer publication");
+        reject(prior.commit(), ErrorCode::conflict, "an older point write cannot replace a newer table");
     }
     const auto db = take(Database::open(path));
     require(take(db.query(point)).rows.at(0).values == after &&

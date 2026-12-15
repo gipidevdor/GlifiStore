@@ -31,6 +31,67 @@ constexpr std::size_t kMaxRootBodyBytes =
 static_assert(kMaxRootBodyBytes <= kPagePayloadBytes);
 static_assert(kPagePayloadBytes <= std::numeric_limits<std::uint32_t>::max());
 
+using CrcBasis = std::array<std::uint32_t, 32>;
+constexpr std::size_t kCrcNibbleBits = 4;
+using CrcShift = std::array<std::array<std::uint32_t, 16>, sizeof(std::uint32_t) * 2>;
+
+/// Evaluate a linear CRC step represented by its values on single-bit states.
+[[nodiscard]] constexpr std::uint32_t apply_crc_basis(const CrcBasis& basis, std::uint32_t crc) noexcept {
+    std::uint32_t result = 0;
+    for (std::size_t column = 0; crc != 0; ++column, crc >>= 1U) {
+        if ((crc & 1U) != 0) {
+            result ^= basis[column];
+        }
+    }
+    return result;
+}
+
+/// Precompute a zero suffix as a linear transform using repeated squaring.
+[[nodiscard]] consteval CrcShift make_crc_shift(std::size_t bytes) noexcept {
+    CrcBasis shift;
+    CrcBasis power;
+    for (std::size_t column = 0; column < shift.size(); ++column) {
+        const auto bit = std::uint32_t{1} << column;
+        shift[column] = bit;
+        power[column] = core::detail::crc32c_step(bit, 0);
+    }
+    while (bytes != 0) {
+        if ((bytes & 1U) != 0) {
+            for (auto& bit : shift) {
+                bit = apply_crc_basis(power, bit);
+            }
+        }
+        bytes >>= 1U;
+        if (bytes != 0) {
+            auto next = power;
+            for (auto& bit : next) {
+                bit = apply_crc_basis(power, bit);
+            }
+            power = next;
+        }
+    }
+    CrcShift result;
+    for (std::size_t nibble = 0; nibble < result.size(); ++nibble) {
+        for (std::uint32_t value = 0; value < result[nibble].size(); ++value) {
+            result[nibble][value] = apply_crc_basis(shift, value << (kCrcNibbleBits * nibble));
+        }
+    }
+    return result;
+}
+
+constexpr auto kWalFrameShift = make_crc_shift(kWalFrameBytes);
+constexpr auto kWalFrameCrcShift = make_crc_shift(kWalFrameBytes - kWalFrameCrcOffset);
+
+/// Shift one CRC state by the fixed extent represented by the nibble tables.
+[[nodiscard]] std::uint32_t shift_crc(const CrcShift& shift, std::uint32_t crc) noexcept {
+    std::uint32_t result = 0;
+    for (const auto& nibble : shift) {
+        result ^= nibble[crc & 15U];
+        crc >>= kCrcNibbleBits;
+    }
+    return result;
+}
+
 /// Decode a fixed-width field from admitted little-endian wire bytes.
 template <core::UnsignedInteger T, std::size_t Offset, std::size_t Extent>
 [[nodiscard]] T get(std::span<const std::byte, Extent> bytes) noexcept {
@@ -405,6 +466,15 @@ WalFramePrefix encode_prepared_wal_prefix(std::span<const std::byte, kPageBytes>
     crc.update(image);
     put<std::uint32_t, kWalFrameCrcOffset>(out, crc.checksum());
     return bytes;
+}
+
+std::uint32_t append_checked_wal_frame_crc(std::uint32_t ordered_crc,
+                                           std::span<const std::byte, kWalFramePrefixBytes> prefix) noexcept {
+    const auto frame_crc = get<std::uint32_t, kWalFrameCrcOffset>(prefix);
+    // A little-endian replacement at the zeroed CRC field contributes its
+    // reflected zero-suffix shift. Combine finalized CRCs by XOR after shifting
+    // the preceding stream over the complete frame.
+    return shift_crc(kWalFrameShift, ordered_crc) ^ frame_crc ^ shift_crc(kWalFrameCrcShift, frame_crc);
 }
 
 /// Validate frame CRC and prove its embedded page belongs to the target.

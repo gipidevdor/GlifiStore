@@ -44,6 +44,10 @@ state, worker lifetime or publication. TSan is separate from ASan/UBSan; neither
 sanitizer proves all possible schedules. Controlled barriers and deterministic
 boundary cases complement scheduler-dependent stress.
 
+The combined `engine` test has a 120-second deadline in the ThreadSanitizer
+profile. The test exercises the qualified comparison and operator paths when
+the native SDK admits them. A deadline still reports a verification failure.
+
 Select additional mandatory local campaigns from the change's reviewed impact:
 
 | Change | Required verification before handoff |

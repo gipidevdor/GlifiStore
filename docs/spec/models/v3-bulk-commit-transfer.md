@@ -35,6 +35,35 @@ credit, live page or uninvolved gap. Both transfers are synchronous
 within immutable borrows. No whole frame or page is copied into a
 second lifetime owner.
 
+## Reuse the checked frame checksum
+
+The reference footer recurrence is a CRC32C over the canonical header
+and complete stored frames. Write `Z(n, x)` for the linear operation
+that advances the raw reflected CRC state `x` over `n` zero bytes.
+Z composes by adding byte lengths and distributes over XOR. For two
+byte strings A and B the finalized update is
+`crc(A || B) = Z(|B|, crc(A)) XOR crc(B)`. The initialization and final
+complements are already included in the two finalized inputs.
+
+Let F be the exact frame length and M the fixed offset of its CRC field.
+Let C be the calculated CRC with the four CRC bytes treated as zero.
+Writing C in little endian contributes `Z(F - M, C)` to the stored
+frame CRC. The first four of these bytes account for feeding the
+little-endian word into the reflected recurrence from zero. The
+remaining bytes advance the difference over the unchanged suffix.
+Thus each ordered step takes the prior finalized checksum P to
+`Z(F, P) XOR C XOR Z(F - M, C)`. Compute the two fixed shifts once
+as read-only linear lookup tables generated from the canonical byte
+recurrence. This preserves the ordinary full-byte oracle even for
+arbitrary prefix and page contents.
+
+The live writer advances the footer only after computing C from the
+actual frame bytes it is about to write. Complete WAL inspection
+advances the footer only after the actual stored frame passes its
+original CRC, page and admission checks. Installed pages still follow
+the original replay checks. Frame order, admission and first-failure
+behavior remain those of the complete-byte reference.
+
 For F frames of B bytes and transport window W, checking and sealing
 cost O(FB), bounded by the bytes that must reach both files. The live
 strategy uses O(W) scratch for prefixes and span descriptors, with
@@ -53,6 +82,9 @@ synchronous group completes. It performs O(FB) validation and transfer
 work with no extra image copies. A failure reports bounded prefix
 progress and makes no additional attempt to install anchors or retire
 WAL. The same vector path serves the deterministic native VFS faults.
+Each footer step adds constant arithmetic and reads no frame payload.
+The fixed shift tables occupy 1 KiB across both shifts and do not grow
+with page count, input skew or participants.
 
 Verify independent exact WAL and main byte oracles, partial writes beyond
 the first frame within a group, group boundaries, reserved gaps, and

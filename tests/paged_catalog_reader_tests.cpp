@@ -944,6 +944,22 @@ void projected_dense_cursor() {
     require(rewound && rewound->values == first->values,
             "immutable projected layout and returned cells survive rewind");
 
+    auto reusable = take(detail::PagedTableCursor::open(epoch, "projected", checked));
+    constexpr std::array<std::size_t, 2> reusable_lanes{1, 2};
+    success(reusable.prepare_projected_bigints(
+        reusable_lanes, detail::PagedTableCursor::BigintProjection::include_row_records));
+    Row scratch;
+    require(take(reusable.next_projected_bigints_into(scratch)) && scratch.values == first->values,
+            "reused destination yields the owning segment result");
+    const auto* storage = scratch.values.data();
+    require(take(reusable.next_projected_bigints_into(scratch)) && scratch.values == last->values &&
+                scratch.values.data() == storage && !take(reusable.next_projected_bigints_into(scratch)),
+            "checked inline rows reuse the segment allocation and preserve the ordinary end");
+    success(reusable.rewind());
+    require(take(reusable.next_projected_bigints_into(scratch)) && scratch.values == first->values &&
+                scratch.values.data() == storage,
+            "rewind uses the remaining checked reads and retains the private row allocation");
+
     auto constants = take(detail::PagedTableCursor::open(epoch, "projected", checked));
     success(constants.prepare_projected_bigints({}));
     const auto before_constant = column_reads;
@@ -1020,6 +1036,17 @@ void projected_dense_cursor() {
             "a malformed omitted lane still rejects a nonmatching row");
     require(filtered_error.error().message == full_error.error().message,
             "the filtered dense read preserves the ordinary first malformed lane diagnostic");
+    auto reusable_invalid = take(detail::PagedTableCursor::open(epoch, "projected", invalid_record.reader()));
+    success(reusable_invalid.prepare_projected_bigints(
+        lane, detail::PagedTableCursor::BigintProjection::include_row_records));
+    require(take(reusable_invalid.next_projected_bigints_into(scratch)),
+            "a reused destination admits the valid segment before the malformed row");
+    const auto reuse_error = reusable_invalid.next_projected_bigints_into(scratch);
+    rejects(reuse_error, ErrorCode::corruption, "reused destination retains omitted-lane validation");
+    require(reuse_error.error().message == full_error.error().message,
+            "reused destination reports the ordinary first malformed lane diagnostic");
+    rejects(reusable_invalid.next_projected_bigints_into(scratch), ErrorCode::closed,
+            "the first reached I/O or decode error closes a reused destination cursor");
     rejects(filtered.next_dense_bigints(dense, outside), ErrorCode::closed,
             "a failed selective read closes the cursor");
 }

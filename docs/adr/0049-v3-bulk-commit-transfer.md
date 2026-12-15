@@ -16,6 +16,10 @@ inside one existing read window. This uses the same prefix semantics
 and synchronizations as the live path. Failed reads and checked
 rejections keep the original ordered progress described in the model.
 
+The live writer and complete WAL inspection use the verified frame CRC
+to advance the ordered footer checksum by a fixed linear transform.
+The canonical bytes, required checks and persistence order are unchanged.
+
 Use the existing checked positional slice API with a fixed maximum window.
 Wave boundaries are transfer boundaries only. Before a successful return
 the two anchors are synchronized and the WAL is retired in the same order.

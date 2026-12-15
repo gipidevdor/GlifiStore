@@ -256,8 +256,8 @@ read_paged_primary_row(const paged::Anchor& anchor, const paged::RootSet& roots,
 [[nodiscard]] Result<std::optional<Row>>
 read_bound_paged_primary_row(const paged::Anchor& anchor, const paged::TableDescriptor& table,
                              const paged::SchemaDefinition& schema, std::size_t primary_column,
-                             const Value& key, const PagedCatalogPageReader& reader,
-                             std::size_t row_bytes) try {
+                             const Value& key, const PagedCatalogPageReader& reader, std::size_t row_bytes,
+                             std::uint64_t page_reads, PagedPrimaryLocation* location) try {
     if (!reader || !paged::valid_anchor(anchor) || primary_column >= schema.columns.size() ||
         !schema.columns[primary_column].primary_key) {
         return paged::page_error(ErrorCode::invalid_argument, "invalid bound paged primary column");
@@ -266,14 +266,16 @@ read_bound_paged_primary_row(const paged::Anchor& anchor, const paged::TableDesc
     const paged::PrimaryIndexBinding binding{table.table_id, table.schema_version,
                                              schema.columns[primary_column].type,
                                              static_cast<std::uint32_t>(primary_column)};
-    auto remaining = std::numeric_limits<std::uint64_t>::max();
-    const PagedCatalogPageReader checked = read_checked_point_page(anchor, reader, remaining);
+    const PagedCatalogPageReader checked = read_checked_point_page(anchor, reader, page_reads);
     auto row = read_indexed_record(anchor, table, schema, binding, key, checked, row_bytes);
     if (!row) {
         return std::unexpected(std::move(row.error()));
     }
     if (!*row) {
         return std::nullopt;
+    }
+    if (location) {
+        *location = {(**row).id, (**row).segment};
     }
     return std::move((**row).row);
 } catch (const std::bad_alloc&) {

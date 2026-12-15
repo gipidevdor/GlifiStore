@@ -32,7 +32,7 @@ comprende il popolamento e la verifica. A 100.000 righe resta tra
 15,45 e 15,66 MiB nelle mediane dei bracci. Le lunghezze e le allocazioni
 del file coincidono per ciascuna forma.
 
-[Tabella completa](summary.csv) · [52 osservazioni](raw.jsonl.gz) · [Ambiente e impronte](environment.json)
+[Tabella completa](https://github.com/gipidevdor/GlifiStore/blob/2dd877604c8597da49c722e807d9bca5462ec669/engineering/evidence/native-v3-binding-reuse-2026-12-15/summary.csv) · [52 osservazioni](https://github.com/gipidevdor/GlifiStore/blob/2dd877604c8597da49c722e807d9bca5462ec669/engineering/evidence/native-v3-binding-reuse-2026-12-15/raw.jsonl.gz) · [Ambiente e impronte](environment.json)
 
 ## Controllo della prima lettura
 
@@ -51,7 +51,7 @@ I rapporti appaiati per la prima chiamata variano tra 0,917 e 1,466 nel
 delta e tra 0,988 e 1,106 nel consolidato. Le tre coppie per forma
 documentano la variabilità della prima lettura.
 
-[Tabella di controllo](count-summary.csv) · [12 osservazioni di scala](count-scale.jsonl.gz) · [Riproduzione del controllo](cold-count-commands.txt)
+[Tabella di controllo](https://github.com/gipidevdor/GlifiStore/blob/2dd877604c8597da49c722e807d9bca5462ec669/engineering/evidence/native-v3-binding-reuse-2026-12-15/count-summary.csv) · [12 osservazioni di scala](https://github.com/gipidevdor/GlifiStore/blob/2dd877604c8597da49c722e807d9bca5462ec669/engineering/evidence/native-v3-binding-reuse-2026-12-15/count-scale.jsonl.gz) · [Riproduzione del controllo](cold-count-commands.txt)
 
 ## Riuso e verifiche
 
@@ -91,6 +91,9 @@ dell'epoch. Le misure e i profili conservati usano il sorgente definitivo.
 ## Riproduzione
 
 [Comandi](binding-commands.txt) · [Sorgenti prima](prior-source-sha256.txt) · [Sorgenti candidato](candidate-source-sha256.txt) · [Impronte](SHA256SUMS)
+
+Le tabelle e le osservazioni di questa campagna restano accessibili al commit Git
+`2dd877604c8597da49c722e807d9bca5462ec669`. [Impronte originali](https://github.com/gipidevdor/GlifiStore/blob/2dd877604c8597da49c722e807d9bca5462ec669/engineering/evidence/native-v3-binding-reuse-2026-12-15/SHA256SUMS)
 
 Le osservazioni della campagna del 13 dicembre sono disponibili nel commit
 Git `ba427beead25c0a1d4327c762d71ba4eee844be4`.

@@ -150,8 +150,8 @@ void store_text(std::span<std::byte> bytes, std::string_view text) {
 }
 
 /// Computes the independent CRC byte by byte for comparison with the native path.
-std::uint32_t checksum(std::span<const std::byte> bytes) {
-    std::uint32_t value = ~std::uint32_t{0};
+std::uint32_t checksum(std::span<const std::byte> bytes, std::uint32_t prefix = 0) {
+    std::uint32_t value = ~prefix;
     for (const auto byte : bytes) {
         value ^= std::to_integer<std::uint8_t>(byte);
         for (unsigned bit = 0; bit != 8; ++bit) {
@@ -159,6 +159,29 @@ std::uint32_t checksum(std::span<const std::byte> bytes) {
         }
     }
     return ~value;
+}
+
+/// Compare fixed checksum shifts with the full byte recurrence and every prior state basis bit.
+void ordered_wal_crc_matches_full_bytes() {
+    std::array<std::byte, kFrameBytes> frame{};
+    const auto prefix = std::span{frame}.first<kFramePrefixBytes>();
+    std::uint32_t expected = 0;
+    std::uint32_t actual = 0;
+    for (std::size_t ordinal = 0; ordinal < 9; ++ordinal) {
+        for (std::size_t index = 0; index < frame.size(); ++index) {
+            frame[index] = static_cast<std::byte>((index * 13U + ordinal * 29U) & 255U);
+        }
+        store(prefix, 16, 0, 4);
+        store(prefix, 16, checksum(frame), 4);
+        expected = checksum(frame, expected);
+        actual = paged::append_checked_wal_frame_crc(actual, prefix);
+        require(actual == expected, "ordered checksum matches every complete frame prefix");
+    }
+    for (std::size_t bit = 0; bit < 32; ++bit) {
+        const auto initial = std::uint32_t{1} << bit;
+        require(paged::append_checked_wal_frame_crc(initial, prefix) == checksum(frame, initial),
+                "ordered checksum agrees on every preceding CRC basis bit");
+    }
 }
 
 struct TestRoot {
@@ -2076,6 +2099,7 @@ void interrupted_reclamation(const Scratch& scratch) {
 /// Runs paged file commit, recovery and replay fault witnesses.
 int main() {
     try {
+        ordered_wal_crc_matches_full_bytes();
         const Scratch scratch;
         const RecoveryFixture fixture;
         create_commit_and_lazy_fault_in(scratch, fixture);

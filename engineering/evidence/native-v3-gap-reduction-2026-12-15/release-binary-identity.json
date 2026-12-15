@@ -1,0 +1,13 @@
+{
+  "test_configuration_change": [
+    "cmake/QualityChecks.cmake"
+  ],
+  "byte_identical_after_change": {
+    "libglifistore_engine.a": "a6a5dfae223d94d10ccd55375ea26cdeafd6de5b4a6107a71d97334fb50b6308",
+    "libglifistore_storage.a": "6b318dad45de5071d8b7604a660c7a52b05eb01046b12d483bcc2f665b6bd49e",
+    "libglifistore_grammar.a": "d9ab3e0c232a826e6719818b96002b8485f40e602aaa8dcd732e16fef6fb8a00",
+    "libglifistore_foundation.a": "a9ba20a4024899363c7fc9e7bf1c4eac7ffcb7ef7e733fbe25c91c21a27c23a1",
+    "glifistore_reference_scale": "33a2bbc4ab1ad5cd37d7842a43fe25b2fce4988ef22d3b490eb91132d9c5f340",
+    "compile_commands.json": "e3b3ad23bc399ff6b005126ede1bdb6c4cde26b771e31208827d216b0823451f"
+  }
+}

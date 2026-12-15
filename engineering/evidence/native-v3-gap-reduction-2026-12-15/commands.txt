@@ -1,0 +1,40 @@
+Measured base revision: 2dd877604c8597da49c722e807d9bca5462ec669
+
+Use the base revision in a clean source tree. Apply candidate-source.patch.gz
+to a second copy, or use the candidate tree with the same source manifest.
+Configure both with the normal native Release preset, the pinned formatter,
+the independent development library and compile command export.
+
+cmake --preset release -G Ninja -S "$source" -B "$release_build" +  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON +  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON +  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include +  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$release_build" --parallel 3 --target all glifistore_reference_scale
+
+Set evidence to this report directory. Use an existing disposable scratch
+parent on the measured filesystem and new output directories. Run the
+campaigns sequentially with no concurrent build or timing process.
+
+python3 -B "$evidence/native-scale.py" +  --repo "$candidate_source" --prior-source "$prior_source" +  --prior-build "$prior_release" --candidate-build "$candidate_release" +  --scratch "$scratch" --output "$scale_results"
+
+python3 -B "$evidence/paired-staged.py" +  --repo "$candidate_source" --prior-source "$prior_source" --candidate-source "$candidate_source" +  --prior-build "$prior_release" --candidate-build "$candidate_release" +  --scratch "$scratch" --output "$staged_results" +  --probe "$candidate_source/engineering/evidence/native-v3-wal-apply-2026-12-15/staged-wal.cpp"
+
+The SDK audit compares the captured Release executor translation using two
+SDK roots. The second SDK is also the compiler's default in this campaign.
+Run the direct witness and the full native tests on the candidate.
+
+python3 -B "$evidence/audit-comparison-headers.py" --build "$candidate_release" +  --old-sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk +  --current-sdk /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk --output "$sdk_audit"
+/usr/bin/c++ -O3 -DNDEBUG -std=c++23 -arch arm64 +  -I "$candidate_source/src" -I "$candidate_source/include" +  "$evidence/verify-comparison-sdk.cpp" "$candidate_source/src/platform/ordered_sort_work.cpp" -o "$sdk_witness"
+"$sdk_witness"
+
+ctest --test-dir "$candidate_release" --output-on-failure --timeout 120 --no-tests=error --parallel 3
+cmake -DBUILD_DIR="$candidate_release" -DCONFIG=Release -P "$candidate_source/scripts/verify-install.cmake"
+
+Configure independent native trees with the sanitizers, tsan and analyze
+presets. Use the same explicit reference development library where enabled.
+Build the sanitizer suite, glifistore_race_checks and glifistore_static_checks,
+respectively. Run the full ASan/UBSan selection and the TSan concurrency label.
+Apply verification-timeout.patch.gz for the final TSan deadline. It only
+changes the deadline of the combined engine test under ThreadSanitizer.
+release-binary-identity.json records the unchanged Release binaries and
+compiler commands after this adjustment.
+
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 +  ctest --test-dir "$sanitizers_build" --output-on-failure --timeout 120 --no-tests=error --parallel 2
+TSAN_OPTIONS=halt_on_error=1 +  ctest --test-dir "$tsan_build" -L concurrency --output-on-failure --timeout 120 --no-tests=error --parallel 1

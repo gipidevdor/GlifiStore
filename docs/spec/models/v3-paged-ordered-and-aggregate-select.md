@@ -79,9 +79,9 @@ ordinary projector and sorter. This adds O(C) bounded scratch, avoids
 per-row ownership of nonmatches and keeps the complete original input
 read on a miss. A projected-lane cursor retains its own demand order.
 
-For an unconsolidated source with at least eight fixed BIGINT columns, a
-nonempty interval of at most 128 signed keys can settle rejection before
-copying every payload value. Normalize admitted endpoints to inclusive
+For a source with at least eight fixed BIGINT columns, a nonempty interval
+of at most 128 signed keys can settle rejection before copying every inline
+payload value. Normalize admitted endpoints to inclusive
 bounds only after checking signed extremes and the unsigned distance.
 The selective inline decoder checks the complete record carrier, extent,
 byte budget and every tag before reading the one key lane. All payload
@@ -92,8 +92,14 @@ original predicate work before advancing again. For a key inside the
 interval, decode the complete row while the same record remains borrowed.
 A declined selective decode uses the original complete reader, which
 retains its first diagnostic. A failure closes the cursor and exposes no
-partial output. The segment and mixed routes, wider intervals and empty
-normalized ranges keep the ordinary complete reader.
+partial output. The same admitted range can use the
+[retained nonnullable segment tile](v3-durable-column-segments.md) for a
+segment locator. The initial row in each such tile resolves every column
+in the ordinary order. Later excluded rows in that tile settle their exact
+locator witness and use the checked key without copying the other lanes.
+Mixed placement chooses the segment or checked record path for each
+locator. Wider intervals and empty normalized ranges retain the original
+complete reader.
 
 The selective route preserves the number and order of all storage reads.
 For N rows, C source columns and K matching rows, it checks N × C tags,

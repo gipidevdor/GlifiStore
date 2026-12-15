@@ -545,26 +545,16 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
     auto candidate =
         std::make_unique<PrivateTable>(source.schema, source.storage, previous && previous->created);
     if (const auto* update = std::get_if<sql::Update>(&statement); update && !previous) {
-        const auto& epoch = *state_->epoch;
-        const PagedCatalogPageReader reader = [&](paged::PageRef page, paged::PageKind kind,
-                                                  std::span<std::byte> bytes) {
-            return state_->file.read_snapshot_page(epoch, page, kind, bytes);
-        };
-        const auto probe = [&](const Value& key) -> Result<std::optional<PagedWriteRow>> {
-            PagedPrimaryReadWitness witness{};
-            auto row = read_paged_primary_row(epoch.anchor(), epoch.roots(), name, key, reader,
-                                              kSqlMutationPointReadLimits, &witness);
-            if (!row) {
-                return std::unexpected(std::move(row.error()));
-            }
-            if (!*row) {
-                return std::nullopt;
-            }
-            if (witness.table != *descriptor || witness.row_id == 0 ||
-                (witness.segment && witness.segment->ordinal != witness.row_id - 1)) {
-                return bad_geometry();
-            }
-            return std::optional{PagedWriteRow{witness.row_id, std::move(**row)}};
+        // The dense evaluator probes only unary schemas with at most 32 columns.
+        // The schema prefix and every possible column/key header are smaller than a page.
+        constexpr auto bound_schema_bytes =
+            (1 + kMaxPagedPrimaryPointColumns) * paged::kMaxSchemaNameBytes + paged::kPageBytes;
+        static_assert(bound_schema_bytes <= kSqlMutationPointReadLimits.schema_bytes);
+        const auto probe = [&](const Value& key) {
+            return cursor->probe_mutation_point(*descriptor, key).transform([](auto&& point) {
+                return std::move(point).transform(
+                    [](auto&& hit) { return PagedWriteRow{hit.row_id, std::move(hit.values)}; });
+            });
         };
         auto staged = prepare_paged_point_update(source, *update, parameters, probe);
         if (!staged) {

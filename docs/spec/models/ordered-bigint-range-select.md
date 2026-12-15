@@ -50,9 +50,11 @@ most two logarithmic lookups and one `O(C)` shape check before ordinary work.
 
 ## Exact sort work on the qualified native library
 
-The platform adapter admits only the reviewed Apple arm64 Clang build
-`21000401` with macOS SDK 27.2 and libc++ headers `220106`, with debug
-hardening and range randomization disabled. The library's
+The platform adapter admits Apple arm64 Clang build `21000401`,
+libc++ header version `220106` and macOS SDK `270200` or `270300`.
+Debug hardening and unspecified-order randomization must be disabled.
+The exact SDK admission is a checked dependency of the native comparison
+strategy. The library's
 `ranges::sort` uses non-branchless introsort for the owning Row
 comparator. For a strictly increasing range, sizes below 24 use
 `max(n-1, 0)` comparisons. At 24 through 128 rows, selecting the
@@ -63,6 +65,20 @@ the pivot. Both incomplete insertion sorts then finish with `n-3`
 comparisons in total. The combined charges are therefore `2n+1` and
 `2n+6`, respectively. The ordinary path remains available on other
 native compiler, SDK and library combinations.
+
+| Guard | Transition and refinement |
+| --- | --- |
+| The compiler, SDK and libc++ combination admits the known comparison schedule | The executor may select its qualified physical strategy. Preserve the ordinary comparison order, the work debit for each reached comparison, representative and tied-key order, and the same first checked failure. |
+| A dependency differs | Select the ordinary executor. Physical admission takes constant time without I/O. |
+| The SDK admission expands | Compare the transitive library sources and active compile choices for sorting and tree membership. Run actual native comparison traces, SQL boundary and failure cases, and paired Release controls before accepting the new SDK. |
+
+The admission is also shared by paged sort and ranking coordinates, bounded
+sort windows, ordered join and subquery coordinates, DISTINCT membership,
+and count-only GROUP BY. These routes retain their own storage and output
+limits. The admission itself adds no retained state. The [paged result
+model](v3-paged-statement-results.md), [group model](v3-paged-grouping.md)
+and [DISTINCT model](sql-select-quantifier.md) define the corresponding
+comparison and failure obligations.
 
 Verification compares the counted ordinary comparator with the adapter
 on the admitted native Row representation, including 23/24, 128/129

@@ -613,6 +613,10 @@ void durable_column_segment_round_trip() {
     const auto null_row = take(segment.row(fixture.locator(1)));
     require(null_row.values == std::vector<Value>{kMin + 1, std::monostate{}} && fixture.data_reads == 2,
             "SQL NULL uses only its selected bitmap lane");
+    const paged::DenseBigintRange absent{0, kMax, kMax};
+    std::array<std::int64_t, 2> scratch{};
+    expect_error(segment.copy_dense_row(fixture.locator(1), scratch, &absent), ErrorCode::corruption,
+                 "an excluding range still reaches NULL in a dense row of a nullable segment");
     const auto tail = take(segment.row(fixture.locator(rows - 1)));
     require(tail.values == std::vector<Value>{kMin + static_cast<std::int64_t>(rows - 1),
                                               static_cast<std::int64_t>(rows)},
@@ -638,6 +642,58 @@ void durable_column_segment_round_trip() {
             "reading the first column leaves an unrelated corrupt column untouched");
     expect_error(projected.row(fixture.locator(0)), ErrorCode::corruption,
                  "the first reached corrupt column fails the owning row");
+}
+
+/// Check retained dense range exclusion, exact locator validation and invalidation on a projected miss.
+void durable_column_segment_dense_range() {
+    using glifistore::Column;
+    using glifistore::SqlType;
+    const std::array columns{Column{"id", SqlType::bigint, true, false},
+                             Column{"measure", SqlType::bigint, false, false}};
+    constexpr std::uint64_t rows = kBigintColumnBlockRows + 1;
+    SegmentFixture fixture;
+    const auto manifest =
+        take(paged::write_bigint_segment(fixture.identity, fixture.owner, rows, columns, fixture.row_source(),
+                                         fixture.data_source(), fixture.append()));
+    const auto read = fixture.reader();
+    const auto descriptor = fixture.table(manifest, rows);
+    auto segment = take(paged::BigintSegmentReader::open(fixture.anchor(), descriptor, columns, read));
+    const paged::DenseBigintRange match{1, 2, 2};
+    std::array<std::int64_t, 2> scratch{};
+    require(!take(segment.copy_dense_row(fixture.locator(0), scratch, &match)) && fixture.data_reads == 2,
+            "an initial range miss still validates both column blocks");
+    scratch = {};
+    require(!take(segment.copy_dense_row(fixture.locator(2), scratch, &match)) &&
+                scratch == std::array<std::int64_t, 2>{} && fixture.data_reads == 2,
+            "a retained range miss leaves the other decoded lanes untouched");
+
+    auto stale = fixture.locator(2);
+    --stale.version;
+    expect_error(segment.copy_dense_row(stale, scratch, &match), ErrorCode::corruption,
+                 "a retained tile still checks the exact row witness");
+    require(take(segment.copy_dense_row(fixture.locator(1), scratch, &match)) &&
+                scratch == std::array<std::int64_t, 2>{kMin + 1, 2} && fixture.data_reads == 2,
+            "a retained range hit emits every column in schema order");
+
+    require(take(segment.value(fixture.locator(rows - 1), 1)) == static_cast<std::int64_t>(rows),
+            "a projected read loads a different tile in the same column frame");
+    require(take(segment.copy_dense_row(fixture.locator(1), scratch, &match)) &&
+                scratch == std::array<std::int64_t, 2>{kMin + 1, 2},
+            "a projected tile change invalidates complete dense readiness");
+    const paged::DenseBigintRange tail_match{1, static_cast<std::int64_t>(rows),
+                                             static_cast<std::int64_t>(rows)};
+    require(take(segment.copy_dense_row(fixture.locator(rows - 1), scratch, &tail_match)) &&
+                scratch == std::array<std::int64_t, 2>{kMin + static_cast<std::int64_t>(rows - 1),
+                                                       static_cast<std::int64_t>(rows)},
+            "the last short tile admits exactly its signed endpoint and one live row");
+    expect_error(segment.copy_dense_row(fixture.locator(rows), scratch, &tail_match), ErrorCode::corruption,
+                 "a warmed short tile cannot expose a padded ordinal");
+
+    fixture.pages[3].back() = std::byte{1};
+    auto corrupt = take(paged::BigintSegmentReader::open(fixture.anchor(), descriptor, columns, read));
+    const paged::DenseBigintRange missing_key{0, kMax, kMax};
+    expect_error(corrupt.copy_dense_row(fixture.locator(0), scratch, &missing_key), ErrorCode::corruption,
+                 "a first range miss still rejects corruption in the nonfilter column");
 }
 
 /// Reach a later radix leaf and verify that preparation rejects before invoking a source.
@@ -689,6 +745,7 @@ int main() {
         nullable_validation_preserves_error_ordinals();
         paged_column_block_binding();
         durable_column_segment_round_trip();
+        durable_column_segment_dense_range();
         durable_column_segment_radix_and_admission();
         std::cout << "BIGINT column blocks passed canonical bytes, 65 widths, nullable range and corruption "
                      "checks\n";

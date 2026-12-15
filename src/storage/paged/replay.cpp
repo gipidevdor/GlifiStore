@@ -79,8 +79,7 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
         return std::unexpected(Error{ErrorCode::corruption, "trailing bytes after paged WAL footer"});
     }
 
-    detail::StorageCrc32c ordered;
-    ordered.update(header_bytes);
+    auto ordered_crc = detail::storage_crc32c(header_bytes);
     std::uint64_t previous = 0;
     auto covered_tail = header->base.high_water;
     bool found_root = false;
@@ -124,7 +123,7 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
             }
             found_root = true;
         }
-        ordered.update(frame);
+        ordered_crc = append_checked_wal_frame_crc(ordered_crc, frame.first<kWalFramePrefixBytes>());
         return {};
     };
 
@@ -146,7 +145,7 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
         return std::unexpected(footer.error());
     }
     if (footer->generation != header->target.generation || footer->frame_count != header->frame_count ||
-        footer->ordered_crc != ordered.checksum()) {
+        footer->ordered_crc != ordered_crc) {
         return std::unexpected(
             Error{ErrorCode::corruption, "paged WAL footer does not bind the transaction"});
     }

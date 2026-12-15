@@ -623,6 +623,7 @@ struct BigintSegmentReader::Impl {
     }
 
     [[nodiscard]] Result<void> get_tile(ColumnFrame& frame, std::uint64_t first, std::size_t column) {
+        first_dense_tile = kUnreadOrdinal;
         const auto group_first = first / kGroupRows * kGroupRows;
         const auto index = static_cast<std::size_t>((first - group_first) / kTileRows);
         if (columns.size() <= kMaxRawCacheColumns) {
@@ -668,12 +669,13 @@ struct BigintSegmentReader::Impl {
 
     /// Resolve one immutable locator before borrowing any reached column blocks.
     template <std::ranges::sized_range Ordinals>
-    [[nodiscard]] Result<Row> project(const RowDirectoryEntry& entry, const Ordinals& ordinals) {
+    [[nodiscard]] Result<void> project(const RowDirectoryEntry& entry, const Ordinals& ordinals,
+                                       Row& result) {
         auto ordinal = checked_ordinal(entry);
         if (!ordinal) {
             return std::unexpected(std::move(ordinal.error()));
         }
-        Row result;
+        result.values.clear();
         result.values.reserve(std::ranges::size(ordinals));
         for (const auto column : ordinals) {
             auto value = load_value(*ordinal, column);
@@ -686,7 +688,7 @@ struct BigintSegmentReader::Impl {
                 result.values.emplace_back(std::monostate{});
             }
         }
-        return result;
+        return {};
     }
 
     const Anchor anchor;
@@ -700,6 +702,7 @@ struct BigintSegmentReader::Impl {
     std::vector<std::unique_ptr<ColumnFrame>> frames;
     std::array<SegmentRowWitness, kTileRows> witnesses{};
     std::uint64_t first_witness = kUnreadOrdinal;
+    std::uint64_t first_dense_tile = kUnreadOrdinal;
 };
 
 BigintSegmentReader::BigintSegmentReader(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
@@ -829,24 +832,41 @@ Result<Row> BigintSegmentReader::row(const RowDirectoryEntry& entry) try {
     if (!impl_) {
         return page_error(ErrorCode::closed, "paged BIGINT column segment is closed");
     }
-    return impl_->project(entry, std::views::iota(std::size_t{0}, impl_->shape.columns));
+    Row result;
+    if (auto projected =
+            impl_->project(entry, std::views::iota(std::size_t{0}, impl_->shape.columns), result);
+        !projected) {
+        return std::unexpected(std::move(projected.error()));
+    }
+    return result;
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");
 }
 
-Result<void> BigintSegmentReader::copy_dense_row(const RowDirectoryEntry& entry,
-                                                 std::span<std::int64_t> output) try {
+Result<bool> BigintSegmentReader::copy_dense_row(const RowDirectoryEntry& entry,
+                                                 std::span<std::int64_t> output,
+                                                 const DenseBigintRange* range) try {
     if (!impl_) {
         return page_error(ErrorCode::closed, "paged BIGINT column segment is closed");
     }
-    if (output.size() != impl_->shape.columns) {
+    if (output.size() != impl_->shape.columns || (range && range->column >= output.size())) {
         return page_error(ErrorCode::invalid_argument,
                           "paged dense BIGINT row differs from the segment schema");
     }
     auto ordinal = impl_->checked_ordinal(entry);
     if (!ordinal) {
         return std::unexpected(std::move(ordinal.error()));
+    }
+    const auto lane = static_cast<std::size_t>(*ordinal % kTileRows);
+    const auto first = *ordinal - lane;
+    if (impl_->first_dense_tile == first) {
+        if (range && !range->contains(impl_->frames[range->column]->values[lane])) {
+            return false;
+        }
+        std::ranges::transform(impl_->frames, output.begin(),
+                               [lane](const auto& frame) { return frame->values[lane]; });
+        return true;
     }
     for (std::size_t column = 0; column < output.size(); ++column) {
         auto value = impl_->load_value(*ordinal, column);
@@ -858,14 +878,17 @@ Result<void> BigintSegmentReader::copy_dense_row(const RowDirectoryEntry& entry,
         }
         output[column] = **value;
     }
-    return {};
+    if (std::ranges::none_of(impl_->columns, &Column::nullable)) {
+        impl_->first_dense_tile = first;
+    }
+    return !range || range->contains(output[range->column]);
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");
 }
 
-Result<Row> BigintSegmentReader::projected_row(const RowDirectoryEntry& entry,
-                                               std::span<const std::size_t> ordinals) try {
+Result<void> BigintSegmentReader::project_row_into(const RowDirectoryEntry& entry,
+                                                   std::span<const std::size_t> ordinals, Row& result) try {
     if (!impl_) {
         return page_error(ErrorCode::closed, "paged BIGINT column segment is closed");
     }
@@ -873,7 +896,7 @@ Result<Row> BigintSegmentReader::projected_row(const RowDirectoryEntry& entry,
         std::ranges::any_of(ordinals, [&](std::size_t column) { return column >= impl_->shape.columns; })) {
         return page_error(ErrorCode::invalid_argument, "paged BIGINT column exceeds the segment schema");
     }
-    return impl_->project(entry, ordinals);
+    return impl_->project(entry, ordinals, result);
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");

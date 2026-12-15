@@ -75,6 +75,16 @@ acceptance evidence.
 
 ### Changed
 
+- The verified native comparison paths admit SDK 27.3 for the reviewed
+  Apple Clang and libc++ combination. Durable BIGINT scans reuse projected
+  row storage, and a narrow consolidated range can reject keys before
+  copying the remaining lanes of a checked tile.
+  [Native results](engineering/evidence/native-v3-gap-reduction-2026-12-15/README.md)
+- Sparse durable UPDATE borrows the statement cursor's checked primary
+  binding. WAL write and inspection reuse the verified frame CRC to
+  compute the ordered footer CRC without a second payload pass.
+  [Private updates](docs/spec/models/v3-private-paged-sql.md) ·
+  [WAL transfers](docs/spec/models/v3-bulk-commit-transfer.md)
 - File-backed SELECT reuses a bounded set of checked table bindings for the
   same file and exact live epoch. Parsing can reuse immutable shape data
   for exact SQL bytes. Each call binds its own parameters and validates its

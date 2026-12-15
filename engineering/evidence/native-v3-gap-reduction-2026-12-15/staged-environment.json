@@ -1,0 +1,81 @@
+{
+  "started": "2026-12-15T20:11:15.621323+01:00",
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3\nBuildVersion:\t\t26C62",
+  "cpu": "Apple M4",
+  "shapes": [
+    [
+      "staged",
+      3
+    ],
+    [
+      "staged",
+      4097
+    ],
+    [
+      "resident",
+      4097
+    ]
+  ],
+  "pairs": 7,
+  "arms": {
+    "prior": {
+      "source": "/Users/gpicchiarelli/Documents/GlifiStore/build/native-gap.9gwqvAw2/baseline",
+      "revision": "2dd877604c8597da49c722e807d9bca5462ec669",
+      "source_manifest": "bf4a3ce022484234867869d37ac4763c5dde8270cd6f9254a0f97b97691c1a45",
+      "release": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      },
+      "archives": {
+        "libglifistore_engine.a": "b8293bb13ae1025fdb956abee5525925a2895476aeba2aee1619e422548160d9",
+        "libglifistore_storage.a": "6273a4410259fb76f24544330f7559b10086853ab2e7f82d2b789293f7960d0a",
+        "libglifistore_grammar.a": "a191a82fb795b70d2d4c5e73bb75e4875ffd9017f05d1afc03810256ab19f3fd",
+        "libglifistore_foundation.a": "0caba07ae36486fff25186c3d437b04ac9215237f6032ae8aae296ab85d9f593"
+      },
+      "binary": {
+        "path": "/Users/gpicchiarelli/Documents/GlifiStore/build/native-gap.9gwqvAw2/wal-crc.somTi0Pv/trials/native-staged-probes-yuwuxlrm/prior/staged-wal",
+        "sha256": "ac57b36c8662014670493b87cea9d1c1fddf0181aa96236161edad056a2c4326",
+        "linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/native-gap.9gwqvAw2/wal-crc.somTi0Pv/trials/native-staged-probes-yuwuxlrm/prior/staged-wal:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+      }
+    },
+    "candidate": {
+      "source": "/Users/gpicchiarelli/Documents/GlifiStore/build/native-gap.9gwqvAw2/final-source",
+      "revision": "2dd877604c8597da49c722e807d9bca5462ec669",
+      "source_manifest": "16dcaaf5badd003c47658e1e5d3f3941a56a7c4ea46bf8f53be022d490cb8570",
+      "release": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      },
+      "archives": {
+        "libglifistore_engine.a": "a6a5dfae223d94d10ccd55375ea26cdeafd6de5b4a6107a71d97334fb50b6308",
+        "libglifistore_storage.a": "6b318dad45de5071d8b7604a660c7a52b05eb01046b12d483bcc2f665b6bd49e",
+        "libglifistore_grammar.a": "d9ab3e0c232a826e6719818b96002b8485f40e602aaa8dcd732e16fef6fb8a00",
+        "libglifistore_foundation.a": "a9ba20a4024899363c7fc9e7bf1c4eac7ffcb7ef7e733fbe25c91c21a27c23a1"
+      },
+      "binary": {
+        "path": "/Users/gpicchiarelli/Documents/GlifiStore/build/native-gap.9gwqvAw2/wal-crc.somTi0Pv/trials/native-staged-probes-yuwuxlrm/candidate/staged-wal",
+        "sha256": "fa726ab9b662513ad88dfa71407833162a7b7d792fd271ef5c4d8cf147d9cbbd",
+        "linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/native-gap.9gwqvAw2/wal-crc.somTi0Pv/trials/native-staged-probes-yuwuxlrm/candidate/staged-wal:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+      }
+    }
+  },
+  "input_sha256": {
+    "runner": "5307f92a05598027599ecc2874fbb3c663f480810acacabdd79f3b594bee13ef",
+    "probe": "452393b73672ec152422a70235543abaa524bf6b95fbc66646dac2467d09f740",
+    "fixture": "1f2dab05c13d6aeb7eee8085bcff18e0fed610f6854847dc8332c2d5130a9f14",
+    "scale_oracle": "73e1f24fa333bf34653e4f4888b1f3238ca9d844125fcb20e74fe98504182f51",
+    "adapter": "a7e88d5f10b378ca062b157b8eb2a732c71fa90bfc285c266b7434885b4d727f"
+  },
+  "independent_fixture_sha256": "d83e35ff110fa3732658c2eadd322664215d89bcf3f082977c4366bbd82487e0",
+  "finished": "2026-12-15T20:11:51.686995+01:00"
+}

@@ -5,6 +5,7 @@
 
 #include "glifistore/types.hpp"
 #include "storage/paged/catalog_tree.hpp"
+#include "storage/paged/column_segment.hpp"
 #include "storage/paged/schema.hpp"
 #include "storage/paged/table_descriptor.hpp"
 
@@ -173,19 +174,16 @@ class PagedTableCursor {
 
     enum class DenseBigintStep { end, outside, selected };
 
-    struct DenseBigintRange {
-        std::size_t column;
-        std::int64_t lower;
-        std::int64_t upper;
-
-        [[nodiscard]] bool contains(std::int64_t value) const noexcept {
-            return lower <= value && value <= upper;
-        }
-    };
+    using DenseBigintRange = storage::paged::DenseBigintRange;
 
     struct TextSelection {
         std::optional<Row> row;
         std::size_t text_bytes;
+    };
+
+    struct MutationPoint {
+        std::uint64_t row_id;
+        Row values;
     };
 
     using TextMatcher = std::function<bool(std::string_view)>;
@@ -219,6 +217,10 @@ class PagedTableCursor {
     [[nodiscard]] std::size_t consolidated_rows() const noexcept;
     [[nodiscard]] std::uint64_t table_id() const noexcept;
     [[nodiscard]] std::uint64_t row_id_high_water() const noexcept;
+
+    /// Reuse native metadata for an admitted dense UPDATE without advancing row traversal.
+    [[nodiscard]] Result<std::optional<MutationPoint>>
+    probe_mutation_point(const storage::paged::TableDescriptor& expected, const Value& key) const;
 
     /// Return the unary non-null primary column for an unconsolidated source.
     [[nodiscard]] std::optional<std::size_t> row_only_primary_column() const noexcept;
@@ -259,6 +261,10 @@ class PagedTableCursor {
 
     /// Return only the prepared cells in ordinal order. The first read error closes the source.
     [[nodiscard]] Result<std::optional<Row>> next_projected_bigints();
+
+    /// Replace the private result with the next prepared row, reusing its capacity.
+    /// Borrow the cells only after a true result and until the next use of the destination.
+    [[nodiscard]] Result<bool> next_projected_bigints_into(Row& result);
 
     /// Begin a fresh traversal of the same table and epoch with the remaining page allowance.
     [[nodiscard]] Result<void> rewind();

@@ -27,6 +27,9 @@ placement for other schemas.
 | Preparing, each dense subtree's children are complete | Encode its checked directory after its children. Encode the manifest once its entire directory exists. | A qualified reference for the composing V3 commit, whose private plan owns every image. |
 | Unchecked, retained root admits the manifest | Read its exact frame and validate its owner, schema width, exact descriptor prefix extent and qualified root reference. | A segment cursor bound to this manifest without reading a column or witness yet. |
 | Bound, reached locator | Check segment identity and ordinal. Walk the bounded directory to the appropriate witness tile. Confirm RowId and version before retrieving requested columns. | A checked SQL NULL or BIGINT, an owning complete row, or the first reached failure. |
+| Dense copy, reached locator in a tile without a complete nonnullable witness | Check the row witness, then resolve all columns in schema order. A successful dense copy can retain the tile coordinate only when the schema excludes NULL in every column. | Original column checks and first error. Optional range selection uses the fully checked key and only exposes values on a hit. |
+| Dense copy, reached locator in a tile retained by this reader | Check the RowId and version as usual. The tile coordinate proves that each column frame holds the same checked, nonnullable tile. Evaluate an admitted inclusive signed range from its one key lane before copying the row. | A miss needs no other lane copies. A hit copies checked cells in schema order. Both settle the ordinary catalog and SQL charges at the caller. |
+| Load another column tile | Invalidate the dense retained coordinate before replacing any column frame. A failed dense copy cannot publish the new coordinate. | Returning to a previous tile requires the original checked path. |
 | Preparation or read failure | Abandon the private write plan or return the read failure while retaining checkpoint authority. | The storage component publishes neither a partial value nor a root. |
 
 Directories use dense radix coordinates. Each group contributes its active
@@ -67,6 +70,23 @@ columns and cache the decoded tiles instead of retaining raw group
 frames. Each reader maintains its own scratch and borrows an externally
 serialized page source. Releasing it drops all those borrows. No synchronous
 read is cancelled from another thread.
+
+The dense coordinate is valid only inside one reader with the original
+immutable segment owner and checked tile frames. A row override stays on
+the ordinary checked record path. The first dense probe at each tile
+preserves the full ordered page reads even when its key is outside the
+requested range. A later checked locator in the same tile can skip copying
+excluded cells because the ordinary reader would only borrow those already
+validated nonnullable lanes. Nullable schemas and tile misses retain the
+complete read. The page request count, row order and failed witness or
+column diagnostics remain the same for the full dense read.
+
+For `R` reached rows, `C` columns, `T` admitted tile transitions and
+`M` matching rows, the retained range path uses `O(R + (T + M)C)` work
+for selecting and copying decoded lanes after the ordinary block checks.
+With a fragmented layout `T` can equal `R`, so worst-case work stays
+`O(RC)`. The ordinary per-tile decoding and page I/O remain part of the
+cost. The retained coordinate adds constant state and no extra I/O.
 
 The SQL placement planner charges the exact segment page count before
 traversing source values. It admits the column route within 32 fixed

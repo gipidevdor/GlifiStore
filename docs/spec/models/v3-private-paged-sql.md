@@ -62,6 +62,28 @@ Other shapes keep the complete candidate evaluator.
 | Acknowledged sparse source | Keep the prior epoch alive. The target ordinal can be returned directly. A request for another ordinal builds a bounded ordinary indexed row owner in encounter order and substitutes the same replacement; install the cache only after the complete successful transfer. | One consistent query or write source. A failed transfer leaves the prior replacement available. |
 | Commit or rollback | Use the ordinary dependency and capacity admission. A sole compatible replacement may copy its checked ancestor paths. The general writer can demand the complete row owner and validate its key permutation. Rollback releases the replacement and any derived cache. | The existing WAL outcome and snapshot authority are unchanged. |
 
+The sparse probe can borrow the descriptor and schema already bound by the
+statement's native cursor. The cursor and private checkpoint retain the same
+file and epoch. The bound schema has at most 32 non-null BIGINT columns. Even
+at maximum name lengths, its encoded definition fits the 64 MiB point schema
+budget. The cursor accounts for the catalog, name, descriptor and schema page
+reads when it binds. The independent 65,536-request mutation probe debits
+this same prefix before following the actual index, directory and record.
+The first physical call checks file health and the checked point reader
+accounts for requests to the actual pages. Small, empty and absent-key queries
+keep their existing SQL binding, predicate charge and mutation outcomes.
+
+The shared point reader returns an owning row only after checking the exact
+stored key. The sparse probe also compares the bound descriptor with the
+transaction checkpoint and checks that any segment locator's ordinal is
+the dense RowId minus one. Its index read stays independent of the ordinary
+cursor's traversal state. The logical work and row-byte budgets remain
+separate. Skipping the already checked metadata saves one traversal of the
+name and schema paths and one schema decode, without increasing retained
+space or changing the ordinary route. The file owner serializes the whole
+statement. Independent low-level or compatibility calls still use their
+ordinary point-reader admission.
+
 With `N` checked rows of width `C`, staging a sparse replacement reads the
 checked index and row paths and allocates `O(C)` payload, plus ordinary
 binding state. Its logical predicate charge remains `3N`, separate from

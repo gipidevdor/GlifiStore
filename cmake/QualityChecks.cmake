@@ -56,6 +56,10 @@ if(BUILD_TESTING)
         PROPERTIES LABELS "quick;tooling")
     get_property(native_tests DIRECTORY PROPERTY TESTS)
     set_tests_properties(${native_tests} PROPERTIES TIMEOUT 60)
+    if(GLIFISTORE_THREAD_SANITIZER)
+        # Bound the combined suite while it exercises the qualified native paths under TSan.
+        set_tests_properties(engine PROPERTIES TIMEOUT 120)
+    endif()
     add_custom_target(glifistore_quick_checks DEPENDS glifistore_darwin_scheduling_benchmark glifistore_quality_checks
         glifistore_sql_standard_baseline glifistore_assurance glifistore_v3_public_database_tests)
     foreach(suite IN ITEMS foundation scalar sql column_block engine relational_integration catalog concurrency publication parallel vfs)

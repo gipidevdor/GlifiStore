@@ -1804,6 +1804,25 @@ class PagedCursorMembership {
     std::uint64_t pending_ = 0;
 };
 
+using PagedRowReader = Result<bool> (*)(PagedTableCursor&, Row&);
+
+/// Select the private row reader once for a synchronous scan.
+[[nodiscard]] PagedRowReader paged_row_reader(bool projected) noexcept {
+    if (projected) {
+        return [](PagedTableCursor& cursor, Row& row) { return cursor.next_projected_bigints_into(row); };
+    }
+    return [](PagedTableCursor& cursor, Row& row) {
+        row = Row{};
+        return cursor.next().transform([&](std::optional<Row>&& next) {
+            if (!next) {
+                return false;
+            }
+            row = std::move(*next);
+            return true;
+        });
+    };
+}
+
 /// Replay the selected live ordinals without retaining input row values.
 struct PagedGroupRows {
     struct CachedSum {
@@ -1825,19 +1844,19 @@ struct PagedGroupRows {
         if (auto restarted = cursor.rewind(); !restarted) {
             throw ExecutionFailure{std::move(restarted.error())};
         }
-        const auto next = projected ? &PagedTableCursor::next_projected_bigints : &PagedTableCursor::next;
+        const auto next = paged_row_reader(projected);
         const bool all_rows = membership.empty();
         std::uint64_t bits = 0;
+        Row row;
         for (std::size_t ordinal = 0; count != 0; ++ordinal) {
-            const auto row = checked_result((cursor.*next)());
-            if (!row) {
+            if (!checked_result(next(cursor, row))) {
                 fail("paged aggregate membership differs from its snapshot", ErrorCode::corruption);
             }
             if (!all_rows && ordinal % PagedCursorMembership::kWordBits == 0) {
                 bits = checked_result(membership.at(ordinal / PagedCursorMembership::kWordBits));
             }
             if (all_rows || (bits & PagedCursorMembership::mask(ordinal)) != 0) {
-                if (!visit(InputRows{std::span<const Row>{&*row, 1}}, 0)) {
+                if (!visit(InputRows{std::span<const Row>{&row, 1}}, 0)) {
                     return;
                 }
                 --count;
@@ -11482,11 +11501,10 @@ bind_paged_ordered_window(const PagedTableCursor& cursor, const storage::paged::
 
 /// Admit bounded selective decoding only when the signed interval contains at most 128 keys.
 [[nodiscard]] std::optional<PagedTableCursor::DenseBigintRange>
-selective_paged_bigint_range(const PagedTableCursor& cursor, const PagedOrderedRangeKey& key,
-                             std::size_t width) noexcept {
+selective_paged_bigint_range(const PagedOrderedRangeKey& key, std::size_t width) noexcept {
     constexpr std::size_t kMinColumns = 8;
     constexpr std::uint64_t kMaxKeys = 128;
-    if (cursor.consolidated_rows() != 0 || width < kMinColumns ||
+    if (width < kMinColumns ||
         (!key.lower_inclusive && key.lower == std::numeric_limits<std::int64_t>::max()) ||
         (!key.upper_inclusive && key.upper == std::numeric_limits<std::int64_t>::min())) {
         return std::nullopt;
@@ -11669,12 +11687,13 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
         if (projected && bigint) {
             bigint->column = find_column(table, cursor.schema().columns[bigint->column].name);
         }
-        const auto next = projected ? &PagedTableCursor::next_projected_bigints : &PagedTableCursor::next;
+        const auto next = paged_row_reader(projected);
         const auto scan = [&](const auto& accept, bool allow_inline_text = false) {
             const auto visit = [&]<std::predicate<const Evaluation&> Matches>(const Matches& matches) {
                 std::size_t ordinal = 0;
-                while (const auto row = checked_result((cursor.*next)())) {
-                    const InputRows input{std::span<const Row>{&*row, 1}};
+                Row row;
+                while (checked_result(next(cursor, row))) {
+                    const InputRows input{std::span<const Row>{&row, 1}};
                     const Evaluation evaluation{&table, &input, parameters,        nullptr,
                                                 &work,  0,      &prepared.bindings};
                     if (matches(evaluation) && !accept(evaluation, ordinal)) {
@@ -11848,7 +11867,7 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                 const InputRows input{std::span<const Row>{&row, 1}};
                 append(Evaluation{&table, &input, parameters, nullptr, &work, 0, &prepared.bindings});
             };
-            if (const auto narrow = selective_paged_bigint_range(cursor, key, cells.size())) {
+            if (const auto narrow = selective_paged_bigint_range(key, cells.size())) {
                 using Step = PagedTableCursor::DenseBigintStep;
                 for (;;) {
                     const auto step = checked_result(cursor.next_dense_bigints(cells, *narrow));

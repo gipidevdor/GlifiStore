@@ -14,7 +14,8 @@ namespace glifistore::platform {
 bool has_qualified_comparison_work() noexcept {
 #if defined(__aarch64__) && __apple_build_version__ == 21000401 && _LIBCPP_VERSION == 220106
 #if !defined(_LIBCPP_DEBUG_RANDOMIZE_UNSPECIFIED_STABILITY)
-    return __MAC_OS_X_VERSION_MAX_ALLOWED == 270200 && _LIBCPP_HARDENING_MODE != _LIBCPP_HARDENING_MODE_DEBUG;
+    constexpr auto sdk = __MAC_OS_X_VERSION_MAX_ALLOWED;
+    return (sdk == 270200 || sdk == 270300) && _LIBCPP_HARDENING_MODE != _LIBCPP_HARDENING_MODE_DEBUG;
 #endif
 #endif
     return false;

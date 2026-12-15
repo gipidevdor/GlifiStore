@@ -60,6 +60,32 @@ to request the opt-in fixed-width route. The record includes
 handles unsupported shapes. Add `--one-worker` for a single-participant control
 within that opt-in profile.
 
+### Current native comparison on SDK 27.3
+
+The [paired gap-reduction campaign](../../engineering/evidence/native-v3-gap-reduction-2026-12-15/README.md)
+uses Apple M4 with the same native Release settings for both GlifiStore
+revisions. SDK 27.3 now admits the paged comparison strategies after
+checking the libc++ implementation and execution traces. The candidate
+also reuses checked projected rows, sparse UPDATE bindings and WAL frame
+checksums.
+
+| Durable SQL, 100,000 rows × 30 columns | V3 delta before → after | V3 consolidated before → after | External reference |
+| --- | ---: | ---: | ---: |
+| Grouped COUNT, repeated | 1,311.92 → 17.40 ms | 1,378.47 → 13.48 ms | 20.24 ms |
+| Filtered SUM, repeated | 37.32 → 31.72 ms | 29.00 → 24.00 ms | 5.59 ms |
+| First ordered 128-row window | 15.88 → 15.23 ms | 41.81 → 35.24 ms | 0.162 ms |
+| Point UPDATE and rollback | 134.42 → 110.04 µs | 354.29 → 338.25 µs | 18.88 µs |
+| Commit and checkpoint | 177.65 → 194.18 ms | 190.00 → 173.80 ms | 34.11 ms |
+| Process peak RSS | 17.22 → 16.34 MiB | 20.02 → 19.31 MiB | 11.58 MiB |
+
+At 1,000,000 rows and 30 columns, repeated grouped COUNT takes 187.32 ms
+in delta and 148.10 ms after consolidation, versus 220.19 ms in the
+reference. Process peak RSS is 16.50, 19.50 and 12.05 MiB, respectively.
+The first ordered window, first self-join, filtered SUM and durable commit
+still favor the reference. The large fixture compares the candidate layouts
+with the reference. Before-and-after pairs cover up to 100,000 rows.
+[All phases and isolated WAL results](../../engineering/evidence/native-v3-gap-reduction-2026-12-15/README.md)
+
 ### One durable table at 1,000,000 rows and 30 columns
 
 These are medians from the first integration of the December 13 V3

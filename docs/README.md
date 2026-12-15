@@ -49,6 +49,7 @@ verification limits before depending on a behavior or database format.
 - [Roadmap and acceptance criteria](roadmap.md)
 - [Capacity and performance baseline](spec/capacity-performance-targets.md)
 - [V3 and external reference results by layout](development/reference-comparison.md)
+- [SDK 27.3 grouping, paged reads, point updates and WAL checksums](../engineering/evidence/native-v3-gap-reduction-2026-12-15/README.md)
 - [Native V3 WAL replay, commit, and reopen](../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md)
 - [Native V3 read binding reuse and first-call controls](../engineering/evidence/native-v3-binding-reuse-2026-12-15/README.md)
 - [Accepted benchmark retention registry](../engineering/benchmark-retention.json)
