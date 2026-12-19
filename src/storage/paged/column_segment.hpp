@@ -61,6 +61,9 @@ struct BigintSegmentWorkers {
 /// The ordinal width over which a source serves witnesses followed by column tiles.
 [[nodiscard]] std::size_t bigint_segment_group_rows() noexcept;
 
+/// Bound the manifest, witness and single-lane block requests for an increasing replay.
+[[nodiscard]] std::uint64_t bigint_segment_unary_replay_page_bound(std::uint64_t rows) noexcept;
+
 /// Bound the opt-in prepared group and amortize worker admission.
 [[nodiscard]] bool supports_parallel_bigint_segment(std::uint64_t row_count, std::size_t columns) noexcept;
 
@@ -110,7 +113,7 @@ class BigintSegmentReader {
     [[nodiscard]] Result<Row> row(const RowDirectoryEntry& entry);
 
     /// Resolve every nonnullable BIGINT lane in schema order, or exclude a checked row by range.
-    /// The caller consumes output only after a successful true result.
+    /// On successful exclusion only the verified range key lane is usable.
     [[nodiscard]] Result<bool> copy_dense_row(const RowDirectoryEntry& entry, std::span<std::int64_t> output,
                                               const DenseBigintRange* range = nullptr);
 

@@ -62,6 +62,6 @@ risultato esatto per tutte le 1.024 ripetizioni. Il confronto usa un
 profilo diagnostico V3 mirato. La sonda RSS storica richiede il codec
 precedente.
 
-[Misure appaiate](paired-trials.jsonl) · [Mediane e impronte](benchmark-summary.json)
+[Misure appaiate](https://github.com/gipidevdor/GlifiStore/blob/d939b8f53f7ac27f96dacf061f95ae361f2e1c5e/engineering/evidence/native-v3-paged-text-2026-12-13/paired-trials.jsonl) · [Mediane e impronte](https://github.com/gipidevdor/GlifiStore/blob/d939b8f53f7ac27f96dacf061f95ae361f2e1c5e/engineering/evidence/native-v3-paged-text-2026-12-13/benchmark-summary.json)
 · [Riproduzione](commands.txt) · [Sorgenti verificati](SOURCE_SHA256SUMS)
-· [Evidenze verificate](SHA256SUMS)
+· [Evidenze conservate](SHA256SUMS) · [Impronte originali](https://github.com/gipidevdor/GlifiStore/blob/d939b8f53f7ac27f96dacf061f95ae361f2e1c5e/engineering/evidence/native-v3-paged-text-2026-12-13/SHA256SUMS)

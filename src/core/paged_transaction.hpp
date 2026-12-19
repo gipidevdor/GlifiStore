@@ -38,7 +38,8 @@ class PagedWorkingCatalog {
          const PagedCatalogExtent* checked = nullptr);
 
     [[nodiscard]] Result<QueryResult> stage(const sql::Statement& statement,
-                                            std::span<const Value> parameters);
+                                            std::span<const Value> parameters,
+                                            PagedTableBindingCache& bindings);
 
     [[nodiscard]] Result<void> stage_consolidation(std::set<std::string, std::less<>>& observed);
 

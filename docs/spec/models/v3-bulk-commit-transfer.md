@@ -64,6 +64,38 @@ original CRC, page and admission checks. Installed pages still follow
 the original replay checks. Frame order, admission and first-failure
 behavior remain those of the complete-byte reference.
 
+## Reuse the current frame verification for its embedded page
+
+Let B be the fixed page length, M the byte offset of the page's
+checksum, C the stored page CRC, and P the CRC of the frame prefix
+with its frame checksum treated as zero. Let F be the stored frame
+CRC, after it has been checked against the actual frame bytes with
+the frame checksum treated as zero. The same concatenation law
+establishes that the finalized CRC of the complete embedded page
+is `F XOR Z(B, P)`. Its ordinary page checksum passes exactly when
+that value equals `C XOR Z(B - M, C)`.
+
+| State and guard | Action | Observable outcome |
+| --- | --- | --- |
+| A frame of the exact admitted extent | Check the reserved prefix and the ordinary frame CRC over the actual bytes. | The ordinary prefix or frame checksum diagnostic wins on failure. |
+| Frame CRC verified | Borrow its page from the same immutable byte span. Check the ordinary page magic, header, role, payload extent and zero padding. Validate the page checksum using the two fixed shifts and the checked frame CRC. | Identical decoded page header or original page diagnostic. |
+| Validated page | Check the frame reference and admitted target. | The identical page proceeds to the ordinary replay checks and ordered installation. |
+| Ordinary page read | Select the same page decoder with its complete-byte checksum check. | An independent page check retains its existing input authority and results. |
+
+This refinement applies to each reached frame in live staged installation,
+WAL inspection and recovery. No checksum from an earlier read or from
+another owner substitutes for a current frame verification. Even a frame
+with a recomputed frame CRC and a wrong embedded page checksum must
+produce the ordinary page diagnostic. The checks for role, bounds and
+padding remain part of the common page decoder. The two fixed shifts
+add 1 KiB of read-only lookup tables. Verification still reads the
+complete frame once and retains O(1) checksum state per invocation.
+Compare independently resealed frames containing corrupt pages and
+competing frame and page errors with the complete-byte oracle. Positive
+cases include empty, partial and full payloads and arbitrary stored
+reference coordinates. Measure the staged commit and recovery boundaries
+separately, with the resident installation serving as a control.
+
 For F frames of B bytes and transport window W, checking and sealing
 cost O(FB), bounded by the bytes that must reach both files. The live
 strategy uses O(W) scratch for prefixes and span descriptors, with

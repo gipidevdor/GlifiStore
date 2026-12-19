@@ -481,7 +481,8 @@ PagedWorkingCatalog::open(const paged::File& file, std::shared_ptr<const paged::
 }
 
 Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
-                                               std::span<const Value> parameters) try {
+                                               std::span<const Value> parameters,
+                                               PagedTableBindingCache& bindings) try {
     if (std::holds_alternative<sql::Select>(statement)) {
         return failure_with_optional_text(ErrorCode::invalid_argument, "paged mutation requires a write");
     }
@@ -527,7 +528,8 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
     std::optional<PagedTableCursor> cursor;
     const paged::TableDescriptor* descriptor = nullptr;
     if (!previous) {
-        auto bound = PagedTableCursor::open(state_->epoch, name, state_->file);
+        auto* reusable = std::holds_alternative<sql::Update>(statement) ? &bindings : nullptr;
+        auto bound = PagedTableCursor::open(state_->epoch, name, state_->file, {}, reusable);
         if (!bound) {
             return std::unexpected(std::move(bound.error()));
         }

@@ -37,7 +37,7 @@ misura di avvio e dei carichi piccoli. Il COUNT per gruppo ripetuto scende
 da 311 a 205 µs in delta e da 331 a 236 µs dopo consolidamento. Il
 riferimento misura 130 µs. A 100.000 righe il commit delta resta
 variabile e la sua mediana appaiata cresce del 9,1% in questa serie.
-[Tabella completa](scale-summary.csv) · [Osservazioni](scale-raw.jsonl.gz) · [Ambiente](scale-environment.json)
+[Tabella completa](https://github.com/gipidevdor/GlifiStore/blob/66d028b801992ffdd960a44f2c1494009d8442ba/engineering/evidence/native-v3-gap-reduction-2026-12-15/scale-summary.csv) · [Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/66d028b801992ffdd960a44f2c1494009d8442ba/engineering/evidence/native-v3-gap-reduction-2026-12-15/scale-raw.jsonl.gz) · [Ambiente](scale-environment.json)
 
 ## Scala a 1.000.000 righe × 30 colonne
 
@@ -84,7 +84,7 @@ seguono lo stesso contratto.
 Nel caso staged grande i rapporti delle singole coppie vanno da 0,708 a
 1,048 e il picco RSS passa da 3,84 a 3,88 MiB. Le estensioni dei file
 coincidono per ogni forma.
-[Tabella staged](staged-summary.csv) · [Osservazioni staged](staged-raw.jsonl.gz) · [Ambiente staged](staged-environment.json)
+[Tabella staged](https://github.com/gipidevdor/GlifiStore/blob/66d028b801992ffdd960a44f2c1494009d8442ba/engineering/evidence/native-v3-gap-reduction-2026-12-15/staged-summary.csv) · [Osservazioni staged](https://github.com/gipidevdor/GlifiStore/blob/66d028b801992ffdd960a44f2c1494009d8442ba/engineering/evidence/native-v3-gap-reduction-2026-12-15/staged-raw.jsonl.gz) · [Ambiente staged](staged-environment.json)
 
 ## Qualificazione e riproduzione
 

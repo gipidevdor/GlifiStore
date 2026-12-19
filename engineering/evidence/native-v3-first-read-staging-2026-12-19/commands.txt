@@ -1,0 +1,128 @@
+Evidence id: GFS-EVID-NATIVE-V3-FIRST-READ-STAGING-20261219
+Measured base revision: 66d028b801992ffdd960a44f2c1494009d8442ba
+Local paired baseline: 177d68d978c705d057c0f3d563cfbc12ad72f6e3
+Baseline tree: 4225aba688ff26eca6e1be91c46e899964b242ca
+Baseline production manifest SHA-256: 32e9716c781205da4a1861531b3728fd5898db95ba24790492f0e5cb776da822
+
+Use distinct source trees based on the recorded local baseline snapshot, or
+reconstruct it in a clean disposable checkout of 66d028b. The retained
+prior-worktree.patch.gz contains the full tracked changes from that revision
+including the previously measured source changes, documentation and evidence
+retention updates. Apply it once and copy the retained preceding campaign
+directory engineering/evidence/native-v3-range-sum-reuse-2026-12-18 into the
+corresponding location in the baseline checkout. The previous report's
+candidate-source.patch.gz independently reconstructs the measured production
+changes of the baseline. Its candidate-source-sha256.txt is the accepted
+baseline source manifest for this campaign. The snapshot author and committer
+were GlifiStore local comparison <local-comparison@invalid> with both dates
+2026-12-19T00:33:12+01:00, commit message "Snapshot of measured local V3 baseline".
+Confirm the baseline production manifest and tree. The candidate-source.patch.gz
+applies to the reproduced baseline source. Keep the candidate's HEAD at the
+same baseline commit for the two paired stock runners.
+
+Set repo to the final checkout containing the documentation and evidence.
+Set source, prior_source, candidate_source, prior_release, candidate_release,
+evidence, scratch and the three result paths to absolute paths. Set formatter
+to the executable matching the recorded .clang-format-version. Set previous
+to the retained preceding report directory in candidate_source. Technical
+build switches and paths below use the upstream identifiers required by the
+existing native build interface. Results paths must be new directories.
+
+(cd "$candidate_source" && CLANG_FORMAT="$formatter" scripts/dev.sh format)
+(cd "$candidate_source" && CLANG_FORMAT="$formatter" scripts/dev.sh format-check)
+
+For each source and its corresponding release_build:
+
+CLANG_FORMAT="$formatter" cmake --preset release -G Ninja -S "$source" -B "$release_build" \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+CLANG_FORMAT="$formatter" cmake --build "$release_build" --parallel 3 --target glifistore_reference_scale
+CLANG_FORMAT="$formatter" cmake --build "$candidate_release" --parallel 3 --target all glifistore_reference_scale
+
+Run final candidate comparisons sequentially, with no concurrent build,
+test or timing process. The stock runner copies in this evidence directory
+have the same hashes as the preceding campaign. Their original fixture and
+support inputs are in the recorded source trees. Use the recorded input digests.
+
+python3 -B "$evidence/native-scale.py" \
+  --repo "$candidate_source" --prior-source "$prior_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$scale_results"
+
+python3 -B "$evidence/paired-join.py" \
+  --repo "$candidate_source" --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$join_results" \
+  --probe "$evidence/join-control.cpp" --pairs 3
+
+The staging experiment was rejected and is a separate diagnostic source.
+To reproduce its observations, prepare rejected_source from the same local
+baseline with staging-rejection-candidate-source.patch.gz, verify its production
+manifest matches staging-rejection-candidate-source-sha256.txt, and configure/build
+its own rejected_release with the exact native Release flags above.
+
+python3 -B "$evidence/paired-preparation.py" \
+  --repo "$rejected_source" --prior-source "$prior_source" --candidate-source "$rejected_source" \
+  --prior-build "$prior_release" --candidate-build "$rejected_release" \
+  --scratch "$scratch" --output "$staged_results" \
+  --probe "$evidence/staging-preparation.cpp" \
+  --baseline-manifest "$prior_source/engineering/evidence/native-v3-range-sum-reuse-2026-12-18/candidate-source-sha256.txt"
+
+The rejected preparation probe extracts the unchanged independent page encoder from
+the actual prior test. It measures the sum of the append intervals, complete
+preparation, durable commit, RSS and native scratch allocation as separately
+described in the report. It reads fstat on its own newly opened unlinked inode
+outside the timed intervals. The runner sets TMPDIR to its private trial
+parent and removes the entire fixture on completion. It verifies exact
+canonical main images, root/catalog reopen and zero WAL.
+
+The protected invariant qualification records an inconclusive verdict on
+macOS 26C62 because its prescribed host build is 26B131. The local benchmark
+runners compare the actual paired native Release trees on 26C62 with the
+previously admitted compiler tuple. The pinned invariant contract is fixed.
+
+For final correctness and race verification, configure separate native
+candidate trees with the sanitizers, tsan and analyze presets, keeping the
+same candidate source, pinned formatter and development library:
+
+for profile in sanitizers tsan analyze; do
+  case "$profile" in
+    sanitizers) profile_build="$sanitizers_build"; profile_target=all ;;
+    tsan) profile_build="$tsan_build"; profile_target=glifistore_race_checks ;;
+    analyze) profile_build="$analyze_build"; profile_target=glifistore_static_checks ;;
+  esac
+  CLANG_FORMAT="$formatter" cmake --preset "$profile" -G Ninja \
+    -S "$candidate_source" -B "$profile_build" \
+    -DGLIFISTORE_SQLITE_REFERENCE=ON \
+    -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+    -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+  CLANG_FORMAT="$formatter" cmake --build "$profile_build" --parallel 3 --target "$profile_target"
+done
+
+The initial ThreadSanitizer execution of the combined paged_execution case
+reached its 60-second timeout (60.04 s observed) after adding the 75,000-row
+filtered SUM membership spill witness. The final candidate test configuration
+moves that unchanged witness to the dedicated CTest paged_filtered_sum entry
+(glifistore_engine_tests --paged-filtered-sum), retaining the quick,
+concurrency, storage labels and the ordinary 60-second per-case timeout.
+The staging experiment was then removed. Use the final accepted source with
+the unchanged test split and rerun every Release, sanitizer and race selection.
+Their expected case counts are 90, 87 and 25 respectively. Keep the initial
+failure log alongside the final logs.
+
+CLANG_FORMAT="$formatter" ctest --test-dir "$candidate_release" \
+  --output-on-failure --timeout 120 --no-tests=error --parallel 2
+CLANG_FORMAT="$formatter" ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  ctest --test-dir "$sanitizers_build" --output-on-failure --timeout 120 --no-tests=error --parallel 2
+CLANG_FORMAT="$formatter" TSAN_OPTIONS=halt_on_error=1 \
+  ctest --test-dir "$tsan_build" --output-on-failure --timeout 120 --no-tests=error --parallel 1 -L concurrency
+
+cmake -DBUILD_DIR="$candidate_release" -DCONFIG=Release -P "$candidate_source/scripts/verify-install.cmake"
+cmake -DBUILD_DIR="$sanitizers_build" -DCONFIG=Debug -P "$candidate_source/scripts/verify-install.cmake"
+
+(cd "$repo" && CLANG_FORMAT="$formatter" scripts/dev.sh format)
+(cd "$repo" && CLANG_FORMAT="$formatter" scripts/dev.sh format-check)
+cmake -DROOT="$repo" -P "$repo/scripts/check-documentation.cmake"
+(cd "$repo" && cmake -P scripts/build-pages.cmake)

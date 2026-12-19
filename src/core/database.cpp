@@ -785,7 +785,8 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
         return std::unexpected(std::move(admitted.error()));
     }
     return detail::run_paged_query(*database.file, std::move(snapshot), select, parameters,
-                                   database.paged_join_ranges, page_state, overlay);
+                                   database.paged_join_ranges, database.paged_scalar_select.ranges,
+                                   page_state, overlay);
 }
 
 /// Evaluate an autocommit query from a committed generation.
@@ -1140,7 +1141,8 @@ template <typename Mutation>
         if (auto observed = observe(transaction->observed_tables, table); !observed) {
             return std::unexpected(std::move(observed.error()));
         }
-        return transaction->paged_working->stage(parsed, parameters);
+        return transaction->paged_working->stage(parsed, parameters,
+                                                 transaction->database->paged_scalar_select.bindings);
     }
     const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
     if (auto observed = observe(transaction->observed_tables, table); !observed) {

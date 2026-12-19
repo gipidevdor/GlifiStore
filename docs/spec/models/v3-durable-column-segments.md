@@ -29,6 +29,8 @@ placement for other schemas.
 | Bound, reached locator | Check segment identity and ordinal. Walk the bounded directory to the appropriate witness tile. Confirm RowId and version before retrieving requested columns. | A checked SQL NULL or BIGINT, an owning complete row, or the first reached failure. |
 | Dense copy, reached locator in a tile without a complete nonnullable witness | Check the row witness, then resolve all columns in schema order. A successful dense copy can retain the tile coordinate only when the schema excludes NULL in every column. | Original column checks and first error. Optional range selection uses the fully checked key and only exposes values on a hit. |
 | Dense copy, reached locator in a tile retained by this reader | Check the RowId and version as usual. The tile coordinate proves that each column frame holds the same checked, nonnullable tile. Evaluate an admitted inclusive signed range from its one key lane before copying the row. | A miss needs no other lane copies. A hit copies checked cells in schema order. Both settle the ordinary catalog and SQL charges at the caller. |
+| Dense selective range, all columns nonnullable and width fits the raw group cache | Check the exact row witness. On a new tile, load and validate every block in schema order using the ordinary block geometry, canonical delta, overflow, NULL and extent rules. Borrow each checked block from its own immutable raw group frame. Install the complete tile coordinate only after all blocks succeed. | A complete ordered collection of checked views without decoding unselected values. |
+| Dense selective range, complete checked views retained for the tile | Check the exact locator, decode the checked key from its retained block and evaluate the inclusive range. Decode the remaining schema lanes only on a hit. | The same full-row result or checked exclusion key. The skipped payload words were already checked for every possible decoding failure by block admission. |
 | Load another column tile | Invalidate the dense retained coordinate before replacing any column frame. A failed dense copy cannot publish the new coordinate. | Returning to a previous tile requires the original checked path. |
 | Preparation or read failure | Abandon the private write plan or return the read failure while retaining checkpoint authority. | The storage component publishes neither a partial value nor a root. |
 
@@ -80,6 +82,33 @@ excluded cells because the ordinary reader would only borrow those already
 validated nonnullable lanes. Nullable schemas and tile misses retain the
 complete read. The page request count, row order and failed witness or
 column diagnostics remain the same for the full dense read.
+
+The selective range variant uses checked block views only while the width
+fits the existing bounded raw group cache. A block's checked open has
+already verified every delta, including signed-rank headroom, canonical
+range, validity bits and padding. Nonnullable admission forbids NULL.
+The exact witness and tile geometry bound every lane coordinate, so later
+value access cannot introduce a data-dependent failure. This permits
+skipping reconstruction of nonselected values after checking their block.
+The view borrows its original column frame's raw bytes. Any ordinary
+frame replacement retires the complete view coordinate before touching
+those bytes. New range preparation clears the previous coordinate and
+invalidates decoded tile coordinates before reusing the frames. A partial
+block failure exposes no new complete-view witness. A nullable or wider
+source retains the original dense copy strategy and its diagnostics.
+
+For `N` reached rows, `C` columns, `T` tile transitions and `M`
+selected rows, the complete raw block checks and page requests remain
+identical in a selective traversal. Reconstruction requires at most
+`N + M(C-1)` value reads plus up to one repeated key per selected row if
+the owning transfer decodes all columns. The ordinary route reconstructs
+`O(NC)` values across the admitted tiles. Auxiliaries add one checked view
+per existing raw frame and a tile coordinate, bounded by the same
+256-column and raw group memory limits. The scalar statement still
+settles its row, cell, byte, predicate and projection work in encounter
+order. Callback readers can fail at the original reached block, before
+any later locator. A changed range key may use any admitted view in the
+same tile without introducing a different page order.
 
 For `R` reached rows, `C` columns, `T` admitted tile transitions and
 `M` matching rows, the retained range path uses `O(R + (T + M)C)` work
