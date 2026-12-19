@@ -67,29 +67,30 @@ bool valid_record_location(PageRef directory, std::uint64_t version, RowRecordLo
            location.slot <= kMaxRowSlots;
 }
 
-/// Decode the admitted row slot as a record location or tombstone.
+/// Decode the location. Only an immutable checked leaf may omit content validation.
+template <bool Validate>
 std::optional<RowLocation> read_location(std::span<const std::byte> entry, PageRef directory,
                                          std::uint64_t version) noexcept {
-    if (!detail::padding_is_zero(entry.subspan(17, 7))) {
+    if (Validate && !detail::padding_is_zero(entry.subspan(17, 7))) {
         return std::nullopt;
     }
     switch (static_cast<LocationTag>(get<std::uint8_t>(entry, 16))) {
     case LocationTag::tombstone:
-        if (detail::padding_is_zero(entry.subspan(24))) {
+        if (!Validate || detail::padding_is_zero(entry.subspan(24))) {
             return RowTombstone{};
         }
         break;
     case LocationTag::record: {
         const RowRecordLocation location{get_ref(entry, 24), get<std::uint16_t>(entry, 40)};
-        if (valid_record_location(directory, version, location) &&
-            detail::padding_is_zero(entry.subspan(42))) {
+        if (!Validate || (valid_record_location(directory, version, location) &&
+                          detail::padding_is_zero(entry.subspan(42)))) {
             return location;
         }
         break;
     }
     case LocationTag::segment: {
         const SegmentRowLocation location{get<std::uint64_t>(entry, 24), get<std::uint64_t>(entry, 32)};
-        if (location.segment != 0 && detail::padding_is_zero(entry.subspan(40))) {
+        if (!Validate || (location.segment != 0 && detail::padding_is_zero(entry.subspan(40)))) {
             return location;
         }
         break;
@@ -301,7 +302,11 @@ std::optional<RowRecordImage> RowPageView::record(std::uint16_t slot) const noex
     if (!checked) {
         return std::unexpected(checked.error());
     }
-    const auto body = *checked;
+    return open_body(*checked, ref, table);
+}
+
+Result<RowDirectoryView> RowDirectoryView::open_body(std::span<const std::byte> body, PageRef ref,
+                                                     std::uint64_t table) {
     if (body.size() < kRowDirectoryHeaderBytes || !std::ranges::equal(body.first(4), kDirectoryMagic) ||
         body[7] != std::byte{} || get<std::uint64_t>(body, 8) != table) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged row-directory owner or header"});
@@ -322,7 +327,7 @@ std::optional<RowRecordImage> RowPageView::record(std::uint16_t slot) const noex
         }
         if (height == 0) {
             const auto version = get<std::uint64_t>(bytes, 8);
-            if (!valid_version(row, version, ref) || !read_location(bytes, ref, version)) {
+            if (!valid_version(row, version, ref) || !read_location<true>(bytes, ref, version)) {
                 return std::unexpected(Error{ErrorCode::corruption, "invalid paged row-directory location"});
             }
         } else if (!valid_child(ref, get_ref(bytes, 8))) {
@@ -358,7 +363,7 @@ std::optional<RowDirectoryEntry> RowDirectoryView::entry(std::size_t position) c
     const auto bytes = body_.subspan(kRowDirectoryHeaderBytes + position * kRowDirectoryLeafEntryBytes,
                                      kRowDirectoryLeafEntryBytes);
     const auto version = get<std::uint64_t>(bytes, 8);
-    const auto location = read_location(bytes, ref_, version);
+    const auto location = read_location<false>(bytes, ref_, version);
     if (!location) {
         return std::nullopt;
     }
@@ -370,13 +375,8 @@ std::optional<RowDirectoryEntry> RowDirectoryView::find(std::uint64_t row_id) co
     if (height_ != 0) {
         return std::nullopt;
     }
-    const auto positions = std::views::iota(std::size_t{0}, count_);
-    const auto found =
-        std::ranges::lower_bound(positions, row_id, {}, [this](std::size_t index) { return key(index); });
-    if (found == positions.end() || key(*found) != row_id) {
-        return std::nullopt;
-    }
-    return entry(*found);
+    const auto position = seek_slot(row_id);
+    return position ? entry(*position) : std::nullopt;
 }
 
 /// Decode a branch child only for an admitted branch slot.
@@ -394,17 +394,27 @@ std::optional<RowDirectoryRoute> RowDirectoryView::route(std::uint64_t row_id) c
     if (height_ == 0) {
         return std::nullopt;
     }
+    const auto position = seek_slot(row_id);
+    if (!position) {
+        return std::nullopt;
+    }
+    const auto selected = child(*position);
+    const auto next = *position + 1;
+    return RowDirectoryRoute{*selected, next == count_ ? std::nullopt : std::optional{key(next)}};
+}
+
+std::optional<std::size_t> RowDirectoryView::seek_slot(std::uint64_t row_id) const noexcept {
     const auto positions = std::views::iota(std::size_t{0}, count_);
     const auto upper =
         std::ranges::upper_bound(positions, row_id, {}, [this](std::size_t index) { return key(index); });
     if (upper == positions.begin()) {
         return std::nullopt;
     }
-    const auto selected = child(*(upper - 1));
-    if (!selected) {
+    const auto position = *(upper - 1);
+    if (height_ == 0 && key(position) != row_id) {
         return std::nullopt;
     }
-    return RowDirectoryRoute{*selected, upper == positions.end() ? std::nullopt : std::optional{key(*upper)}};
+    return position;
 }
 
 } // namespace glifistore::storage::paged

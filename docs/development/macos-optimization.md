@@ -16,7 +16,7 @@ checks; their existence alone is not a reason to change a default.
 | Grouping and `ORDER BY` | Measure typed ordinals, radix, and bounded sorting before moving result rows. Keep key direction, NULL placement, ties, comparator work and result window in the SQL model. The Metal ordering experiment isolates the ordinal stage. |
 | Catalog and transactions | Profile fixed-width encoding, allocation and snapshot copy costs separately from file synchronization. Integrate new typed batches under the common catalog and visibility rules. Compare aggregate memory traffic as well as per-row compute. |
 | Snapshot, WAL, pager and index pages | The pager validates checked page pins and uses the CRC32C adapter for wire checksums. NEON handles eligible zero padding and nullable tag spans. Index routing and fixed-width comparisons preserve the key order of the ordinary path. Measure page residency independently from lookup arithmetic. |
-| Native file and buffer management | WAL apply borrows checked adjacent images from its four-frame read window and groups their positional writes. The scalar path preserves the first checked failure and the written prefix when window reads fail. Measure APFS transfer, file synchronization and lock waits separately. |
+| Native file and buffer management | WAL apply borrows checked adjacent images from its ordinary four-frame read window or the admitted large staged window and groups their positional writes. The ordinary fallback preserves the first checked failure and the written prefix when window reads fail. Measure APFS transfer, file synchronization and lock waits separately. |
 | Worker and publication paths | Measure queue, ownership and scheduling overhead per batch, alongside actual query latency. Preserve resource bounds, lifetime and publication ordering. |
 | Metal compute | Use the opt-in filter, ordering and fused-count experiments for GPU placement. Evaluate reusable typed inputs, expensive independent work and compact outputs. Include packing, command encoding, wait and readback in the comparison. |
 
@@ -37,6 +37,19 @@ the record, and eligible inline TEXT scans compare borrowed bytes. Overflow
 TEXT cases use their checked owning decoder.
 [Paged table reads](../spec/models/v3-paged-table-read.md) ·
 [Row values](../spec/models/v3-row-values.md)
+
+The native directory reader validates the CRC32C envelope once and
+qualifies the complete body in the owning frame. A narrow dense primary-key
+window can seek to its first locator and reuse the checked ancestor path
+through the remaining selected entries. An acknowledged canonical extent
+also supports terminal counts without directory reads when the ordinary
+allowances fit. A completed eligible range scan after reopen can retain
+the corresponding read and coordinate witness for later intervals.
+Positional BIGINT input and eligible consolidation stream native or checked
+encoded cells through the common private paged frame codec. These paths
+avoid repeated allocation, decoding and traversal before considering
+additional parallel work. [Dense native windows](../spec/models/v3-paged-ordered-and-aggregate-select.md) ·
+[Private SQL rows](../spec/models/v3-private-sql-rows.md).
 
 On the staged 4,097-frame control, the no-retry WAL apply path issues 1,025 data
 transfers for contiguous destinations. Read, validation, WAL synchronization

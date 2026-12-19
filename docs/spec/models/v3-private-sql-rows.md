@@ -26,6 +26,65 @@ Identified transaction frames use the same checked record format with
 bounded private transfer windows and a reversible logical extent.
 [Transaction append checkpoints](v3-private-append-checkpoint.md)
 
+## Checked BIGINT row borrow
+
+One synchronous replacement planner can request the encoded cell stream of
+an identified private row. Its table buffer owns the ordinal directory and
+the spool; the borrowed stream expires before the next operation on that
+owner. The ordinary frame admission is shared, including extent, checksum,
+degree and RowId validation, even when only one key is required.
+
+| State and guard | Action | Observable outcome |
+| --- | --- | --- |
+| Admitted frame with the requested degree and exactly nine bytes per BIGINT cell | Validate every tag in the current checked byte image. | Lend the complete canonical BIGINT cell stream and the same RowId. |
+| Degree, extent or tag differs from the specialized shape | Decode every cell from the same admitted image using the ordinary decoder. | The ordinary full row or its first decoding error. No repeated read or speculative output. |
+| Checked stream in a dense replacement | Copy the canonical cell stream into the ordinary inline row record, decode the admitted key coordinate or transfer all signed cells into an admitted strided column group. | Identical row, key and segment bytes. |
+
+The scalar tag and eight-byte little-endian BIGINT coordinate are identical
+in the two codecs; their enclosing records retain their own framing. The
+stream is never used outside the synchronous call chain. Check the owning
+table's width and RowId bounds before handing a row to the planner. A
+successful borrow retains no additional row owner and avoids allocation and
+construction of `C` tagged scalar objects. Verification reads the same
+`O(C)` cells and their checksum; row copying uses `O(C)` bytes and key
+decoding uses `O(1)` work after the complete tag check. A strided group
+transfer checks its exact destination extent before its `O(C)` signed
+decodes. Each decoded cell is copied to the private group while the
+borrow is valid. The fallback adds
+at most one bounded tag scan and uses the ordinary full-row decoder on
+the already checked bytes. Neither path changes the checkpoint, descriptor
+extent, scratch format, or durable publication authority.
+
+## Checked dense input to the private row owner
+
+An ordinary consolidation of a complete nonnullable BIGINT table within the
+inline codec width may borrow verified canonical cells directly from the
+current row record. The cursor first performs the same locator, envelope,
+record prefix, byte budget, degree, complete tag and logical admission
+checks used by its dense decoder. The borrowed cells expire at the next
+cursor operation. A segment row or an inline stream that declines binding
+uses the existing checked dense decoder, including its ordinary complete
+decode on a declined row record. Cells from that decoder belong to the
+fixed caller scratch until its next use.
+
+| State and guard | Action | Observable outcome |
+| --- | --- | --- |
+| Reached dense row, validated inline carrier | Lend its exact canonical cell bytes after complete row admission. | Same admitted RowId and signed cells. |
+| Reached segment or declined carrier | Decode the full selected row through the existing dense and ordinary fallback paths. | Same admitted RowId and values, or first checked diagnostic. |
+| Checked input and private table append admission | Copy the verified cell stream or encode the signed lanes into the same scratch frame. Write the ordinary header, RowId, degree and CRC, and settle the ordinary transfer and locator append. | Identical canonical private frame bytes; acknowledge the same extent only after the existing append succeeds. |
+
+The scratch record encoding and checksum are shared with arbitrary typed
+rows. The private table retains no input borrow. The resource and logical
+limits apply in the existing order, including owner and width before the
+row quota, extent checks before allocation, and successful frame write
+before publishing its locator. A failed stage discards its candidate.
+A stream borrowed from the destination spool itself is rejected before
+resizing that spool's frame buffer.
+For `C` cells in the inline row, verification and copying cost `O(C)`
+bytes using bounded cursor and frame scratch; the native-value route adds
+`O(C)` signed encoding work. Both avoid constructing boxed rows on their
+admitted shape and preserve the ordinary decoder on a declined carrier.
+
 When a durable SELECT has ORDER BY, a strict subset of projected cells is
 needed for comparisons. Above the resident staging threshold, SQL can move
 the whole candidate payload to one scratch owner and keep the compared cells

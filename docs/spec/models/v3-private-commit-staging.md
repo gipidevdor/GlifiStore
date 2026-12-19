@@ -15,6 +15,7 @@ staging and commit. The scratch bytes use the existing checked page codec.
 | --- | --- | --- |
 | No scratch owner and admitted quota | Create and unlink a private scratch inode. | Empty scratch or a preparation error. |
 | Open owner with remaining quota | Write one complete image at the admitted append position. | The logical size advances only after successful transfer. A retry or replacement rewrites the same position after partial transfer. |
+| Empty unpublished promotion owner and admitted contiguous resident prefix | Borrow the exact complete page sequence and transfer its contiguous bytes once. | Acknowledge the entire prefix only on success. A partial failure changes no visible ordinal; a retry overwrites the same range or the caller discards the new owner. |
 | Open owner with remaining quota and no prefix | Retain one late-prepared prefix image under the same quota. | The prefix is read before the stored tail without moving disk pages. Placement remains subject to ordinary WAL admission. |
 | Open owner at quota, or moved-from owner | Reject further appends before transfer. | Size is preserved. |
 | Healthy durable owner and immutable source | Admit the successor, extent, ordered targets, Reserve transitions and boundary; acquire the next epoch when required. | Rejection leaves the durable main and WAL untouched. |
@@ -46,7 +47,9 @@ fixed transfer window and at most one prefix page in memory. Validation and dura
 transfer each read `O(FP)` staging bytes. Installation uses the durable WAL
 for a third `O(FP)` read. In a healthy stage or replay, reading windows of
 `B` frames needs `O(ceil(F/B))` positional transfers plus the exact root
-reads. A failed transfer can add at most one window of exact reads.
+reads. A failed ordinary transfer can add at most one window of exact reads.
+The larger staged transport uses the previous-sized fallback windows in the
+[bulk transfer model](v3-bulk-commit-transfer.md#larger-staged-transport-window).
 Logical work and physical write sizes remain linear, including an
 unsuccessful attempt that reaches the final frame. The bounded
 Reserve prefix and the catalog boundary retain their existing caps. The
@@ -54,6 +57,17 @@ borrowed memory route retains its original vectorized contiguous writes.
 The SQL catalog writer promotes its admitted memory prefix at 256 after-images,
 equivalent to 4 MiB of pages. Its plan continues to charge every WAL frame,
 including a reused RootSet placed before the fresh tail.
+
+Promotion borrows already encoded resident images before installing the new
+scratch owner. The caller retains the original prefix until the complete
+transfer is acknowledged, then releases it. Native partial progress does not
+change the caller's prior admitted page count. The cap applies to the actual
+resident size even if the native vector reports extra capacity. A known
+admitted lower bound can reserve the bounded prefix in advance through the
+ordinary optional allocation, with ordinary growth on an allocation failure.
+This changes no page encoding or semantic admission order. It replaces 256
+positional writes with one contiguous transfer and retains at most the
+existing prefix and transfer scratch during the synchronous promotion.
 
 Verify exact bytes after equivalent in-memory and staged commits across a
 transfer window, quota rejection and first invalid image precedence, staged

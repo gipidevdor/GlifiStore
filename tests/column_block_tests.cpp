@@ -65,10 +65,31 @@ bool valid(std::span<const std::uint64_t> validity, std::size_t row) {
     return validity.empty() || ((validity[row / 64] >> (row % 64)) & 1U) != 0;
 }
 
+void compare_dense_copy(const BigintColumnBlockView& block, std::span<const std::int64_t> values) {
+    std::array<std::int64_t, kBigintColumnBlockRows> scratch;
+    scratch.fill(42);
+    const auto output = std::span{scratch}.first(values.size());
+    if (block.has_nulls()) {
+        expect_error(block.copy_dense_values(output), ErrorCode::invalid_argument,
+                     "a block with NULLs cannot enter the native dense destination");
+        require(std::ranges::all_of(scratch, [](auto value) { return value == 42; }),
+                "rejected dense transfer writes no values");
+    } else {
+        require(block.copy_dense_values(output).has_value() && std::ranges::equal(output, values),
+                "complete native tile reconstructs the exact signed values");
+        require(std::ranges::all_of(std::span{scratch}.subspan(values.size()),
+                                    [](auto value) { return value == 42; }),
+                "dense tile leaves the unused destination tail untouched");
+    }
+    expect_error(block.copy_dense_values(output.subspan(1)), ErrorCode::invalid_argument,
+                 "a short destination is rejected before copying");
+}
+
 /// Compares decoded values, NULL lanes and inclusive selection masks with a scalar oracle.
 void compare_scalar(const BigintColumnBlockView& block, std::span<const std::int64_t> values,
                     std::span<const std::uint64_t> validity, std::span<const std::int64_t> boundaries) {
     require(block.size() == values.size(), "logical block count matches input column");
+    compare_dense_copy(block, values);
     for (std::size_t row = 0; row < values.size(); ++row) {
         const auto decoded = take(block.value_at(row));
         if (valid(validity, row)) {
@@ -233,6 +254,7 @@ void unaligned_exact_extent_at_word_boundaries() {
                 const std::span shifted{storage.get() + 1, encoded.size()};
                 std::ranges::copy(encoded, shifted.begin());
                 const auto view = take(BigintColumnBlockView::open(shifted));
+                compare_dense_copy(view, input);
                 require(view.select_inclusive(kMin, kMax) == (bits.empty() ? dense : validity),
                         "wide mask preserves valid ordinals at every checked word boundary");
                 BigintBlockSelection zeroes{};
@@ -664,8 +686,8 @@ void durable_column_segment_dense_range() {
             "an initial range miss still validates both column blocks");
     scratch = {};
     require(!take(segment.copy_dense_row(fixture.locator(2), scratch, &match)) &&
-                scratch == std::array<std::int64_t, 2>{} && fixture.data_reads == 2,
-            "a retained range miss leaves the other decoded lanes untouched");
+                scratch == std::array<std::int64_t, 2>{0, 3} && fixture.data_reads == 2,
+            "a retained range miss reports its checked key and leaves the other lane untouched");
 
     auto stale = fixture.locator(2);
     --stale.version;
@@ -696,6 +718,170 @@ void durable_column_segment_dense_range() {
                  "a first range miss still rejects corruption in the nonfilter column");
 }
 
+/// Compare checked range views with complete decoded tiles across the physical group boundary.
+void durable_column_segment_range_view_trace() {
+    using glifistore::Column;
+    using glifistore::SqlType;
+    const std::array columns{Column{"id", SqlType::bigint, true, false},
+                             Column{"measure", SqlType::bigint, false, false},
+                             Column{"payload", SqlType::bigint, false, false}};
+    const auto boundary = paged::bigint_segment_group_rows();
+    const auto rows = boundary + kBigintColumnBlockRows + 3;
+    SegmentFixture fixture;
+    const auto manifest =
+        take(paged::write_bigint_segment(fixture.identity, fixture.owner, rows, columns, fixture.row_source(),
+                                         fixture.data_source(), fixture.append()));
+    const auto original = fixture.reader();
+    const auto descriptor = fixture.table(manifest, rows);
+    using Request = std::pair<paged::PageRef, paged::PageKind>;
+    const auto traced = [&](std::vector<Request>& requests) -> paged::SegmentPageReader {
+        return [&requests, &original](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> output) {
+            requests.emplace_back(ref, kind);
+            return original(ref, kind, output);
+        };
+    };
+    std::vector<Request> full_requests;
+    std::vector<Request> range_requests;
+    const auto full_reader = traced(full_requests);
+    const auto range_reader = traced(range_requests);
+    auto full = take(paged::BigintSegmentReader::open(fixture.anchor(), descriptor, columns, full_reader));
+    auto selected =
+        take(paged::BigintSegmentReader::open(fixture.anchor(), descriptor, columns, range_reader));
+    const auto lower = static_cast<std::int64_t>(boundary);
+    const paged::DenseBigintRange range{1, lower, lower + 2};
+    std::array<std::int64_t, columns.size()> complete{};
+    std::array<std::int64_t, columns.size()> scratch{};
+    for (std::size_t row = 0; row < rows; ++row) {
+        const auto locator = fixture.locator(row);
+        require(take(full.copy_dense_row(locator, complete)), "ordinary dense scan emits every row");
+        const auto included = take(selected.copy_dense_row(locator, scratch, &range));
+        require(included == range.contains(complete[1]) && scratch[1] == complete[1] &&
+                    (!included || scratch == complete),
+                "checked block view retains exact signed keys and all selected cells");
+    }
+    require(range_requests == full_requests,
+            "selective and complete dense scans request every page in identical encounter order");
+    const paged::DenseBigintRange alternate{0, complete[0], complete[0]};
+    require(take(selected.copy_dense_row(fixture.locator(rows - 1), scratch, &alternate)) &&
+                scratch == complete && range_requests == full_requests,
+            "a different range key reuses the fully checked short final tile");
+
+    const auto failing = [&](bool selective) {
+        std::size_t blocks = 0;
+        const paged::SegmentPageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
+                                                    std::span<std::byte> output) -> glifistore::Result<void> {
+            if (kind == paged::PageKind::column_block && ++blocks == columns.size() * 2) {
+                return paged::page_error(ErrorCode::io, "first nonfilter column failure");
+            }
+            return original(ref, kind, output);
+        };
+        auto source = take(paged::BigintSegmentReader::open(fixture.anchor(), descriptor, columns, reader));
+        for (std::size_t row = 0; row < rows; ++row) {
+            const auto outcome =
+                source.copy_dense_row(fixture.locator(row), scratch, selective ? &range : nullptr);
+            if (!outcome) {
+                require(row == boundary, "the first reached block error occurs at its original row");
+                return outcome.error();
+            }
+        }
+        throw std::runtime_error("expected a reached block failure");
+    };
+    const auto dense_error = failing(false);
+    const auto selected_error = failing(true);
+    require(dense_error.code == selected_error.code && dense_error.message == selected_error.message &&
+                dense_error.offset == selected_error.offset,
+            "retained range views preserve the exact first reached block diagnostic");
+}
+
+/// Compare fresh point and ordinary reads, including every reached I/O failure.
+void durable_column_segment_point_trace() {
+    using glifistore::Column;
+    using glifistore::SqlType;
+    const std::array columns{Column{"id", SqlType::bigint, true, false}, Column{"nullable", SqlType::bigint},
+                             Column{"value", SqlType::bigint, false, false}};
+    const auto boundary = paged::bigint_segment_group_rows();
+    const auto rows = boundary + 3;
+    SegmentFixture fixture;
+    const auto manifest =
+        take(paged::write_bigint_segment(fixture.identity, fixture.owner, rows, columns, fixture.row_source(),
+                                         fixture.data_source(), fixture.append()));
+    const auto anchor = fixture.anchor();
+    const auto descriptor = fixture.table(manifest, rows);
+    const auto original = fixture.reader();
+    using Request = std::pair<paged::PageRef, paged::PageKind>;
+    std::vector<Request> ordinary_requests;
+    std::vector<Request> point_requests;
+    const auto read_row = [&](bool point, const paged::RowDirectoryEntry& locator,
+                              std::vector<Request>& requests,
+                              std::size_t fail_at) -> glifistore::Result<glifistore::Row> {
+        requests.clear();
+        const paged::SegmentPageReader read = [&](paged::PageRef ref, paged::PageKind kind,
+                                                  std::span<std::byte> output) -> glifistore::Result<void> {
+            requests.emplace_back(ref, kind);
+            if (requests.size() == fail_at) {
+                return paged::page_error(ErrorCode::io, "injected single-point read failure");
+            }
+            return original(ref, kind, output);
+        };
+        if (point) {
+            return paged::BigintSegmentReader::read_point(anchor, descriptor, columns, read, locator);
+        }
+        auto ordinary = paged::BigintSegmentReader::open(anchor, descriptor, columns, read);
+        if (!ordinary) {
+            return std::unexpected(ordinary.error());
+        }
+        return ordinary->row(locator);
+    };
+    const auto compare = [&](const paged::RowDirectoryEntry& locator, std::size_t fail_at) {
+        const auto ordinary = read_row(false, locator, ordinary_requests, fail_at);
+        const auto point = read_row(true, locator, point_requests, fail_at);
+        require(point_requests == ordinary_requests && point.has_value() == ordinary.has_value(),
+                "point reads retain the original checked request sequence and outcome");
+        if (ordinary) {
+            require(point->values == ordinary->values, "point copies exact signed and nullable lanes");
+        } else {
+            require(point.error().code == ordinary.error().code &&
+                        point.error().message == ordinary.error().message &&
+                        point.error().offset == ordinary.error().offset,
+                    "point reads preserve the first failing page or block diagnostic");
+        }
+        return point;
+    };
+    for (const auto ordinal : std::array<std::uint64_t, 4>{0, 1, kBigintColumnBlockRows, rows - 1}) {
+        const auto locator = fixture.locator(ordinal);
+        require(compare(locator, 0).has_value(), "valid point succeeds");
+        const auto requests = ordinary_requests.size();
+        for (std::size_t fail_at = 1; fail_at <= requests; ++fail_at) {
+            expect_error(compare(locator, fail_at), ErrorCode::io, "each reached point request can fail");
+        }
+    }
+    auto stale = fixture.locator(1);
+    --stale.version;
+    expect_error(compare(stale, 0), ErrorCode::corruption, "point rejects a stale locator");
+    require(std::ranges::none_of(
+                point_requests,
+                [](const Request& request) { return request.second == paged::PageKind::column_block; }),
+            "stale locator reaches no column page");
+
+    require(compare(fixture.locator(1), 0).has_value(), "first group has a valid requested lane");
+    const auto reached = std::ranges::find_if(point_requests, [](const Request& request) {
+        return request.second == paged::PageKind::column_block;
+    });
+    require(reached != point_requests.end(), "point reaches the first column group");
+    auto& image = fixture.pages[reached->first.id - 1];
+    const auto header = take(paged::decode_page(image));
+    const auto bytes = std::span{image}.subspan(paged::kPageHeaderBytes, header.payload_size);
+    std::vector<std::byte> body(bytes.begin(), bytes.end());
+    // The full first group has seven length entries. Removing the only base delta
+    // in the first block makes the encoded range noncanonical at an unrequested lane.
+    constexpr std::size_t first_delta = 48 + 7 * 2 + 16;
+    require(body[first_delta] == std::byte{0}, "fixture starts with a canonical base lane");
+    body[first_delta] = std::byte{1};
+    image = take(paged::encode_page(paged::PageKind::column_block, reached->first, fixture.identity, body));
+    expect_error(compare(fixture.locator(1), 0), ErrorCode::corruption,
+                 "a malformed unrequested lane still rejects a point read");
+}
+
 /// Reach a later radix leaf and verify that preparation rejects before invoking a source.
 void durable_column_segment_radix_and_admission() {
     using glifistore::Column;
@@ -715,6 +901,10 @@ void durable_column_segment_radix_and_admission() {
     require(take(segment.value(fixture.locator(0), columns.size() - 1)) == 1017 &&
                 fixture.directory_reads == 4 && fixture.data_reads == 1,
             "look up the last column through the second leaf without fetching its neighbors");
+    const auto point = take(paged::BigintSegmentReader::read_point(
+        fixture.anchor(), fixture.table(manifest, 1), columns, read, fixture.locator(0)));
+    require(point.values == take(segment.row(fixture.locator(0))).values,
+            "single-page point scratch supports a width crossing directory leaves");
     expect_error(paged::bigint_segment_page_count(0, columns.size()), ErrorCode::invalid_argument,
                  "empty segments have no private pages");
     expect_error(paged::bigint_segment_page_count(std::numeric_limits<std::uint64_t>::max(), columns.size()),
@@ -746,6 +936,8 @@ int main() {
         paged_column_block_binding();
         durable_column_segment_round_trip();
         durable_column_segment_dense_range();
+        durable_column_segment_range_view_trace();
+        durable_column_segment_point_trace();
         durable_column_segment_radix_and_admission();
         std::cout << "BIGINT column blocks passed canonical bytes, 65 widths, nullable range and corruption "
                      "checks\n";

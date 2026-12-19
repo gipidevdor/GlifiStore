@@ -117,6 +117,28 @@ void inline_bigint_lanes() {
                 "selective decode rejects an ordinal outside the source");
         const auto stream = record.last(stream_bytes);
         constexpr std::int64_t untouched = 307;
+        {
+            const auto checked = paged::CheckedInlineBigintStream::bind(stream, width);
+            require(checked.has_value(), "the complete canonical bytes admit a checked stream");
+            constexpr std::size_t stride = 3;
+            std::vector<std::int64_t> strided((width - 1) * stride + 1, untouched);
+            rejects(checked->copy_strided(strided, 0), ErrorCode::invalid_argument,
+                    "zero stride rejects before writing any lane");
+            rejects(checked->copy_strided(std::span{strided}.first(strided.size() - 1), stride),
+                    ErrorCode::invalid_argument, "short strided extent rejects before writing any lane");
+            if (width > 1) {
+                rejects(checked->copy_strided(strided, std::numeric_limits<std::size_t>::max()),
+                        ErrorCode::invalid_argument,
+                        "overflowing stride rejects before deriving a coordinate");
+            }
+            require(std::ranges::all_of(strided, [](const auto value) { return value == untouched; }),
+                    "invalid strided transfers preserve the destination");
+            require(checked->copy_strided(strided, stride).has_value(), "valid strided transfer succeeds");
+            for (std::size_t index = 0; index < strided.size(); ++index) {
+                require(strided[index] == (index % stride == 0 ? integers[index / stride] : untouched),
+                        "checked stream writes only the signed lane at each admitted stride");
+            }
+        }
         for (std::size_t column_index = 0; column_index < width; ++column_index) {
             auto& tag = stream[column_index * paged::kInlineBigintCellBytes];
             const auto prior = std::exchange(tag, std::byte{0});

@@ -64,8 +64,8 @@ void PagedTableBuffer::restore(Checkpoint&& saved) noexcept {
     saved.owner_ = nullptr;
 }
 
-Result<void> PagedTableBuffer::append(std::uint64_t id, const Row& values) {
-    if (state_->rejected || values.values.size() != state_->width || id <= state_->last) {
+Result<void> PagedTableBuffer::admit_append(std::uint64_t id, std::size_t width) {
+    if (state_->rejected || width != state_->width || id <= state_->last) {
         return invalid_table_frame();
     }
     if (state_->offsets.size() == kMaxRows) {
@@ -78,9 +78,12 @@ Result<void> PagedTableBuffer::append(std::uint64_t id, const Row& values) {
         }
         state_->spool.emplace(std::move(*opened));
     }
-    const auto offset = state_->spool->append(values, id);
+    return {};
+}
+
+Result<void> PagedTableBuffer::retain_append(std::uint64_t id, Result<std::uint64_t> offset) {
     if (!offset) {
-        return std::unexpected(offset.error());
+        return std::unexpected(std::move(offset.error()));
     }
     if (auto retained = state_->offsets.append(*offset); !retained) {
         state_->rejected = true;
@@ -88,6 +91,28 @@ Result<void> PagedTableBuffer::append(std::uint64_t id, const Row& values) {
     }
     state_->last = id;
     return {};
+}
+
+Result<void> PagedTableBuffer::append(std::uint64_t id, const Row& values) {
+    if (auto admitted = admit_append(id, values.values.size()); !admitted) {
+        return admitted;
+    }
+    return retain_append(id, state_->spool->append(values, id));
+}
+
+Result<void> PagedTableBuffer::append_bigints(std::uint64_t id, std::span<const std::int64_t> values) {
+    if (auto admitted = admit_append(id, values.size()); !admitted) {
+        return admitted;
+    }
+    return retain_append(id, state_->spool->append_bigints(values, id));
+}
+
+Result<void> PagedTableBuffer::append_bigints(std::uint64_t id,
+                                              storage::paged::CheckedInlineBigintStream values) {
+    if (auto admitted = admit_append(id, values.size()); !admitted) {
+        return admitted;
+    }
+    return retain_append(id, state_->spool->append_bigints(values, id));
 }
 
 Result<PagedWriteRow> PagedTableBuffer::read(std::size_t ordinal) const {
@@ -106,8 +131,27 @@ Result<PagedWriteRow> PagedTableBuffer::read(std::size_t ordinal) const {
     return PagedWriteRow{id, std::move(*values)};
 }
 
+Result<PagedPrivateRow> PagedTableBuffer::read_bigint_stream(std::size_t ordinal) const {
+    const auto offset = state_->offsets.at(ordinal);
+    if (!offset) {
+        return std::unexpected(offset.error());
+    }
+    auto row = state_->spool->read_bigint_stream(*offset, state_->width);
+    if (!row) {
+        return row;
+    }
+    if (row->id == 0 || row->id > state_->last || row->width() != state_->width) {
+        return invalid_table_frame();
+    }
+    return row;
+}
+
 std::size_t PagedTableBuffer::size() const noexcept {
     return state_->offsets.size();
+}
+
+std::size_t PagedTableBuffer::column_count() const noexcept {
+    return state_->width;
 }
 
 std::uint64_t PagedTableBuffer::last_row_id() const noexcept {

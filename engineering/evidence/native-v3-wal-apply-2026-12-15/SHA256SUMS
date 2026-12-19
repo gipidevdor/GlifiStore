@@ -1,4 +1,4 @@
-96a1743eeab255f113fe8eb9fb10849ded99b43b73d33a136c5c83dd1cfa03f7  ./README.md
+15f88e4390f925cff041f6188e3a54947f213f89a5eea0c495bcf5628739d8b0  ./README.md
 da61f491f9b607301b4bf116f57fabba09169ed2b75446e446b43f6f8a3a4288  ./analyze-build.log
 99a67a443aeb0666ee28f1dba96b531afa93ce5641a9be585f8135265647696f  ./analyze-tool-version.log
 0211a1f66aa4b055aadd800a66e950aaec793c60f78bcf0f7c82d778d7bfeda2  ./candidate-source-sha256.txt
@@ -21,16 +21,12 @@ f1b8f5f1fc4c375c0004c2d1d3d10f7ce4b301754a547beea15ec526e304859c  ./reopen-comma
 43c11255f0792abdbcab3d955ba709f54c19a34b41622c270e6b06e57a86ecd7  ./reopen-commands.txt
 c6712c36b59ea547eb02f2220537822e2e51a84c7b4c6aa0845b4191f07e5b92  ./reopen-environment.json
 d34ea076c01ec98874781448d6d59aefc9fdaa749d9e96e4c05944f8e188d049  ./reopen-prior-link-argv.json
-86678d7e7f938715935ddfd5c418921fdaa3084d9318222d4ce18aa9bb7d26b6  ./reopen-raw.jsonl.gz
 a92f8b1f6e46f26b328800a7ec16d2e624e1c98ce1282a7f3f4c0f14084d2084  ./reopen-seed.json
-c0cc789e27a54b522bcb87b0ab761660dda26705a6fd23514064bba26203390c  ./reopen-summary.csv
 e8a9320c53195ec4a77afb3012fadc825b914048aba6f94e8ec688dcdd38ae30  ./reopen.cpp
 25e87d1cfc76ca27f9dc5bf2f8d51cbdc06d1d8f9cdc6cfc7d13a2abe52751e3  ./staged-candidate-link-argv.json
 8220fd706db3473895e95b2bd3cc3d5750d76a0b5bc1e2f8d2e5cb23b541bc57  ./staged-commands.jsonl
 9fa8bd8f7644c01d2be380b20c51798ac184bbb898c89c954e0f99efec1202b5  ./staged-environment.json
 95b52ea7e52f667a4cc0afc4c30ba566bc6fe6c6a8f6ffbce2eded6ef04c4d7c  ./staged-prior-link-argv.json
-b0b9733535f17d0e0dd3049408e4f0c198e8f34a848203236f5b991cf98d3b50  ./staged-raw.jsonl.gz
-d14ff1ce8e52c95d3c708f23667f0dd7cce09a1833ba3d746fd721acbb34d5a5  ./staged-summary.csv
 452393b73672ec152422a70235543abaa524bf6b95fbc66646dac2467d09f740  ./staged-wal.cpp
 ca1102a365a5a40c49673fad3eee4e7391e5b7959345d21b5a819fb934c1730e  ./verify-consumer.log
 e0371d56b0c5e1ff52b8efd5a7fb9ac2c66640baca8fae4c5d4d2f575d89e5e9  ./verify-format.log
@@ -38,5 +34,3 @@ e0371d56b0c5e1ff52b8efd5a7fb9ac2c66640baca8fae4c5d4d2f575d89e5e9  ./verify-forma
 40a43702da19ed301874f67349347c123d10d4ed273b923515b18456ab4fd803  ./wal-commands.jsonl
 5d57dc113d8ac98f979f21bbf1bbd3f0a7c158cfe951af578747c9a855597a87  ./wal-commands.txt
 ac7830c98b52348e54039a27b5924033ed321d8ad06574dff98a4303296346bf  ./wal-environment.json
-94a43b5cc7c5d7c89ea6ff3c28782473be48fc9294eae10a4e429e0dce89285f  ./wal-raw.jsonl.gz
-5358a9aa04e534eb8b135bb34cc61bfcd1665235a5b974df4375cd731dbe34a0  ./wal-summary.csv

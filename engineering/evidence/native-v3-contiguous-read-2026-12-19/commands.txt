@@ -1,0 +1,97 @@
+Evidence id: GFS-EVID-NATIVE-V3-CONTIGUOUS-READ-20261219
+Published base: 66d028b801992ffdd960a44f2c1494009d8442ba
+Exact local paired baseline: 085408cc8f5500aad824b50e36341d01e8ca40d3
+Baseline production manifest SHA-256: 64e956ca95f3d0c4d838cc637efa74902010a6c7486b332881d5d68f4c832c42
+Candidate production manifest SHA-256: bf597aab142e80739f0fe7e946d3d2b9b601d74cb3f7d75a0a3116ce10816b81
+
+The local immutable archive ref codex/benchmark-archive-v3-checked-streams-20261219
+preserves the full baseline including the previous two accepted campaigns.
+Clone that exact revision into two distinct disposable source trees. Apply
+candidate-source.patch.gz to the candidate tree without changing HEAD.
+Alternatively reconstruct the measured baseline production files by applying
+prior-worktree.patch.gz to 66d028b. Verify both production manifests.
+
+Set source, prior_source, candidate_source, prior_release, candidate_release,
+evidence, scratch and the result paths to absolute paths. The scratch parent
+exists, and result directories must be new. Set formatter to the pinned
+native formatter. These upstream technical build identifiers belong to the
+existing native build interface.
+
+For each source and its corresponding release_build:
+
+CLANG_FORMAT="$formatter" cmake --preset release -G Ninja -S "$source" -B "$release_build" \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+CLANG_FORMAT="$formatter" cmake --build "$prior_release" --parallel 3 --target glifistore_reference_scale
+CLANG_FORMAT="$formatter" cmake --build "$candidate_release" --parallel 3 --target all glifistore_reference_scale
+
+The final admission control runs after the targeted Release checks. The stock,
+boundary, window, JOIN, planner and warm controls run sequentially after the
+integrated builds and tests. The private /private/var/tmp scratch parent and source trees are on the same
+APFS data volume (/dev/disk3s5). Do not measure concurrently with other jobs.
+
+python3 -B "$evidence/native-scale.py" \
+  --repo "$candidate_source" --prior-source "$prior_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$scale_results"
+python3 -B "$evidence/admission-scale.py" \
+  --repo "$candidate_source" --prior-source "$prior_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$admission_results"
+python3 -B "$evidence/paired-window.py" --repo "$candidate_source" \
+  --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$window_results" --probe "$evidence/window-control.cpp" --pairs 5
+python3 -B "$evidence/paired-join.py" --repo "$candidate_source" \
+  --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$join_results" --probe "$evidence/join-control.cpp" --pairs 5
+python3 -B "$evidence/private-planner-pairs.py" --repo "$candidate_source" \
+  --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$planner_results" --probe "$evidence/private-planner.cpp"
+
+Run the fixed protected performance contract without changing the host tuple:
+python3 -B "$candidate_source/engineering/qualify_native_performance.py" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --candidate-revision 085408cc8f5500aad824b50e36341d01e8ca40d3 \
+  --output "$scratch/protected"
+
+For each correctness profile, configure a distinct native build from the
+frozen candidate with the same formatter and library paths. Use preset
+sanitizers and target all, tsan and target glifistore_race_checks, analyze
+and target glifistore_static_checks. Pass GLIFISTORE_SQLITE_REFERENCE=ON,
+GLIFISTORE_SQLITE_COMPARISON=ON and both library/include settings above.
+
+CLANG_FORMAT="$formatter" ctest --test-dir "$candidate_release" --output-on-failure --timeout 120 --no-tests=error --parallel 2
+CLANG_FORMAT="$formatter" ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  ctest --test-dir "$sanitizers_build" --output-on-failure --timeout 120 --no-tests=error --parallel 2
+CLANG_FORMAT="$formatter" TSAN_OPTIONS=halt_on_error=1 \
+  ctest --test-dir "$tsan_build" --output-on-failure --timeout 120 --no-tests=error --parallel 1 -L concurrency
+
+cmake -DBUILD_DIR="$candidate_release" -DCONFIG=Release -P "$candidate_source/scripts/verify-install.cmake"
+cmake -DBUILD_DIR="$sanitizers_build" -DCONFIG=Debug -P "$candidate_source/scripts/verify-install.cmake"
+(cd "$repo" && CLANG_FORMAT="$formatter" scripts/dev.sh format)
+(cd "$repo" && CLANG_FORMAT="$formatter" scripts/dev.sh format-check)
+(cd "$repo" && cmake -P scripts/check-documentation.cmake)
+(cd "$repo" && cmake -P scripts/check-workflows.cmake)
+(cd "$repo" && cmake -P scripts/build-pages.cmake)
+
+Dedicated exact quarter-source admission at the small boundary:
+python3 -B "$evidence/paired-admission-boundary.py" --repo "$candidate_source" \
+  --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$boundary_results" --probe "$evidence/admission-boundary.cpp" --pairs 5
+
+Dedicated repeated call distribution and independent POINT-first control:
+python3 -B "$evidence/paired-warm.py" --repo "$candidate_source" \
+  --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$warm_results" --probe "$evidence/warm-control.cpp" --pairs 5 --point-first
+
+Independent raw/result validation and the complete generated report:
+python3 -B "$evidence/render-results.py" --scale "$scale_results" --admission "$admission_results" \
+  --window "$window_results" --join "$join_results" --planner "$planner_results" \
+  --boundary "$boundary_results" --warm "$warm_results" --output "$report" --validation-log "$validation_log"

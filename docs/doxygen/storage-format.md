@@ -80,10 +80,12 @@ separately. [V3 wire specification](https://github.com/gipidevdor/GlifiStore/blo
 Open validates complete redo from the persisted WAL and checks its
 binding to the anchors, file extent and successor root before replay.
 A bound complete WAL can recover one damaged anchor. The same apply
-routine serves validated recovery and scratch-backed commits. It reads a
-window of up to four frames, validates each admitted physical destination
+routine serves validated recovery and scratch-backed commits. It reads an
+ordinary window of up to four frames, or 32 in an admitted large staged
+plan, validates each admitted physical destination
 and can write a contiguous run without copying the after-images. If a
-window read fails, it retries in frame order within that window. If a later
+window read fails, it resolves the ordinary-sized windows and frame order.
+If a later
 frame fails validation, the admitted prefix is settled first and any
 earlier transfer error retains precedence.
 [WAL transfer model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bulk-commit-transfer.md)
@@ -93,6 +95,14 @@ and schemas. A SELECT reads the directory, primary index or value pages
 needed for its shape through the retained generation. Cold transactions keep
 that generation across later commits. An error in a data page can surface
 when a query reaches it.
+
+Native directory faults validate the page envelope and complete directory
+body in one checked opening. Generic page callbacks supply bytes to the
+ordinary full validator. A short window with an admitted dense native
+extent can retain one checked root-to-leaf path and advance over the
+selected locators. A complete observed extent after reopen remains tied
+to the actual retained epoch and its recorded read allowances.
+[Row directory cursor](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-row-cursor.md).
 
 Operations using resident SQL owners recover the checked catalog including
 its consolidated prefix. They decode eligible inline `BIGINT NOT NULL`

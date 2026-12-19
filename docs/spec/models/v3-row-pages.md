@@ -24,6 +24,21 @@ identity, incarnation, owner, role, body extent or ordering returns `corruption`
 The codecs construct no visible catalog state and perform no file I/O. They
 enforce local invariants. The consumer checks cross-page links as it traverses.
 
+A native file owner may fill private directory scratch under its registered
+retained epoch. Snapshot admission precedes physical read and envelope
+validation. Once the actual page identity, incarnation, role, padding and
+checksum pass, only the file owner can invoke the shared private directory
+body validator. Invalid expected table identity follows the envelope read,
+matching the copying snapshot path. The file returns the same checked view
+or error as copying the page and opening the copy. Its scratch may have been
+overwritten on failure, and no view is published on that outcome. External
+reader callbacks still undergo full envelope and body validation. No evidence
+from an earlier fault or different page can authorize a body-only open.
+For `B` page bytes and `E` entries this removes one bounded page copy and
+one `O(B)` envelope pass from each native directory read, retaining `O(B + E)`
+work, one private page of scratch and the same page read count. The admitted
+view borrows that exact image until its owner retires it before reuse.
+
 All role fields are explicit little-endian integers. Offsets below are relative
 to the role body following the 64-byte v3 page header. The envelope declares
 the exact role length and checks its reserved bytes, padding and checksum.
@@ -93,6 +108,20 @@ of records in a page and the referenced incarnation is at least the logical
 row version. The checked reader enforces
 extent, page role and snapshot admission before following the reference.
 
+A checked leaf view retains its admission for the entire exact immutable
+role body. Opening it validates every location, including padding,
+reference fields, slot bounds, and the logical version relative to the
+containing leaf. An entry lookup on that same borrowed body checks the
+leaf shape and requested ordinal, then decodes the already validated
+location through the same tagged codec without repeating those content
+checks. Reusing the view never relaxes validation of a subsequent page
+body. A caller must retire the view before replacing its bytes; cross-page
+ownership, RowId fences, table revision, visit allowance and locator
+witnesses still belong to ordinary traversal in the same encounter order.
+For `E` leaf entries and `T` reached entries after opening, this performs
+`O(E)` content validation and `O(T)` coordinate decoding, with constant
+auxiliary space. The opening error and its precedence are unchanged.
+
 Branch entries are 24 bytes each. The positive inclusive minimum RowId (`u64`)
 is followed by a positive child page reference (`u64` ID and `u64` birth).
 Minimums strictly increase. Child IDs differ from the parent and their births
@@ -101,6 +130,12 @@ at most that key. The consumer verifies the exact child minimum, the enclosing
 upper fence when present, the table witness and the height decrement before
 using the child. These bounds allow ordered search through one immutable
 root. Full graph checks can verify all links and owner compatibility.
+
+A slot search exposes the position of an exact leaf key, or the branch
+predecessor position when routing a key. Both use the checked monotone
+sequence and perform `O(log(E + 1))` comparisons with constant scratch.
+No returned slot establishes any new child or locator authority. The
+consumer still checks the corresponding edge and reached entry.
 
 A lookup borrows a reader admitted for one snapshot and reuses one scratch
 page. A null root or a key below the root minimum returns a miss. Each visited

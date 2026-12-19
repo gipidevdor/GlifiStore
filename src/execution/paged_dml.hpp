@@ -44,6 +44,7 @@ struct PagedDmlResult {
 
 using PagedDmlNextRow = std::function<Result<std::optional<PagedWriteRow>>()>;
 using PagedDmlEmitRow = std::function<Result<void>(std::uint64_t, const Row&)>;
+using PagedDmlEmitBigints = std::function<Result<void>(std::uint64_t, std::span<const std::int64_t>)>;
 using PagedDmlValidate = std::function<Result<void>(const PagedDmlResult&)>;
 
 /// Prepare the entire successor in encounter order and settle its constraints before accepting it.
@@ -72,9 +73,11 @@ prepare_paged_point_update(const PagedDmlTable& table, const sql::Update& statem
 [[nodiscard]] Result<PagedDmlResult>
 extend_paged_insert(const PagedDmlTable& table, const sql::Insert& statement, std::size_t old_row_bytes,
                     std::span<const Value> parameters, const PagedDmlEmitRow& emit,
-                    const PagedDmlValidate& validate = {});
+                    const PagedDmlValidate& validate = {}, const PagedDmlEmitBigints& emit_bigints = {});
 
 using PagedKeyRead = std::function<Result<PagedWriteRow>(std::size_t)>;
+/// A checked unary BIGINT source that still admits the whole reached row frame.
+using PagedKeyCellRead = std::function<Result<Value>(std::size_t)>;
 
 /// An exact private key-order witness. Strict encounter order needs no scratch file.
 class PagedKeyOrder {
@@ -101,7 +104,8 @@ class PagedKeyOrder {
 
     friend Result<PagedKeyOrder> prepare_paged_key_order(std::span<const Column>,
                                                          std::span<const std::size_t>, std::size_t,
-                                                         const PagedKeyRead&, ErrorCode);
+                                                         const PagedKeyRead&, ErrorCode,
+                                                         const PagedKeyCellRead*);
 
     std::size_t rows_;
     std::unique_ptr<Tape> tape_;
@@ -111,13 +115,15 @@ class PagedKeyOrder {
 [[nodiscard]] Result<PagedKeyOrder> prepare_paged_key_order(std::span<const Column> columns,
                                                             std::span<const std::size_t> composite,
                                                             std::size_t count, const PagedKeyRead& read,
-                                                            ErrorCode duplicate_code = ErrorCode::constraint);
+                                                            ErrorCode duplicate_code = ErrorCode::constraint,
+                                                            const PagedKeyCellRead* cell = nullptr);
 
 /// Extend the same owner's existing strict encounter-order proof by checking its tail and the new rows.
 /// A false outcome requests the complete uniqueness proof and supplies no retained order.
 [[nodiscard]] Result<bool> proves_paged_key_extension(std::span<const Column> columns,
                                                       std::span<const std::size_t> composite,
                                                       std::size_t prior, std::size_t total,
-                                                      const PagedKeyRead& read);
+                                                      const PagedKeyRead& read,
+                                                      const PagedKeyCellRead* cell = nullptr);
 
 } // namespace glifistore::detail

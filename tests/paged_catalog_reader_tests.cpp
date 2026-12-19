@@ -489,6 +489,73 @@ void verify_native_binding_cache(const std::filesystem::path& directory) {
     require(&unrelated.schema() != &retained.schema(), "equal coordinates in separate owners cannot share");
 }
 
+/// Compare owning retained BIGINT hits and a sparse mutation probe with checked point reads.
+void verify_native_bigint_point_cache(const std::filesystem::path& path, bool consolidated) {
+    using detail::PagedTableCursor;
+    using detail::PagedTableReadLimits;
+    {
+        const auto db = take(Database::open(path));
+        take(db.execute("CREATE TABLE points (a BIGINT NOT NULL, id BIGINT PRIMARY KEY, b BIGINT NOT NULL)"));
+        take(db.execute("INSERT INTO points VALUES (3, 9, 2), (7, 4, 8), (13, 1, 14)"));
+        if (consolidated) {
+            success(db.consolidate());
+        }
+    }
+    const auto file = take(paged::File::open(path));
+    const auto epoch = take(file->pin_root_epoch());
+    const auto metadata = take(detail::read_paged_catalog_metadata(*file, *epoch, {}));
+    require(metadata.tables.size() == 1, "the native point fixture owns one checked table");
+    const auto& descriptor = metadata.tables.front().table;
+    require(descriptor.segment_manifest.is_null() != consolidated,
+            "the point fixture uses the requested physical placement");
+    const Value key{std::int64_t{4}};
+    const std::vector<Value> expected{std::int64_t{7}, std::int64_t{4}, std::int64_t{8}};
+    std::uint64_t requests = 0;
+    const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+        ++requests;
+        return file->read_snapshot_page(*epoch, ref, kind, bytes);
+    };
+    auto ordinary = take(PagedTableCursor::open(epoch, "points", read));
+    const auto original = take(ordinary.find_primary(key));
+    require(original && original->values == expected, "the ordinary point reads all checked integer cells");
+    const auto full_budget = requests;
+    detail::PagedTableBindingCache cache;
+    const auto cached = [&](PagedTableReadLimits limits = {}) {
+        return take(PagedTableCursor::open(epoch, "points", *file, limits, &cache));
+    };
+
+    auto first = cached();
+    auto owned = take(first.find_primary(key));
+    require(owned && owned->values == expected, "native binding retains a completed checked hit");
+    owned->values[0] = std::int64_t{999};
+    auto exact = cached({.max_page_reads = full_budget, .row_bytes = 27});
+    const auto repeated = take(exact.find_primary(key));
+    require(repeated && repeated->values == expected,
+            "retained hit returns an independent result at the exact page and row allowance");
+    auto probe = cached();
+    const auto staged = take(probe.probe_mutation_point(descriptor, key));
+    require(staged && staged->row_id == 2 && staged->values.values == expected,
+            "sparse mutation borrows the same checked hit identity and original cells");
+
+    const auto compare_rejection = [&](PagedTableReadLimits limits) {
+        auto normal = take(PagedTableCursor::open(epoch, "points", *file, limits));
+        auto retained = cached(limits);
+        const auto a = normal.find_primary(key);
+        const auto b = retained.find_primary(key);
+        require(!a && !b && a.error().code == b.error().code && a.error().message == b.error().message,
+                "a retained hit declines a tighter physical allowance in ordinary diagnostic order");
+    };
+    compare_rejection({.max_page_reads = full_budget - 1});
+    compare_rejection({.row_bytes = 26});
+    auto miss = cached();
+    require(!take(miss.find_primary(Value{std::int64_t{5}})),
+            "an exact hit witness cannot establish absence for a different key");
+    auto again = cached();
+    const auto again_row = take(again.find_primary(key));
+    require(again_row && again_row->values == expected,
+            "a rejected or absent point preserves the earlier checked hit");
+}
+
 /// Builds three live TEXT rows and an index that omits one of them.
 Fixture text_gap_fixture(const Value& omitted) {
     Fixture fixture;
@@ -524,6 +591,82 @@ Fixture text_gap_fixture(const Value& omitted) {
     fixture.catalog_root(fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names)),
                          table);
     return fixture;
+}
+
+/// A completed native unary projection can conservatively certify its remaining replay allowance.
+void verify_native_unary_replay(const std::filesystem::path& path) {
+    using detail::PagedTableCursor;
+    using detail::PagedTableReadLimits;
+    const auto file = take(paged::File::open(path));
+    const auto epoch = take(file->pin_root_epoch());
+    constexpr std::array<std::size_t, 1> lane{1};
+    const auto prepare = [&](PagedTableCursor& cursor) {
+        success(
+            cursor.prepare_projected_bigints(lane, PagedTableCursor::BigintProjection::include_row_records));
+        require(!cursor.completed_projected_replay_fits(),
+                "an incomplete unary scan permits no replay proof");
+    };
+    const auto visit = [](PagedTableCursor& cursor) {
+        std::vector<std::int64_t> values;
+        Row row;
+        while (take(cursor.next_projected_bigints_into(row))) {
+            values.push_back(std::get<std::int64_t>(row.values.front()));
+        }
+        return values;
+    };
+    const auto visit_typed = [](PagedTableCursor& cursor) {
+        std::vector<std::int64_t> values;
+        std::int64_t lane_value = 0;
+        while (take(cursor.next_projected_bigint_into(lane_value))) {
+            values.push_back(lane_value);
+        }
+        return values;
+    };
+    std::uint64_t requests = 0;
+    std::vector<std::pair<paged::PageRef, paged::PageKind>> trace;
+    const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+        ++requests;
+        trace.emplace_back(ref, kind);
+        return file->read_snapshot_page(*epoch, ref, kind, bytes);
+    };
+    auto callback = take(PagedTableCursor::open(epoch, "points", read));
+    prepare(callback);
+    const auto expected = visit(callback);
+    require(expected.size() == 3 && !callback.completed_projected_replay_fits(),
+            "a callback traversal cannot certify native replay allowance");
+    const auto expected_trace = trace;
+    requests = 0;
+    trace.clear();
+    auto typed_callback = take(PagedTableCursor::open(epoch, "points", read));
+    prepare(typed_callback);
+    require(visit_typed(typed_callback) == expected && !typed_callback.completed_projected_replay_fits() &&
+                trace == expected_trace && requests == expected_trace.size(),
+            "typed projection preserves complete callback page order and exact value oracle");
+    auto exhausted = take(
+        PagedTableCursor::open(epoch, "points", *file, PagedTableReadLimits{.max_page_reads = requests}));
+    prepare(exhausted);
+    require(visit_typed(exhausted) == expected && !exhausted.completed_projected_replay_fits(),
+            "a successful full scan can exhaust its replay allowance");
+    success(exhausted.rewind());
+    rejects(exhausted.next_projected_bigints(), ErrorCode::limit,
+            "ordinary replay observes its exhausted budget");
+
+    const auto ample =
+        requests * 2 + paged::bigint_segment_unary_replay_page_bound(callback.consolidated_rows());
+    auto certified =
+        take(PagedTableCursor::open(epoch, "points", *file, PagedTableReadLimits{.max_page_reads = ample}));
+    prepare(certified);
+    require(visit_typed(certified) == expected && certified.completed_projected_replay_fits(),
+            "complete native unary scan certifies sufficient replay allowance");
+    success(certified.rewind());
+    require(visit(certified) == expected && !certified.completed_projected_replay_fits(),
+            "certified ordinary replay succeeds and cannot issue a first-pass proof again");
+
+    auto mixed = take(PagedTableCursor::open(epoch, "points", *file));
+    prepare(mixed);
+    require(take(mixed.next()).has_value(), "mixed fixture starts with a full-width row");
+    require(visit(mixed).size() == expected.size() - 1 && !mixed.completed_projected_replay_fits(),
+            "mixed cursor readers cannot establish the single-lane proof");
 }
 
 /// Reuse requires an exact owner and admitted traversal even for an index miss.
@@ -649,6 +792,10 @@ void local_and_persisted() {
             "reopen and read the complete typed row through the V3 page cache");
     verify_native_point_binding(*file);
     verify_native_binding_cache(scratch.root);
+    verify_native_bigint_point_cache(scratch.root / "point-cache-rows.gsdb", false);
+    verify_native_bigint_point_cache(scratch.root / "point-cache-columns.gsdb", true);
+    verify_native_unary_replay(scratch.root / "point-cache-rows.gsdb");
+    verify_native_unary_replay(scratch.root / "point-cache-columns.gsdb");
     verify_visitor([&](const PagedCatalogVisitor& visitor) -> Result<PagedCatalogSummary> {
         auto summary = take(read_paged_catalog(*file, {}, visitor));
         require(summary.table_id_high_water == 58,
@@ -921,6 +1068,9 @@ void projected_dense_cursor() {
     auto cursor = take(detail::PagedTableCursor::open(epoch, "projected", checked));
     require(cursor.supports_projected_bigints(), "dense durable segment admits projection");
     rejects(cursor.next_projected_bigints(), ErrorCode::invalid_argument, "projection requires preparation");
+    std::int64_t native_value = 0;
+    rejects(cursor.next_projected_bigint_into(native_value), ErrorCode::invalid_argument,
+            "native unary projection also requires preparation");
     constexpr std::array<std::size_t, 2> unsorted{2, 1};
     constexpr std::array<std::size_t, 2> repeated{1, 1};
     constexpr std::array<std::size_t, 1> excess{3};
@@ -948,6 +1098,8 @@ void projected_dense_cursor() {
     constexpr std::array<std::size_t, 2> reusable_lanes{1, 2};
     success(reusable.prepare_projected_bigints(
         reusable_lanes, detail::PagedTableCursor::BigintProjection::include_row_records));
+    rejects(reusable.next_projected_bigint_into(native_value), ErrorCode::invalid_argument,
+            "native unary projection requires exactly one lane");
     Row scratch;
     require(take(reusable.next_projected_bigints_into(scratch)) && scratch.values == first->values,
             "reused destination yields the owning segment result");
@@ -959,6 +1111,31 @@ void projected_dense_cursor() {
     require(take(reusable.next_projected_bigints_into(scratch)) && scratch.values == first->values &&
                 scratch.values.data() == storage,
             "rewind uses the remaining checked reads and retains the private row allocation");
+
+    constexpr std::array<std::size_t, 1> lane{1};
+    auto typed = take(detail::PagedTableCursor::open(epoch, "projected", checked));
+    success(typed.prepare_projected_bigints(lane,
+                                            detail::PagedTableCursor::BigintProjection::include_row_records));
+    const auto before_typed = column_reads;
+    require(take(typed.next_projected_bigint_into(native_value)) && native_value == 20 &&
+                take(typed.next_projected_bigint_into(native_value)) && native_value == 50 &&
+                !take(typed.next_projected_bigint_into(native_value)) && column_reads == before_typed + 1,
+            "native unary scratch reads exactly the selected segment column then the checked inline record");
+    success(typed.rewind());
+    require(take(typed.next_projected_bigint_into(native_value)) && native_value == 20,
+            "a native unary projection preserves the original lane through rewind");
+
+    auto typed_limited =
+        take(detail::PagedTableCursor::open(epoch, "projected", physical, {.row_bytes = 26}));
+    auto owned_limited =
+        take(detail::PagedTableCursor::open(epoch, "projected", physical, {.row_bytes = 26}));
+    success(typed_limited.prepare_projected_bigints(lane));
+    success(owned_limited.prepare_projected_bigints(lane));
+    const auto typed_limit = typed_limited.next_projected_bigint_into(native_value);
+    const auto owned_limit = owned_limited.next_projected_bigints();
+    require(!typed_limit && !owned_limit && typed_limit.error().code == ErrorCode::limit &&
+                typed_limit.error().message == owned_limit.error().message,
+            "native unary scratch settles the same complete row byte allowance");
 
     auto constants = take(detail::PagedTableCursor::open(epoch, "projected", checked));
     success(constants.prepare_projected_bigints({}));
@@ -978,10 +1155,20 @@ void projected_dense_cursor() {
     constexpr detail::PagedTableCursor::DenseBigintRange interval{1, 50, 50};
     std::array<std::int64_t, 3> dense{};
     auto bounded = take(detail::PagedTableCursor::open(epoch, "projected", physical));
-    require(take(bounded.next_dense_bigints(dense, interval)) == DenseStep::outside &&
+    require(bounded.registered_epoch().expired(), "a callback-backed reader issues no native epoch witness");
+    require(take(bounded.next_dense_bigints(dense, interval)) == DenseStep::outside && dense[1] == 20 &&
                 take(bounded.next_dense_bigints(dense, interval)) == DenseStep::selected && dense == tail &&
                 take(bounded.next_dense_bigints(dense, interval)) == DenseStep::end,
-            "a rejected checked prefix leaves every payload lane of the selected delta available");
+            "an excluded segment reports its key and every selected delta lane remains available");
+    auto inline_miss = take(detail::PagedTableCursor::open(epoch, "projected", physical));
+    constexpr detail::PagedTableCursor::DenseBigintRange absent{1, 99, 99};
+    require(take(inline_miss.next_dense_bigints(dense, absent)) == DenseStep::outside,
+            "the first checked segment is outside the requested range");
+    dense = {};
+    require(take(inline_miss.next_dense_bigints(dense, absent)) == DenseStep::outside &&
+                dense == std::array<std::int64_t, 3>{0, 50, 0} &&
+                take(inline_miss.next_dense_bigints(dense, absent)) == DenseStep::end,
+            "an excluded inline record reports its checked key without copying other lanes");
     auto cutoff = take(detail::PagedTableCursor::open(epoch, "projected", physical, {.max_row_visits = 1}));
     auto complete_cutoff =
         take(detail::PagedTableCursor::open(epoch, "projected", physical, {.max_row_visits = 1}));
@@ -1018,7 +1205,6 @@ void projected_dense_cursor() {
     auto compact = take(detail::PagedTableCursor::open(epoch, "projected", invalid_record.reader()));
     auto filtered = take(detail::PagedTableCursor::open(epoch, "projected", invalid_record.reader()));
     constexpr detail::PagedTableCursor::DenseBigintRange outside{1, 99, 99};
-    constexpr std::array<std::size_t, 1> lane{1};
     success(compact.prepare_projected_bigints(
         lane, detail::PagedTableCursor::BigintProjection::include_row_records));
     require(take(complete.next()).has_value() && take(compact.next_projected_bigints()).has_value(),
@@ -1047,6 +1233,17 @@ void projected_dense_cursor() {
             "reused destination reports the ordinary first malformed lane diagnostic");
     rejects(reusable_invalid.next_projected_bigints_into(scratch), ErrorCode::closed,
             "the first reached I/O or decode error closes a reused destination cursor");
+    auto typed_invalid = take(detail::PagedTableCursor::open(epoch, "projected", invalid_record.reader()));
+    success(typed_invalid.prepare_projected_bigints(
+        lane, detail::PagedTableCursor::BigintProjection::include_row_records));
+    require(take(typed_invalid.next_projected_bigint_into(native_value)) && native_value == 20,
+            "native unary scratch admits the valid segment before the malformed row");
+    const auto typed_error = typed_invalid.next_projected_bigint_into(native_value);
+    require(!typed_error && typed_error.error().code == full_error.error().code &&
+                typed_error.error().message == full_error.error().message,
+            "native unary scratch preserves the earliest corruption in an omitted record lane");
+    rejects(typed_invalid.next_projected_bigint_into(native_value), ErrorCode::closed,
+            "rejected unary projection closes the cursor");
     rejects(filtered.next_dense_bigints(dense, outside), ErrorCode::closed,
             "a failed selective read closes the cursor");
 }
@@ -1303,6 +1500,7 @@ void recover_composite_keys() {
                                    Scenario{"inverted", 2, "x", Third::absent},
                                    Scenario{"duplicate-after-inversion", 2, "x", Third::duplicate},
                                    Scenario{"malformed-after-equal", 4, "x", Third::wrong_slot}};
+    detail::PagedCheckpointCache checkpoints;
     for (const auto& test : scenarios) {
         const bool ordered = test.second_text == "y";
         const bool adjacent_duplicate = test.second == 4;
@@ -1341,11 +1539,12 @@ void recover_composite_keys() {
         success(file->commit(fixture.anchor, fixture.pages));
         const auto epoch = take(file->pin_root_epoch());
         const auto retained = detail::measure_paged_catalog(*file, *epoch);
-        const auto working = detail::PagedWorkingCatalog::open(*file, epoch, nullptr);
+        const auto preceding = checkpoints.value;
+        const auto working = detail::PagedWorkingCatalog::open(*file, epoch, nullptr, &checkpoints);
         if (test.third == Third::wrong_slot) {
             require(!retained && !working && working.error().code == ErrorCode::corruption &&
                         working.error().message == "paged directory and row slot witnesses do not match" &&
-                        retained.error().message == working.error().message,
+                        retained.error().message == working.error().message && checkpoints.value == preceding,
                     "extent traversal reports the later bad record before deferred tuple equality");
             continue;
         }
@@ -1358,7 +1557,8 @@ void recover_composite_keys() {
             rejects(extent, adjacent_duplicate ? ErrorCode::corruption : ErrorCode::unsupported,
                     "a non-strict sequence cannot supply the standalone extent proof");
             require(!working && working.error().code == ErrorCode::corruption &&
-                        working.error().message == "duplicate persisted PRIMARY KEY",
+                        working.error().message == "duplicate persisted PRIMARY KEY" &&
+                        checkpoints.value == preceding,
                     "the projected tuple spool rejects duplicates after any inversion");
         } else {
             require(working && catalog &&
@@ -1366,15 +1566,123 @@ void recover_composite_keys() {
                             std::vector<std::size_t>{1, 0} &&
                         detail::checked_composite_key_order(catalog->tables.at("composite")),
                     "recovery retains declared composite key order and unique typed tuples");
+            const auto admitted = checkpoints.value;
+            require(admitted && admitted != preceding && checkpoints.independently_measured &&
+                        checkpoints.epoch.lock() == epoch,
+                    "successful checkpoint admission retains the exact measured owner only");
+            require(detail::PagedWorkingCatalog::open(*file, epoch, nullptr, &checkpoints).has_value() &&
+                        checkpoints.value == admitted,
+                    "a repeated private transaction shares the immutable measured checkpoint");
             if (ordered) {
                 require(extent && extent->bytes == catalog->canonical_catalog_extent && extent->cells == 6,
                         "strict compound ordering supplies the exact bounded catalog extent");
+                detail::PagedCheckpointCache supplied;
+                require(detail::PagedWorkingCatalog::open(*file, epoch, &*extent, &supplied).has_value() &&
+                            supplied.value && !supplied.independently_measured,
+                        "a supplied extent cannot establish an independent census witness");
+                const auto supplied_checkpoint = supplied.value;
+                require(detail::PagedWorkingCatalog::open(*file, epoch, &*extent, &supplied).has_value() &&
+                            supplied.value == supplied_checkpoint,
+                        "the identical admitted extent may share its complete checkpoint");
+                auto mismatched = *extent;
+                ++mismatched.tables.front().table_id;
+                rejects(detail::PagedWorkingCatalog::open(*file, epoch, &mismatched, &supplied),
+                        ErrorCode::corruption, "a conflicting extent must reach ordinary admission");
+                require(supplied.value == supplied_checkpoint &&
+                            detail::PagedWorkingCatalog::open(*file, epoch, nullptr, &supplied).has_value() &&
+                            supplied.value != supplied_checkpoint && supplied.independently_measured,
+                        "the absent extent requires an independent census before reuse");
             } else {
                 rejects(extent, ErrorCode::unsupported,
                         "compound inversion delegates uniqueness to recovery");
             }
         }
     }
+}
+
+/// A checked positional append must preserve the owning evaluator's outcomes and prefix transfer.
+void checked_positional_bigint_extension() {
+    const paged::SchemaDefinition schema{
+        "dense",
+        {Column{"id", SqlType::bigint, true, false}, Column{"payload", SqlType::bigint, false, false}}};
+    const detail::PagedDmlTable source{schema, StorageMode::hybrid, 1, 0, 7};
+    const auto insert = std::get<sql::Insert>(take(sql::parse("INSERT INTO dense VALUES (?,?),(?,?)")));
+    const std::array<Value, 4> arguments{std::numeric_limits<std::int64_t>::min(), std::int64_t{-5},
+                                         std::numeric_limits<std::int64_t>::max(), std::int64_t{8}};
+    std::vector<detail::PagedWriteRow> staged;
+    std::size_t native_calls = 0;
+    std::size_t validations = 0;
+    const auto evaluate = [&](const detail::PagedDmlTable& input, const sql::Insert& statement,
+                              std::span<const Value> parameters, bool native, bool transfer_error = false,
+                              bool key_error = false) {
+        staged.clear();
+        native_calls = 0;
+        validations = 0;
+        const detail::PagedDmlEmitRow emit = [&](std::uint64_t id, const Row& row) -> Result<void> {
+            if (transfer_error) {
+                return std::unexpected(Error{ErrorCode::io, "private transfer rejected"});
+            }
+            staged.push_back({id, row});
+            return {};
+        };
+        const detail::PagedDmlEmitBigints typed = [&](std::uint64_t id,
+                                                      std::span<const std::int64_t> cells) -> Result<void> {
+            ++native_calls;
+            Row row;
+            for (const auto cell : cells) {
+                row.values.emplace_back(cell);
+            }
+            return emit(id, row);
+        };
+        return detail::extend_paged_insert(
+            input, statement, 18, parameters, emit,
+            [&](const detail::PagedDmlResult&) -> Result<void> {
+                ++validations;
+                if (key_error) {
+                    return std::unexpected(Error{ErrorCode::constraint, "duplicate key"});
+                }
+                return {};
+            },
+            native ? typed : detail::PagedDmlEmitBigints{});
+    };
+    const auto baseline = take(evaluate(source, insert, arguments, false));
+    const auto expected = staged;
+    const auto candidate = take(evaluate(source, insert, arguments, true));
+    require(candidate.rows == baseline.rows && candidate.row_bytes == baseline.row_bytes &&
+                candidate.row_id_high_water == baseline.row_id_high_water &&
+                candidate.affected_rows == baseline.affected_rows && native_calls == 2 && validations == 1 &&
+                staged.size() == expected.size(),
+            "typed positional append settles the same geometry and callback order");
+    for (std::size_t ordinal = 0; ordinal < staged.size(); ++ordinal) {
+        require(staged[ordinal].id == expected[ordinal].id &&
+                    staged[ordinal].values.values == expected[ordinal].values.values,
+                "typed positional append preserves signed cells and stable RowIds");
+    }
+    rejects(evaluate(source, insert, arguments, true, true), ErrorCode::io,
+            "the first deferred typed transfer error survives");
+    require(native_calls == 1 && validations == 0, "a failed transfer stops writes and key verification");
+    rejects(evaluate(source, insert, arguments, true, false, true), ErrorCode::constraint,
+            "typed staging keeps final key admission");
+    auto invalid = arguments;
+    invalid.back() = std::monostate{};
+    const auto ordinary_error = evaluate(source, insert, invalid, false, true);
+    const auto candidate_error = evaluate(source, insert, invalid, true, true);
+    require(!ordinary_error && !candidate_error && ordinary_error.error().code == ErrorCode::constraint &&
+                candidate_error.error().code == ordinary_error.error().code &&
+                candidate_error.error().message == ordinary_error.error().message && native_calls == 0,
+            "a later constraint error precedes a deferred transfer after positional admission declines");
+    const auto missing = std::span{arguments}.first(3);
+    const auto ordinary_missing = evaluate(source, insert, missing, false);
+    const auto candidate_missing = evaluate(source, insert, missing, true);
+    require(!ordinary_missing && !candidate_missing &&
+                ordinary_missing.error().message == candidate_missing.error().message && native_calls == 0,
+            "missing arguments retain their ordinary diagnostic");
+    const auto full =
+        detail::PagedDmlTable{schema, StorageMode::hybrid, detail::kMaxRows, 0, detail::kMaxRows};
+    const auto rejected = evaluate(full, insert, missing, true);
+    require(!rejected && rejected.error().code == ErrorCode::limit &&
+                rejected.error().message == "table exceeds row limit" && native_calls == 0 && staged.empty(),
+            "the row limit precedes missing parameter evaluation");
 }
 
 /// Check full private candidates, delayed transfer errors and exact RowIds across statement shapes.
@@ -1676,6 +1984,91 @@ void paged_key_order_runs() {
             ErrorCode::constraint, "a duplicate across two sorted runs rejects");
 }
 
+/// A checked unary cell reader must observe the same strict and replay ordinals.
+void paged_key_cell_order() {
+    const std::array columns{Column{"payload", SqlType::bigint, false, false},
+                             Column{"key", SqlType::bigint, true, false},
+                             Column{"other", SqlType::bigint, false, false}};
+    const auto verify = [&](std::span<const Value> keys, std::optional<std::size_t> failed,
+                            std::optional<std::size_t> prior, ErrorCode duplicate = ErrorCode::constraint) {
+        std::vector<std::size_t> row_trace;
+        std::vector<std::size_t> cell_trace;
+        const auto key_at = [&](std::size_t ordinal) -> Result<Value> {
+            if (ordinal == failed) {
+                return std::unexpected(Error{ErrorCode::io, "injected private key read"});
+            }
+            return keys[ordinal];
+        };
+        const detail::PagedKeyRead read = [&](std::size_t ordinal) -> Result<detail::PagedWriteRow> {
+            row_trace.push_back(ordinal);
+            return key_at(ordinal).transform([&](Value&& key) {
+                return detail::PagedWriteRow{ordinal + 1, Row{{Value{7}, std::move(key), Value{9}}}};
+            });
+        };
+        const detail::PagedKeyCellRead cell = [&](std::size_t ordinal) -> Result<Value> {
+            cell_trace.push_back(ordinal);
+            return key_at(ordinal);
+        };
+        const detail::PagedKeyRead unused = [](std::size_t) -> Result<detail::PagedWriteRow> {
+            return std::unexpected(Error{ErrorCode::io, "unexpected boxed key replay"});
+        };
+        const auto same_error = [](const Error& left, const Error& right) {
+            return left.code == right.code && left.message == right.message && left.offset == right.offset;
+        };
+        if (prior) {
+            const auto ordinary = detail::proves_paged_key_extension(columns, {}, *prior, keys.size(), read);
+            const auto typed =
+                detail::proves_paged_key_extension(columns, {}, *prior, keys.size(), unused, &cell);
+            require(ordinary.has_value() == typed.has_value() &&
+                        (ordinary ? *ordinary == *typed : same_error(ordinary.error(), typed.error())),
+                    "typed extension preserves exact acceptance and diagnostic precedence");
+        } else {
+            const auto ordinary = detail::prepare_paged_key_order(columns, {}, keys.size(), read, duplicate);
+            const auto typed =
+                detail::prepare_paged_key_order(columns, {}, keys.size(), unused, duplicate, &cell);
+            require(ordinary.has_value() == typed.has_value(),
+                    "typed key order preserves ordinary acceptance");
+            if (ordinary) {
+                require(ordinary->encounter_order() == typed->encounter_order() &&
+                            ordinary->size() == typed->size(),
+                        "typed key order preserves its admitted proof strategy");
+                for (std::size_t ordinal = 0; ordinal < keys.size(); ++ordinal) {
+                    require(take(ordinary->at(ordinal)) == take(typed->at(ordinal)),
+                            "typed key replay preserves exact sorted source ordinals");
+                }
+            } else {
+                require(same_error(ordinary.error(), typed.error()),
+                        "typed key order preserves its first error");
+            }
+        }
+        require(row_trace == cell_trace, "typed and ordinary key checks read identical reached ordinals");
+    };
+    constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
+    constexpr auto largest = std::numeric_limits<std::int64_t>::max();
+    const std::array<Value, 4> rising{smallest, std::int64_t{-1}, std::int64_t{0}, largest};
+    const std::array<Value, 4> repeated{std::int64_t{1}, std::int64_t{1}, std::int64_t{-1}, largest};
+    const std::array<Value, 4> inverted{std::int64_t{2}, std::int64_t{1}, std::int64_t{4}, std::int64_t{3}};
+    const std::array<Value, 4> inverted_duplicate{std::int64_t{2}, std::int64_t{1}, std::int64_t{2}, largest};
+    const std::array<Value, 3> wrong{smallest, 9.5, largest};
+    verify(rising, {}, {});
+    verify(rising, 2, {});
+    verify(repeated, 2, {});
+    verify(repeated, {}, {}, ErrorCode::corruption);
+    verify(inverted, {}, {});
+    verify(inverted, 2, {});
+    verify(inverted_duplicate, {}, {});
+    verify(wrong, {}, {});
+    verify(rising, {}, 2);
+    verify(rising, 2, 2);
+    verify(repeated, 2, 1);
+    verify(inverted, {}, 1);
+    std::vector<Value> descending;
+    for (std::int64_t value = 1'025; value > 0; --value) {
+        descending.emplace_back(value);
+    }
+    verify(descending, {}, {});
+}
+
 /// Checks branch fences compare exact names sharing a prefix beyond one page.
 void external_names_and_key() {
     std::string first_name(paged::kMaxInlineCatalogNameBytes + 100, 'n');
@@ -1867,10 +2260,12 @@ int main() try {
     recover_dense_column_tiles();
     reject_partial_packed_row();
     recover_composite_keys();
+    checked_positional_bigint_extension();
     transform_private_mutations();
     paged_distinct_comparison_trace();
     paged_group_comparison_trace();
     paged_key_order_runs();
+    paged_key_cell_order();
     external_names_and_key();
     errors_and_limits();
     indexed_row_read();

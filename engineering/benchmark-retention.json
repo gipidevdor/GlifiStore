@@ -4,30 +4,48 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
-      "evidence_id": "GFS-EVID-NATIVE-V3-GAP-REDUCTION-20261215",
-      "directory": "engineering/evidence/native-v3-gap-reduction-2026-12-15",
+      "evidence_id": "GFS-EVID-NATIVE-V3-CONTIGUOUS-READ-20261219",
+      "directory": "engineering/evidence/native-v3-contiguous-read-2026-12-19",
+      "accepted_source_manifest": "candidate-source-sha256.txt",
+      "results": [
+        "scale-results/scale-raw.jsonl.gz",
+        "scale-results/scale-summary.csv",
+        "admission-final-results/scale-raw.jsonl.gz",
+        "admission-final-results/scale-summary.csv",
+        "window-results/window-raw.jsonl.gz",
+        "window-results/window-summary.csv",
+        "join-results/join-raw.jsonl.gz",
+        "join-results/join-summary.csv",
+        "planner-results/planner-raw.jsonl.gz",
+        "planner-results/planner-summary.csv",
+        "warm-results/warm-raw.jsonl.gz",
+        "warm-results/warm-summary.csv",
+        "admission-boundary-results/admission-boundary-raw.jsonl.gz",
+        "admission-boundary-results/admission-boundary-summary.csv"
+      ],
+      "accepted_source": "sha256:bf597aab142e80739f0fe7e946d3d2b9b601d74cb3f7d75a0a3116ce10816b81"
+    },
+    {
+      "evidence_id": "GFS-EVID-NATIVE-V3-DENSE-CONSTRUCTION-20261219",
+      "directory": "engineering/evidence/native-v3-dense-construction-2026-12-19",
       "accepted_source_manifest": "candidate-source-sha256.txt",
       "results": [
         "scale-raw.jsonl.gz",
         "scale-summary.csv",
-        "staged-raw.jsonl.gz",
-        "staged-summary.csv"
-      ],
-      "accepted_source": "sha256:16dcaaf5badd003c47658e1e5d3f3941a56a7c4ea46bf8f53be022d490cb8570"
-    },
-    {
-      "evidence_id": "GFS-EVID-NATIVE-V3-WAL-APPLY-20261215",
-      "directory": "engineering/evidence/native-v3-wal-apply-2026-12-15",
-      "accepted_source_manifest": "candidate-source-sha256.txt",
-      "results": [
-        "wal-raw.jsonl.gz",
-        "wal-summary.csv",
+        "window-raw.jsonl.gz",
+        "window-summary.csv",
+        "join-raw.jsonl.gz",
+        "join-summary.csv",
+        "planner-raw.jsonl.gz",
+        "planner-summary.csv",
         "staged-raw.jsonl.gz",
         "staged-summary.csv",
-        "reopen-raw.jsonl.gz",
-        "reopen-summary.csv"
+        "checkpoint-raw.jsonl.gz",
+        "checkpoint-summary.csv",
+        "small-admission-rejection-raw.jsonl.gz",
+        "small-admission-rejection-summary.csv"
       ],
-      "accepted_source": "sha256:0211a1f66aa4b055aadd800a66e950aaec793c60f78bcf0f7c82d778d7bfeda2"
+      "accepted_source": "sha256:64e956ca95f3d0c4d838cc637efa74902010a6c7486b332881d5d68f4c832c42"
     }
   ]
 }

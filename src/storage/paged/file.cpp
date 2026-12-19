@@ -35,7 +35,13 @@ using Anchors = std::array<std::optional<Anchor>, 2>;
 constexpr std::size_t kMaxCacheFrames = 64U * 1024U * 1024U / kPageBytes;
 constexpr std::size_t kMaxCachePins = 4096;
 constexpr std::size_t kSmallCacheFrames = 16;
-constexpr std::size_t kCommitFrames = NativeFile::kMaxWriteSlices / 2;
+constexpr std::size_t kCommitFrames = 8;
+constexpr std::size_t kResidentWritePages = 17;
+constexpr std::uint64_t kLargeStagedCommitThreshold = 256;
+constexpr auto kLargeTransferPages =
+    (kLargeStagedCommitFrames * kWalFrameBytes + kPageBytes - 1) / kPageBytes;
+static_assert(sizeof(PageImage) == kPageBytes && 2 * kLargeStagedCommitFrames <= NativeFile::kMaxWriteSlices);
+static_assert(kLargeTransferPages == 33);
 
 template <typename Read>
 concept CommitImageRead =
@@ -47,6 +53,38 @@ template <typename Window>
 concept CommitImageWindow = requires(const Window& window, std::uint64_t first, std::size_t count) {
     { window(first, count) } -> std::same_as<Result<std::span<const PageImage>>>;
 };
+
+/// Advance only complete synchronous windows. A failed speculative large read
+/// settles the ordinary smaller windows before reporting its original failure.
+template <CommitImageWindow Window, typename Visit, typename Recover>
+    requires requires(const Visit& visit, const Recover& recover, std::uint64_t first, std::size_t count,
+                      std::span<const PageImage> images) {
+        { visit(first, images) } -> std::same_as<Result<void>>;
+        { recover(first, count) } -> std::same_as<Result<void>>;
+    }
+[[nodiscard]] Result<void> visit_commit_image_windows(const Window& window, std::uint64_t first,
+                                                      std::uint64_t remaining, std::size_t frames,
+                                                      const Visit& visit, const Recover& recover) {
+    while (remaining != 0) {
+        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(remaining, frames));
+        auto images = window(first, count);
+        if (!images) {
+            auto resolved = count > kCommitFrames ? visit_commit_image_windows(window, first, count,
+                                                                               kCommitFrames, visit, recover)
+                                                  : recover(first, count);
+            if (!resolved) {
+                return resolved;
+            }
+            return std::unexpected(std::move(images.error()));
+        }
+        if (auto visited = visit(first, *images); !visited) {
+            return visited;
+        }
+        first += count;
+        remaining -= count;
+    }
+    return {};
+}
 
 /// Bound physical file, WAL, cache frame and pin capacities before opening.
 [[nodiscard]] Result<void> admit_owner(Limits limits) {
@@ -411,7 +449,7 @@ template <typename Visit>
 /// Inspect ordered frame destinations and record reused and newly reserved addresses.
 template <CommitImageRead Read, CommitImageWindow Window>
 [[nodiscard]] Result<WalFrameLocations> locate_commit_frames(const WalHeader& header, const Read& read,
-                                                             const Window& window) {
+                                                             const Window& window, std::size_t frames) {
     WalFrameLocations locations{};
     std::uint64_t previous = 0;
     auto covered_tail = header.base.high_water;
@@ -451,31 +489,32 @@ template <CommitImageRead Read, CommitImageWindow Window>
         }
         return {};
     };
-    for (std::uint64_t first = 0; first < header.frame_count;) {
-        const auto count =
-            static_cast<std::size_t>(std::min<std::uint64_t>(kCommitFrames, header.frame_count - first));
-        auto images = window(first, count);
-        if (!images) {
-            if (count != 1) {
-                PageImage scratch;
-                for (std::size_t index = 0; index < count; ++index) {
-                    auto image = read(first + index, scratch);
-                    if (!image) {
-                        return std::unexpected(std::move(image.error()));
-                    }
-                    if (auto checked = inspect(*image); !checked) {
-                        return std::unexpected(std::move(checked.error()));
-                    }
+    const auto visit = [&](std::uint64_t, std::span<const PageImage> images) -> Result<void> {
+        for (const auto& image : images) {
+            if (auto checked = inspect(image); !checked) {
+                return checked;
+            }
+        }
+        return {};
+    };
+    const auto recover = [&](std::uint64_t first, std::size_t count) -> Result<void> {
+        if (count != 1) {
+            PageImage scratch;
+            for (std::size_t index = 0; index < count; ++index) {
+                auto image = read(first + index, scratch);
+                if (!image) {
+                    return std::unexpected(std::move(image.error()));
+                }
+                if (auto checked = inspect(*image); !checked) {
+                    return checked;
                 }
             }
-            return std::unexpected(std::move(images.error()));
         }
-        for (const auto& image : *images) {
-            if (auto checked = inspect(image); !checked) {
-                return std::unexpected(std::move(checked.error()));
-            }
-        }
-        first += count;
+        return {};
+    };
+    if (auto checked = visit_commit_image_windows(window, 0, header.frame_count, frames, visit, recover);
+        !checked) {
+        return std::unexpected(std::move(checked.error()));
     }
     if (covered_tail != header.target.high_water) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "paged commit does not cover its tail"});
@@ -487,20 +526,15 @@ template <CommitImageRead Read, CommitImageWindow Window>
 template <CommitImageWindow Window>
 [[nodiscard]] Result<std::uint32_t>
 write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLocations& locations,
-                    const WalHeaderImage& log_header, const Window& window) {
-    std::array<WalFramePrefix, kCommitFrames> prefixes;
-    std::array<std::span<const std::byte>, 2 * kCommitFrames> slices;
+                    const WalHeaderImage& log_header, const Window& window, std::size_t frames) {
+    std::array<WalFramePrefix, kLargeStagedCommitFrames> prefixes;
+    std::array<std::span<const std::byte>, 2 * kLargeStagedCommitFrames> slices;
     auto ordered_crc = detail::storage_crc32c(log_header);
     std::uint64_t offset = kWalHeaderBytes;
-    for (std::uint64_t first = 0; first < header.frame_count;) {
-        const auto count =
-            static_cast<std::size_t>(std::min<std::uint64_t>(kCommitFrames, header.frame_count - first));
-        const auto images = window(first, count);
-        if (!images) {
-            return std::unexpected(images.error());
-        }
+    const auto visit = [&](std::uint64_t first, std::span<const PageImage> images) -> Result<void> {
+        const auto count = images.size();
         for (std::size_t index = 0; index < count; ++index) {
-            const auto& image = (*images)[index];
+            const auto& image = images[index];
             const PageRef ref{wal_frame_id(header, locations, first + index), header.target.generation};
             prefixes[index] = encode_prepared_wal_prefix(image, ref);
             slices[2 * index] = prefixes[index];
@@ -512,7 +546,12 @@ write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLoca
         }
         // The admitted WAL extent includes every complete window and the footer.
         offset += count * kWalFrameBytes;
-        first += count;
+        return {};
+    };
+    const auto recover = [](std::uint64_t, std::size_t) -> Result<void> { return {}; };
+    if (auto written = visit_commit_image_windows(window, 0, header.frame_count, frames, visit, recover);
+        !written) {
+        return std::unexpected(std::move(written.error()));
     }
     return ordered_crc;
 }
@@ -521,7 +560,7 @@ write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLoca
 [[nodiscard]] Result<void> apply_commit_frames(NativeFile& main, const WalHeader& header,
                                                const WalFrameLocations& locations,
                                                std::span<const PageImage> images) {
-    std::array<std::span<const std::byte>, NativeFile::kMaxWriteSlices> slices;
+    std::array<std::span<const std::byte>, kResidentWritePages> slices;
     for (std::size_t first = 0; first < images.size();) {
         const auto id = wal_frame_id(header, locations, first);
         const auto offset = page_offset(id);
@@ -599,17 +638,22 @@ std::uint64_t StagedPageImages::size() const noexcept {
     return impl_ ? impl_->tail_pages + static_cast<std::uint64_t>(impl_->prefix != nullptr) : 0;
 }
 
-Result<void> StagedPageImages::append(const PageImage& image) try {
+Result<void> StagedPageImages::append(const PageImage& image) {
+    return append(std::span<const PageImage>{&image, 1});
+}
+
+Result<void> StagedPageImages::append(std::span<const PageImage> images) try {
     if (!impl_) {
         return page_error(ErrorCode::closed, "staged page owner is closed");
     }
-    if (size() == impl_->capacity) {
+    if (images.size() > impl_->capacity - size()) {
         return page_error(ErrorCode::limit, "staged page quota is full");
     }
-    if (auto written = impl_->file->write(impl_->tail_pages * kPageBytes, image); !written) {
+    static_assert(kMaxWalFrames <= std::numeric_limits<std::size_t>::max() / kPageBytes);
+    if (auto written = impl_->file->write(impl_->tail_pages * kPageBytes, std::as_bytes(images)); !written) {
         return written;
     }
-    ++impl_->tail_pages;
+    impl_->tail_pages += images.size();
     return {};
 } catch (const std::bad_alloc&) {
 
@@ -798,16 +842,18 @@ struct File::Impl {
 
     /// Validate and write ordered memory-backed or scratch-backed images through one WAL contract.
     template <CommitImageRead Read, CommitImageWindow Window>
-    [[nodiscard]] Result<void> commit_source(const Anchor& target, std::uint64_t image_count,
-                                             const Read& read, const Window& window,
-                                             std::span<const PageImage> live_images);
+    [[nodiscard]] Result<void>
+    commit_source(const Anchor& target, std::uint64_t image_count, const Read& read, const Window& window,
+                  std::span<const PageImage> live_images, std::size_t window_frames,
+                  std::span<std::byte> replay_scratch = {});
 
     /// Apply redo, synchronize both anchors and retire the WAL before adopting the root.
     [[nodiscard]] Result<void> install(const WalHeader& header, const RootSet& target_roots,
                                        const WalFrameLocations& locations, const PageImage& anchor_bytes,
                                        std::size_t first_slot, std::span<const PageImage> live_images = {},
-                                       std::shared_ptr<const RootEpoch> target_epoch = {}) {
-        auto applied = live_images.empty() ? apply_wal_frames(main, wal, header, locations)
+                                       std::shared_ptr<const RootEpoch> target_epoch = {},
+                                       std::span<std::byte> replay_scratch = {}) {
+        auto applied = live_images.empty() ? apply_wal_frames(main, wal, header, locations, replay_scratch)
                                            : apply_commit_frames(main, header, locations, live_images);
         if (!applied) {
             return indeterminate(std::move(applied.error()));
@@ -1333,6 +1379,22 @@ Result<RowPageView> File::read_owned_row_page(const Anchor& owner, PageRef ref, 
     return RowPageView::open_body(body, ref, table, schema_version);
 }
 
+Result<RowDirectoryView> File::read_snapshot_row_directory(const RootEpoch& epoch, PageRef ref,
+                                                           std::uint64_t table, PageImage& scratch) const {
+    if (auto admitted = admit_snapshot_read(epoch, ref, PageKind::row_directory, scratch.size()); !admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+    auto envelope = read_typed_main_page(impl_->main, epoch.anchor(), ref, PageKind::row_directory, scratch);
+    if (!envelope) {
+        return std::unexpected(std::move(envelope.error()));
+    }
+    if (table == 0) {
+        return page_error(ErrorCode::invalid_argument, "invalid expected paged row-directory owner");
+    }
+    const auto body = std::span<const std::byte>{scratch}.subspan(kPageHeaderBytes, envelope->payload_size);
+    return RowDirectoryView::open_body(body, ref, table);
+}
+
 /// Check the pin budget and cache role, then install a verified miss before eviction.
 Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
     auto current = anchor();
@@ -1388,7 +1450,8 @@ Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
 /// Validate successor images and credits before arming and durably installing the WAL.
 template <CommitImageRead Read, CommitImageWindow Window>
 Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const Read& read,
-                                       const Window& window, std::span<const PageImage> live_images) try {
+                                       const Window& window, std::span<const PageImage> live_images,
+                                       std::size_t window_frames, std::span<std::byte> replay_scratch) try {
     auto& state = *this;
     if (state.poisoned) {
         return page_error(ErrorCode::indeterminate, "paged file must be reopened");
@@ -1420,7 +1483,7 @@ Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image
         return std::unexpected(anchor_bytes.error());
     }
 
-    const auto locations = locate_commit_frames(header, read, window);
+    const auto locations = locate_commit_frames(header, read, window, window_frames);
     if (!locations) {
         return std::unexpected(locations.error());
     }
@@ -1498,7 +1561,7 @@ Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image
     if (auto written = state.wal.write(0, *log_header); !written) {
         return indeterminate(std::move(written.error()));
     }
-    auto checksum = write_commit_frames(state.wal, header, *locations, *log_header, window);
+    auto checksum = write_commit_frames(state.wal, header, *locations, *log_header, window, window_frames);
     if (!checksum) {
         return indeterminate(std::move(checksum.error()));
     }
@@ -1514,7 +1577,7 @@ Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image
     }
     return state.install(header, *target_roots, *locations, *anchor_bytes,
                          static_cast<std::size_t>(target.generation % 2), live_images,
-                         std::move(target_epoch));
+                         std::move(target_epoch), replay_scratch);
 } catch (const std::bad_alloc&) {
 
     return std::unexpected(Error{poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
@@ -1529,7 +1592,7 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
     const auto window = [&](std::uint64_t first, std::size_t count) -> Result<std::span<const PageImage>> {
         return images.subspan(static_cast<std::size_t>(first), count);
     };
-    return impl_->commit_source(target, images.size(), read, window, images);
+    return impl_->commit_source(target, images.size(), read, window, images, kCommitFrames);
 }
 
 Result<void> File::commit(const Anchor& target, const StagedPageImages& images) {
@@ -1544,15 +1607,27 @@ Result<void> File::commit(const Anchor& target, const StagedPageImages& images) 
         }
         return std::span<const std::byte, kPageBytes>{scratch};
     };
-    static_assert(sizeof(PageImage) == kPageBytes);
+    std::unique_ptr<std::array<PageImage, kLargeTransferPages>> transport;
+    if (images.size() >= kLargeStagedCommitThreshold) {
+        try {
+            transport = std::make_unique_for_overwrite<std::array<PageImage, kLargeTransferPages>>();
+        } catch (const std::bad_alloc&) {
+            // Optional larger scratch does not change ordinary admission or its first failure.
+        }
+    }
+    const auto transfer = transport ? std::span<PageImage>{*transport}.first(kLargeStagedCommitFrames)
+                                    : std::span<PageImage>{images.impl_->transfer};
+    const auto replay_scratch = transport ? std::as_writable_bytes(std::span<PageImage>{*transport})
+                                                .first(kLargeStagedCommitFrames * kWalFrameBytes)
+                                          : std::span<std::byte>{};
     const auto window = [&](std::uint64_t first, std::size_t count) -> Result<std::span<const PageImage>> {
-        const auto pages = std::span{images.impl_->transfer}.first(count);
+        const auto pages = transfer.first(count);
         if (auto loaded = images.read(first, std::as_writable_bytes(pages)); !loaded) {
             return std::unexpected(std::move(loaded.error()));
         }
         return pages;
     };
-    return impl_->commit_source(target, images.size(), read, window, {});
+    return impl_->commit_source(target, images.size(), read, window, {}, transfer.size(), replay_scratch);
 }
 
 } // namespace glifistore::storage::paged

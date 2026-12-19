@@ -9,6 +9,9 @@ root validation, canonical WAL encoding and durable installation sequence.
 
 The scratch file is scoped to the preparing writer and has no recovery
 authority. A failure during preparation leaves the durable owner usable.
+Promotion of the complete resident prefix may transfer its already checked
+contiguous images together. The original memory prefix remains owned until
+the new scratch owner acknowledges the full sequence.
 Once the durable WAL is armed, a failure requires reopen through normal V3
 recovery. The main and WAL wire formats are unchanged.
 

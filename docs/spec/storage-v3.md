@@ -268,18 +268,22 @@ Once armed the owner poisons on a returned write or sync failure and reports
 
 ### Checked frame transfers
 
-The WAL writer encodes at most eight frame prefixes per group and lends the
-ordered prefixes and immutable images to a positional transfer. A live
-resident plan can install its admitted images directly. A scratch-backed
-commit and recovery both install from the durable WAL. Inspection and
-installation use windows of up to four frames. Within each successful read
+The ordinary WAL writer encodes at most eight frame prefixes per group and
+lends the ordered prefixes and immutable images to a positional transfer.
+A live resident plan can install its admitted images directly. A scratch-backed
+commit and recovery both install from the durable WAL. Ordinary inspection and
+installation use windows of up to four frames. An admitted large staged plan
+can borrow one private transport buffer for 32 frames during admission and
+WAL transfer, then reuse the buffer for installation from the actual WAL.
+Within each successful read
 window, installation checks each frame and its exact admitted physical
 destination. It groups only consecutive destinations, writes singleton runs
 through the ordinary positional path, and flushes before a gap or the next
 window. Only the complete page image reaches main.
 
-A failed grouped WAL read is resolved in scalar frame order within that
-window. If every scalar read, check and applicable write completes, report
+A failed ordinary grouped WAL read is resolved in scalar frame order within that
+window. A failed larger window settles the corresponding ordinary windows.
+If every fallback read, check and applicable write completes, report
 the original grouped-read error. If a later frame fails after a checked
 prefix, apply that prefix first and report an earlier prefix transfer failure
 if it occurs. The ordered prefix rule also covers allocation failure while
@@ -291,7 +295,8 @@ For `F` frames of `B` page bytes, validation and transfer work is
 `ceil(F / 4)` frame windows, apart from the header, footer and boundary
 reads required by that pass. The apply pass performs one main transfer per
 contiguous run within a window, between `ceil(F / 4)` and `F`. Its
-transport scratch holds four frames and four borrowed slices. Synchronization,
+ordinary transport scratch holds four frames; a large staged plan can retain
+33 whole-page storage slots for the shared 32-frame window. Synchronization,
 wire bytes, anchor order and recovery authority follow the same publication
 protocol. [Bounded commit transfers](models/v3-bulk-commit-transfer.md) ·
 [Native WAL apply campaign](../../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md)

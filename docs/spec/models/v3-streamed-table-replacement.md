@@ -34,6 +34,45 @@ checked before deriving addresses or borrowing lane spans. The checked
 input must remain unchanged across the additional indexed and column
 passes.
 
+For a dense, non-nullable BIGINT schema within the inline record bound,
+the planner borrows the private table buffer as the sole row authority
+instead of receiving an arbitrary row callback. Bind its exact owner,
+width and admitted row extent at preparation.
+Each ordinal request still admits the spool frame and validates every tag,
+including when building only the unary primary key. The
+[checked stream borrow](v3-private-sql-rows.md#checked-bigint-row-borrow)
+supplies canonical cells for inline row packing and direct key decoding.
+Copy the row into bounded record scratch before requesting another row
+from this owner. An ordinary row returned by the same decoder follows
+the existing geometry, type and index checks in the same order.
+
+A consolidated group may reuse the same checked private stream for its
+second pass. Only the complete nonnullable inline BIGINT shape and the
+exact private table owner admit this transfer. After checking the frame,
+all tags and the original row identity and width, decode its cells into
+the bounded column-major group. Before writing any lane, admit the exact
+output extent `(C-1)*stride+1` using checked division and remainder. The
+stride is the group's active row count, including a short final group.
+Each checked tag has a canonical signed 64-bit payload, so all lanes can
+be decoded in source column order without a tagged row allocation. No
+validity bitmap is demanded for the admitted nonnullable columns. An
+ordinary row returned on specialization decline follows the existing
+per-column type and nullability checks. No borrow survives the next row
+request. Publish the group coordinate only after every row succeeds.
+A failure discards preparation and retains the original diagnostic.
+Nullable, wider and arbitrary callback sources retain their ordinary
+transposition. Sparse replacement retains the ordinary callback.
+
+For `G` active group rows and `C` columns this transfer checks `O(GC)`
+encoded cells and decodes `O(GC)` signed values, using the existing
+`O(GC)` private column-major scratch and at most one borrowed row.
+The checked stride and bounded group geometry make the strided writes
+disjoint for distinct row ordinals; no destination cell is used prior
+to successful group admission. The specialized path removes boxed row
+allocation and repeated validity updates for nonnullable data. It
+issues the same ordinal reads in the same order and the same sequence
+of segment and directory images, including on short groups and fallback.
+
 For `N` reached rows, `C` columns, `V` typed bytes and `I` index pages,
 row writing uses `O(NC + V)` encoding work plus the existing catalog
 and directory construction. An eligible segment reads its prefix once

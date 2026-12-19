@@ -234,7 +234,10 @@ Result<PageHeader> read_wal_overlay_page(const NativeFile& main, const NativeFil
 
 /// Write admitted redo images in order at their checked physical offsets.
 Result<void> apply_wal_frames(NativeFile& main, const NativeFile& wal, const WalHeader& header,
-                              const WalFrameLocations& locations) {
+                              const WalFrameLocations& locations, std::span<std::byte> transport) {
+    if (!transport.empty() && transport.size() != kLargeStagedCommitFrames * kWalFrameBytes) {
+        return page_error(ErrorCode::invalid_argument, "invalid paged redo transport window");
+    }
     std::uint64_t ordinal = 0;
     const auto destination = [&](std::span<const std::byte, kWalFrameBytes> frame) -> Result<std::uint64_t> {
         auto page = decode_wal_frame(frame, header.target);
@@ -247,8 +250,8 @@ Result<void> apply_wal_frames(NativeFile& main, const NativeFile& wal, const Wal
         return page_offset(page->ref.id);
     };
     const auto apply_batch = [&](std::span<const std::byte> frames) -> Result<void> {
-        static_assert(detail::kWalReadBatchFrames <= NativeFile::kMaxWriteSlices);
-        std::array<std::span<const std::byte>, detail::kWalReadBatchFrames> slices;
+        static_assert(kLargeStagedCommitFrames <= NativeFile::kMaxWriteSlices);
+        std::array<std::span<const std::byte>, kLargeStagedCommitFrames> slices;
         std::size_t count = 0;
         std::uint64_t start = 0;
         const auto flush = [&]() -> Result<void> {
@@ -289,6 +292,10 @@ Result<void> apply_wal_frames(NativeFile& main, const NativeFile& wal, const Wal
         }
         return flush();
     };
+    if (!transport.empty()) {
+        return detail::visit_wal_frame_batches_with_scratch<kWalFrameBytes>(
+            wal, kWalHeaderBytes, header.frame_count, apply_batch, transport);
+    }
     return detail::visit_wal_frame_batches<kWalFrameBytes>(wal, kWalHeaderBytes, header.frame_count,
                                                            apply_batch);
 }

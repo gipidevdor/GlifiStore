@@ -7,6 +7,7 @@
 #include "storage/crc32c.hpp"
 
 #include <algorithm>
+#include <concepts>
 #include <limits>
 #include <string_view>
 #include <utility>
@@ -81,6 +82,8 @@ using CrcShift = std::array<std::array<std::uint32_t, 16>, sizeof(std::uint32_t)
 
 constexpr auto kWalFrameShift = make_crc_shift(kWalFrameBytes);
 constexpr auto kWalFrameCrcShift = make_crc_shift(kWalFrameBytes - kWalFrameCrcOffset);
+constexpr auto kEmbeddedPageShift = make_crc_shift(kPageBytes);
+constexpr auto kPageCrcShift = make_crc_shift(kPageBytes - kPageCrcOffset);
 
 /// Shift one CRC state by the fixed extent represented by the nibble tables.
 [[nodiscard]] std::uint32_t shift_crc(const CrcShift& shift, std::uint32_t crc) noexcept {
@@ -147,6 +150,27 @@ void put_ref(std::span<std::byte, Extent> bytes, PageRef ref) noexcept {
            valid_ref(page.ref, kMaxPageId, std::numeric_limits<std::uint64_t>::max()) &&
            valid_identity(page.identity) && page.payload_size <= kPagePayloadBytes &&
            (page.kind != PageKind::reserve || page.payload_size == 0);
+}
+
+/// Preserve the page admission order while selecting the available checksum proof.
+template <typename Checksum>
+    requires std::predicate<const Checksum&, std::span<const std::byte, kPageBytes>>
+[[nodiscard]] Result<PageHeader> decode_page_checked(std::span<const std::byte> bytes,
+                                                     const Checksum& checksum) {
+    if (bytes.size() != kPageBytes || !has_magic(bytes, kPageMagic)) {
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged page extent or magic"});
+    }
+    const auto in = bytes.first<kPageBytes>();
+    const PageHeader page{static_cast<PageKind>(get<std::uint16_t, 4>(in)),
+                          get_ref<8>(in),
+                          {get<std::uint64_t, 24>(in), get<std::uint64_t, 32>(in)},
+                          get<std::uint32_t, 40>(in)};
+    if (!valid_page(page) || get<std::uint16_t, 6>(in) != 0 ||
+        !detail::padding_is_zero(in.subspan<48, 16>()) ||
+        !detail::padding_is_zero(in.subspan(kPageHeaderBytes + page.payload_size)) || !checksum(in)) {
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged page header or checksum"});
+    }
+    return page;
 }
 
 /// Check matching root generation, role references and the ordered bounded Reserve set.
@@ -308,21 +332,7 @@ Result<PageImage> encode_page(PageKind kind, PageRef ref, Identity identity,
 
 /// Check the page checksum and reject noncanonical payload extent or padding.
 Result<PageHeader> decode_page(std::span<const std::byte> bytes) {
-    if (bytes.size() != kPageBytes || !has_magic(bytes, kPageMagic)) {
-        return std::unexpected(Error{ErrorCode::corruption, "invalid paged page extent or magic"});
-    }
-    const auto in = bytes.first<kPageBytes>();
-    const PageHeader page{static_cast<PageKind>(get<std::uint16_t, 4>(in)),
-                          get_ref<8>(in),
-                          {get<std::uint64_t, 24>(in), get<std::uint64_t, 32>(in)},
-                          get<std::uint32_t, 40>(in)};
-    if (!valid_page(page) || get<std::uint16_t, 6>(in) != 0 ||
-        !detail::padding_is_zero(in.subspan<48, 16>()) ||
-        !detail::padding_is_zero(in.subspan(kPageHeaderBytes + page.payload_size)) ||
-        !checksum_valid(in, kPageCrcOffset)) {
-        return std::unexpected(Error{ErrorCode::corruption, "invalid paged page header or checksum"});
-    }
-    return page;
+    return decode_page_checked(bytes, [](auto image) { return checksum_valid(image, kPageCrcOffset); });
 }
 
 /// Encode the root graph boundary and its sorted credit witness.
@@ -486,7 +496,19 @@ Result<PageHeader> decode_wal_frame(std::span<const std::byte> bytes, const Anch
     if (get<std::uint32_t, 20>(in) != 0 || !checksum_valid(in, kWalFrameCrcOffset)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged WAL frame prefix or checksum"});
     }
-    auto page = decode_page(in.subspan<kWalFramePrefixBytes>());
+    auto page = decode_page_checked(in.last<kPageBytes>(), [&](auto image) {
+        const auto prefix_crc = detail::storage_crc32c_zeroed(in.first<kWalFramePrefixBytes>(),
+                                                              kWalFrameCrcOffset, sizeof(std::uint32_t));
+        if (!prefix_crc) {
+            return false;
+        }
+        // The current frame CRC binds these exact bytes. Remove its zeroed prefix contribution
+        // and compare the resulting page CRC with the stored field's canonical substitution.
+        const auto embedded =
+            get<std::uint32_t, kWalFrameCrcOffset>(in) ^ shift_crc(kEmbeddedPageShift, *prefix_crc);
+        const auto stored = get<std::uint32_t, kPageCrcOffset>(image);
+        return embedded == (stored ^ shift_crc(kPageCrcShift, stored));
+    });
     if (!page) {
         return std::unexpected(std::move(page.error()));
     }

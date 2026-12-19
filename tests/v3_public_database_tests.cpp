@@ -828,6 +828,166 @@ void paged_ordered_window_reuse(const std::filesystem::path& path) {
     check(take(db.query(sql, bounds)), zero, {std::int64_t{4}, std::int64_t{400}});
 }
 
+/// Borrow complete monotone windows across derived operands without changing their encounter order.
+void paged_ordered_join_reuse(const std::filesystem::path& path) {
+    const auto db = take(Database::open(path));
+    take(db.execute("CREATE TABLE join_window (id BIGINT PRIMARY KEY, payload BIGINT NOT NULL, "
+                    "a BIGINT NOT NULL, b BIGINT NOT NULL, c BIGINT NOT NULL, "
+                    "d BIGINT NOT NULL, e BIGINT NOT NULL, f BIGINT NOT NULL)"));
+    take(db.execute("INSERT INTO join_window VALUES (-4, -40, 0, 1, 2, 3, 4, 5), "
+                    "(-2, -20, 0, 1, 2, 3, 4, 5), (0, 0, 0, 1, 2, 3, 4, 5), "
+                    "(1, 10, 0, 1, 2, 3, 4, 5), (3, 30, 0, 1, 2, 3, 4, 5), "
+                    "(5, 50, 0, 1, 2, 3, 4, 5), (8, 80, 0, 1, 2, 3, 4, 5)"));
+    constexpr auto full = "SELECT * FROM join_window WHERE id >= ? AND id < ? ORDER BY id";
+    constexpr auto derived = "SELECT l.id,r.v FROM (SELECT id FROM join_window WHERE id >= ? AND id < ?) l "
+                             "JOIN (SELECT payload AS v,id FROM join_window WHERE id > ? AND id <= ?) r "
+                             "ON l.id=r.id";
+    const std::array<Value, 2> parent{std::int64_t{-2}, std::int64_t{5}};
+    constexpr auto same_interval =
+        "SELECT l.id,r.v,r.duplicate_payload FROM (SELECT id FROM join_window WHERE id >= ? AND id < ?) l "
+        "JOIN (SELECT payload AS v,payload AS duplicate_payload,id FROM join_window WHERE id >= ? AND id < "
+        "?) r "
+        "ON l.id=r.id";
+    const std::array<Value, 4> same_endpoints{parent[0], parent[1], parent[0], parent[1]};
+    const auto cold_join = take(db.query(same_interval, same_endpoints));
+    const std::vector<std::vector<Value>> same_expected{
+        {std::int64_t{-2}, std::int64_t{-20}, std::int64_t{-20}},
+        {std::int64_t{0}, std::int64_t{0}, std::int64_t{0}},
+        {std::int64_t{1}, std::int64_t{10}, std::int64_t{10}},
+        {std::int64_t{3}, std::int64_t{30}, std::int64_t{30}}};
+    require(std::ranges::equal(cold_join.rows, same_expected, {}, &Row::values) &&
+                std::ranges::equal(take(db.query(same_interval, same_endpoints)).rows, same_expected, {},
+                                   &Row::values),
+            "a cold same-interval derived join and its replay preserve repeated and reordered payloads");
+    const std::array<Value, 4> endpoints{std::int64_t{-2}, std::int64_t{5}, std::int64_t{-2},
+                                         std::int64_t{3}};
+    const std::vector<std::vector<Value>> expected{{std::int64_t{0}, std::int64_t{0}},
+                                                   {std::int64_t{1}, std::int64_t{10}},
+                                                   {std::int64_t{3}, std::int64_t{30}}};
+    const auto check = [&](const QueryResult& result) {
+        require(std::ranges::equal(result.rows, expected, {}, &Row::values),
+                "contained derived operands retain the exact interval, projected cells and encounter order");
+    };
+    require(take(db.query(full, parent)).rows.size() == 4,
+            "a complete dense window precedes the derived join");
+    check(take(db.query(derived, endpoints)));
+    check(take(db.query(derived, endpoints)));
+    const auto boundary =
+        take(db.query("SELECT a.id FROM (SELECT id FROM join_window WHERE id >= -2 AND id <= 5) a"));
+    require(boundary.rows.size() == 5 && boundary.rows.back().values == std::vector<Value>{std::int64_t{5}},
+            "an inclusive upper endpoint cannot reuse a window which excluded that key");
+    const auto reversed =
+        take(db.query("SELECT a.id FROM (SELECT id FROM join_window WHERE id >= 3 AND id < 1) a"));
+    require(reversed.rows.empty(), "a reversed contained interval produces an empty derived input");
+
+    take(db.execute("INSERT INTO join_window VALUES (-3, -30, 0, 1, 2, 3, 4, 5)"));
+    const std::array<Value, 2> broader{std::int64_t{-4}, std::int64_t{9}};
+    require(take(db.query(full, broader)).rows.size() == 8,
+            "a sorted result may differ from encounter order");
+    const auto encounter =
+        take(db.query("SELECT a.id FROM (SELECT id FROM join_window WHERE id >= -4 AND id < 9) a"));
+    require(encounter.rows.size() == 8 &&
+                encounter.rows.back().values == std::vector<Value>{std::int64_t{-3}},
+            "a key inversion prevents replay of the sorted window as an encounter-order source");
+    take(db.execute("DELETE FROM join_window WHERE id = -3"));
+    success(db.consolidate());
+    const auto cold_segment_join = take(db.query(same_interval, same_endpoints));
+    require(std::ranges::equal(cold_segment_join.rows, same_expected, {}, &Row::values) &&
+                std::ranges::equal(take(db.query(same_interval, same_endpoints)).rows, same_expected, {},
+                                   &Row::values),
+            "independent consolidated operands preserve exact projected lanes before a covering window");
+    require(take(db.query(full, parent)).rows.size() == 4, "a column window verifies the same shape");
+    check(take(db.query(derived, endpoints)));
+    auto pinned = take(db.begin_transaction());
+    auto writer = take(db.begin_transaction());
+    take(writer.execute("UPDATE join_window SET payload = 100 WHERE id = 1"));
+    const auto private_result = take(writer.query(derived, endpoints));
+    require(private_result.rows.size() == expected.size() &&
+                private_result.rows[1].values == std::vector<Value>{std::int64_t{1}, std::int64_t{100}},
+            "private table overrides cannot use a committed window witness");
+    success(writer.commit());
+    const auto next = take(db.query(derived, endpoints));
+    require(next.rows.size() == expected.size() && next.rows[1].values == private_result.rows[1].values,
+            "a successor generation cannot use the predecessor's window witness");
+    check(take(pinned.query(derived, endpoints)));
+}
+
+/// A full dense construction can feed the first ordered and independent relational windows.
+void paged_constructed_windows(const std::filesystem::path& path, bool wide) {
+    const auto db = take(Database::open(path));
+    std::string schema =
+        "CREATE TABLE constructed (payload BIGINT NOT NULL, id BIGINT PRIMARY KEY, a BIGINT NOT NULL";
+    if (wide) {
+        schema +=
+            ", b BIGINT NOT NULL, c BIGINT NOT NULL, d BIGINT NOT NULL, e BIGINT NOT NULL, f BIGINT NOT NULL";
+    }
+    schema += ')';
+    take(db.execute(schema));
+    constexpr std::int64_t first = -300;
+    constexpr std::int64_t last = 300;
+    std::string insert = "INSERT INTO constructed VALUES ";
+    for (auto key = first; key <= last; ++key) {
+        if (key != first) {
+            insert += ',';
+        }
+        insert += "(" + std::to_string(key * 3) + "," + std::to_string(key) + ",1";
+        if (wide) {
+            insert += ",2,3,4,5,6";
+        }
+        insert += ')';
+    }
+    take(db.execute(insert));
+    constexpr auto window = "SELECT * FROM constructed WHERE id>=? AND id<? ORDER BY id";
+    const auto check_window = [&](auto& owner, std::int64_t lower, std::int64_t upper) {
+        const std::array<Value, 2> endpoints{lower, upper};
+        const auto result = take(owner.query(window, endpoints));
+        require(result.rows.size() == static_cast<std::size_t>(upper - lower), "constructed window count");
+        for (auto key = lower; key < upper; ++key) {
+            std::vector<Value> expected{key * 3, key, std::int64_t{1}};
+            if (wide) {
+                for (std::int64_t value = 2; value <= 6; ++value) {
+                    expected.emplace_back(value);
+                }
+            }
+            require(result.rows[static_cast<std::size_t>(key - lower)].values == expected,
+                    "constructed window retains exact signed and ordered values");
+        }
+    };
+    const auto check_join = [&](std::int64_t lower, std::int64_t upper) {
+        const std::array<Value, 4> endpoints{lower, upper, lower, upper};
+        const auto result = take(db.query("SELECT l.id,r.payload,r.payload FROM "
+                                          "(SELECT id FROM constructed WHERE id>=? AND id<?) l JOIN "
+                                          "(SELECT payload,id FROM constructed WHERE id>=? AND id<?) r "
+                                          "ON l.id=r.id ORDER BY l.id",
+                                          endpoints));
+        require(result.rows.size() == static_cast<std::size_t>(upper - lower), "constructed JOIN count");
+        for (auto key = lower; key < upper; ++key) {
+            require(result.rows[static_cast<std::size_t>(key - lower)].values ==
+                        std::vector<Value>{key, key * 3, key * 3},
+                    "constructed JOIN retains bound source ordinals and repeated cells");
+        }
+    };
+    check_join(-20, -18);
+    check_window(db, 27, 29);
+    check_window(db, 27, 44);
+    check_join(-20, -8);
+    check_window(db, -200, -50);
+    require(take(db.query(window, std::array<Value, 2>{std::int64_t{301}, std::int64_t{302}})).rows.empty(),
+            "disjoint construction window remains empty");
+    success(db.consolidate());
+    check_join(95, 97);
+    check_window(db, -60, -58);
+    check_join(95, 107);
+    check_window(db, -60, -35);
+    check_window(db, -200, -50);
+    auto pinned = take(db.begin_transaction());
+    take(db.execute("UPDATE constructed SET id=400 WHERE id=0"));
+    check_window(pinned, -2, 3);
+    const auto revised = take(db.query(window, std::array<Value, 2>{std::int64_t{-2}, std::int64_t{3}}));
+    require(revised.rows.size() == 4 && revised.rows[2].values[1] == Value{std::int64_t{1}},
+            "a changed native epoch cannot reuse the predecessor construction");
+}
+
 /// A cold TEXT hit checks its own path while a miss confirms absence in the directory.
 void cold_text_point_reads(const std::filesystem::path& directory) {
     const auto intact_path = directory / "cold-text-point-intact.gsdb";
@@ -1610,6 +1770,8 @@ void private_dense_point_update(const std::filesystem::path& path, bool consolid
         if (consolidated) {
             success(db.consolidate());
         }
+        require(take(db.query(point)).rows.at(0).values == before,
+                "a native point read can precede sparse mutation on the same epoch");
         {
             auto transaction = take(db.begin_transaction());
             const std::array<Value, 1> absent{std::int64_t{3}};
@@ -1635,6 +1797,8 @@ void private_dense_point_update(const std::filesystem::path& path, bool consolid
         require(take(writer.execute(update, key)).affected_rows == 1, "the next transaction stages one edit");
         take(writer.execute("INSERT INTO audit VALUES (4)"));
         success(writer.commit());
+        require(take(db.query(point)).rows.at(0).values == after,
+                "the successor's checked table binding returns the new point value");
         require(take(prior.query(point)).rows.at(0).values == before,
                 "multi-table publication retains the earlier record for a pinned reader");
         require(take(prior.execute("UPDATE edits SET a = a + 1 WHERE id = ?", key)).affected_rows == 1 &&
@@ -1700,6 +1864,9 @@ int main() try {
     cold_paged_select(scratch.path());
     paged_count_reuse(scratch.path() / "count-reuse.gsdb");
     paged_ordered_window_reuse(scratch.path() / "ordered-window-reuse.gsdb");
+    paged_ordered_join_reuse(scratch.path() / "ordered-join-reuse.gsdb");
+    paged_constructed_windows(scratch.path() / "constructed-windows.gsdb", true);
+    paged_constructed_windows(scratch.path() / "constructed-narrow-windows.gsdb", false);
     cold_text_point_reads(scratch.path());
     cold_text_range_reads(scratch.path() / "cold-text-range.gsdb");
     cold_index_miss_checks_live_rows(scratch.path() / "cold-index-directory-check.gsdb");

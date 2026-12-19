@@ -262,7 +262,8 @@ struct PreparedPagedGeneration {
         }
         const auto& latest = database.file->published_epoch_for_writer();
         const auto* extent = database.paged_catalog_extent ? &*database.paged_catalog_extent : nullptr;
-        auto plan = transaction.paged_working->plan_commit(*latest, transaction.observed_tables, extent);
+        auto plan = transaction.paged_working->plan_commit(*latest, transaction.observed_tables, extent,
+                                                           &database.paged_checkpoint);
         if (!plan) {
             if (plan.error().code == ErrorCode::conflict) {
                 context.reset();
@@ -785,7 +786,8 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
         return std::unexpected(std::move(admitted.error()));
     }
     return detail::run_paged_query(*database.file, std::move(snapshot), select, parameters,
-                                   database.paged_join_ranges, page_state, overlay);
+                                   database.paged_join_ranges, database.paged_scalar_select.ranges,
+                                   database.paged_scalar_select.bindings, page_state, overlay);
 }
 
 /// Evaluate an autocommit query from a committed generation.
@@ -818,7 +820,8 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
     }
     if (!transaction.paged_working) {
         const auto* extent = database.paged_catalog_extent ? &*database.paged_catalog_extent : nullptr;
-        auto working = detail::PagedWorkingCatalog::open(*database.file, transaction.paged_snapshot, extent);
+        auto working = detail::PagedWorkingCatalog::open(*database.file, transaction.paged_snapshot, extent,
+                                                         &database.paged_checkpoint);
         if (!working) {
             return std::unexpected(std::move(working.error()));
         }
@@ -834,7 +837,9 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
     if (!prepared) {
         return std::unexpected(std::move(prepared.error()));
     }
-    if (auto committed = detail::publish_paged_catalog(*database.file, plan); !committed) {
+    if (auto committed =
+            detail::publish_paged_catalog(*database.file, plan, &database.paged_scalar_select.bindings);
+        !committed) {
         if (committed.error().code == ErrorCode::indeterminate) {
             database.poisoned.store(true, std::memory_order_release);
         }
@@ -1140,7 +1145,8 @@ template <typename Mutation>
         if (auto observed = observe(transaction->observed_tables, table); !observed) {
             return std::unexpected(std::move(observed.error()));
         }
-        return transaction->paged_working->stage(parsed, parameters);
+        return transaction->paged_working->stage(parsed, parameters,
+                                                 transaction->database->paged_scalar_select.bindings);
     }
     const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
     if (auto observed = observe(transaction->observed_tables, table); !observed) {

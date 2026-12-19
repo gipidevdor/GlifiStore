@@ -120,6 +120,16 @@ on eligible rows can borrow bytes until the result needs to own the value.
 [Cursor binding and TEXT witnesses](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-paged-table-read.md) ·
 [BIGINT windows and aggregate replay](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-paged-ordered-and-aggregate-select.md)
 
+A canonical dense BIGINT construction can establish a terminal `COUNT(*)`
+and the coordinates of a short primary-key window on its acknowledged
+native epoch. The window seeks once to the first directory entry, then
+advances through the adjacent checked locators and their values. After
+reopen, a complete eligible range scan can establish a separate observed
+extent for later windows on that epoch. The checked row, visit, page and
+SQL work allowances govern both strategies. The cursor allocates its
+record-page reader when it first reaches a record locator.
+[Directory traversal](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-row-cursor.md).
+
 A JOIN can use a bounded range for an independent derived operand over a
 strictly increasing BIGINT primary key. For an eligible two-sided interval,
 the operand finds the endpoints and gathers matching rows in encounter
@@ -197,9 +207,20 @@ new records. Eligible point DELETE has its own path for the tombstone and
 index repair.
 [SQL point-update model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-sql-point-update.md)
 
+An admitted positional BIGINT INSERT supplies native values to the same
+private paged row owner used by the ordinary evaluator. Consolidation
+can copy checked inline cell streams or native segment lanes into that
+owner. Unary BIGINT key validation checks each reached frame and reads
+the key cell for its strict encounter-order proof. The candidate extent,
+canonical frame checks, key validation and rollback retain their shared
+admission path.
+[Private row owner](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-private-sql-rows.md) ·
+[Private SQL transaction model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-private-paged-sql.md).
+
 For large commits, the live writer sends bounded groups of WAL frame
 prefixes and their borrowed page images. Scratch-backed commit and recovery
-read actual WAL bytes in windows of at most four frames. Within a window
+read actual WAL bytes in ordinary windows of at most four frames. An admitted
+large staged plan may reuse one bounded 32-frame transport window. Within a window
 they validate the destination of each image and combine consecutive
 physical page IDs in one transfer. Gaps and window boundaries end the run.
 Failure handling still applies the ordered valid prefix, and the durable

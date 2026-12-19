@@ -6,10 +6,12 @@
 #include "glifistore/types.hpp"
 #include "storage/paged/catalog_tree.hpp"
 #include "storage/paged/column_segment.hpp"
+#include "storage/paged/row_values.hpp"
 #include "storage/paged/schema.hpp"
 #include "storage/paged/table_descriptor.hpp"
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -19,6 +21,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace glifistore::storage::paged {
@@ -30,6 +33,7 @@ namespace glifistore::detail {
 
 struct CatalogState;
 class TableColumns;
+class PagedCatalogCommitPlan;
 
 struct PagedCatalogReadLimits {
     std::uint64_t max_page_reads = std::numeric_limits<std::uint64_t>::max();
@@ -85,6 +89,20 @@ struct PagedCatalogExtent {
     std::size_t cells;
     std::vector<PagedCatalogTableExtent> tables;
 };
+
+/// A complete canonical dense table built from one immutable private source.
+/// This logical witness is published only after the actual file acknowledges the plan.
+struct PagedDenseTableConstruction {
+    storage::paged::TableDescriptor table;
+    std::size_t rows;
+    std::size_t width;
+    std::size_t primary;
+    std::uint64_t first_row_id;
+    std::int64_t first_key;
+    std::int64_t last_key;
+};
+
+using PagedDenseTableConstructions = std::array<std::optional<PagedDenseTableConstruction>, 4>;
 
 /// Count the canonical logical catalog under the exact serialized file owner.
 /// An unsupported proof requests ordinary catalog recovery.
@@ -158,10 +176,21 @@ struct PagedTextPrimaryGaps {
 /// Bounded immutable binding witnesses, serialized by the native SELECT owner.
 class PagedTableBindingCache {
     friend class PagedTableCursor;
+    friend Result<void> publish_paged_catalog(storage::paged::File&, const PagedCatalogCommitPlan&,
+                                              PagedTableBindingCache*);
     struct Entry;
 
     std::array<std::shared_ptr<const Entry>, 4> entries_{};
     std::size_t next_{};
+    std::weak_ptr<const storage::paged::RootEpoch> construction_epoch_;
+    PagedDenseTableConstructions constructions_{};
+
+    /// Only canonical plan publication installs a construction for its acknowledged successor.
+    void publish_constructions(const std::shared_ptr<const storage::paged::RootEpoch>& epoch,
+                               const PagedDenseTableConstructions& constructions) noexcept {
+        construction_epoch_ = epoch;
+        constructions_ = constructions;
+    }
 };
 
 /// Read one bound row-backed table under an immutable append-only epoch.
@@ -175,6 +204,20 @@ class PagedTableCursor {
     enum class DenseBigintStep { end, outside, selected };
 
     using DenseBigintRange = storage::paged::DenseBigintRange;
+
+    struct ConstructedRange {
+        std::size_t live;
+        std::size_t begin;
+        std::size_t end;
+
+        [[nodiscard]] bool operator==(const ConstructedRange&) const = default;
+    };
+
+    struct CountAdmission {
+        std::shared_ptr<const storage::paged::RootEpoch> owner;
+        std::uint64_t page_reads;
+        std::uint64_t row_visits;
+    };
 
     struct TextSelection {
         std::optional<Row> row;
@@ -218,6 +261,9 @@ class PagedTableCursor {
     [[nodiscard]] std::uint64_t table_id() const noexcept;
     [[nodiscard]] std::uint64_t row_id_high_water() const noexcept;
 
+    /// Identify the actual registered native epoch owner without pinning its lifetime.
+    [[nodiscard]] std::weak_ptr<const storage::paged::RootEpoch> registered_epoch() const noexcept;
+
     /// Reuse native metadata for an admitted dense UPDATE without advancing row traversal.
     [[nodiscard]] Result<std::optional<MutationPoint>>
     probe_mutation_point(const storage::paged::TableDescriptor& expected, const Value& key) const;
@@ -240,9 +286,26 @@ class PagedTableCursor {
     /// Decode all columns of the next dense BIGINT row into checked, caller-owned scratch.
     [[nodiscard]] Result<bool> next_dense_bigints(std::span<std::int64_t> output);
 
-    /// Validate the complete reached row. All output lanes are usable only on selection.
+    using DenseBigintSource =
+        std::variant<storage::paged::CheckedInlineBigintStream, std::span<const std::int64_t>>;
+    /// Borrow the checked complete inline stream, or decode a reached dense row into scratch.
+    /// The borrow expires before the next advancing or rewinding operation, cursor destruction,
+    /// or reuse of the output scratch.
+    [[nodiscard]] Result<std::optional<DenseBigintSource>>
+    next_dense_bigint_source(std::span<std::int64_t> output);
+
+    /// Validate the reached row and return its checked key, even on exclusion.
+    /// All other output lanes are usable only on selection.
     [[nodiscard]] Result<DenseBigintStep> next_dense_bigints(std::span<std::int64_t> output,
                                                              const DenseBigintRange& range);
+
+    /// Admit ordinary full-source bounds before selecting checked construction or observed coordinates.
+    [[nodiscard]] std::optional<ConstructedRange>
+    constructed_range(const DenseBigintRange& range) const noexcept;
+
+    /// Speculate with an independent checked read allowance. Failure leaves the ordinary cursor fresh.
+    [[nodiscard]] std::optional<std::vector<Row>> read_constructed_range(const DenseBigintRange& range,
+                                                                         ConstructedRange selected) const;
 
     /// Identify the single TEXT column supported by the checked inline shape.
     [[nodiscard]] std::optional<std::size_t> inline_text_column() const noexcept;
@@ -266,11 +329,24 @@ class PagedTableCursor {
     /// Borrow the cells only after a true result and until the next use of the destination.
     [[nodiscard]] Result<bool> next_projected_bigints_into(Row& result);
 
+    /// Resolve exactly one prepared nonnullable lane into native scratch.
+    /// The value is usable only after a true result.
+    [[nodiscard]] Result<bool> next_projected_bigint_into(std::int64_t& result);
+
+    /// Certify that a prefix replay of the completed native single-lane scan fits the remaining allowance.
+    [[nodiscard]] bool completed_projected_replay_fits() const noexcept;
+
     /// Begin a fresh traversal of the same table and epoch with the remaining page allowance.
     [[nodiscard]] Result<void> rewind();
 
     /// Count checked live locators on a fresh source, without reading any row values.
     [[nodiscard]] Result<std::size_t> count();
+
+    /// Identify the exact native owner and the allowances for a fresh terminal count.
+    [[nodiscard]] std::optional<CountAdmission> terminal_count_admission() const;
+
+    /// Borrow the acknowledged canonical cardinality for a terminal count with no cursor replay.
+    [[nodiscard]] std::optional<std::size_t> terminal_constructed_count() const;
 
     /// Resolve the queryable unary BIGINT or TEXT index column on a fresh source.
     [[nodiscard]] std::optional<std::size_t> indexed_primary_column() const noexcept;
@@ -283,11 +359,16 @@ class PagedTableCursor {
                                                           std::optional<PagedTextPrimaryGap>& learned) &&;
 
   private:
+    template <typename Output>
+        requires(std::same_as<Output, Row> || std::same_as<Output, std::int64_t>)
+    [[nodiscard]] Result<bool> read_projected(Output& result);
+
     [[nodiscard]] Result<std::optional<Row>> seek_primary(const Value& key, const PagedTextPrimaryGaps* gaps,
                                                           std::optional<PagedTextPrimaryGap>* learned);
 
-    [[nodiscard]] Result<DenseBigintStep> read_dense_bigints(std::span<std::int64_t> output,
-                                                             const DenseBigintRange* range);
+    [[nodiscard]] Result<DenseBigintStep>
+    read_dense_bigints(std::span<std::int64_t> output, const DenseBigintRange* range,
+                       std::optional<storage::paged::CheckedInlineBigintStream>* borrowed = nullptr);
 
     [[nodiscard]] static Result<PagedTableCursor>
     bind_source(std::shared_ptr<const storage::paged::RootEpoch> epoch, std::string_view table,

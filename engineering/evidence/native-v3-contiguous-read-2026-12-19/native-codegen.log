@@ -1,0 +1,240 @@
+Native Release objects and disassembly, exact build object SHA-256. Existing tag and checksum kernels reused by the new typed stream and single checked directory opening.
+
+39ec79647a29804011e96feed72070a995d1d50f80782b49141744a39ab74df4  inline_bigint_tags.cpp.o
+      18: 4c402003     	ld1.16b	{ v3, v4, v5, v6 }, [x0]
+      1c: 0e026063     	tbl.8b	v3, { v3, v4, v5, v6 }, v2
+      38: 2e30a800     	umaxv.8b	b0, v0
+
+eae71f227c9a08cd60d5ddb7681a3c430c1a89f9618c32c4aa3af1c5da24ff9d  storage_crc32c.cpp.o
+      5c: 9ac85c08     	crc32cx	w8, w0, x8
+      60: 9aca5fea     	crc32cx	w10, wzr, x10
+      68: 9acc5fec     	crc32cx	w12, wzr, x12
+      70: 9acd5fed     	crc32cx	w13, wzr, x13
+      74: 9ac95d08     	crc32cx	w8, w8, x9
+      78: 9acb5d49     	crc32cx	w9, w10, x11
+      80: 9aca5d8a     	crc32cx	w10, w12, x10
+      88: 9acb5dab     	crc32cx	w11, w13, x11
+      90: 9acc5d08     	crc32cx	w8, w8, x12
+      9c: 9ace5d29     	crc32cx	w9, w9, x14
+      a0: 9acc5d4a     	crc32cx	w10, w10, x12
+      a8: 9acc5d6b     	crc32cx	w11, w11, x12
+      ac: 9acd5d08     	crc32cx	w8, w8, x13
+      b4: 9acf5d29     	crc32cx	w9, w9, x15
+      b8: 9acc5d4a     	crc32cx	w10, w10, x12
+      c0: 9acc5d6b     	crc32cx	w11, w11, x12
+      c8: 9acc5d08     	crc32cx	w8, w8, x12
+      d0: 9acc5d29     	crc32cx	w9, w9, x12
+      dc: 9acc5d4a     	crc32cx	w10, w10, x12
+      e0: 9acf5d6b     	crc32cx	w11, w11, x15
+      e4: 9acd5d08     	crc32cx	w8, w8, x13
+      e8: 9ace5d29     	crc32cx	w9, w9, x14
+      f4: 9acc5d4a     	crc32cx	w10, w10, x12
+      f8: 9acd5d6b     	crc32cx	w11, w11, x13
+     104: 9acc5d08     	crc32cx	w8, w8, x12
+     108: 9ace5d29     	crc32cx	w9, w9, x14
+     110: 9acc5d4a     	crc32cx	w10, w10, x12
+     118: 9acc5d6b     	crc32cx	w11, w11, x12
+     11c: 9acd5d08     	crc32cx	w8, w8, x13
+     120: 9acf5d29     	crc32cx	w9, w9, x15
+     128: 9acc5d4a     	crc32cx	w10, w10, x12
+     130: 9acc5d6b     	crc32cx	w11, w11, x12
+     138: 9acd5d08     	crc32cx	w8, w8, x13
+     144: 9ace5d29     	crc32cx	w9, w9, x14
+     148: 9acd5d4a     	crc32cx	w10, w10, x13
+     150: 9acd5d6b     	crc32cx	w11, w11, x13
+     154: 9acc5d08     	crc32cx	w8, w8, x12
+     15c: 9acf5d29     	crc32cx	w9, w9, x15
+     160: 9acc5d4a     	crc32cx	w10, w10, x12
+     168: 9acc5d6b     	crc32cx	w11, w11, x12
+     170: 9acc5d08     	crc32cx	w8, w8, x12
+     178: 9acc5d29     	crc32cx	w9, w9, x12
+     184: 9acc5d4a     	crc32cx	w10, w10, x12
+     188: 9acf5d6b     	crc32cx	w11, w11, x15
+     18c: 9acd5d08     	crc32cx	w8, w8, x13
+     190: 9ace5d29     	crc32cx	w9, w9, x14
+     19c: 9acc5d4a     	crc32cx	w10, w10, x12
+     1a0: 9acd5d6b     	crc32cx	w11, w11, x13
+     1ac: 9acc5d08     	crc32cx	w8, w8, x12
+     1b0: 9ace5d29     	crc32cx	w9, w9, x14
+     1b8: 9acc5d4a     	crc32cx	w10, w10, x12
+     1c0: 9acc5d6b     	crc32cx	w11, w11, x12
+     1c4: 9acd5d08     	crc32cx	w8, w8, x13
+     1c8: 9acf5d29     	crc32cx	w9, w9, x15
+     1d0: 9acc5d4a     	crc32cx	w10, w10, x12
+     1d8: 9acc5d6b     	crc32cx	w11, w11, x12
+     1e0: 9acd5d08     	crc32cx	w8, w8, x13
+     1ec: 9ace5d29     	crc32cx	w9, w9, x14
+     1f0: 9acd5d4a     	crc32cx	w10, w10, x13
+     1f8: 9acd5d6b     	crc32cx	w11, w11, x13
+     1fc: 9acc5d08     	crc32cx	w8, w8, x12
+     204: 9acf5d29     	crc32cx	w9, w9, x15
+     208: 9acc5d4a     	crc32cx	w10, w10, x12
+     210: 9acc5d6b     	crc32cx	w11, w11, x12
+     218: 9acc5d08     	crc32cx	w8, w8, x12
+     220: 9acc5d29     	crc32cx	w9, w9, x12
+     22c: 9acc5d4a     	crc32cx	w10, w10, x12
+     230: 9acf5d6b     	crc32cx	w11, w11, x15
+     234: 9acd5d08     	crc32cx	w8, w8, x13
+     238: 9ace5d29     	crc32cx	w9, w9, x14
+     244: 9acc5d4a     	crc32cx	w10, w10, x12
+     248: 9acd5d6b     	crc32cx	w11, w11, x13
+     254: 9acc5d08     	crc32cx	w8, w8, x12
+     258: 9ace5d29     	crc32cx	w9, w9, x14
+     260: 9acc5d4a     	crc32cx	w10, w10, x12
+     268: 9acc5d6b     	crc32cx	w11, w11, x12
+     26c: 9acd5d08     	crc32cx	w8, w8, x13
+     270: 9acf5d29     	crc32cx	w9, w9, x15
+     278: 9acc5d4a     	crc32cx	w10, w10, x12
+     280: 9acc5d6b     	crc32cx	w11, w11, x12
+     288: 9acd5d08     	crc32cx	w8, w8, x13
+     294: 9ace5d29     	crc32cx	w9, w9, x14
+     298: 9acd5d4a     	crc32cx	w10, w10, x13
+     2a0: 9acd5d6b     	crc32cx	w11, w11, x13
+     2a4: 9acc5d08     	crc32cx	w8, w8, x12
+     2ac: 9acf5d29     	crc32cx	w9, w9, x15
+     2b0: 9acc5d4a     	crc32cx	w10, w10, x12
+     2b8: 9acc5d6b     	crc32cx	w11, w11, x12
+     2c0: 9acc5d08     	crc32cx	w8, w8, x12
+     2c8: 9acc5d29     	crc32cx	w9, w9, x12
+     2d4: 9acc5d4a     	crc32cx	w10, w10, x12
+     2d8: 9acf5d6b     	crc32cx	w11, w11, x15
+     2dc: 9acd5d08     	crc32cx	w8, w8, x13
+     2e0: 9ace5d29     	crc32cx	w9, w9, x14
+     2ec: 9acc5d4a     	crc32cx	w10, w10, x12
+     2f0: 9acd5d6b     	crc32cx	w11, w11, x13
+     2fc: 9acc5d08     	crc32cx	w8, w8, x12
+     300: 9ace5d29     	crc32cx	w9, w9, x14
+     308: 9acc5d4a     	crc32cx	w10, w10, x12
+     310: 9acc5d6b     	crc32cx	w11, w11, x12
+     314: 9acd5d08     	crc32cx	w8, w8, x13
+     318: 9acf5d29     	crc32cx	w9, w9, x15
+     320: 9acc5d4a     	crc32cx	w10, w10, x12
+     328: 9acc5d6b     	crc32cx	w11, w11, x12
+     330: 9acd5d08     	crc32cx	w8, w8, x13
+     33c: 9ace5d29     	crc32cx	w9, w9, x14
+     340: 9acd5d4a     	crc32cx	w10, w10, x13
+     348: 9acd5d6b     	crc32cx	w11, w11, x13
+     34c: 9acc5d08     	crc32cx	w8, w8, x12
+     354: 9acf5d29     	crc32cx	w9, w9, x15
+     358: 9acc5d4a     	crc32cx	w10, w10, x12
+     360: 9acc5d6b     	crc32cx	w11, w11, x12
+     368: 9acc5d08     	crc32cx	w8, w8, x12
+     370: 9acc5d29     	crc32cx	w9, w9, x12
+     37c: 9acc5d4a     	crc32cx	w10, w10, x12
+     380: 9acf5d6b     	crc32cx	w11, w11, x15
+     384: 9acd5d08     	crc32cx	w8, w8, x13
+     388: 9ace5d29     	crc32cx	w9, w9, x14
+     394: 9acc5d4a     	crc32cx	w10, w10, x12
+     398: 9acd5d6b     	crc32cx	w11, w11, x13
+     3a4: 9acc5d08     	crc32cx	w8, w8, x12
+     3a8: 9ace5d29     	crc32cx	w9, w9, x14
+     3b0: 9acc5d4a     	crc32cx	w10, w10, x12
+     3b4: 9acd5d08     	crc32cx	w8, w8, x13
+     3bc: 9acf5d29     	crc32cx	w9, w9, x15
+     3c8: 9ac85d48     	crc32cx	w8, w10, x8
+     3e8: 9acc5d68     	crc32cx	w8, w11, x12
+     3f0: 9aca5d08     	crc32cx	w8, w8, x10
+     3f4: 9ac95fe9     	crc32cx	w9, wzr, x9
+     43c: 9ac85c08     	crc32cx	w8, w0, x8
+     444: 9aca5fea     	crc32cx	w10, wzr, x10
+     44c: 9acc5fec     	crc32cx	w12, wzr, x12
+     454: 9ace5fee     	crc32cx	w14, wzr, x14
+     458: 9ac95d08     	crc32cx	w8, w8, x9
+     45c: 9acb5d49     	crc32cx	w9, w10, x11
+     460: 9acd5d8a     	crc32cx	w10, w12, x13
+     464: 9acf5dcb     	crc32cx	w11, w14, x15
+     46c: 9acc5d08     	crc32cx	w8, w8, x12
+     474: 9acc5d29     	crc32cx	w9, w9, x12
+     47c: 9acc5d4a     	crc32cx	w10, w10, x12
+     484: 9acc5d6b     	crc32cx	w11, w11, x12
+     488: 9acd5d08     	crc32cx	w8, w8, x13
+     48c: 9ace5d29     	crc32cx	w9, w9, x14
+     490: 9acf5d4a     	crc32cx	w10, w10, x15
+     494: 9ad05d6b     	crc32cx	w11, w11, x16
+     49c: 9acc5d08     	crc32cx	w8, w8, x12
+     4a4: 9acc5d29     	crc32cx	w9, w9, x12
+     4ac: 9acc5d4a     	crc32cx	w10, w10, x12
+     4b4: 9acc5d6b     	crc32cx	w11, w11, x12
+     4b8: 9acd5d08     	crc32cx	w8, w8, x13
+     4bc: 9ace5d29     	crc32cx	w9, w9, x14
+     4c0: 9acf5d4a     	crc32cx	w10, w10, x15
+     4c4: 9ad05d6b     	crc32cx	w11, w11, x16
+     4cc: 9acc5d08     	crc32cx	w8, w8, x12
+     4d4: 9acc5d29     	crc32cx	w9, w9, x12
+     4dc: 9acc5d4a     	crc32cx	w10, w10, x12
+     4e0: 9acd5d08     	crc32cx	w8, w8, x13
+     4e4: 9ace5d29     	crc32cx	w9, w9, x14
+     4ec: 9acf5d48     	crc32cx	w8, w10, x15
+     510: 9aca5d69     	crc32cx	w9, w11, x10
+     514: 9acc5d29     	crc32cx	w9, w9, x12
+     518: 9ac85fe8     	crc32cx	w8, wzr, x8
+     53c: 9ac85c00     	crc32cx	w0, w0, x8
+     560: 1ac85000     	crc32cb	w0, w0, w8
+     56c: 1ac95800     	crc32cw	w0, w0, w9
+     57c: 1ac85400     	crc32ch	w0, w0, w8
+     644: 9adf5c00     	crc32cx	w0, w0, xzr
+     658: 1adf580b     	crc32cw	w11, w0, wzr
+     660: 1adf556c     	crc32ch	w12, w11, wzr
+     66c: 1adf516c     	crc32cb	w12, w11, wzr
+     6ec: 6e30a800     	umaxv.16b	b0, v0
+     714: 6e30a800     	umaxv.16b	b0, v0
+
+b9044e847d0b01a523bf21101c2b5f4885f2a94fabc8bc1414fc3348a4edc9e0  row_values.cpp.o
+00000000000013f8 <glifistore::storage::paged::encode_inline_bigint_cells(std::__1::span<long long const, 18446744073709551615ul>, std::__1::span<std::byte, 18446744073709551615ul>)>:
+    13f8: d10143ff     	sub	sp, sp, #0x50
+    13fc: a9034ff4     	stp	x20, x19, [sp, #0x30]
+    1400: a9047bfd     	stp	x29, x30, [sp, #0x40]
+    1404: 910103fd     	add	x29, sp, #0x40
+    1408: aa0803f3     	mov	x19, x8
+    140c: d1000428     	sub	x8, x1, #0x1
+    1410: f11c391f     	cmp	x8, #0x70e
+    1414: 54000408     	b.hi	0x1494 <glifistore::storage::paged::encode_inline_bigint_cells(std::__1::span<long long const, 18446744073709551615ul>, std::__1::span<std::byte, 18446744073709551615ul>)+0x9c>
+    1418: 8b010c28     	add	x8, x1, x1, lsl #3
+    141c: eb08007f     	cmp	x3, x8
+    1420: 540003a1     	b.ne	0x1494 <glifistore::storage::paged::encode_inline_bigint_cells(std::__1::span<long long const, 18446744073709551615ul>, std::__1::span<std::byte, 18446744073709551615ul>)+0x9c>
+    1424: d37df028     	lsl	x8, x1, #3
+    1428: 52800029     	mov	w9, #0x1                ; =1
+    142c: f840840a     	ldr	x10, [x0], #0x8
+    1430: 39000049     	strb	w9, [x2]
+    1434: 3900044a     	strb	w10, [x2, #0x1]
+    1438: d348fd4b     	lsr	x11, x10, #8
+    143c: 3900084b     	strb	w11, [x2, #0x2]
+    1440: d350fd4b     	lsr	x11, x10, #16
+    1444: 39000c4b     	strb	w11, [x2, #0x3]
+    1448: d358fd4b     	lsr	x11, x10, #24
+    144c: 3900104b     	strb	w11, [x2, #0x4]
+    1450: d360fd4b     	lsr	x11, x10, #32
+    1454: 3900144b     	strb	w11, [x2, #0x5]
+    1458: d368fd4b     	lsr	x11, x10, #40
+    145c: 3900184b     	strb	w11, [x2, #0x6]
+    1460: d370fd4b     	lsr	x11, x10, #48
+    1464: 39001c4b     	strb	w11, [x2, #0x7]
+    1468: d378fd4a     	lsr	x10, x10, #56
+    146c: 3900204a     	strb	w10, [x2, #0x8]
+    1470: 91002442     	add	x2, x2, #0x9
+    1474: f1002108     	subs	x8, x8, #0x8
+    1478: 54fffda1     	b.ne	0x142c <glifistore::storage::paged::encode_inline_bigint_cells(std::__1::span<long long const, 18446744073709551615ul>, std::__1::span<std::byte, 18446744073709551615ul>)+0x34>
+    147c: 52800028     	mov	w8, #0x1                ; =1
+    1480: 3900a268     	strb	w8, [x19, #0x28]
+    1484: a9447bfd     	ldp	x29, x30, [sp, #0x40]
+    1488: a9434ff4     	ldp	x20, x19, [sp, #0x30]
+    148c: 910143ff     	add	sp, sp, #0x50
+    1490: d65f03c0     	ret
+    1494: 90000001     	adrp	x1, 0x1000 <glifistore::storage::paged::encode_row_values(std::__1::span<std::__1::variant<std::__1::monostate, long long, double, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>, bool, glifistore::Date, glifistore::Timestamp, glifistore::Decimal, glifistore::Time, glifistore::TimeWithZone, glifistore::TimestampWithZone, glifistore::YearMonthInterval, glifistore::DayTimeInterval> const, 18446744073709551615ul>, std::__1::span<glifistore::Column const, 18446744073709551615ul>, glifistore::storage::paged::PageRef, std::__1::span<glifistore::storage::paged::RowValueOverflow const, 18446744073709551615ul>, std::__1::optional<glifistore::storage::paged::PageRef>, unsigned long)+0xa78>
+    1498: 91000021     	add	x1, x1, #0x0
+    149c: 910023e8     	add	x8, sp, #0x8
+    14a0: 52800040     	mov	w0, #0x2                ; =2
+    14a4: 52800422     	mov	w2, #0x21               ; =33
+    14a8: 94000000     	bl	0x14a8 <glifistore::storage::paged::encode_inline_bigint_cells(std::__1::span<long long const, 18446744073709551615ul>, std::__1::span<std::byte, 18446744073709551615ul>)+0xb0>
+    14ac: b9400be8     	ldr	w8, [sp, #0x8]
+    14b0: b9000268     	str	w8, [x19]
+    14b4: 3cc103e0     	ldur	q0, [sp, #0x10]
+    14b8: 3c808260     	stur	q0, [x19, #0x8]
+    14bc: a94227e8     	ldp	x8, x9, [sp, #0x20]
+    14c0: a901a668     	stp	x8, x9, [x19, #0x18]
+    14c4: 3900a27f     	strb	wzr, [x19, #0x28]
+    14c8: a9447bfd     	ldp	x29, x30, [sp, #0x40]
+    14cc: a9434ff4     	ldp	x20, x19, [sp, #0x30]
+    14d0: 910143ff     	add	sp, sp, #0x50
+    14d4: d65f03c0     	ret
+

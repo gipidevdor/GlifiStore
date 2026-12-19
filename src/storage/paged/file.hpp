@@ -36,6 +36,9 @@ class StagedPageImages {
     ~StagedPageImages();
 
     [[nodiscard]] Result<void> append(const PageImage& image);
+    /// Transfer an already encoded contiguous sequence as one logical append.
+    /// All its ordinals become visible only on complete transfer.
+    [[nodiscard]] Result<void> append(std::span<const PageImage> images);
     /// Place one late-prepared image before the disk tail without rewriting that tail.
     [[nodiscard]] Result<void> prepend(const PageImage& image);
     [[nodiscard]] std::uint64_t size() const noexcept;
@@ -134,6 +137,10 @@ class File {
                                                              std::uint64_t table,
                                                              std::uint64_t schema_version,
                                                              PageImage& scratch) const;
+    /// Fault and check one directory page under the retained epoch. Scratch may change on rejection.
+    [[nodiscard]] Result<RowDirectoryView> read_snapshot_row_directory(const RootEpoch& epoch, PageRef ref,
+                                                                       std::uint64_t table,
+                                                                       PageImage& scratch) const;
     /// Pins an immutable page through the owner's bounded clean cache.
     [[nodiscard]] Result<PagePin> pin_page(PageRef ref, PageKind kind);
     /// Ordered images cover the complete new tail and can consume durable Reserve credits.

@@ -19,6 +19,8 @@ namespace glifistore::storage::paged {
 
 enum class WalState { empty, incomplete, complete };
 
+inline constexpr std::size_t kLargeStagedCommitFrames = 32;
+
 struct WalFrameLocations {
     std::array<std::uint64_t, kRootCreditLimit> reused_ids{};
     std::size_t reused_count{};
@@ -79,6 +81,7 @@ wal_overlay_frame(const WalHeader& header, const WalFrameLocations& locations, P
 // Caller verifies anchor, allocator and target-boundary binding and synchronizes WAL before applying.
 // This step writes data pages. The owner subsequently writes the publication anchors and retires WAL.
 [[nodiscard]] Result<void> apply_wal_frames(vfs::detail::NativeFile& main, const vfs::detail::NativeFile& wal,
-                                            const WalHeader& header, const WalFrameLocations& locations);
+                                            const WalHeader& header, const WalFrameLocations& locations,
+                                            std::span<std::byte> transport = {});
 
 } // namespace glifistore::storage::paged

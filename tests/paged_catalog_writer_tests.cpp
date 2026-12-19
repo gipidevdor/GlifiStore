@@ -9,6 +9,7 @@
 #include "glifistore/concurrency/parallel_executor.hpp"
 #include "glifistore/sql/parser.hpp"
 #include "scratch_directory.hpp"
+#include "storage/column/bigint_column_block.hpp"
 #include "storage/paged/column_segment.hpp"
 #include "storage/paged/primary_insert.hpp"
 #include "storage/paged/row_values.hpp"
@@ -278,6 +279,161 @@ void publish_streamed_replacements(const std::filesystem::path& directory) {
     require(!take(cursor.next()), "the streamed matrix terminates exactly once");
 }
 
+/// Compare the checked stream to the ordinary row owner at its durable byte boundary.
+void checked_private_bigint_stream(const std::filesystem::path& directory, std::size_t width,
+                                   std::size_t count, StorageMode layout) {
+    const std::size_t key_column = width / 2;
+    const bool consolidated = layout == StorageMode::column;
+    detail::PagedTableBuffer rows(width);
+    detail::PagedTableBuffer typed_rows(width);
+    std::vector<Column> columns;
+    for (std::size_t column = 0; column < width; ++column) {
+        columns.push_back({"c" + std::to_string(column), SqlType::bigint, column == key_column, false});
+    }
+    Row row;
+    row.values.resize(width);
+    std::vector<std::int64_t> expected(width);
+    std::vector<std::byte> stream_bytes(width * paged::kInlineBigintCellBytes);
+    for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+        for (std::size_t column = 0; column < width; ++column) {
+            row.values[column] = static_cast<std::int64_t>(column) - static_cast<std::int64_t>(ordinal);
+        }
+        row.values.front() = std::numeric_limits<std::int64_t>::min();
+        row.values.back() = std::numeric_limits<std::int64_t>::max();
+        row.values[key_column] = static_cast<std::int64_t>(count - ordinal);
+        success(rows.append(2 * ordinal + 1, row));
+        std::ranges::transform(row.values, expected.begin(),
+                               [](const Value& value) { return std::get<std::int64_t>(value); });
+        if (ordinal % 2 == 0) {
+            success(typed_rows.append_bigints(2 * ordinal + 1, expected));
+        } else {
+            success(paged::encode_inline_bigint_cells(expected, stream_bytes));
+            const auto checked = paged::CheckedInlineBigintStream::bind(stream_bytes, width);
+            require(checked.has_value(), "native BIGINT cells form the same checked stream");
+            success(typed_rows.append_bigints(2 * ordinal + 1, *checked));
+        }
+    }
+    for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+        const auto ordinary = take(rows.read(ordinal));
+        const auto typed = take(typed_rows.read(ordinal));
+        require(typed.id == ordinary.id && typed.values.values == ordinary.values.values,
+                "both typed append forms decode the exact complete identified frame");
+    }
+    const auto checked = take(rows.read_bigint_stream(count - 1));
+    const auto* stream = std::get_if<paged::CheckedInlineBigintStream>(&checked.cells);
+    require(stream && checked.id == 2 * count - 1 && checked.width() == width,
+            "the exact private ordinal lends a complete checked BIGINT stream");
+    std::ranges::transform(row.values, expected.begin(),
+                           [](const Value& value) { return std::get<std::int64_t>(value); });
+    for (std::size_t column = 0; column < width; ++column) {
+        require(take(stream->at(column)) == expected[column], "the checked stream preserves signed bits");
+    }
+    rejects(stream->at(width), ErrorCode::corruption, "a key coordinate must remain within the stream");
+    std::vector<std::byte> encoded(paged::inline_bigint_row_extent(width));
+    success(paged::encode_inline_bigint_row(*stream, encoded));
+    require(encoded == take(paged::encode_inline_bigint_row(expected)),
+            "the stream emits the exact ordinary canonical row bytes");
+    std::vector<std::byte> malformed(stream->cells().begin(), stream->cells().end());
+    malformed[(width - 1) * paged::kInlineBigintCellBytes] = std::byte{0xff};
+    require(!paged::CheckedInlineBigintStream::bind(malformed, width),
+            "a damaged non-key tag prevents binding even a valid selected key");
+    auto same = take(typed_rows.read_bigint_stream(0));
+    rejects(typed_rows.append_bigints(2 * count + 1, std::get<paged::CheckedInlineBigintStream>(same.cells)),
+            ErrorCode::invalid_argument, "a same-owner borrow cannot alias the append frame buffer");
+    require(typed_rows.size() == count && typed_rows.last_row_id() == 2 * count - 1,
+            "self-borrow rejection leaves the acknowledged private extent unchanged");
+
+    detail::PagedTableBuffer mixed(width);
+    row.values.back() = 9.5;
+    success(mixed.append(1, row));
+    auto other = take(mixed.read_bigint_stream(0));
+    require(other.id == 1 && std::get<Row>(other.cells).values == row.values,
+            "a same-width REAL tag falls back to the full ordinary typed row");
+
+    const auto publish = [&](const std::filesystem::path& path, bool borrowed) {
+        auto file = take(paged::File::open_or_create(path, kDatabase));
+        auto base = take(file->pin_root_epoch());
+        detail::PagedTableWrite source{
+            .name = "dense",
+            .columns = columns,
+            .primary_key_columns = {},
+            .storage = layout,
+            .row_id_high_water = 2 * count,
+            .consolidated_rows = consolidated ? count : 0,
+            .row_count = count,
+            .read = {},
+            .read_key_ordinal = [count](std::size_t ordinal) -> Result<std::size_t> {
+                return count - ordinal - 1;
+            }};
+        if (borrowed) {
+            source.private_rows = &typed_rows;
+        } else {
+            source.read = [&](std::size_t ordinal) { return rows.read(ordinal); };
+        }
+        auto mismatched = source;
+        mismatched.private_rows = &mixed;
+        rejects(detail::plan_paged_table_replacements(*file, *base, std::span{&mismatched, 1}),
+                ErrorCode::invalid_argument, "a competing or mismatched private owner is rejected");
+        auto wrong = source;
+        wrong.row_count = 1;
+        wrong.consolidated_rows = consolidated ? 1 : 0;
+        wrong.row_id_high_water = 1;
+        wrong.read_key_ordinal = [](std::size_t ordinal) -> Result<std::size_t> { return ordinal; };
+        wrong.private_rows = nullptr;
+        wrong.read = [&](std::size_t ordinal) { return mixed.read(ordinal); };
+        const auto ordinary_error = detail::plan_paged_table_replacements(*file, *base, std::span{&wrong, 1});
+        wrong.read = {};
+        wrong.private_rows = &mixed;
+        const auto typed_error = detail::plan_paged_table_replacements(*file, *base, std::span{&wrong, 1});
+        require(!ordinary_error && !typed_error && ordinary_error.error().code == typed_error.error().code &&
+                    ordinary_error.error().message == typed_error.error().message &&
+                    ordinary_error.error().offset == typed_error.error().offset &&
+                    take(file->anchor()) == base->anchor(),
+                "the mixed-tag fallback preserves the first schema diagnostic and the base");
+        const auto plan = take(detail::plan_paged_table_replacements(*file, *base, std::span{&source, 1}));
+        success(detail::publish_paged_catalog(*file, plan));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        require(metadata.tables.size() == 1 &&
+                    metadata.tables.front().table.consolidated_rows == (consolidated ? count : 0),
+                "the checked stream comparison reaches the requested physical placement");
+        const auto actual = take(detail::read_paged_primary_row(*file, "dense", Value{std::int64_t{1}}));
+        require(actual && actual->values[key_column] == Value{1} &&
+                    actual->values.front() == Value{std::numeric_limits<std::int64_t>::min()},
+                "the same reverse ordinal builds the exact unary key");
+        auto epoch = take(file->pin_root_epoch());
+        auto cursor = take(detail::PagedTableCursor::open(epoch, "dense", *file));
+        std::vector<std::int64_t> native(width);
+        for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+            const auto baseline = take(rows.read(ordinal));
+            const auto decoded = take(cursor.next_dense_bigint_source(native));
+            require(decoded && cursor.last_row_id() == baseline.id,
+                    "dense source preserves the durable row identity");
+            if (const auto* cells = std::get_if<paged::CheckedInlineBigintStream>(&*decoded)) {
+                require(!consolidated && cells->copy_strided(native, 1).has_value(),
+                        "the ordinary inline carrier supplies a checked borrowed stream");
+            } else {
+                require(consolidated, "the segment supplies the native decoded lanes");
+            }
+            for (std::size_t column = 0; column < width; ++column) {
+                require(native[column] == std::get<std::int64_t>(baseline.values.values[column]),
+                        "dense source preserves every ordinary signed cell");
+            }
+        }
+        require(!take(cursor.next_dense_bigint_source(native)), "dense source ends at the exact row count");
+    };
+    const auto ordinary =
+        directory / (consolidated ? "private-segment-ordinary.gsdb" : "private-row-ordinary.gsdb");
+    const auto typed = directory / (consolidated ? "private-segment-stream.gsdb" : "private-row-stream.gsdb");
+    publish(ordinary, false);
+    publish(typed, true);
+    std::ifstream original(ordinary, std::ios::binary);
+    std::ifstream candidate_file(typed, std::ios::binary);
+    require(original.good() && candidate_file.good() &&
+                std::equal(std::istreambuf_iterator<char>(original), {},
+                           std::istreambuf_iterator<char>(candidate_file), {}),
+            "borrowed rows and keys publish the same complete durable byte sequence");
+}
+
 /// Restore the same private owner after crossing a sealed offset window and rewriting its suffix.
 void restore_private_append_prefix() {
     detail::PagedTableBuffer rows(1);
@@ -300,7 +456,8 @@ void restore_private_append_prefix() {
             "the original sealed offset page can be cached");
     auto partial = rows.checkpoint();
     for (std::size_t ordinal = stable; ordinal < end; ++ordinal) {
-        success(rows.append(id(ordinal), number(ordinal)));
+        const std::array cells{static_cast<std::int64_t>(ordinal)};
+        success(rows.append_bigints(id(ordinal), cells));
     }
     constexpr auto rewritten = stable + stride;
     require(take(rows.read(rewritten)).values.values == number(rewritten).values,
@@ -640,6 +797,244 @@ void packed_directory_runs(const std::filesystem::path& directory) {
             "the final partial leaf consumes exactly its remaining identities");
 }
 
+/// A completed dense native construction supplies only its exact registered table extent.
+void checked_dense_construction(const std::filesystem::path& directory, StorageMode layout) {
+    constexpr std::size_t count = 480;
+    constexpr std::uint64_t first_id = 20;
+    constexpr std::int64_t first_key = -400;
+    constexpr auto high_water = first_id + count - 1;
+    const std::array columns{Column{"payload", SqlType::bigint, false, false},
+                             Column{"id", SqlType::bigint, true, false},
+                             Column{"tail", SqlType::bigint, false, false}};
+    const auto values = [](std::size_t ordinal) {
+        return Row{{std::numeric_limits<std::int64_t>::min(), first_key + static_cast<std::int64_t>(ordinal),
+                    std::numeric_limits<std::int64_t>::max()}};
+    };
+    detail::PagedTableBuffer dense(columns.size());
+    detail::PagedTableBuffer gap(columns.size());
+    for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+        auto row = values(ordinal);
+        success(dense.append(first_id + ordinal, row));
+        if (ordinal >= count / 2) {
+            ++std::get<std::int64_t>(row.values[1]);
+        }
+        success(gap.append(first_id + ordinal, row));
+    }
+    const auto path =
+        directory / (layout == StorageMode::column ? "dense-proof-column.gsdb" : "dense-proof-row.gsdb");
+    detail::PagedTableBindingCache bindings;
+    const auto boundary = layout == StorageMode::column ? storage::detail::kBigintColumnBlockRows
+                                                        : paged::kMaxRowDirectoryLeafEntries;
+    const auto boundary_key = first_key + static_cast<std::int64_t>(boundary);
+    const detail::PagedTableCursor::DenseBigintRange range{1, boundary_key - 1, boundary_key};
+    const auto expected = detail::PagedTableCursor::ConstructedRange{count, boundary - 1, boundary + 1};
+    detail::PagedTableWrite write{
+        .name = "dense",
+        .columns = columns,
+        .primary_key_columns = {},
+        .storage = layout,
+        .row_id_high_water = high_water,
+        .consolidated_rows = layout == StorageMode::column ? count : 0,
+        .row_count = count,
+        .read = {},
+        .read_key_ordinal = [](std::size_t ordinal) -> Result<std::size_t> { return ordinal; },
+        .private_rows = &dense};
+    {
+        const auto file = take(paged::File::open_or_create(path, kDatabase));
+        const auto base = take(file->pin_root_epoch());
+        const auto plan = take(detail::plan_paged_table_replacements(*file, *base, std::span{&write, 1}));
+        require(plan.constructions().front().has_value(),
+                "the full exact dense owner supplies a construction");
+        success(detail::publish_paged_catalog(*file, plan, &bindings));
+        const auto epoch = take(file->pin_root_epoch());
+        auto direct = take(detail::PagedTableCursor::open(epoch, "dense", *file, {}, &bindings));
+        require(direct.terminal_constructed_count() == count,
+                "the full construction establishes the terminal count before a scan");
+        auto terminal = take(detail::PagedTableCursor::open(epoch, "dense", *file, {}, &bindings));
+        detail::PagedScalarSelectCache select_cache;
+        const auto count_statement = std::get<sql::Select>(take(sql::parse("SELECT COUNT(*) FROM dense")));
+        const auto scalar =
+            take(detail::run_paged_select(terminal, count_statement, {}, *epoch, select_cache));
+        require(
+            scalar.rows.size() == 1 &&
+                scalar.rows.front().values == std::vector<Value>{static_cast<std::int64_t>(count)} &&
+                terminal.terminal_constructed_count() == count,
+            "the actual terminal SQL count consumes its proof without preparing or walking a row decoder");
+        auto counted = take(detail::PagedTableCursor::open(epoch, "dense", *file, {}, &bindings));
+        require(take(counted.count()) == count && !counted.terminal_constructed_count(),
+                "the ordinary count agrees and ended cursors cannot use the terminal proof");
+        success(counted.rewind());
+        require(!counted.terminal_constructed_count() && take(counted.count()) == count,
+                "a replay keeps the original directory accounting");
+        require(direct.constructed_range(range) == expected,
+                "the acknowledged construction admits a short interval");
+        const auto selected = direct.read_constructed_range(range, expected);
+        require(selected && selected->size() == expected.end - expected.begin,
+                "the selected rows cross checked leaf or segment boundaries");
+        for (std::size_t ordinal = expected.begin; ordinal < expected.end; ++ordinal) {
+            require((*selected)[ordinal - expected.begin].values == values(ordinal).values,
+                    "direct coordinates return exact signed cells in encounter order");
+        }
+        const detail::PagedTableCursor::DenseBigintRange denser{
+            1, range.lower, range.lower + static_cast<std::int64_t>(count / 4)};
+        const detail::PagedTableCursor::DenseBigintRange admitted_fraction{1, range.lower, denser.upper - 1};
+        const auto quarter = direct.constructed_range(admitted_fraction);
+        require(quarter && quarter->end - quarter->begin == count / 4,
+                "the selected extent exactly one quarter of the source is admitted");
+        require(!direct.constructed_range(denser),
+                "an intersection greater than one quarter exceeds the direct cost allowance");
+        const detail::PagedTableCursor::DenseBigintRange outside{1, 200, 201};
+        const auto empty = direct.constructed_range(outside);
+        require(empty && empty->live == count && empty->begin == empty->end,
+                "an empty interval retains the complete live count");
+        const auto empty_rows = direct.read_constructed_range(outside, *empty);
+        require(empty_rows && empty_rows->empty(), "the disjoint construction interval has no data rows");
+        const auto ordinary = take(direct.next());
+        require(ordinary && ordinary->values == values(0).values,
+                "speculation leaves the original checked cursor fresh");
+        const std::array short_limits{detail::PagedTableReadLimits{.max_page_reads = 32},
+                                      detail::PagedTableReadLimits{.max_row_visits = count - 1},
+                                      detail::PagedTableReadLimits{.row_bytes = 26}};
+        for (const auto& limits : short_limits) {
+            auto limited = take(detail::PagedTableCursor::open(epoch, "dense", *file, limits, &bindings));
+            require(!limited.constructed_range(range),
+                    "a short ordinary allowance cannot use construction proof");
+        }
+        auto short_pages =
+            take(detail::PagedTableCursor::open(epoch, "dense", *file, short_limits[0], &bindings));
+        require(!short_pages.terminal_constructed_count(), "terminal count admits its directory bound");
+        auto short_visits =
+            take(detail::PagedTableCursor::open(epoch, "dense", *file, short_limits[1], &bindings));
+        require(!short_visits.terminal_constructed_count(), "terminal count admits every locator visit");
+        rejects(short_visits.count(), ErrorCode::limit, "a declined proof retains the ordinary visit error");
+        auto short_sql =
+            take(detail::PagedTableCursor::open(epoch, "dense", *file, short_limits[1], &bindings));
+        rejects(detail::run_paged_select(short_sql, count_statement, {}, *epoch, select_cache),
+                ErrorCode::limit, "the retained SQL count cannot bypass a tighter locator allowance");
+        auto short_payload =
+            take(detail::PagedTableCursor::open(epoch, "dense", *file, short_limits[2], &bindings));
+        require(short_payload.terminal_constructed_count() == count,
+                "count construction has no row-payload byte requirement");
+        const auto callback = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_snapshot_page(*epoch, ref, kind, bytes);
+        };
+        auto unregistered = take(detail::PagedTableCursor::open(epoch, "dense", callback));
+        require(!unregistered.constructed_range(range),
+                "callback readers cannot use native construction proof");
+        require(!unregistered.terminal_constructed_count(),
+                "callback counts cannot reuse native publication");
+        const auto callback_scalar =
+            take(detail::run_paged_select(unregistered, count_statement, {}, *epoch, select_cache));
+        require(callback_scalar.rows.size() == 1 &&
+                    callback_scalar.rows.front().values == scalar.rows.front().values,
+                "callback SQL obtains the same checked count");
+        rejects(unregistered.count(), ErrorCode::invalid_argument,
+                "callback SQL must walk the directory even with a matching retained count cache");
+    }
+    const auto file = take(paged::File::open(path));
+    const auto reopened = take(file->pin_root_epoch());
+    const auto ordinary = take(detail::PagedTableCursor::open(reopened, "dense", *file, {}, &bindings));
+    require(!ordinary.constructed_range(range), "reopen cannot inherit the prior registered construction");
+    require(!ordinary.terminal_constructed_count(), "reopen cannot inherit the prior terminal count proof");
+
+    using Step = detail::PagedTableCursor::DenseBigintStep;
+    const detail::PagedTableCursor::DenseBigintRange first_window{1, first_key, first_key + 1};
+    std::array<std::int64_t, columns.size()> projected{};
+    auto partial = take(detail::PagedTableCursor::open(reopened, "dense", *file, {}, &bindings));
+    require(take(partial.next_dense_bigints(projected, first_window)) == Step::selected,
+            "a partial observation reaches one complete checked row");
+    auto still_unproved = take(detail::PagedTableCursor::open(reopened, "dense", *file, {}, &bindings));
+    require(!still_unproved.constructed_range(range), "a partial scan retains no complete range proof");
+
+    std::uint64_t full_reads = 0;
+    const auto callback = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+        ++full_reads;
+        return file->read_snapshot_page(*reopened, ref, kind, bytes);
+    };
+    const auto complete = [&](detail::PagedTableCursor& cursor) {
+        for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+            const auto step = take(cursor.next_dense_bigints(projected, first_window));
+            require(step == (ordinal < 2 ? Step::selected : Step::outside) &&
+                        projected[1] == first_key + static_cast<std::int64_t>(ordinal),
+                    "the full observing scan checks every key in encounter order");
+            if (step == Step::selected) {
+                require(projected[0] == std::numeric_limits<std::int64_t>::min() &&
+                            projected[2] == std::numeric_limits<std::int64_t>::max(),
+                        "selected cells retain exact signed extremes");
+            }
+        }
+        require(take(cursor.next_dense_bigints(projected, first_window)) == Step::end,
+                "the observation reaches the ordinary terminal locator checks");
+    };
+    auto measured = take(detail::PagedTableCursor::open(reopened, "dense", callback));
+    complete(measured);
+    require(!still_unproved.constructed_range(range), "a complete callback scan retains no native proof");
+    const detail::PagedTableReadLimits exact_limits{.max_page_reads = full_reads,
+                                                    .max_row_visits = count + 1,
+                                                    .row_bytes =
+                                                        columns.size() * paged::kInlineBigintCellBytes};
+    auto fewer_pages = exact_limits;
+    --fewer_pages.max_page_reads;
+    auto cut = take(detail::PagedTableCursor::open(reopened, "dense", *file, fewer_pages, &bindings));
+    for (std::size_t visited = 0; visited <= count; ++visited) {
+        const auto step = cut.next_dense_bigints(projected, first_window);
+        if (!step) {
+            require(step.error().code == ErrorCode::limit,
+                    "the observing pass reaches its page budget failure");
+            break;
+        }
+        require(*step != Step::end && visited != count,
+                "a short page allowance cannot complete the observation");
+    }
+    require(!still_unproved.constructed_range(range), "a failed observation retains no complete range proof");
+    auto learner = take(detail::PagedTableCursor::open(reopened, "dense", *file, exact_limits, &bindings));
+    complete(learner);
+    require(!learner.constructed_range(range), "an ended observing cursor cannot use its retained proof");
+    const auto learned =
+        take(detail::PagedTableCursor::open(reopened, "dense", *file, exact_limits, &bindings));
+    require(learned.constructed_range(range) == expected && !learned.terminal_constructed_count(),
+            "the exact reopened binding learns a different short interval but no canonical count");
+    const auto learned_rows = learned.read_constructed_range(range, expected);
+    require(learned_rows && learned_rows->size() == expected.end - expected.begin,
+            "learned coordinates seek across the checked boundary");
+    for (std::size_t ordinal = expected.begin; ordinal < expected.end; ++ordinal) {
+        require((*learned_rows)[ordinal - expected.begin].values == values(ordinal).values,
+                "a different learned interval returns the exact selected cells");
+    }
+    auto fewer_visits = exact_limits;
+    --fewer_visits.max_row_visits;
+    auto fewer_bytes = exact_limits;
+    --fewer_bytes.row_bytes;
+    for (const auto& limits : {fewer_pages, fewer_visits, fewer_bytes}) {
+        const auto restricted =
+            take(detail::PagedTableCursor::open(reopened, "dense", *file, limits, &bindings));
+        require(!restricted.constructed_range(range),
+                "an observed extent needs the retained full-scan allowances");
+    }
+
+    write.private_rows = &gap;
+    const auto changed = take(detail::plan_paged_table_replacements(*file, *reopened, std::span{&write, 1}));
+    require(
+        std::ranges::none_of(changed.constructions(), [](const auto& entry) { return entry.has_value(); }),
+        "a monotone gap cannot establish dense arithmetic identity");
+    success(detail::publish_paged_catalog(*file, changed, &bindings));
+    const auto successor = take(file->pin_root_epoch());
+    const auto checked = take(detail::PagedTableCursor::open(successor, "dense", *file, {}, &bindings));
+    require(!checked.constructed_range(range), "a successor whose keys have a gap keeps the ordinary route");
+    require(!checked.terminal_constructed_count(),
+            "a successor without construction needs the ordinary count");
+    auto gap_scan = take(detail::PagedTableCursor::open(successor, "dense", *file, {}, &bindings));
+    for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+        require(take(gap_scan.next_dense_bigints(projected, first_window)) != Step::end,
+                "the gapped successor remains a complete ordinary source");
+    }
+    require(take(gap_scan.next_dense_bigints(projected, first_window)) == Step::end,
+            "a gap does not change ordinary terminal semantics");
+    const auto still_gapped = take(detail::PagedTableCursor::open(successor, "dense", *file, {}, &bindings));
+    require(!still_gapped.constructed_range(range),
+            "observing a complete monotone gap cannot prove dense identity");
+}
+
 /// A durable hybrid root uses segment locations and packed delta records in encounter order.
 void hybrid_segment_and_record_pages(const std::filesystem::path& directory) {
     constexpr std::size_t width = 2;
@@ -968,6 +1363,9 @@ int main() try {
     const glifistore::test::ScratchDirectory scratch;
     publish_and_reopen(scratch.path());
     publish_streamed_replacements(scratch.path());
+    checked_private_bigint_stream(scratch.path(), 30, 600, StorageMode::row);
+    checked_private_bigint_stream(scratch.path(), 3, paged::bigint_segment_group_rows() + 5,
+                                  StorageMode::column);
     restore_private_append_prefix();
     restore_buffered_row_frames();
     reject_private_preparation(scratch.path());
@@ -976,6 +1374,8 @@ int main() try {
     stage_sql_successors(scratch.path());
     erase_through_public_sql(scratch.path());
     packed_directory_runs(scratch.path());
+    checked_dense_construction(scratch.path(), StorageMode::row);
+    checked_dense_construction(scratch.path(), StorageMode::column);
     hybrid_segment_and_record_pages(scratch.path());
     packed_primary_index_order(scratch.path(), false);
     packed_primary_index_order(scratch.path(), true);

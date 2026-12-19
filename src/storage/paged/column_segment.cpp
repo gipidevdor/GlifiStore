@@ -423,6 +423,13 @@ std::size_t bigint_segment_group_rows() noexcept {
     return kGroupRows;
 }
 
+std::uint64_t bigint_segment_unary_replay_page_bound(std::uint64_t rows) noexcept {
+    constexpr auto requests_per_tile = 2 * (kDirectoryLevels + 1);
+    constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+    static_assert(rounded_count(maximum, kTileRows) <= (maximum - 1) / requests_per_tile);
+    return rows == 0 ? 0 : 1 + rounded_count(rows, kTileRows) * requests_per_tile;
+}
+
 bool supports_parallel_bigint_segment(std::uint64_t row_count, std::size_t columns) noexcept {
     return row_count >= 4 * kGroupRows && columns >= kMinParallelColumns && columns <= kMaxParallelColumns;
 }
@@ -466,6 +473,7 @@ struct BigintSegmentReader::Impl {
         std::uint64_t first_group = kUnreadOrdinal;
         std::unique_ptr<PageImage> raw;
         ColumnGroup group{};
+        std::optional<detail::BigintColumnBlockView> checked;
         std::array<std::int64_t, kTileRows> values{};
         detail::BigintBlockSelection validity{};
     };
@@ -473,7 +481,9 @@ struct BigintSegmentReader::Impl {
     Impl(Anchor pinned, TableDescriptor descriptor, ColumnSegmentBinding binding, SegmentShape extent,
          PageRef root, std::span<const Column> schema, const SegmentPageReader& reader)
         : anchor(pinned), table(descriptor), owner(binding), shape(extent), directory_root(root),
-          columns(schema), read(reader), frames(schema.size()) {}
+          columns(schema), read(reader), frames(schema.size()),
+          raw_dense_range(schema.size() <= kMaxRawCacheColumns &&
+                          std::ranges::none_of(schema, &Column::nullable)) {}
 
     [[nodiscard]] Result<void> load_directory(std::size_t level, std::uint64_t first, PageRef ref,
                                               DirectoryFrame& frame) {
@@ -596,9 +606,9 @@ struct BigintSegmentReader::Impl {
         return open_group(page, anchor, *ref, owner, first, rows, column);
     }
 
-    [[nodiscard]] Result<void> unpack_tile(ColumnFrame& frame, std::span<const std::byte> bytes,
-                                           std::uint64_t first, bool nullable) {
-        const auto block = detail::BigintColumnBlockView::open(bytes);
+    [[nodiscard]] Result<detail::BigintColumnBlockView>
+    checked_block(std::span<const std::byte> bytes, std::uint64_t first, bool nullable) const {
+        auto block = detail::BigintColumnBlockView::open(bytes);
         if (!block) {
             return std::unexpected(block.error());
         }
@@ -606,9 +616,28 @@ struct BigintSegmentReader::Impl {
         if (block->size() != rows || (!nullable && block->has_nulls())) {
             return page_error(ErrorCode::corruption, "paged column segment BIGINT tile shape differs");
         }
+        return block;
+    }
+
+    [[nodiscard]] Result<void> unpack_tile(ColumnFrame& frame, std::span<const std::byte> bytes,
+                                           std::uint64_t first, bool nullable) {
+        const auto block = checked_block(bytes, first, nullable);
+        if (!block) {
+            return std::unexpected(block.error());
+        }
         frame.first_tile = kUnreadOrdinal;
         frame.validity = {};
-        for (std::size_t lane = 0; lane < rows; ++lane) {
+        if (!block->has_nulls()) {
+            if (auto copied = block->copy_dense_values(std::span{frame.values}.first(block->size()));
+                !copied) {
+                return copied;
+            }
+            frame.validity = block->select_inclusive(std::numeric_limits<std::int64_t>::min(),
+                                                     std::numeric_limits<std::int64_t>::max());
+            frame.first_tile = first;
+            return {};
+        }
+        for (std::size_t lane = 0; lane < block->size(); ++lane) {
             auto cell = block->value_at(lane);
             if (!cell) {
                 return std::unexpected(std::move(cell.error()));
@@ -622,25 +651,39 @@ struct BigintSegmentReader::Impl {
         return {};
     }
 
-    [[nodiscard]] Result<void> get_tile(ColumnFrame& frame, std::uint64_t first, std::size_t column) {
-        first_dense_tile = kUnreadOrdinal;
+    /// Lend the reached encoded tile only from its existing raw group owner.
+    [[nodiscard]] Result<std::span<const std::byte>> raw_tile(ColumnFrame& frame, std::uint64_t first,
+                                                              std::size_t column) {
         const auto group_first = first / kGroupRows * kGroupRows;
         const auto index = static_cast<std::size_t>((first - group_first) / kTileRows);
-        if (columns.size() <= kMaxRawCacheColumns) {
-            if (frame.first_group != group_first) {
-                if (!frame.raw) {
-                    frame.raw = std::make_unique_for_overwrite<PageImage>();
-                }
-                frame.first_group = kUnreadOrdinal;
-                auto group = load_group(group_first, column, *frame.raw);
-                if (!group) {
-                    return std::unexpected(std::move(group.error()));
-                }
-                frame.group = *group;
-                frame.first_group = group_first;
+        if (frame.first_group != group_first) {
+            frame.checked.reset();
+            if (!frame.raw) {
+                frame.raw = std::make_unique_for_overwrite<PageImage>();
             }
-            return unpack_tile(frame, frame.group.blocks[index], first, columns[column].nullable);
+            frame.first_group = kUnreadOrdinal;
+            auto group = load_group(group_first, column, *frame.raw);
+            if (!group) {
+                return std::unexpected(std::move(group.error()));
+            }
+            frame.group = *group;
+            frame.first_group = group_first;
         }
+        return frame.group.blocks[index];
+    }
+
+    [[nodiscard]] Result<void> get_tile(ColumnFrame& frame, std::uint64_t first, std::size_t column) {
+        first_dense_tile = kUnreadOrdinal;
+        first_range_tile = kUnreadOrdinal;
+        if (columns.size() <= kMaxRawCacheColumns) {
+            const auto tile = raw_tile(frame, first, column);
+            if (!tile) {
+                return std::unexpected(tile.error());
+            }
+            return unpack_tile(frame, *tile, first, columns[column].nullable);
+        }
+        const auto group_first = first / kGroupRows * kGroupRows;
+        const auto index = static_cast<std::size_t>((first - group_first) / kTileRows);
         PageImage scratch;
         auto group = load_group(group_first, column, scratch);
         if (!group) {
@@ -649,7 +692,68 @@ struct BigintSegmentReader::Impl {
         return unpack_tile(frame, group->blocks[index], first, columns[column].nullable);
     }
 
-    [[nodiscard]] Result<std::optional<std::int64_t>> load_value(std::uint64_t ordinal, std::size_t column) {
+    /// Certify every block in schema order while keeping its checked raw bytes borrowed.
+    [[nodiscard]] Result<void> bind_range_tile(std::uint64_t first) {
+        first_dense_tile = kUnreadOrdinal;
+        first_range_tile = kUnreadOrdinal;
+        for (std::size_t column = 0; column < frames.size(); ++column) {
+            auto& frame = frames[column];
+            if (!frame) {
+                frame = std::make_unique<ColumnFrame>();
+            }
+            frame->first_tile = kUnreadOrdinal;
+            frame->checked.reset();
+            const auto bytes = raw_tile(*frame, first, column);
+            if (!bytes) {
+                return std::unexpected(bytes.error());
+            }
+            auto block = checked_block(*bytes, first, false);
+            if (!block) {
+                return std::unexpected(std::move(block.error()));
+            }
+            frame->checked.emplace(*block);
+        }
+        first_range_tile = first;
+        return {};
+    }
+
+    [[nodiscard]] Result<bool> copy_range_row(std::uint64_t first, std::size_t lane,
+                                              std::span<std::int64_t> output, const DenseBigintRange& range) {
+        if (first_range_tile != first) {
+            if (auto bound = bind_range_tile(first); !bound) {
+                return std::unexpected(std::move(bound.error()));
+            }
+        }
+        const auto cell = [&](std::size_t column) -> Result<std::int64_t> {
+            const auto value = frames[column]->checked->value_at(lane);
+            if (!value) {
+                return std::unexpected(value.error());
+            }
+            if (!*value) {
+                return page_error(ErrorCode::corruption, "paged dense BIGINT row contains NULL");
+            }
+            return **value;
+        };
+        const auto key = cell(range.column);
+        if (!key) {
+            return std::unexpected(key.error());
+        }
+        output[range.column] = *key;
+        if (!range.contains(*key)) {
+            return false;
+        }
+        for (std::size_t column = 0; column < output.size(); ++column) {
+            const auto value = cell(column);
+            if (!value) {
+                return std::unexpected(value.error());
+            }
+            output[column] = *value;
+        }
+        return true;
+    }
+
+    /// Borrow the checked reached tile only until its column frame is reused.
+    [[nodiscard]] Result<ColumnFrame*> value_tile(std::uint64_t ordinal, std::size_t column) {
         auto& frame = frames[column];
         if (!frame) {
             frame = std::make_unique<ColumnFrame>();
@@ -660,17 +764,42 @@ struct BigintSegmentReader::Impl {
                 return std::unexpected(std::move(loaded.error()));
             }
         }
+        return frame.get();
+    }
+
+    [[nodiscard]] Result<std::optional<std::int64_t>> load_value(std::uint64_t ordinal, std::size_t column) {
+        auto frame = value_tile(ordinal, column);
+        if (!frame) {
+            return std::unexpected(std::move(frame.error()));
+        }
         const auto lane = static_cast<std::size_t>(ordinal % kTileRows);
-        if (((frame->validity[lane / 64] >> (lane % 64)) & 1U) == 0) {
+        if ((((*frame)->validity[lane / 64] >> (lane % 64)) & 1U) == 0) {
             return std::nullopt;
         }
-        return frame->values[lane];
+        return (*frame)->values[lane];
+    }
+
+    /// Check the entire reached tile before reconstructing its single requested lane.
+    [[nodiscard]] Result<std::optional<std::int64_t>> point_value(std::uint64_t ordinal, std::size_t column,
+                                                                  PageImage& scratch) {
+        const auto first = ordinal / kTileRows * kTileRows;
+        const auto group_first = first / kGroupRows * kGroupRows;
+        const auto group = load_group(group_first, column, scratch);
+        if (!group) {
+            return std::unexpected(group.error());
+        }
+        const auto block =
+            checked_block(group->blocks[(first - group_first) / kTileRows], first, columns[column].nullable);
+        if (!block) {
+            return std::unexpected(block.error());
+        }
+        return block->value_at(ordinal % kTileRows);
     }
 
     /// Resolve one immutable locator before borrowing any reached column blocks.
     template <std::ranges::sized_range Ordinals>
-    [[nodiscard]] Result<void> project(const RowDirectoryEntry& entry, const Ordinals& ordinals,
-                                       Row& result) {
+    [[nodiscard]] Result<void> project(const RowDirectoryEntry& entry, const Ordinals& ordinals, Row& result,
+                                       std::invocable<std::uint64_t, std::size_t> auto&& read_cell) {
         auto ordinal = checked_ordinal(entry);
         if (!ordinal) {
             return std::unexpected(std::move(ordinal.error()));
@@ -678,7 +807,7 @@ struct BigintSegmentReader::Impl {
         result.values.clear();
         result.values.reserve(std::ranges::size(ordinals));
         for (const auto column : ordinals) {
-            auto value = load_value(*ordinal, column);
+            auto value = read_cell(*ordinal, column);
             if (!value) {
                 return std::unexpected(std::move(value.error()));
             }
@@ -689,6 +818,14 @@ struct BigintSegmentReader::Impl {
             }
         }
         return {};
+    }
+
+    template <std::ranges::sized_range Ordinals>
+    [[nodiscard]] Result<void> project(const RowDirectoryEntry& entry, const Ordinals& ordinals,
+                                       Row& result) {
+        return project(entry, ordinals, result, [this](std::uint64_t ordinal, std::size_t column) {
+            return load_value(ordinal, column);
+        });
     }
 
     const Anchor anchor;
@@ -703,6 +840,8 @@ struct BigintSegmentReader::Impl {
     std::array<SegmentRowWitness, kTileRows> witnesses{};
     std::uint64_t first_witness = kUnreadOrdinal;
     std::uint64_t first_dense_tile = kUnreadOrdinal;
+    std::uint64_t first_range_tile = kUnreadOrdinal;
+    const bool raw_dense_range;
 };
 
 BigintSegmentReader::BigintSegmentReader(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
@@ -844,6 +983,30 @@ Result<Row> BigintSegmentReader::row(const RowDirectoryEntry& entry) try {
     return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");
 }
 
+Result<Row> BigintSegmentReader::read_point(const Anchor& anchor, const TableDescriptor& table,
+                                            std::span<const Column> columns, const SegmentPageReader& reader,
+                                            const RowDirectoryEntry& entry) try {
+    auto segment = open(anchor, table, columns, reader);
+    if (!segment) {
+        return std::unexpected(std::move(segment.error()));
+    }
+    auto& owner = *segment->impl_;
+    PageImage scratch;
+    Row result;
+    const auto read_cell = [&](std::uint64_t ordinal, std::size_t column) {
+        return owner.point_value(ordinal, column, scratch);
+    };
+    if (auto projected =
+            owner.project(entry, std::views::iota(std::size_t{0}, columns.size()), result, read_cell);
+        !projected) {
+        return std::unexpected(std::move(projected.error()));
+    }
+    return result;
+} catch (const std::bad_alloc&) {
+
+    return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");
+}
+
 Result<bool> BigintSegmentReader::copy_dense_row(const RowDirectoryEntry& entry,
                                                  std::span<std::int64_t> output,
                                                  const DenseBigintRange* range) try {
@@ -860,9 +1023,16 @@ Result<bool> BigintSegmentReader::copy_dense_row(const RowDirectoryEntry& entry,
     }
     const auto lane = static_cast<std::size_t>(*ordinal % kTileRows);
     const auto first = *ordinal - lane;
+    if (range && impl_->raw_dense_range) {
+        return impl_->copy_range_row(first, lane, output, *range);
+    }
     if (impl_->first_dense_tile == first) {
-        if (range && !range->contains(impl_->frames[range->column]->values[lane])) {
-            return false;
+        if (range) {
+            const auto key = impl_->frames[range->column]->values[lane];
+            if (!range->contains(key)) {
+                output[range->column] = key;
+                return false;
+            }
         }
         std::ranges::transform(impl_->frames, output.begin(),
                                [lane](const auto& frame) { return frame->values[lane]; });
@@ -897,6 +1067,29 @@ Result<void> BigintSegmentReader::project_row_into(const RowDirectoryEntry& entr
         return page_error(ErrorCode::invalid_argument, "paged BIGINT column exceeds the segment schema");
     }
     return impl_->project(entry, ordinals, result);
+} catch (const std::bad_alloc&) {
+
+    return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");
+}
+
+Result<std::int64_t> BigintSegmentReader::project_bigint(const RowDirectoryEntry& entry,
+                                                         std::size_t column) try {
+    if (!impl_) {
+        return page_error(ErrorCode::closed, "paged BIGINT column segment is closed");
+    }
+    if (column >= impl_->shape.columns || impl_->columns[column].nullable) {
+        return page_error(ErrorCode::invalid_argument, "paged dense BIGINT lane differs from the schema");
+    }
+    auto ordinal = impl_->checked_ordinal(entry);
+    if (!ordinal) {
+        return std::unexpected(std::move(ordinal.error()));
+    }
+    auto frame = impl_->value_tile(*ordinal, column);
+    if (!frame) {
+        return std::unexpected(std::move(frame.error()));
+    }
+    // The complete checked nonnullable tile excludes NULL before this lane can be borrowed.
+    return (*frame)->values[*ordinal % kTileRows];
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");

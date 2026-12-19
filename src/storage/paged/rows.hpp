@@ -124,8 +124,16 @@ class RowDirectoryView {
     [[nodiscard]] std::optional<RowDirectoryEntry> find(std::uint64_t row_id) const noexcept;
     [[nodiscard]] std::optional<RowDirectoryChild> child(std::size_t position) const noexcept;
     [[nodiscard]] std::optional<RowDirectoryRoute> route(std::uint64_t row_id) const noexcept;
+    /// Return the exact leaf slot or the branch predecessor slot for the supplied key.
+    [[nodiscard]] std::optional<std::size_t> seek_slot(std::uint64_t row_id) const noexcept;
 
   private:
+    friend class File;
+
+    /// Validate the exact immutable role body after its envelope has passed.
+    [[nodiscard]] static Result<RowDirectoryView> open_body(std::span<const std::byte> body, PageRef ref,
+                                                            std::uint64_t table);
+
     /// Borrow the admitted directory bytes with their validated binding and level.
     RowDirectoryView(std::span<const std::byte> body, PageRef ref, std::size_t count,
                      std::uint8_t height) noexcept

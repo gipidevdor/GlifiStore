@@ -154,6 +154,97 @@ void fragmented_tree() {
                 "frame reuse preserves emitted values and the retained checkpoint");
     }
     require(!registry->oldest_live_generation(), "destruction releases the retained epoch");
+    pages.visited.clear();
+    auto complete =
+        take(paged::RowDirectoryCursor::open(register_epoch(*registry), kDescriptor, pages.reader(), {7, 9}));
+    std::vector<paged::RowDirectoryEntry> received;
+    const auto visit = [&](const paged::RowDirectoryEntry& entry) -> Result<void> {
+        received.push_back(entry);
+        return {};
+    };
+    require(complete.visit_all(visit).has_value() &&
+                received == std::vector{record(3), record(9), segment, record(22, 949), record(9000, 948)} &&
+                pages.visited ==
+                    std::vector<paged::PageRef>{kDirectory, left, first, second, right, third, last},
+            "complete visitor keeps individual locator order and exact page and slot budgets");
+    require(complete.visit_all(visit).has_value() && received.size() == 5 && !take(complete.next()),
+            "a completed visitor and individual reader share the clean end state");
+}
+
+/// A checked exact seek preserves one path for an ordered suffix and its independent limits.
+void exact_seek() {
+    auto registry = take(paged::EpochRegistry::create(kAnchor.identity, 1));
+    const auto epoch = register_epoch(*registry);
+    Pages pages;
+    constexpr paged::PageRef left{27, 6};
+    constexpr paged::PageRef right{9, 6};
+    constexpr paged::PageRef first{77, 5};
+    constexpr paged::PageRef second{3, 5};
+    constexpr paged::PageRef third{59, 5};
+    constexpr paged::PageRef last{61, 5};
+    pages.branch(kDirectory, 2, {{3, left}, {20, right}});
+    pages.branch(left, 1, {{3, first}, {11, second}});
+    pages.branch(right, 1, {{20, third}, {9000, last}});
+    pages.leaf(first, {record(3), record(9)});
+    pages.leaf(second, {record(11), tombstone(16)});
+    pages.leaf(third, {tombstone(20), record(22)});
+    pages.leaf(last, {record(9000), tombstone(9004)});
+
+    // The skipped prefix has an independent caller witness in the constructed-range route.
+    pages.fail = first;
+    auto cursor = take(paged::RowDirectoryCursor::open(epoch, kDescriptor, pages.reader(), {6, 5}));
+    rejects(cursor.seek_exact(0), ErrorCode::invalid_argument, "seek requires a positive identity");
+    require(pages.visited.empty(), "a rejected seek identity does no work");
+    require(take(cursor.seek_exact(11)) &&
+                pages.visited == std::vector<paged::PageRef>{kDirectory, left, second},
+            "seek checks only the exact root path and leaves its first slot unvisited");
+    rejects(cursor.seek_exact(22), ErrorCode::invalid_argument, "seek cannot reposition an active traversal");
+    require(take(cursor.next()) == record(11) && pages.visited.size() == 3,
+            "the exact start is returned without another page read");
+    require(take(cursor.next()) == record(22) &&
+                pages.visited == std::vector<paged::PageRef>{kDirectory, left, second, right, third},
+            "the checked parent path continues across the next subtree without restarting");
+    require(take(cursor.next()) == record(9000) &&
+                pages.visited == std::vector<paged::PageRef>{kDirectory, left, second, right, third, last},
+            "the next leaf consumes precisely one additional page read");
+    rejects(cursor.next(), ErrorCode::limit, "the trailing tombstone requires another row visit");
+    rejects(cursor.next(), ErrorCode::closed, "a failed suffix closes its retained path");
+
+    pages.visited.clear();
+    auto missing = take(paged::RowDirectoryCursor::open(epoch, kDescriptor, pages.reader(), {3, 0}));
+    require(!take(missing.seek_exact(15)) && !take(missing.next()) &&
+                pages.visited == std::vector<paged::PageRef>{kDirectory, left, second},
+            "a missing exact slot closes cleanly without scanning successor leaves");
+    pages.visited.clear();
+    auto tomb = take(paged::RowDirectoryCursor::open(epoch, kDescriptor, pages.reader(), {3, 1}));
+    require(take(tomb.seek_exact(20)), "an exact tombstone slot is a valid seek position");
+    rejects(tomb.next(), ErrorCode::limit, "a tombstone consumes the first ordinary visit");
+    require(pages.visited == std::vector<paged::PageRef>{kDirectory, right, third},
+            "the positioned leaf is reused when the visit limit rejects its next slot");
+
+    pages.visited.clear();
+    pages.fail = second;
+    auto bounded = take(paged::RowDirectoryCursor::open(epoch, kDescriptor, pages.reader(), {2, 1}));
+    rejects(bounded.seek_exact(11), ErrorCode::limit,
+            "page admission precedes the competing target I/O failure");
+    require(pages.visited == std::vector<paged::PageRef>{kDirectory, left},
+            "seek respects page allowance before invoking the target reader");
+    pages.visited.clear();
+    auto broken = take(paged::RowDirectoryCursor::open(epoch, kDescriptor, pages.reader(), {3, 1}));
+    const auto failure = broken.seek_exact(11);
+    require(!failure && failure.error().code == ErrorCode::io &&
+                failure.error().message == "cut directory read" && failure.error().offset == 17,
+            "the exact seek retains the first reached reader error");
+    rejects(broken.next(), ErrorCode::closed, "a failed seek does not leave a partial path");
+
+    pages.visited.clear();
+    pages.fail.reset();
+    pages.images.erase(right.id);
+    pages.branch(right, 1, {{21, third}, {9000, last}});
+    auto bad_edge = take(paged::RowDirectoryCursor::open(epoch, kDescriptor, pages.reader()));
+    rejects(bad_edge.seek_exact(22), ErrorCode::corruption, "seek requires an exact inherited lower fence");
+    require(pages.visited == std::vector<paged::PageRef>{kDirectory, right},
+            "a false parent edge prevents opening its target leaf");
 }
 
 /// Exercise a leaf's maximum slot count and entry exhaustion including dead rows.
@@ -179,9 +270,23 @@ void wide_leaf_budget() {
     rejects(exhausted.next(), ErrorCode::closed, "entry exhaustion closes the cursor");
     require(pages.visited.size() == 2, "entry exhaustion causes no extra page reads");
 
+    auto visitor_exhausted =
+        take(paged::RowDirectoryCursor::open(epoch, kDescriptor, pages.reader(), {1, entries.size() - 1}));
+    std::size_t visited = 0;
+    const auto rejected =
+        visitor_exhausted.visit_all([&](const paged::RowDirectoryEntry& entry) -> Result<void> {
+            require(entry == record(1), "complete visitor receives only the live prefix");
+            ++visited;
+            return {};
+        });
+    require(!rejected && rejected.error().code == ErrorCode::limit && visited == 1 &&
+                pages.visited.size() == 3,
+            "visitor charges each trailing tombstone after emitting the available live prefix");
+    rejects(visitor_exhausted.next(), ErrorCode::closed, "a failed complete visitor closes individual reads");
+
     auto page_limited = take(paged::RowDirectoryCursor::open(epoch, kDescriptor, pages.reader(), {0, 1}));
     rejects(page_limited.next(), ErrorCode::limit, "page budget rejects before calling the reader");
-    require(pages.visited.size() == 2, "zero page budget causes no read");
+    require(pages.visited.size() == 3, "zero page budget causes no read");
 }
 
 /// Treat a canonical empty table separately from invalid checkpoint and descriptor bindings.
@@ -280,6 +385,17 @@ void rejected_successor_and_locator() {
             "the first failure retains the original diagnostic");
     rejects(cursor.next(), ErrorCode::closed, "a rejected cursor cannot retry a partial traversal");
     require(pages.visited.size() == 3, "terminal error causes no retry read");
+    pages.visited.clear();
+    auto visitor = take(paged::RowDirectoryCursor::open(epoch, kDescriptor, pages.reader()));
+    const auto visitor_cut = visitor.visit_all([&](const paged::RowDirectoryEntry& entry) -> Result<void> {
+        require(entry == record(1), "visitor reaches the checked prefix before the competing later read");
+        return std::unexpected(Error{ErrorCode::limit, "visitor rejected prefix", 23});
+    });
+    require(!visitor_cut && visitor_cut.error().code == ErrorCode::limit &&
+                visitor_cut.error().message == "visitor rejected prefix" &&
+                visitor_cut.error().offset == 23 && pages.visited.size() == 2,
+            "visitor rejection precedes the competing successor I/O error");
+    rejects(visitor.next(), ErrorCode::closed, "the rejected visitor leaves no active cursor");
 
     Pages outside;
     outside.branch(kDirectory, 1, {{1, first}, {7, {kAnchor.high_water + 1, 5}}});
@@ -305,6 +421,7 @@ void rejected_successor_and_locator() {
 
 int main() try {
     fragmented_tree();
+    exact_seek();
     wide_leaf_budget();
     admission();
     invalid_edges();

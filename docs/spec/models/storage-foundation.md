@@ -251,6 +251,12 @@ frames it performs `ceil(n/4)` logical reads and `n` inspections. A terminal
 failed batch can add at most four reads. It neither allocates nor schedules
 workers. Existing checks perform all byte work.
 
+A checked live staged commit can lend a larger, separately admitted scratch
+span. The same cursor partitions the range by that capacity. On a failed
+larger read it settles the corresponding ordinary four-frame windows before
+returning the earlier reached diagnostic or its original transfer failure.
+See the [live transport model](v3-bulk-commit-transfer.md#larger-staged-transport-window).
+
 The [foundation witness](../../../tests/foundation_tests.cpp) observes
 positions, widths, inspections and error results after admitted success,
 terminal single reads, multi-read fallback, and competing read and

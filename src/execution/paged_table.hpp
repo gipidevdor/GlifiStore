@@ -4,6 +4,7 @@
 #pragma once
 
 #include "execution/paged_row_offsets.hpp"
+#include "execution/paged_row_spool.hpp"
 #include "glifistore/types.hpp"
 
 #include <cstddef>
@@ -48,8 +49,15 @@ class PagedTableBuffer {
     PagedTableBuffer& operator=(const PagedTableBuffer&) = delete;
 
     [[nodiscard]] Result<void> append(std::uint64_t id, const Row& values);
+    /// Append the same identified frame from a complete checked dense input.
+    [[nodiscard]] Result<void> append_bigints(std::uint64_t id, std::span<const std::int64_t> values);
+    [[nodiscard]] Result<void> append_bigints(std::uint64_t id,
+                                              storage::paged::CheckedInlineBigintStream values);
     [[nodiscard]] Result<PagedWriteRow> read(std::size_t ordinal) const;
+    /// Borrow the checked dense stream, or return the ordinary row on another shape.
+    [[nodiscard]] Result<PagedPrivateRow> read_bigint_stream(std::size_t ordinal) const;
     [[nodiscard]] std::size_t size() const noexcept;
+    [[nodiscard]] std::size_t column_count() const noexcept;
     [[nodiscard]] std::uint64_t last_row_id() const noexcept;
 
     /// Capture the original private prefix before appending. Discard on statement success.
@@ -60,6 +68,8 @@ class PagedTableBuffer {
 
   private:
     struct State;
+    [[nodiscard]] Result<void> admit_append(std::uint64_t id, std::size_t width);
+    [[nodiscard]] Result<void> retain_append(std::uint64_t id, Result<std::uint64_t> offset);
     std::unique_ptr<State> state_;
 };
 

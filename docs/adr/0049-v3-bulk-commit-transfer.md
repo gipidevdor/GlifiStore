@@ -15,10 +15,18 @@ WAL. Contiguous verified after-images can share a positional transfer
 inside one existing read window. This uses the same prefix semantics
 and synchronizations as the live path. Failed reads and checked
 rejections keep the original ordered progress described in the model.
+An admitted large scratch-backed plan may reuse one bounded private
+transport buffer across page admission, WAL writing and actual WAL
+installation. Exhaustion keeps the existing smaller windows. A rejected
+large grouped read settles the corresponding previous-sized windows in
+ordinary order before selecting its failure. The persistent contract and
+the recovery path remain unchanged.
 
 The live writer and complete WAL inspection use the verified frame CRC
 to advance the ordered footer checksum by a fixed linear transform.
-The canonical bytes, required checks and persistence order are unchanged.
+Staged installation and WAL inspection also derive the embedded page CRC
+from the current verified frame CRC and prefix. The common page decoder
+checks the derived residue against the stored page checksum.
 
 Use the existing checked positional slice API with a fixed maximum window.
 Wave boundaries are transfer boundaries only. Before a successful return
