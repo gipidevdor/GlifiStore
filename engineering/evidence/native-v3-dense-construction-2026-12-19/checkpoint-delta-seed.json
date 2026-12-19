@@ -1,0 +1,129 @@
+{
+  "stock": {
+    "engine": "delta",
+    "mode": "durable",
+    "layout": "single",
+    "rows": 100000,
+    "columns": 30,
+    "shards": 1,
+    "committed_rows": 100000,
+    "peak_rss_bytes": 17317888,
+    "rss_bytes": 17317888,
+    "main_bytes": 37404672,
+    "wal_bytes": 0,
+    "status": "ok",
+    "phases": {
+      "open": {
+        "ns": 26385791,
+        "rss_bytes": 6602752,
+        "peak_rss_bytes": 6602752
+      },
+      "load": {
+        "ns": 423661875,
+        "rss_bytes": 7749632,
+        "peak_rss_bytes": 7749632
+      },
+      "commit": {
+        "ns": 126788417,
+        "rss_bytes": 16236544,
+        "peak_rss_bytes": 16236544
+      },
+      "checkpoint": null,
+      "consolidate": null,
+      "rollback": {
+        "ns": 73792,
+        "rss_bytes": 17285120,
+        "peak_rss_bytes": 17285120
+      },
+      "reopen": {
+        "ns": 7614166,
+        "rss_bytes": 17317888,
+        "peak_rss_bytes": 17317888
+      }
+    },
+    "queries": {
+      "count": {
+        "rows": 1,
+        "digest": "210f8cfc7f03e14a",
+        "first_ns": 4894791,
+        "warm_samples_ns": [
+          15584,
+          1500,
+          958,
+          3958,
+          1041
+        ]
+      },
+      "filtered_sum": {
+        "rows": 1,
+        "digest": "a3bdd71d25bdb1c1",
+        "first_ns": 17248458,
+        "warm_samples_ns": [
+          38417,
+          3708,
+          1750,
+          1625,
+          1375
+        ]
+      },
+      "grouped_count": {
+        "rows": 8,
+        "digest": "7802468805d68e05",
+        "first_ns": 16698209,
+        "warm_samples_ns": [
+          20292,
+          11000,
+          3250,
+          2500,
+          2541
+        ]
+      },
+      "point": {
+        "rows": 1,
+        "digest": "a32cbb6ee9fb421",
+        "first_ns": 76292,
+        "warm_samples_ns": [
+          8042,
+          2584,
+          2167,
+          2000,
+          2000
+        ]
+      },
+      "wide_page": {
+        "rows": 128,
+        "digest": "f44e586a95a2f71d",
+        "first_ns": 15533292,
+        "warm_samples_ns": [
+          57958,
+          38333,
+          31625,
+          33042,
+          31167
+        ]
+      },
+      "equi_join": {
+        "rows": 16,
+        "digest": "3237253defecbcc5",
+        "first_ns": 85916,
+        "warm_samples_ns": [
+          34042,
+          18208,
+          18250,
+          13333,
+          12750
+        ]
+      }
+    }
+  },
+  "files": {
+    "trial-0.db": {
+      "bytes": 37404672,
+      "sha256": "1c56c02506cbd1ca8e4aa9f78684d3194478627b247ec880349bf620f2245c65"
+    },
+    "trial-0.db.wal": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  }
+}

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <concepts>
 #include <new>
 #include <utility>
 
@@ -124,11 +125,13 @@ struct RowDirectoryCursor::Impl {
         return entry;
     }
 
-    /// Visit left-to-right leaves with a bounded stack and stop at the first live entry.
-    [[nodiscard]] Result<std::optional<RowDirectoryEntry>> advance() {
+    /// Visit left-to-right leaves with a bounded stack and settle each live locator before advancing.
+    template <typename Accept>
+        requires std::same_as<std::invoke_result_t<const Accept&, RowDirectoryEntry&&>, Result<bool>>
+    [[nodiscard]] Result<void> traverse(const Accept& accept) {
         if (depth == 0) {
             if (auto root = descend({table.row_directory}); !root) {
-                return std::unexpected(std::move(root.error()));
+                return root;
             }
         }
         while (depth != 0) {
@@ -139,16 +142,40 @@ struct RowDirectoryCursor::Impl {
             }
             if (frame.node->height() != 0) {
                 if (auto child = descend_child(frame); !child) {
-                    return std::unexpected(std::move(child.error()));
+                    return child;
                 }
                 continue;
             }
-            auto entry = visit(frame);
-            if (!entry || *entry) {
-                return entry;
+            while (frame.next_slot != frame.node->size()) {
+                auto entry = visit(frame);
+                if (!entry) {
+                    return std::unexpected(std::move(entry.error()));
+                }
+                if (*entry) {
+                    auto accepted = accept(std::move(**entry));
+                    if (!accepted) {
+                        return std::unexpected(std::move(accepted.error()));
+                    }
+                    if (!*accepted) {
+                        return {};
+                    }
+                }
             }
+            --depth;
         }
-        return std::nullopt;
+        return {};
+    }
+
+    [[nodiscard]] Result<std::optional<RowDirectoryEntry>> advance() {
+        std::optional<RowDirectoryEntry> entry;
+        if (auto visited = traverse([&](RowDirectoryEntry&& locator) -> Result<bool> {
+                entry.emplace(std::move(locator));
+                return false;
+            });
+            !visited) {
+            return std::unexpected(std::move(visited.error()));
+        }
+        return entry;
     }
 
     /// Drop traversal memory at a terminal result while retaining checkpoint authority.
@@ -205,6 +232,26 @@ Result<std::optional<RowDirectoryEntry>> RowDirectoryCursor::next() try {
     } else if (!*result) {
         impl_->finish(Impl::State::ended);
     }
+    return result;
+} catch (const std::bad_alloc&) {
+
+    impl_->finish(Impl::State::rejected);
+    return failure_with_optional_text(ErrorCode::limit, "cannot allocate paged row cursor frame");
+}
+
+Result<void> RowDirectoryCursor::visit_all(const Visitor& visitor) try {
+    if (!impl_ || impl_->state == Impl::State::rejected) {
+        return failure_with_optional_text(ErrorCode::closed, "paged row cursor is closed");
+    }
+    if (!visitor) {
+        return failure_with_optional_text(ErrorCode::invalid_argument, "missing paged row cursor visitor");
+    }
+    if (impl_->state == Impl::State::ended) {
+        return {};
+    }
+    auto result = impl_->traverse(
+        [&](const RowDirectoryEntry& entry) { return visitor(entry).transform([] { return true; }); });
+    impl_->finish(result ? Impl::State::ended : Impl::State::rejected);
     return result;
 } catch (const std::bad_alloc&) {
 

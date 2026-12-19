@@ -105,9 +105,9 @@ Controllo su file con `ORDER BY score DESC, id ASC`, offset 13, 16 righe materia
 
 ## Andamento alla scala maggiore
 
-![Mediane per query a caldo a larghezza massima](latenza.png)
+[Mediane per query a caldo a larghezza massima](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-reference-2026-12-13/latenza.png)
 
-![Picco di processo e RSS alla riapertura](memoria.png)
+[Picco di processo e RSS alla riapertura](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-reference-2026-12-13/memoria.png)
 
 I grafici riportano mediane per la tabella singola su file alla larghezza massima, con assi logaritmici. La matrice CSV contiene le altre larghezze, il controllo in memoria e le misure fase per fase.
 
@@ -138,4 +138,4 @@ Controlli separati di capacità riusciti per V3 delta, V3 consolidato. La riga s
 
 Revisione misurata `1b75825e7243ea8493a4c88719c7b9432eba7581`.
 
-[Riproduzione](commands.txt) · [Comandi registrati](commands.jsonl) · [Generatore](report.py) · [Script grafici](plots.R) · [Test di confronto](comparison-tests.log) · [Impronte](SHA256SUMS)
+[Riproduzione](commands.txt) · [Comandi registrati](commands.jsonl) · [Generatore](report.py) · [Script grafici](plots.R) · [Test di confronto](comparison-tests.log) · [Impronte delle evidenze conservate](SHA256SUMS) · [Impronte originali](https://github.com/gipidevdor/GlifiStore/blob/911bf5a97cd1f82f45d8d5760e9c5120e424402c/engineering/evidence/native-v3-paged-reference-2026-12-13/SHA256SUMS)

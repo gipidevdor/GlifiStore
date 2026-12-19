@@ -26,6 +26,35 @@ Identified transaction frames use the same checked record format with
 bounded private transfer windows and a reversible logical extent.
 [Transaction append checkpoints](v3-private-append-checkpoint.md)
 
+## Checked BIGINT row borrow
+
+One synchronous replacement planner can request the encoded cell stream of
+an identified private row. Its table buffer owns the ordinal directory and
+the spool; the borrowed stream expires before the next operation on that
+owner. The ordinary frame admission is shared, including extent, checksum,
+degree and RowId validation, even when only one key is required.
+
+| State and guard | Action | Observable outcome |
+| --- | --- | --- |
+| Admitted frame with the requested degree and exactly nine bytes per BIGINT cell | Validate every tag in the current checked byte image. | Lend the complete canonical BIGINT cell stream and the same RowId. |
+| Degree, extent or tag differs from the specialized shape | Decode every cell from the same admitted image using the ordinary decoder. | The ordinary full row or its first decoding error. No repeated read or speculative output. |
+| Checked stream in a dense replacement | Copy the canonical cell stream into the ordinary inline row record, decode the admitted key coordinate or transfer all signed cells into an admitted strided column group. | Identical row, key and segment bytes. |
+
+The scalar tag and eight-byte little-endian BIGINT coordinate are identical
+in the two codecs; their enclosing records retain their own framing. The
+stream is never used outside the synchronous call chain. Check the owning
+table's width and RowId bounds before handing a row to the planner. A
+successful borrow retains no additional row owner and avoids allocation and
+construction of `C` tagged scalar objects. Verification reads the same
+`O(C)` cells and their checksum; row copying uses `O(C)` bytes and key
+decoding uses `O(1)` work after the complete tag check. A strided group
+transfer checks its exact destination extent before its `O(C)` signed
+decodes. Each decoded cell is copied to the private group while the
+borrow is valid. The fallback adds
+at most one bounded tag scan and uses the ordinary full-row decoder on
+the already checked bytes. Neither path changes the checkpoint, descriptor
+extent, scratch format, or durable publication authority.
+
 When a durable SELECT has ORDER BY, a strict subset of projected cells is
 needed for comparisons. Above the resident staging threshold, SQL can move
 the whole candidate payload to one scratch owner and keep the compared cells

@@ -1,0 +1,47 @@
+Native Apple arm64 Release checked dense BIGINT reconstruction
+Source SHA-256: 4ec14adfe0d43298f1a716521692da0e713c625e0018f85d713b91dad935731a
+Object SHA-256: c6f7f737ecdeebb87048c627c7c3aa8c238d9a4e5856e7a4d2933db5c8d8dc40
+Compiler command: /usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/candidate-source/src -I/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/candidate-source/include -O3 -DNDEBUG -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result -o CMakeFiles/glifistore_storage.dir/src/storage/column/bigint_column_block.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/candidate-source/src/storage/column/bigint_column_block.cpp
+Symbol command: xcrun llvm-objdump --syms --demangle build/native-next.0yvbhi1x/candidate-release/CMakeFiles/glifistore_storage.dir/src/storage/column/bigint_column_block.cpp.o
+Disassembly command: xcrun llvm-objdump -d --start-address=12372 --stop-address=14844 build/native-next.0yvbhi1x/candidate-release/CMakeFiles/glifistore_storage.dir/src/storage/column/bigint_column_block.cpp.o
+Function extent: 0x3054 through 0x39fc, 2472 bytes
+Static selected vector opcode counts: add.2d=18, eor.16b=35, ld1r.=7, ldp	q=5, ldr	q=7, stp	q=20, str	q=1, uaddw.=10, uaddw2.=9, ushll.=27, ushll2.=21
+Selected instruction excerpt (not a dynamic execution count; route depends on checked width and extent):
+    30fc: ad400500     	ldp	q0, q1, [x8]
+    3100: ad000400     	stp	q0, q1, [x0]
+    3184: ad3f0180     	stp	q0, q0, [x12, #-0x20]
+    3188: ac820180     	stp	q0, q0, [x12], #0x40
+    3380: 3dc001e0     	ldr	q0, [x15]
+    3388: 3dc001e1     	ldr	q1, [x15]
+    3434: 2f08a610     	ushll.8h	v16, v16, #0x0
+    3438: 2f10a610     	ushll.4s	v16, v16, #0x0
+    343c: 6f20a611     	ushll2.2d	v17, v16, #0x0
+    3444: 2f20a610     	ushll.2d	v16, v16, #0x0
+    3464: 4ee284c6     	add.2d	v6, v6, v2
+    3468: 4ee284a5     	add.2d	v5, v5, v2
+    351c: 4d40cd00     	ld1r.2d	{ v0 }, [x8]
+    353c: 2f08a444     	ushll.8h	v4, v2, #0x0
+    3540: 6f10a485     	ushll2.4s	v5, v4, #0x0
+    3544: 6f20a4a6     	ushll2.2d	v6, v5, #0x0
+    3548: 2f20a4a5     	ushll.2d	v5, v5, #0x0
+    354c: 2f10a484     	ushll.4s	v4, v4, #0x0
+    3550: 6f20a487     	ushll2.2d	v7, v4, #0x0
+    3554: 2f20a484     	ushll.2d	v4, v4, #0x0
+    3558: 2f08a462     	ushll.8h	v2, v3, #0x0
+    355c: 2f10a443     	ushll.4s	v3, v2, #0x0
+    3560: 6f10a442     	ushll2.4s	v2, v2, #0x0
+    3564: 6f28a450     	ushll2.2d	v16, v2, #0x8
+    3568: 2f28a442     	ushll.2d	v2, v2, #0x8
+    356c: 6f28a471     	ushll2.2d	v17, v3, #0x8
+    3570: 2f28a463     	ushll.2d	v3, v3, #0x8
+    3584: 4ee084a5     	add.2d	v5, v5, v0
+    3588: 4ee08442     	add.2d	v2, v2, v0
+    358c: 4ee08484     	add.2d	v4, v4, v0
+    3590: 4ee08463     	add.2d	v3, v3, v0
+    3594: 6e211c63     	eor.16b	v3, v3, v1
+    3598: 6e211c42     	eor.16b	v2, v2, v1
+    359c: 6e211ca5     	eor.16b	v5, v5, v1
+    35a0: ad011582     	stp	q2, q5, [x12, #0x20]
+    35a4: 6e211c82     	eor.16b	v2, v4, v1
+    35a8: ac820983     	stp	q3, q2, [x12], #0x40
+    35f0: 4d40cd00     	ld1r.2d	{ v0 }, [x8]

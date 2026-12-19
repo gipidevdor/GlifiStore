@@ -8,6 +8,12 @@ before its code change.
 The final read-only peer review confirmed that original state/range checks
 precede observer dispatch and found no further material issue in this scope.
 
+[Historical model and ADR hashes](HISTORICAL_MODELS_SHA256SUMS) identify the
+working-tree documents used during this verification. The linked documents
+have since evolved. Their original bytes could not be verified in the local
+Git history. The current evidence manifest covers the retained files and the
+historical hash record.
+
 This is a working-tree, standalone verification on macOS 27.2.1, arm64, Apple
 Clang 21.0.0. [SOURCE_SHA256SUMS](SOURCE_SHA256SUMS) identifies the source inputs;
 it is not a committed-tree identity or a claim about later integrated changes.

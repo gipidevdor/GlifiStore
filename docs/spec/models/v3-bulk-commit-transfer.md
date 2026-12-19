@@ -17,13 +17,49 @@ entire synchronous commit and serializes access to the locked file pair.
 | State and guard | Action | Observable outcome |
 | --- | --- | --- |
 | Healthy, admitted base and target | Check ordered images, each page envelope, complete tail, credit transitions and immediate roots before arming. | Same first admission error and no writes on rejection. |
-| Armed, live owner | Construct at most eight canonical frame prefixes. Borrow the corresponding immutable pages, settle the ordered checksum over prefix and page in logical order, and transfer their byte concatenation. | Same WAL prefix at a given cut byte. Further failure returns indeterminate. |
+| Armed, live owner | Construct canonical frame prefixes for the selected bounded window. Borrow the corresponding immutable pages, settle the ordered checksum over prefix and page in logical order, and transfer their byte concatenation. | Same WAL prefix at a given cut byte. Further failure returns indeterminate. |
 | Armed, every redo byte written | Write the same footer and synchronize the WAL. | A fully admitted redo can recover the same target. |
 | WAL durable, live plan retained | Send the same checked images directly to their admitted addresses. Coalesce only adjacent physical IDs within a bounded chunk. | Main writes follow the original ID order. Any prefix failure is indeterminate. |
-| WAL durable, scratch-backed plan or admitted recovery | Read the actual WAL in windows of at most four frames. Within a successful read, check each frame and its exact admitted physical destination before adding its after-image to a contiguous run. Flush that run before borrowing the next window or starting a run across a gap. | Identical after-images in physical ID order. A singleton uses the ordinary write. |
+| WAL durable, scratch-backed plan or admitted recovery | Read the actual WAL in the selected bounded windows. Within a successful read, check each frame and its exact admitted physical destination before adding its after-image to a contiguous run. Flush that run before borrowing the next window or starting a run across a gap. | Identical after-images in physical ID order. A singleton uses the ordinary write. |
 | Redo window read fails | Read, check and apply each frame in that window in order. If each succeeds, report the original window read failure. | Same first failure and installed prefix as ordinary redo. |
 | Later frame check fails after an admitted prefix | Settle the prior prefix before reporting the check failure. This includes an allocation failure while constructing a later diagnostic. | An earlier transfer failure wins and further work stops. The ordinary post-arm outcome and recovery authority apply. |
 | Main data installed | Write and synchronize each target anchor, then retire the WAL. | Same publication and poison behavior as the existing owner. |
+
+## Larger staged transport window
+
+The scratch-backed caller admits the larger transfer strategy only with at
+least 256 complete staged pages and an available private buffer for at most
+32 WAL frames. Allocation is optional before arm; exhaustion selects the
+ordinary eight-page writer and four-frame WAL replay. The large buffer owns
+33 whole-page storage slots and lends at most 32 pages to the staged image
+reader. After those synchronous reads and WAL writes finish it lends its byte
+extent to the actual WAL frame reader during installation. These stages do
+not overlap. No previously validated image is substituted for a current WAL
+read, and the CRC, full page checks, reserved fields, destination checks,
+order and synchronization all remain the common operations.
+
+| Large strategy state | Transition and outcome |
+| --- | --- |
+| A large pre-arm read fails | Revisit its admitted extent through the ordinary eight-page reads and their ordered exact fallback. Return the first prior-path read or validation failure; if they succeed, retain the original large-read failure. |
+| A large post-arm staging read fails | Read and write the corresponding ordinary eight-page subwindows in order. A prior reached I/O failure wins. If every subwindow succeeds, retain the original large-read failure without a footer. |
+| Actual large WAL read fails | Visit and settle the corresponding ordinary four-frame subwindows in their order, including their ordinary scalar fallback and prefix flushing. Return the first reached failure or, if all succeed, the original large-read failure. |
+| Complete large window read succeeds | Validate or encode every reached frame in ordinary order; apply only its verified consecutive physical destinations. The existing diagnostic-prefix flush applies inside the larger window. |
+
+Only the selected live scratch-backed plan uses these larger windows;
+resident installation, ordinary short staging and recovery retain their
+prior widths. For `F` admitted pages the healthy large path takes
+`ceil(F/32)` stage reads in each phase and at most that many contiguous
+WAL prefix-and-image transfers. Installation borrows at most 32 frames per
+read and writes their verified consecutive runs. A terminal failed large
+read can add at most 32 ordinary image or frame reads and the bounded
+previous subwindow attempts. The optional transfer buffer occupies 33
+whole pages irrespective of `F`; its memory is shared between the two
+transport phases, and no new retained per-frame metadata is introduced.
+The same fixed-count vector adapter admits at most 64 nonempty slices,
+within the native vector limit. A byte cut in any slice preserves precisely
+the corresponding canonical WAL or main-file prefix. Verify complete
+native bytes, cross-window and partial-vector failures, competing recovery
+diagnostics and peak memory against the prior source.
 
 Splitting the frame into prefix and page changes no byte. With initial
 checksum state fixed, updating over the prefix then page gives the CRC
@@ -64,15 +100,47 @@ original CRC, page and admission checks. Installed pages still follow
 the original replay checks. Frame order, admission and first-failure
 behavior remain those of the complete-byte reference.
 
+## Reuse the current frame verification for its embedded page
+
+Let B be the fixed page length, M the byte offset of the page's
+checksum, C the stored page CRC, and P the CRC of the frame prefix
+with its frame checksum treated as zero. Let F be the stored frame
+CRC, after it has been checked against the actual frame bytes with
+the frame checksum treated as zero. The same concatenation law
+establishes that the finalized CRC of the complete embedded page
+is `F XOR Z(B, P)`. Its ordinary page checksum passes exactly when
+that value equals `C XOR Z(B - M, C)`.
+
+| State and guard | Action | Observable outcome |
+| --- | --- | --- |
+| A frame of the exact admitted extent | Check the reserved prefix and the ordinary frame CRC over the actual bytes. | The ordinary prefix or frame checksum diagnostic wins on failure. |
+| Frame CRC verified | Borrow its page from the same immutable byte span. Check the ordinary page magic, header, role, payload extent and zero padding. Validate the page checksum using the two fixed shifts and the checked frame CRC. | Identical decoded page header or original page diagnostic. |
+| Validated page | Check the frame reference and admitted target. | The identical page proceeds to the ordinary replay checks and ordered installation. |
+| Ordinary page read | Select the same page decoder with its complete-byte checksum check. | An independent page check retains its existing input authority and results. |
+
+This refinement applies to each reached frame in live staged installation,
+WAL inspection and recovery. No checksum from an earlier read or from
+another owner substitutes for a current frame verification. Even a frame
+with a recomputed frame CRC and a wrong embedded page checksum must
+produce the ordinary page diagnostic. The checks for role, bounds and
+padding remain part of the common page decoder. The two fixed shifts
+add 1 KiB of read-only lookup tables. Verification still reads the
+complete frame once and retains O(1) checksum state per invocation.
+Compare independently resealed frames containing corrupt pages and
+competing frame and page errors with the complete-byte oracle. Positive
+cases include empty, partial and full payloads and arbitrary stored
+reference coordinates. Measure the staged commit and recovery boundaries
+separately, with the resident installation serving as a control.
+
 For F frames of B bytes and transport window W, checking and sealing
 cost O(FB), bounded by the bytes that must reach both files. The live
 strategy uses O(W) scratch for prefixes and span descriptors, with
 no extra after-image retention. Native faults and partial transports
-permit prefix progress. The happy path issues ceil(F/8) WAL calls for
+permit prefix progress. The ordinary happy path issues ceil(F/8) WAL calls for
 frames and sum(ceil(run_length/W)) main transfers for contiguous runs,
 apart from fixed publication and synchronization steps. Recovery keeps
 its bounded four-frame buffer and reads the actual redo content. The
-same reader serves scratch-backed installation and recovery. It consumes
+same reader serves ordinary scratch-backed installation and recovery. It consumes
 ceil(F/4) input transfers on a complete no-retry read, or bounded scalar
 fallback for a failed window. Successful redo main transfers equal the
 number of consecutive-ID runs within the read windows, between ceil(F/4)

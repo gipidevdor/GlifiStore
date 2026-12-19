@@ -41,6 +41,9 @@ class BigintColumnBlockView {
     /// Return an empty value for NULL and an error for an ordinal outside the checked block.
     [[nodiscard]] Result<std::optional<std::int64_t>> value_at(std::size_t row) const;
 
+    /// Reconstruct the complete checked nonnullable block into exactly sized native scratch.
+    [[nodiscard]] Result<void> copy_dense_values(std::span<std::int64_t> output) const noexcept;
+
     /// Select non-NULL rows in the closed interval. Reversed bounds give no matches.
     [[nodiscard]] BigintBlockSelection select_inclusive(std::int64_t lower,
                                                         std::int64_t upper) const noexcept;

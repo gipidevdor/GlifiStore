@@ -4,11 +4,14 @@
 #pragma once
 
 #include "glifistore/types.hpp"
+#include "storage/paged/row_values.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
+#include <variant>
 #include <vector>
 
 namespace glifistore::vfs::detail {
@@ -16,6 +19,20 @@ class NativeFile;
 }
 
 namespace glifistore::detail {
+
+/// A checked row or its borrowed, complete canonical BIGINT cell stream.
+/// The byte span expires on the next operation on its spool owner.
+struct PagedPrivateRow {
+    std::uint64_t id;
+    std::variant<Row, storage::paged::CheckedInlineBigintStream> cells;
+
+    [[nodiscard]] std::size_t width() const noexcept {
+        if (const auto* row = std::get_if<Row>(&cells)) {
+            return row->values.size();
+        }
+        return std::get<storage::paged::CheckedInlineBigintStream>(cells).size();
+    }
+};
 
 /// Synchronous, unpublished row storage with offsets valid only on its owning descriptor.
 class PagedRowSpool {
@@ -43,6 +60,12 @@ class PagedRowSpool {
     friend class PagedTableBuffer;
     struct Windows;
 
+    struct CheckedFrame {
+        std::uint32_t degree;
+        std::uint32_t body_size;
+        std::span<const std::byte> body;
+    };
+
     [[nodiscard]] std::uint64_t extent() const noexcept {
         return extent_;
     }
@@ -55,6 +78,11 @@ class PagedRowSpool {
 
     [[nodiscard]] Result<void> write_frame(std::span<const std::byte> bytes);
     [[nodiscard]] Result<void> read_bytes(std::uint64_t offset, std::span<std::byte> destination);
+    [[nodiscard]] Result<CheckedFrame> read_frame(std::uint64_t offset);
+    [[nodiscard]] std::optional<std::uint64_t>
+    decode_identity(std::span<const std::byte>& bytes) const noexcept;
+    [[nodiscard]] Result<Row> decode_frame(CheckedFrame frame, std::uint64_t& id) const;
+    [[nodiscard]] Result<PagedPrivateRow> read_bigint_stream(std::uint64_t offset, std::size_t width);
 
     std::unique_ptr<vfs::detail::NativeFile> file_;
     std::unique_ptr<Windows> windows_;

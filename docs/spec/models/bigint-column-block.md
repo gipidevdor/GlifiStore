@@ -322,6 +322,22 @@ fixtures. Check vector and ordinal-word boundaries, unaligned exact ends and
 other-width controls. Retain matched native Release timings before admission.
 [Native results](../../../engineering/evidence/native-darwin-audit-local-2026-11-30/README.md)
 
+## Nonnullable tile reconstruction
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Checked, dense block with an exactly sized native destination | Require an absent validity bitmap. Reconstruct the verified minimum rank plus each admitted delta, flipping the sign-bit ordering through the ordinary rank decoder. For a zero-width block fill the constant. Dispatch byte-aligned widths once to their typed little-endian lanes. Other widths use the original packed-delta reader. | All values in their original row order. No allocation or per-row Result/validity transfer. |
+| Nullable block or destination extent differs | Reject before copying any cells. | Invalid argument. The ordinary nullable value reader remains responsible for nullable blocks. |
+
+Opening the checked view already validated every delta, extent, sign-rank
+headroom and unused bit. The additions therefore cannot overflow the
+unsigned rank domain even at the signed extremes. Reconstruct exactly
+one value per admitted ordinal with O(R) time, O(1) scratch and no extra
+I/O. Byte-aligned loops permit native vectorization without changing
+wire byte order or introducing architecture-dependent bytes. The scalar
+`value_at` path remains the equivalence oracle for every checked bit
+width, unaligned exact extent and short tail. No inactive lane is read.
+
 ## Refinement witnesses
 
 - Exact byte golden for a mixed signed/NULL block and canonical re-encoding.

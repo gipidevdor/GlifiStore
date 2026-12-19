@@ -61,6 +61,9 @@ struct BigintSegmentWorkers {
 /// The ordinal width over which a source serves witnesses followed by column tiles.
 [[nodiscard]] std::size_t bigint_segment_group_rows() noexcept;
 
+/// Bound the manifest, witness and single-lane block requests for an increasing replay.
+[[nodiscard]] std::uint64_t bigint_segment_unary_replay_page_bound(std::uint64_t rows) noexcept;
+
 /// Bound the opt-in prepared group and amortize worker admission.
 [[nodiscard]] bool supports_parallel_bigint_segment(std::uint64_t row_count, std::size_t columns) noexcept;
 
@@ -89,6 +92,12 @@ class BigintSegmentReader {
                                                           std::span<const Column> columns,
                                                           const SegmentPageReader& reader);
 
+    /// Resolve one owning row in schema order with a fresh reader and bounded group scratch.
+    [[nodiscard]] static Result<Row> read_point(const Anchor& anchor, const TableDescriptor& table,
+                                                std::span<const Column> columns,
+                                                const SegmentPageReader& reader,
+                                                const RowDirectoryEntry& entry);
+
     BigintSegmentReader(BigintSegmentReader&&) noexcept;
     BigintSegmentReader& operator=(BigintSegmentReader&&) noexcept;
     BigintSegmentReader(const BigintSegmentReader&) = delete;
@@ -110,7 +119,7 @@ class BigintSegmentReader {
     [[nodiscard]] Result<Row> row(const RowDirectoryEntry& entry);
 
     /// Resolve every nonnullable BIGINT lane in schema order, or exclude a checked row by range.
-    /// The caller consumes output only after a successful true result.
+    /// On successful exclusion only the verified range key lane is usable.
     [[nodiscard]] Result<bool> copy_dense_row(const RowDirectoryEntry& entry, std::span<std::int64_t> output,
                                               const DenseBigintRange* range = nullptr);
 
@@ -118,6 +127,9 @@ class BigintSegmentReader {
     /// The caller discards the destination's contents on error.
     [[nodiscard]] Result<void> project_row_into(const RowDirectoryEntry& entry,
                                                 std::span<const std::size_t> ordinals, Row& result);
+
+    /// Resolve one nonnullable lane through the same checked witness and tile owner.
+    [[nodiscard]] Result<std::int64_t> project_bigint(const RowDirectoryEntry& entry, std::size_t column);
 
   private:
     explicit BigintSegmentReader(std::unique_ptr<Impl> impl) noexcept;

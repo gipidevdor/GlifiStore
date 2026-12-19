@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "catalog/paged_catalog_reader.hpp"
 #include "execution/paged_table.hpp"
 #include "glifistore/types.hpp"
 #include "storage/paged/file.hpp"
@@ -67,6 +68,13 @@ struct PagedTableWrite {
     /// Required for a nonempty unary index. Each invocation returns an original row ordinal.
     std::function<Result<std::size_t>(std::size_t)> read_key_ordinal;
     std::optional<PagedPointWrite> point{};
+    /// Optional sole row owner, in place of the ordinary row callback. It
+    /// outlives this planning call and enables checked dense stream borrows.
+    const PagedTableBuffer* private_rows = nullptr;
+
+    [[nodiscard]] Result<PagedWriteRow> read_row(std::size_t ordinal) const {
+        return private_rows ? private_rows->read(ordinal) : read(ordinal);
+    }
 };
 
 class PagedCatalogCommitPlan {
@@ -88,10 +96,18 @@ class PagedCatalogCommitPlan {
         return std::visit([](const auto& source) -> std::uint64_t { return source.size(); }, images_);
     }
 
+    [[nodiscard]] const PagedDenseTableConstructions& constructions() const& noexcept {
+        return constructions_;
+    }
+
+    const PagedDenseTableConstructions& constructions() const&& = delete;
+
   private:
     PagedCatalogCommitPlan(const storage::paged::File& owner, storage::paged::Anchor base,
-                           storage::paged::Anchor target, PagedCatalogImages images) noexcept
-        : owner_(&owner), base_(base), target_(target), images_(std::move(images)) {}
+                           storage::paged::Anchor target, PagedCatalogImages images,
+                           PagedDenseTableConstructions constructions = {}) noexcept
+        : owner_(&owner), base_(base), target_(target), images_(std::move(images)),
+          constructions_(constructions) {}
 
     friend Result<PagedCatalogCommitPlan> plan_catalog_additions(const storage::paged::File&,
                                                                  const CatalogState&);
@@ -125,12 +141,14 @@ class PagedCatalogCommitPlan {
                                 std::size_t);
     friend Result<std::optional<PagedCatalogCommitPlan>>
     plan_catalog_primary_append(storage::paged::File&, std::string_view, const Table&, const Table&);
-    friend Result<void> publish_paged_catalog(storage::paged::File&, const PagedCatalogCommitPlan&);
+    friend Result<void> publish_paged_catalog(storage::paged::File&, const PagedCatalogCommitPlan&,
+                                              PagedTableBindingCache*);
 
     const storage::paged::File* owner_;
     storage::paged::Anchor base_;
     storage::paged::Anchor target_;
     PagedCatalogImages images_;
+    PagedDenseTableConstructions constructions_{};
 };
 
 /// A checked row-ordered typed source without assigned durable page addresses.
@@ -237,6 +255,7 @@ plan_catalog_primary_append(storage::paged::File& file, std::string_view table, 
 
 /// Under the same exclusive owner, publish a plan whose base is still current.
 [[nodiscard]] Result<void> publish_paged_catalog(storage::paged::File& file,
-                                                 const PagedCatalogCommitPlan& plan);
+                                                 const PagedCatalogCommitPlan& plan,
+                                                 PagedTableBindingCache* bindings = nullptr);
 
 } // namespace glifistore::detail

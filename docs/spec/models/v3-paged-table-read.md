@@ -105,10 +105,38 @@ A reuse compares at most four canonical names and exact owner tokens,
 shares the binding in constant space and performs no metadata page I/O
 or schema decoding. The initial directory setup, exact SQL binding and
 data work remain. The entry and statement borrow have O(C + B) retained
-space per distinct admitted binding. They retain no row or page image.
+space per distinct admitted binding, plus the bounded point witness below.
 Verify pointer sharing and bounded replacement, exact and insufficient
 requests, changed schema allowances, poisoned or foreign file authority,
 pinned and new epochs, and ordinary indexed hit and miss outcomes.
+
+### Checked BIGINT point hits
+
+Each registered native binding can retain one successful indexed hit on a
+unary non-null BIGINT primary key in a schema of at most 32 non-null BIGINT
+columns. The witness stores the exact signed key, the checked RowId and
+segment location, the observed data page requests, and a fixed array of
+integer cells. The binding already identifies the actual file-issued epoch,
+descriptor and schema. Its owner serializes both the cursor and this
+optional witness. No page image or additional epoch owner is retained.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Fresh native indexed lookup after ordinary health and metadata admission, exact matching key, sufficient page and row-byte allowances | Debit the previously checked data page requests and copy the fixed-width cells into an independent result owner. | The ordinary checked hit with the same RowId/location and logical allowance. |
+| Witness unavailable or either allowance is insufficient | Follow the ordinary point reader, including its original diagnostic order and absence check. | The ordinary hit, confirmed miss or first rejection. |
+| Successful ordinary indexed BIGINT hit under an eligible binding | Record the actual data requests and returned location and cells in the single bounded slot. | A checked read witness for the matching immutable binding. |
+
+The admitted row stream contains exactly nine bytes per non-null BIGINT
+cell. Its width fits the inline codec, and the same byte count is charged
+by the consolidated fixed-width point reader. A smaller byte allowance
+therefore declines the fast path. Rejection, file poisoning, changes of
+epoch, schema, table or key, and callback readers retain their original
+checks. A hit copies its cells in O(C) time and space and issues no data
+page I/O. A declined attempt is constant time before the ordinary index
+and directory traversal. Retention costs at most 32 signed cells and one
+fixed-size location and request count per admitted binding, and does not
+cache index misses. Releasing a statement or replacing a binding never
+changes previously returned owning rows.
 
 For an all-`BIGINT NOT NULL` schema within the inline codec width, a
 miss witness can decode the checked row into one reusable native span.
@@ -140,6 +168,55 @@ confirmation adds the worst-case cost of a full checked directory scan
 while retaining only one decoded row.
 The source provides no logical-rank seek. Sparse RowIds and tombstones
 make the table's RowId high water unsuitable as a live row count.
+
+### Unary projected BIGINT read and counted directory traversal
+
+When a regular prepared projection selects exactly one source ordinal
+and the complete schema is nonnullable BIGINT, a caller may supply one
+native signed cell as its destination. This uses the same projected
+reader state and the same record/segment selection, rather than a new
+storage operator.
+
+| State and guard | Action | Result |
+| --- | --- | --- |
+| Fresh or active, one prepared nonnullable lane | Visit the same next locator. For an inline record, apply the existing complete stream shape, byte and tag validation and read the selected signed cell. If that codec declines, run the ordinary full record decoder on the same record. For a segment locator, match its row witness, then bind and read the same selected column tile. | The one checked native cell after the original row, cell and resident byte charges. It is usable only on a successful step. |
+| End or reject | Settle the projected scan counters and release traversal scratch at the same boundary as the owning projected row reader. | Native and owning projection steps provide the same completion witness, including on an ordinary replay after rewind. |
+| Fresh count consumer | Visit a checked directory leaf in encounter order. After every live locator, synchronously apply the same table placement, manifest and row/cell checks before the traversal can visit a subsequent entry. | Count each admitted live row, charge tombstones, and apply the original end witnesses. A failed admission closes the cursor before another visit or page request. |
+
+The unary transfer shares projection admission and has the same page
+requests, locator checks and first corruption or budget failure. NULL is
+excluded by the schema and the existing record and block checks. No value
+from an invalidated row is exposed. With R live rows, C source columns
+and P reached pages, the typed destination adds constant scratch and
+removes one per-row Value construction and owning-row transfer. The inline
+path still checks R × C tags and reads the single requested payload per
+row. The declined inline path preserves ordinary O(RC) decode work and
+the original remaining extent. For a counted traversal the callback
+borrows only one live locator; the same checked leaf traversal avoids
+repeated outer cursor/optional handoff without changing O(P + R) work,
+page I/O, O(H) directory frame space, or the absence of value reads.
+No callback may reenter the cursor or mutate the borrowed epoch.
+
+A terminal consumer can request a conservative prefix replay allowance
+proof after completing its first prepared single-lane BIGINT scan. The
+cursor counts actual projected rows and certifies completion only when
+every admitted row used a prepared projected reader. Callback owners, mixed nonprojected reader use,
+rewound, incomplete or rejected cursors cannot provide the proof. The
+native file registry confirms the exact epoch owner. Starting with the
+first cursor's initial page allowance, compute its reached requests by
+subtraction. This includes binding and the complete row directory and
+record traversal, and bounds the repeated prefix of the directory and
+record requests. The record cache contains one page, so an initially
+retained page cannot increase the misses of that prefix. Overflow value
+requests remain deterministic and uncached. For the segment prefix add
+the independent unary segment page bound, including at most two terminal
+requests per reached tile and the maximum directory depth per request.
+The complete first scan has already checked increasing segment ordinals.
+The sum must fit the remaining page allowance. Declining this
+conservative bound leaves the cursor and its budget unchanged. The
+[terminal aggregate fold](v3-paged-ordered-and-aggregate-select.md)
+also checks membership, work and output obligations at their existing
+boundaries before reusing a subtotal.
 
 Verify zero record reads at bind, exact decoded row order and values over
 sparse identities and overflow, exact counts without row or overflow reads

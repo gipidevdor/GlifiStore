@@ -199,7 +199,8 @@ index repair.
 
 For large commits, the live writer sends bounded groups of WAL frame
 prefixes and their borrowed page images. Scratch-backed commit and recovery
-read actual WAL bytes in windows of at most four frames. Within a window
+read actual WAL bytes in ordinary windows of at most four frames. An admitted
+large staged plan may reuse one bounded 32-frame transport window. Within a window
 they validate the destination of each image and combine consecutive
 physical page IDs in one transfer. Gaps and window boundaries end the run.
 Failure handling still applies the ordered valid prefix, and the durable

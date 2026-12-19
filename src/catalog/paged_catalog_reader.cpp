@@ -1190,6 +1190,24 @@ bool PagedTextPrimaryGap::contains(std::string_view key) const noexcept {
 }
 
 struct PagedTableBindingCache::Entry {
+    struct Point {
+        static constexpr std::size_t kMaxColumns = 32;
+        std::int64_t key;
+        std::uint64_t page_reads;
+        PagedPrimaryLocation location;
+        std::array<std::int64_t, kMaxColumns> values{};
+        std::size_t width;
+
+        [[nodiscard]] Row copy_row() const {
+            Row row;
+            row.values.reserve(width);
+            for (const auto value : std::span{values}.first(width)) {
+                row.values.emplace_back(value);
+            }
+            return row;
+        }
+    };
+
     std::weak_ptr<const paged::RootEpoch> epoch;
     std::uint64_t generation{};
     paged::TableDescriptor table;
@@ -1201,6 +1219,8 @@ struct PagedTableBindingCache::Entry {
     std::optional<std::size_t> primary_column;
     std::optional<paged::InlineTextRowShape> inline_text;
     bool projected_bigints{};
+    // Both native cursor lookup and mutation hold the same owning SQL mutex.
+    mutable std::optional<Point> point;
 };
 
 struct PagedTableCursor::Impl {
@@ -1215,6 +1235,7 @@ struct PagedTableCursor::Impl {
     Impl(std::shared_ptr<const paged::RootEpoch> retained, PagedCatalogPageReader reader,
          PagedTableReadLimits admitted, const paged::File* native)
         : epoch(std::move(retained)), read(std::move(reader)), file(native), limits(admitted),
+          initial_page_reads(admitted.max_page_reads),
           checked_reader([this](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
               return read_checked(ref, kind, bytes);
           }),
@@ -1391,9 +1412,42 @@ struct PagedTableCursor::Impl {
         directory.emplace(std::move(*cursor));
         rows = 0;
         cells = 0;
+        projected_scan_rows = 0;
+        projected_scan_completed = false;
         last_row_id = 0;
         resident_bytes = schema_extent;
         state = State::active;
+        return {};
+    }
+
+    /// Validate the table placement before exposing each live locator.
+    [[nodiscard]] Result<void> admit_locator(const paged::RowDirectoryEntry& entry) {
+        if (const auto* position = std::get_if<paged::SegmentRowLocation>(&entry.location)) {
+            if (table.segment_manifest.is_null() || position->ordinal != rows ||
+                position->ordinal >= table.consolidated_rows ||
+                entry.version > table.segment_manifest.birth) {
+                return corrupt("paged column locator differs from its consolidated prefix");
+            }
+            if (auto bound = bind_segment(); !bound) {
+                return bound;
+            }
+            if (position->segment != segment->segment_id()) {
+                return corrupt("paged column locator differs from its manifest");
+            }
+        } else if (!table.segment_manifest.is_null() && rows < table.consolidated_rows &&
+                   entry.version <= table.segment_manifest.birth) {
+            return corrupt("paged record locator interrupts its consolidated prefix");
+        }
+        return {};
+    }
+
+    [[nodiscard]] Result<void> complete_locators() const {
+        if (primary_column && table.primary_index.is_null() != (rows == 0)) {
+            return corrupt("paged table key index presence does not match its live rows");
+        }
+        if (rows < table.consolidated_rows) {
+            return corrupt("paged consolidated prefix exceeds its live rows");
+        }
         return {};
     }
 
@@ -1403,28 +1457,8 @@ struct PagedTableCursor::Impl {
         if (!entry) {
             return entry;
         }
-        if (!*entry) {
-            if (primary_column && table.primary_index.is_null() != (rows == 0)) {
-                return corrupt("paged table key index presence does not match its live rows");
-            }
-            if (rows < table.consolidated_rows) {
-                return corrupt("paged consolidated prefix exceeds its live rows");
-            }
-        } else if (const auto* position = std::get_if<paged::SegmentRowLocation>(&(**entry).location)) {
-            if (table.segment_manifest.is_null() || position->ordinal != rows ||
-                position->ordinal >= table.consolidated_rows ||
-                (**entry).version > table.segment_manifest.birth) {
-                return corrupt("paged column locator differs from its consolidated prefix");
-            }
-            if (auto bound = bind_segment(); !bound) {
-                return std::unexpected(std::move(bound.error()));
-            }
-            if (position->segment != segment->segment_id()) {
-                return corrupt("paged column locator differs from its manifest");
-            }
-        } else if (!table.segment_manifest.is_null() && rows < table.consolidated_rows &&
-                   (**entry).version <= table.segment_manifest.birth) {
-            return corrupt("paged record locator interrupts its consolidated prefix");
+        if (auto admitted = *entry ? admit_locator(**entry) : complete_locators(); !admitted) {
+            return std::unexpected(std::move(admitted.error()));
         }
         return entry;
     }
@@ -1581,7 +1615,9 @@ struct PagedTableCursor::Impl {
         return TextSelection{std::move(*row), length};
     }
 
-    [[nodiscard]] Result<void> decode_projected_record(const LocatedRecord& record, Row& result) {
+    template <typename Output>
+        requires(std::same_as<Output, Row> || std::same_as<Output, std::int64_t>)
+    [[nodiscard]] Result<void> decode_projected_record(const LocatedRecord& record, Output& result) {
         if (record.image) {
             if (projected_inline_values) {
                 const std::span values{*projected_inline_values};
@@ -1590,10 +1626,14 @@ struct PagedTableCursor::Impl {
                     if (auto admitted = admit_projected_record(); !admitted) {
                         return std::unexpected(std::move(admitted.error()));
                     }
-                    result.values.clear();
-                    result.values.reserve(projection->size());
-                    for (const auto value : values) {
-                        result.values.emplace_back(value);
+                    if constexpr (std::same_as<Output, std::int64_t>) {
+                        result = values.front();
+                    } else {
+                        result.values.clear();
+                        result.values.reserve(projection->size());
+                        for (const auto value : values) {
+                            result.values.emplace_back(value);
+                        }
                     }
                     return {};
                 }
@@ -1602,26 +1642,40 @@ struct PagedTableCursor::Impl {
             if (!row) {
                 return std::unexpected(std::move(row.error()));
             }
-            // Select in place before transferring the ordinary decoder's allocation.
-            std::size_t output = 0;
-            for (const auto column : *projection) {
-                if (output != column) {
-                    row->values[output] = std::move(row->values[column]);
+            if constexpr (std::same_as<Output, std::int64_t>) {
+                result = std::get<std::int64_t>(row->values[projection->front()]);
+            } else {
+                // Select in place before transferring the ordinary decoder's allocation.
+                std::size_t output = 0;
+                for (const auto column : *projection) {
+                    if (output != column) {
+                        row->values[output] = std::move(row->values[column]);
+                    }
+                    ++output;
                 }
-                ++output;
+                row->values.resize(output);
+                result = std::move(*row);
             }
-            row->values.resize(output);
-            result = std::move(*row);
             return {};
         }
 
-        if (auto decoded = segment->project_row_into(record.entry, *projection, result); !decoded) {
-            return decoded;
+        if constexpr (std::same_as<Output, std::int64_t>) {
+            auto decoded = segment->project_bigint(record.entry, projection->front());
+            if (!decoded) {
+                return std::unexpected(std::move(decoded.error()));
+            }
+            return admit_projected_record().transform([&] { result = *decoded; });
+        } else {
+            if (auto decoded = segment->project_row_into(record.entry, *projection, result); !decoded) {
+                return decoded;
+            }
+            return admit_projected_record();
         }
-        return admit_projected_record();
     }
 
-    [[nodiscard]] Result<bool> advance_projected(Row& result) {
+    template <typename Output>
+        requires(std::same_as<Output, Row> || std::same_as<Output, std::int64_t>)
+    [[nodiscard]] Result<bool> advance_projected(Output& result) {
         auto record = next_record();
         if (!record) {
             return std::unexpected(std::move(record.error()));
@@ -1656,6 +1710,7 @@ struct PagedTableCursor::Impl {
             if (paged::decode_inline_bigint_projection(located.image->bytes, output.size(), ordinal, key,
                                                        row_budget()) &&
                 !range->contains(key.front())) {
+                output[range->column] = key.front();
                 return admit_dense_record(located).transform([] { return DenseBigintStep::outside; });
             }
         }
@@ -1685,20 +1740,21 @@ struct PagedTableCursor::Impl {
 
     /// Walk checked locators and count live rows using only directory pages.
     [[nodiscard]] Result<std::size_t> count_live_rows() {
-        for (;;) {
-            auto entry = next_locator();
-            if (!entry) {
-                return std::unexpected(std::move(entry.error()));
-            }
-            if (!*entry) {
-                return rows;
+        auto visited = directory->visit_all([&](const paged::RowDirectoryEntry& entry) -> Result<void> {
+            if (auto admitted = admit_locator(entry); !admitted) {
+                return admitted;
             }
             if (auto admitted = admit_shape(); !admitted) {
-                return std::unexpected(std::move(admitted.error()));
+                return admitted;
             }
             cells += schema().columns.size();
             ++rows;
+            return {};
+        });
+        if (!visited) {
+            return std::unexpected(std::move(visited.error()));
         }
+        return complete_locators().transform([&] { return rows; });
     }
 
     [[nodiscard]] bool fresh() const noexcept {
@@ -1812,6 +1868,20 @@ struct PagedTableCursor::Impl {
         });
     }
 
+    /// Borrow an exact checked hit only when both applicable physical allowances cover its read.
+    [[nodiscard]] const PagedTableBindingCache::Entry::Point*
+    checked_bigint_point(const Value& key, std::uint64_t page_reads, std::size_t byte_budget) const noexcept {
+        if (!retained_binding || !retained_binding->point) {
+            return nullptr;
+        }
+        const auto* integer = std::get_if<std::int64_t>(&key);
+        const auto& point = *retained_binding->point;
+        return integer && point.key == *integer && point.page_reads <= page_reads &&
+                       point.width * kCatalogBigintCellBytes <= byte_budget
+                   ? &point
+                   : nullptr;
+    }
+
     /// Settle the ordinary binding charge before borrowing retained metadata from the file cursor.
     [[nodiscard]] Result<std::optional<Row>> read_primary(std::size_t column, const Value& key) {
         if (!file) {
@@ -1832,8 +1902,28 @@ struct PagedTableCursor::Impl {
             return limit("paged catalog page read budget exhausted");
         }
         limits.max_page_reads -= binding_page_reads;
-        return read_bound_paged_primary_row(epoch->anchor(), table, schema(), column, key, checked_reader,
-                                            row_budget());
+        if (const auto* point = checked_bigint_point(key, limits.max_page_reads, row_budget())) {
+            limits.max_page_reads -= point->page_reads;
+            return std::optional{point->copy_row()};
+        }
+        using Point = PagedTableBindingCache::Entry::Point;
+        static_assert(Point::kMaxColumns <= paged::kMaxInlineBigintRowColumns);
+        const auto* integer = std::get_if<std::int64_t>(&key);
+        const bool may_retain = retained_binding && integer && projected_bigints &&
+                                schema().primary_key_columns.empty() &&
+                                schema().columns.size() <= Point::kMaxColumns;
+        const auto available = limits.max_page_reads;
+        PagedPrimaryLocation location;
+        auto row = read_bound_paged_primary_row(epoch->anchor(), table, schema(), column, key, checked_reader,
+                                                row_budget(), std::numeric_limits<std::uint64_t>::max(),
+                                                may_retain ? &location : nullptr);
+        if (may_retain && row && *row && (**row).values.size() == schema().columns.size()) {
+            Point point{*integer, available - limits.max_page_reads, location, {}, (**row).values.size()};
+            std::ranges::transform((**row).values, point.values.begin(),
+                                   [](const Value& value) { return std::get<std::int64_t>(value); });
+            retained_binding->point.emplace(std::move(point));
+        }
+        return row;
     }
 
     /// Resolve a checked hit or confirm absence against the authoritative row directory.
@@ -1892,10 +1982,12 @@ struct PagedTableCursor::Impl {
     const PagedCatalogPageReader read;
     const paged::File* const file;
     PagedTableReadLimits limits;
+    const std::uint64_t initial_page_reads;
     paged::TableDescriptor table{};
     paged::SchemaDefinition owned_schema;
     const paged::SchemaDefinition* schema_view = &owned_schema;
     std::shared_ptr<const PagedTableBindingCache::Entry> retained_binding;
+    std::optional<PagedDenseTableConstruction> construction;
     PagedCatalogPageReader checked_reader;
     RecordPageReader record_reader;
     TableRecordReader records;
@@ -1905,6 +1997,7 @@ struct PagedTableCursor::Impl {
     std::optional<std::vector<std::int64_t>> projected_inline_values;
     std::size_t rows{};
     std::size_t cells{};
+    std::size_t projected_scan_rows{};
     std::size_t schema_extent{};
     std::size_t resident_bytes{};
     std::uint64_t binding_page_reads{};
@@ -1913,6 +2006,7 @@ struct PagedTableCursor::Impl {
     std::optional<std::size_t> primary_column;
     std::optional<paged::InlineTextRowShape> inline_text;
     bool projected_bigints = false;
+    bool projected_scan_completed = false;
     bool rewound = false;
     State state = State::active;
 };
@@ -1971,6 +2065,17 @@ Result<PagedTableCursor> PagedTableCursor::bind_source(std::shared_ptr<const pag
     if (may_retain && !witness) {
         impl->remember_binding(*bindings);
     }
+    if (may_retain && native->owns_epoch_owner(impl->epoch) &&
+        bindings->construction_epoch_.lock().get() == impl->epoch.get() &&
+        !bindings->construction_epoch_.owner_before(impl->epoch) &&
+        !impl->epoch.owner_before(bindings->construction_epoch_)) {
+        const auto construction = std::ranges::find_if(bindings->constructions_, [&](const auto& entry) {
+            return entry && entry->table == impl->table;
+        });
+        if (construction != bindings->constructions_.end()) {
+            impl->construction = *construction;
+        }
+    }
     return PagedTableCursor(std::move(impl));
 } catch (const std::bad_alloc&) {
 
@@ -2007,6 +2112,13 @@ std::uint64_t PagedTableCursor::row_id_high_water() const noexcept {
     return impl_->table.row_id_high_water;
 }
 
+std::weak_ptr<const paged::RootEpoch> PagedTableCursor::registered_epoch() const noexcept {
+    if (!impl_ || !impl_->file || !impl_->file->owns_epoch_owner(impl_->epoch)) {
+        return {};
+    }
+    return impl_->epoch;
+}
+
 Result<std::optional<PagedTableCursor::MutationPoint>>
 PagedTableCursor::probe_mutation_point(const paged::TableDescriptor& expected, const Value& key) const try {
     if (!impl_ || !impl_->file || !impl_->primary_column || !impl_->fresh()) {
@@ -2024,10 +2136,18 @@ PagedTableCursor::probe_mutation_point(const paged::TableDescriptor& expected, c
                                             std::span<std::byte> bytes) {
         return impl_->file->read_snapshot_page(epoch, ref, kind, bytes);
     };
+    const auto available = limits.max_page_reads - impl_->binding_page_reads;
     PagedPrimaryLocation location;
-    auto row = read_bound_paged_primary_row(epoch.anchor(), impl_->table, impl_->schema(),
-                                            *impl_->primary_column, key, read, limits.row_bytes,
-                                            limits.max_page_reads - impl_->binding_page_reads, &location);
+    const auto* point = impl_->checked_bigint_point(key, available, limits.row_bytes);
+    auto row = [&]() -> Result<std::optional<Row>> {
+        if (point) {
+            location = point->location;
+            return std::optional{point->copy_row()};
+        }
+        return read_bound_paged_primary_row(epoch.anchor(), impl_->table, impl_->schema(),
+                                            *impl_->primary_column, key, read, limits.row_bytes, available,
+                                            &location);
+    }();
     if (!row) {
         return std::unexpected(std::move(row.error()));
     }
@@ -2098,6 +2218,158 @@ Result<bool> PagedTableCursor::next_dense_bigints(std::span<std::int64_t> output
 Result<PagedTableCursor::DenseBigintStep>
 PagedTableCursor::next_dense_bigints(std::span<std::int64_t> output, const DenseBigintRange& range) {
     return read_dense_bigints(output, &range);
+}
+
+std::optional<PagedTableCursor::ConstructedRange>
+PagedTableCursor::constructed_range(const DenseBigintRange& range) const noexcept {
+    if (!impl_ || !impl_->fresh() || impl_->rewound || impl_->projection || !impl_->construction ||
+        !impl_->file || !impl_->file->owns_epoch_owner(impl_->epoch)) {
+        return std::nullopt;
+    }
+    const auto& proof = *impl_->construction;
+    const auto width = impl_->schema().columns.size();
+    const auto rows = proof.rows;
+    // Signed increasing keys have the same distance in the unsigned modular domain.
+    const auto distance = [](std::int64_t lower, std::int64_t upper) {
+        return static_cast<std::uint64_t>(upper) - static_cast<std::uint64_t>(lower);
+    };
+    constexpr std::size_t kMaxColumnsInProof = 32;
+    constexpr std::size_t kMaxSelected = 128;
+    if (!impl_->projected_bigints || !impl_->schema().primary_key_columns.empty() ||
+        impl_->primary_column != range.column || proof.primary != range.column || proof.width != width ||
+        width == 0 || width > kMaxColumnsInProof || rows == 0 || rows > kMaxRows ||
+        rows > kMaxCells / width || rows > impl_->limits.max_row_visits || proof.table != impl_->table ||
+        proof.table.primary_index.is_null() || proof.table.row_directory.is_null() ||
+        (proof.table.consolidated_rows != 0 && proof.table.consolidated_rows != rows) ||
+        proof.table.segment_manifest.is_null() != (proof.table.consolidated_rows == 0) ||
+        proof.first_row_id == 0 || proof.first_row_id > proof.table.row_id_high_water ||
+        rows - 1 > proof.table.row_id_high_water - proof.first_row_id || proof.first_key > proof.last_key ||
+        distance(proof.first_key, proof.last_key) != rows - 1 || range.lower > range.upper ||
+        distance(range.lower, range.upper) >= kMaxSelected) {
+        return std::nullopt;
+    }
+    const auto row_bytes = width * kCatalogBigintCellBytes;
+    if (row_bytes > impl_->row_budget() || impl_->schema_extent > kMaxCatalogBytes ||
+        rows > (kMaxCatalogBytes - impl_->schema_extent) / row_bytes) {
+        return std::nullopt;
+    }
+    // A canonical full directory has at most N nonempty leaves and fewer than N branches.
+    // Record pages number at most N; segment requests are bounded per lane by the ordinary
+    // tile replay allowance, conservatively counting the witness and manifest for each lane.
+    const auto directory_reads = std::uint64_t{2} * rows;
+    const auto available = impl_->limits.max_page_reads;
+    if (directory_reads > available) {
+        return std::nullopt;
+    }
+    const auto data_reads = proof.table.consolidated_rows == 0
+                                ? std::uint64_t{rows}
+                                : paged::bigint_segment_unary_replay_page_bound(rows) * width;
+    if (data_reads > available - directory_reads) {
+        return std::nullopt;
+    }
+    if (range.upper < proof.first_key || range.lower > proof.last_key) {
+        return ConstructedRange{rows, 0, 0};
+    }
+    const auto first = distance(proof.first_key, std::max(range.lower, proof.first_key));
+    const auto last = distance(proof.first_key, std::min(range.upper, proof.last_key));
+    constexpr std::size_t kMinRowsPerSelected = 256;
+    if (last - first + 1 > rows / kMinRowsPerSelected) {
+        return std::nullopt;
+    }
+    return ConstructedRange{rows, static_cast<std::size_t>(first), static_cast<std::size_t>(last + 1)};
+}
+
+std::optional<std::vector<Row>> PagedTableCursor::read_constructed_range(const DenseBigintRange& range,
+                                                                         ConstructedRange selected) const
+    try {
+    if (constructed_range(range) != selected || !impl_->file->anchor()) {
+        return std::nullopt;
+    }
+    const auto& proof = *impl_->construction;
+    const auto& epoch = *impl_->epoch;
+    constexpr std::uint64_t kMaxSpeculativeReads = std::uint64_t{1} << 16;
+    auto allowance = std::min(impl_->limits.max_page_reads, kMaxSpeculativeReads);
+    const auto admit = [&](paged::PageRef ref, std::size_t bytes) -> Result<void> {
+        if (!impl_->content_page(ref) || bytes != paged::kPageBytes) {
+            return corrupt("paged constructed range page escapes its owner");
+        }
+        if (allowance == 0) {
+            return limit("paged constructed range exceeds its read allowance");
+        }
+        --allowance;
+        return {};
+    };
+    const PagedCatalogPageReader read = [&](paged::PageRef ref, paged::PageKind kind,
+                                            std::span<std::byte> bytes) -> Result<void> {
+        if (auto admitted = admit(ref, bytes.size()); !admitted) {
+            return admitted;
+        }
+        return impl_->file->read_snapshot_page(epoch, ref, kind, bytes);
+    };
+    const RecordPageReader record_page = [&](paged::PageRef ref,
+                                             paged::PageImage& bytes) -> Result<paged::RowPageView> {
+        if (auto admitted = admit(ref, bytes.size()); !admitted) {
+            return std::unexpected(admitted.error());
+        }
+        return impl_->file->read_snapshot_row_page(epoch, ref, proof.table.table_id,
+                                                   proof.table.schema_version, bytes);
+    };
+    std::vector<Row> rows;
+    rows.reserve(selected.end - selected.begin);
+    if (selected.begin == selected.end) {
+        return rows;
+    }
+    TableRecordReader records(epoch.anchor().identity, read, record_page);
+    std::optional<paged::BigintSegmentReader> segment;
+    if (proof.table.consolidated_rows != 0) {
+        auto opened =
+            paged::BigintSegmentReader::open(epoch.anchor(), proof.table, impl_->schema().columns, read);
+        if (!opened) {
+            return std::nullopt;
+        }
+        segment.emplace(std::move(*opened));
+    }
+    for (auto ordinal = selected.begin; ordinal < selected.end; ++ordinal) {
+        const auto id = proof.first_row_id + ordinal;
+        const auto entry = paged::lookup_row_directory(proof.table.row_directory, epoch.anchor().identity,
+                                                       proof.table.table_id, id, read);
+        if (!entry || !*entry || (**entry).row_id != id || (**entry).version != proof.table.revision) {
+            return std::nullopt;
+        }
+        const auto decode = [&]() -> Result<Row> {
+            if (segment) {
+                const auto* location = std::get_if<paged::SegmentRowLocation>(&(**entry).location);
+                if (!location || location->ordinal != ordinal || location->segment != segment->segment_id()) {
+                    return corrupt("paged constructed segment locator differs");
+                }
+                return segment->row(**entry);
+            }
+            const auto* location = std::get_if<paged::RowRecordLocation>(&(**entry).location);
+            if (!location) {
+                return corrupt("paged constructed record locator differs");
+            }
+            const auto record = records.record(**entry, *location);
+            if (!record) {
+                return std::unexpected(record.error());
+            }
+            return records.decode(*record, location->page, proof.table.table_id, impl_->schema().columns,
+                                  impl_->row_budget());
+        };
+        auto row = decode();
+        if (!row || row->values.size() != proof.width ||
+            !std::ranges::all_of(
+                row->values,
+                [](const Value& value) { return std::holds_alternative<std::int64_t>(value); }) ||
+            std::get<std::int64_t>(row->values[proof.primary]) !=
+                proof.first_key + static_cast<std::int64_t>(ordinal)) {
+            return std::nullopt;
+        }
+        rows.push_back(std::move(*row));
+    }
+    return rows;
+} catch (const std::bad_alloc&) {
+
+    return std::nullopt;
 }
 
 Result<PagedTableCursor::DenseBigintStep>
@@ -2191,7 +2463,17 @@ Result<std::optional<Row>> PagedTableCursor::next_projected_bigints() {
         [&](bool next) { return next ? std::optional{std::move(row)} : std::nullopt; });
 }
 
-Result<bool> PagedTableCursor::next_projected_bigints_into(Row& result) try {
+Result<bool> PagedTableCursor::next_projected_bigints_into(Row& result) {
+    return read_projected(result);
+}
+
+Result<bool> PagedTableCursor::next_projected_bigint_into(std::int64_t& result) {
+    return read_projected(result);
+}
+
+template <typename Output>
+    requires(std::same_as<Output, Row> || std::same_as<Output, std::int64_t>)
+Result<bool> PagedTableCursor::read_projected(Output& result) try {
     if (!impl_ || impl_->state == Impl::State::rejected) {
         return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
     }
@@ -2201,17 +2483,41 @@ Result<bool> PagedTableCursor::next_projected_bigints_into(Row& result) try {
     if (!impl_->projection) {
         return paged::page_error(ErrorCode::invalid_argument, "paged BIGINT projection was not prepared");
     }
+    if constexpr (std::same_as<Output, std::int64_t>) {
+        if (impl_->projection->size() != 1) {
+            return paged::page_error(ErrorCode::invalid_argument,
+                                     "paged BIGINT unary projection requires one lane");
+        }
+    }
     auto next = impl_->advance_projected(result);
     if (!next) {
         impl_->finish(Impl::State::rejected);
     } else if (!*next) {
+        impl_->projected_scan_completed = impl_->projected_scan_rows == impl_->rows;
         impl_->finish(Impl::State::ended);
+    } else {
+        ++impl_->projected_scan_rows;
     }
     return next;
 } catch (const std::bad_alloc&) {
 
     impl_->finish(Impl::State::rejected);
     return limit("cannot allocate paged BIGINT projected row");
+}
+
+bool PagedTableCursor::completed_projected_replay_fits() const noexcept {
+    if (!impl_ || !impl_->projected_scan_completed || impl_->state != Impl::State::ended || impl_->rewound ||
+        !impl_->projection || impl_->projection->size() != 1 || !impl_->file ||
+        !impl_->file->owns_epoch_owner(impl_->epoch)) {
+        return false;
+    }
+    const auto remaining = impl_->limits.max_page_reads;
+    assert(remaining <= impl_->initial_page_reads);
+    const auto reached = impl_->initial_page_reads - remaining;
+    // The full first pass bounds directory and record reads. Bound segment requests separately
+    // because the retained nested frames can have a different miss sequence on replay.
+    return reached <= remaining && paged::bigint_segment_unary_replay_page_bound(
+                                       impl_->table.consolidated_rows) <= remaining - reached;
 }
 
 Result<std::size_t> PagedTableCursor::count() try {

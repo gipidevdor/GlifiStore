@@ -51,6 +51,7 @@ constexpr std::size_t fixed_cell_bytes(Tag tag) noexcept {
 
 static_assert(fixed_cell_bytes(Tag::text) + kInlineTextBytes >= fixed_cell_bytes(Tag::overflow));
 static_assert(kInlineBigintCellBytes == fixed_cell_bytes(Tag::bigint));
+static_assert(kInlineBigintCellTag == std::to_underlying(Tag::bigint));
 static_assert(inline_bigint_row_extent(1) == kRecordPrefixBytes + fixed_cell_bytes(Tag::bigint));
 
 /// Only used after schema admission. Tag 5 remains reserved for overflow TEXT.
@@ -523,22 +524,64 @@ encode_inline_bigint_row(std::span<const std::int64_t> values) try {
     return page_error(ErrorCode::limit, "cannot allocate inline BIGINT row");
 }
 
+/// Initialize the common inline framing before writing the canonical cells.
+static std::span<std::byte> inline_bigint_target(std::span<std::byte> record) noexcept {
+    std::ranges::copy(kMagic, record.begin());
+    std::ranges::fill(record.subspan(kMagic.size(), kRecordPrefixBytes - kMagic.size()), std::byte{0});
+    return record.subspan(kRecordPrefixBytes);
+}
+
 Result<void> encode_inline_bigint_row(std::span<const std::int64_t> values,
                                       std::span<std::byte> record) noexcept {
     const auto extent = inline_bigint_row_extent(values.size());
     if (extent == 0 || record.size() != extent) {
         return page_error(ErrorCode::invalid_argument, "invalid inline BIGINT row extent");
     }
-    std::ranges::copy(kMagic, record.begin());
-    auto reserved = record.subspan(kMagic.size(), kRecordPrefixBytes - kMagic.size());
-    std::ranges::fill(reserved, std::byte{0});
     constexpr auto width = fixed_cell_bytes(Tag::bigint);
-    auto bytes = record.subspan(kRecordPrefixBytes);
+    auto bytes = inline_bigint_target(record);
     for (const auto value : values) {
         bytes.front() = static_cast<std::byte>(Tag::bigint);
         put_bigint(bytes.subspan(1), value);
         bytes = bytes.subspan(width);
     }
+    return {};
+}
+
+std::optional<CheckedInlineBigintStream> CheckedInlineBigintStream::bind(std::span<const std::byte> cells,
+                                                                         std::size_t columns) noexcept {
+    if (inline_bigint_row_extent(columns) == 0 || cells.size() != columns * kInlineBigintCellBytes ||
+        !detail::matches_inline_bigint_tags(cells, static_cast<std::byte>(Tag::bigint))) {
+        return std::nullopt;
+    }
+    return CheckedInlineBigintStream{cells};
+}
+
+Result<std::int64_t> CheckedInlineBigintStream::at(std::size_t column) const noexcept {
+    if (column >= size()) {
+        return page_error(ErrorCode::corruption, "inline BIGINT coordinate exceeds its stream");
+    }
+    return std::bit_cast<std::int64_t>(get<std::uint64_t>(cells_, column * kInlineBigintCellBytes + 1));
+}
+
+Result<void> CheckedInlineBigintStream::copy_strided(std::span<std::int64_t> output,
+                                                     std::size_t stride) const noexcept {
+    if (output.empty() || stride == 0 || (output.size() - 1) / stride != size() - 1 ||
+        (output.size() - 1) % stride != 0) {
+        return page_error(ErrorCode::invalid_argument, "invalid inline BIGINT strided extent");
+    }
+    for (std::size_t column = 0; column < size(); ++column) {
+        output[column * stride] =
+            std::bit_cast<std::int64_t>(get<std::uint64_t>(cells_, column * kInlineBigintCellBytes + 1));
+    }
+    return {};
+}
+
+Result<void> encode_inline_bigint_row(CheckedInlineBigintStream stream,
+                                      std::span<std::byte> record) noexcept {
+    if (record.size() != inline_bigint_row_extent(stream.size())) {
+        return page_error(ErrorCode::invalid_argument, "invalid inline BIGINT row extent");
+    }
+    std::ranges::copy(stream.cells(), inline_bigint_target(record).begin());
     return {};
 }
 

@@ -80,6 +80,10 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-V3-DENSE-CONSTRUCTION-20261219** passed on macOS 27.3 (26C62) arm64, Apple M4, C++23, Apple Clang 21.0.0 build 21000503, SDK 27.3, internal APFS; [record](../engineering/evidence/native-v3-dense-construction-2026-12-19/README.md).
+- **GFS-EVID-NATIVE-V3-CHECKED-STREAMS-20261219** passed on macOS 27.3 (26C62) arm64, Apple M4, C++23, Apple Clang 21.0.0 build 21000503, SDK 27.3, internal APFS; [record](../engineering/evidence/native-v3-checked-streams-2026-12-19/README.md).
+- **GFS-EVID-NATIVE-V3-FIRST-READ-STAGING-20261219** passed on macOS 27.3 (26C62) arm64, Apple M4, C++23, Apple Clang 21.0.0 build 21000503, SDK 27.3, internal APFS; [record](../engineering/evidence/native-v3-first-read-staging-2026-12-19/README.md).
+- **GFS-EVID-NATIVE-V3-RANGE-SUM-REUSE-20261218** passed on macOS 27.3 (26C62) arm64, Apple M4, C++23, Apple Clang 21.0.0 build 21000503, SDK 27.3, internal APFS; [record](../engineering/evidence/native-v3-range-sum-reuse-2026-12-18/README.md).
 - **GFS-EVID-NATIVE-V3-GAP-REDUCTION-20261215** passed on macOS 27.3 (26C62) arm64, Apple M4, C++23, Apple Clang 21.0.0, SDK 27.3, internal APFS; [record](../engineering/evidence/native-v3-gap-reduction-2026-12-15/README.md).
 - **GFS-EVID-NATIVE-V3-WAL-APPLY-20261215** passed on macOS 27.3 (26C62) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md).
 - **GFS-EVID-NATIVE-V3-BINDING-REUSE-20261215** passed on macOS 27.3 (26C62) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-binding-reuse-2026-12-15/README.md).

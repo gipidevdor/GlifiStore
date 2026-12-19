@@ -25,6 +25,44 @@ epoch have the same schema and ordering as normal V3 cursor input.
 | Arm and install | Use existing V3 WAL, synchronization and recovery authorities. Transfer the prepared canonical prefixes using the current table identities and the writer's deterministic assignment for newly created names. Release the transaction after the terminal outcome. | One acknowledgement for all changes, with accounting owned by the successor anchor, or an indeterminate outcome for the existing poison contract. |
 | Roll back or close | Release the private owners and pinned root. | No database bytes or published state change. |
 
+## Checked checkpoint reuse
+
+Each database may retain one immutable transaction checkpoint under the
+same commit mutex as its other native source witnesses. The checkpoint
+owns the complete admitted catalog metadata and its accounting extent.
+It associates them with the exact file-issued epoch through a weak owner
+reference and holds no additional snapshot pin. Private transactions
+share that checkpoint while independently owning their mutable changes.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Empty cache, different epoch/control block, unsupported or larger metadata | Run the ordinary metadata read, validate the supplied exact accounting extent or measure the retained catalog and verify deferred compound constraints. | A complete checkpoint or its original first failure. |
+| Complete successful checkpoint, at most 128 table references and 16 KiB of admitted names | Retain the immutable checkpoint. Record whether the extent and compound constraints were independently measured during this admission. | Optional witness, without a new epoch owner or publication. |
+| Exact registered epoch and matching supplied extent, or independently measured complete checkpoint when no matching extent is supplied | Check the actual file's health, then share the existing immutable checkpoint. | Identical metadata, identities, accounting and compound-key admission. No private mutable state is reused. |
+| Invalid source owner, extent mismatch, or incompatible evidence | Run the ordinary admission. | Same diagnostic precedence and no new cache hit. |
+
+The native SQL caller supplies the same fixed metadata and schema budget
+on every checkpoint admission. A caller-provided extent can participate
+only when its complete anchor, totals and ordered table entries equal the
+retained extent. A witness that depended on an admitted supplied extent
+cannot upgrade an absent or stale extent to a complete measurement.
+The independent measurement path finishes its compound key checks before
+retention. An unhealthy file rejects at the native health boundary.
+Reopened files and callback owners cannot borrow a previous file's
+witness. Retaining an immutable checkpoint uses the same native ownership
+and stable-byte authority as the checked table binding. No mutable catalog,
+private row or commit outcome is retained by it.
+
+For `T` table references, `B` name bytes and `R` rows reached by the
+ordinary census, a hit with supplied extent checks `O(T)` accounting
+entries and shares the existing checkpoint in constant additional space.
+A hit on independent measurement avoids metadata I/O and the complete
+`O(R)` census and deferred-key work. A miss retains the existing admission
+and I/O bounds. The single cache entry retains at most 128 table records
+and 16 KiB of names; larger admitted catalogs are owned only by their
+ordinary transactions. An old transaction's shared checkpoint survives
+replacement of the cache entry and never transfers to a different epoch.
+
 Each new record is encoded after width, identity and quota admission. RowId
 counts are independent of live row ordinals and include independently checked
 high-water values. Previously successful statements survive a later rejection.
@@ -83,6 +121,31 @@ name and schema paths and one schema decode, without increasing retained
 space or changing the ordinary route. The file owner serializes the whole
 statement. Independent low-level or compatibility calls still use their
 ordinary point-reader admission.
+
+An initial UPDATE of a committed table may use the existing bounded
+[native table binding](v3-paged-table-read.md) cache. The private
+transaction retains its exact epoch and serializes the cursor under the
+same file authority as scalar SELECT. Binding checks the actual registered
+epoch owner, schema allowance and table name. The cursor debits the
+previously measured metadata requests, checks current file health and
+borrows the immutable schema through a retained binding owner. An absent
+entry performs ordinary binding and can remember its checked metadata.
+The same four-entry cache bounds retained schemas for reads and initial
+UPDATEs. A request using an older pinned epoch may only use its own entry.
+Private table overrides keep their own metadata. A rejected statement
+discards its private candidate while the independent immutable binding can
+remain available to the matching epoch.
+
+The same native binding may retain one checked indexed BIGINT hit from an
+ordinary SELECT. A sparse UPDATE can borrow its exact RowId, segment
+location and owning row values only when the independent mutation page and
+byte allowances cover the witnessed requests and fixed-width cells. The
+mutation still checks file health, descriptor equality and dense ordinal
+geometry at their ordinary positions. Its parameter binding, old-row
+expression evaluation, predicate charges, private replacement and error
+order remain unchanged. Other keys and tighter allowances use the original
+point probe. Pinned predecessors retain their own binding and cannot
+borrow a successor's witness.
 
 With `N` checked rows of width `C`, staging a sparse replacement reads the
 checked index and row paths and allocates `O(C)` payload, plus ordinary

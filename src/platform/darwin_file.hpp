@@ -11,6 +11,7 @@
 #include <array>
 #include <cassert>
 #include <cerrno>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <fcntl.h>
@@ -28,7 +29,8 @@ namespace glifistore::platform::detail {
 
 class DarwinFile {
   public:
-    static constexpr std::size_t kMaxWriteSlices = 17;
+    static constexpr std::size_t kMaxWriteSlices = 64;
+    static_assert(kMaxWriteSlices <= IOV_MAX);
     static constexpr auto kPrivateScratchName = "payload";
 
     DarwinFile() = default;

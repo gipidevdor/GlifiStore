@@ -132,7 +132,7 @@ delta and for admitted point replacements.
 | Durable autocommit SQL | Paged CREATE, INSERT, UPDATE and DELETE with canonical accounting, typed row staging and a streamed writer. Eligible point writes preserve their existing page-local publication. | More copy-on-write mutation profiles and a physical compound index. |
 | Explicit transactions | Retained V3 roots, paged private writes and read-your-writes, including relational sources. A single WAL publishes the checked changes. The paged result reader owns completed output. | Native limits for extensive private write sets and retained reader horizons. |
 | Storage maintenance | Explicit reclamation reuses unreachable V3 pages. [Streamed table replacement](spec/models/v3-streamed-table-replacement.md) provides general paged consolidation with column groups for eligible BIGINT prefixes. | Wider column encodings, placement policy and background maintenance. |
-| Durable replay | The checked four-frame read window can group contiguous page writes. Rejection preserves the verified prefix and recovery stays under the single WAL authority. [Transfer model](spec/models/v3-bulk-commit-transfer.md) | Native durability qualification, including crash schedules and filesystem combinations. |
+| Durable replay | The ordinary checked four-frame read window and an admitted large staged 32-frame window can group contiguous page writes. Rejection preserves the verified prefix and recovery stays under the single WAL authority. [Transfer model](spec/models/v3-bulk-commit-transfer.md) | Native durability qualification, including crash schedules and filesystem combinations. |
 
 | Gate | Implementation order | Required witnesses |
 | --- | --- | --- |

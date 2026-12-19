@@ -222,21 +222,21 @@ class CatalogWriter {
 
     /// Grow the resident prefix geometrically within its cap, then spill it once.
     [[nodiscard]] Result<void> prepare_image_slot() {
-        if (staged_ || images_.size() < images_.capacity()) {
+        if (staged_) {
             return {};
         }
         if (images_.size() < kResidentPageLimit) {
-            images_.reserve(std::clamp(images_.size() * 2, std::size_t{1}, kResidentPageLimit));
+            if (images_.size() == images_.capacity()) {
+                images_.reserve(std::clamp(images_.size() * 2, std::size_t{1}, kResidentPageLimit));
+            }
             return {};
         }
         auto source = paged::StagedPageImages::create(frame_limit_);
         if (!source) {
             return std::unexpected(std::move(source.error()));
         }
-        for (const auto& resident : images_) {
-            if (auto result = source->append(resident); !result) {
-                return std::unexpected(std::move(result.error()));
-            }
+        if (auto result = source->append(std::span<const paged::PageImage>{images_}); !result) {
+            return std::unexpected(std::move(result.error()));
         }
         staged_.emplace(std::move(*source));
         std::vector<paged::PageImage>{}.swap(images_);
@@ -722,21 +722,12 @@ class PackedRows {
 
     /// Encode straight into the current page's bounded record scratch.
     [[nodiscard]] Result<void> add_bigints(std::uint64_t row, std::span<const std::int64_t> values) {
-        const auto extent = paged::inline_bigint_row_extent(values.size());
-        if (extent == 0) {
-            return paged::page_error(ErrorCode::invalid_argument, "invalid inline BIGINT row extent");
-        }
-        if (auto room = prepare_slot(extent); !room) {
-            return room;
-        }
-        // The successful page charge also bounds the subset of native record bytes.
-        auto record = std::span(inline_records_).subspan(inline_used_, extent);
-        if (auto encoded = paged::encode_inline_bigint_row(values, record); !encoded) {
-            return encoded;
-        }
-        stage(row, record);
-        inline_used_ += extent;
-        return {};
+        return add_inline_bigints(row, values);
+    }
+
+    /// Copy an admitted stream from the private row owner into the same record scratch.
+    [[nodiscard]] Result<void> add_bigints(std::uint64_t row, paged::CheckedInlineBigintStream values) {
+        return add_inline_bigints(row, values);
     }
 
     /// Write pending records, then record the checked physical page and slot count.
@@ -775,6 +766,27 @@ class PackedRows {
     }
 
   private:
+    template <typename Cells>
+        requires(std::same_as<Cells, std::span<const std::int64_t>> ||
+                 std::same_as<Cells, paged::CheckedInlineBigintStream>)
+    [[nodiscard]] Result<void> add_inline_bigints(std::uint64_t row, Cells values) {
+        const auto extent = paged::inline_bigint_row_extent(values.size());
+        if (extent == 0) {
+            return paged::page_error(ErrorCode::invalid_argument, "invalid inline BIGINT row extent");
+        }
+        if (auto room = prepare_slot(extent); !room) {
+            return room;
+        }
+        // The successful page charge also bounds the subset of native record bytes.
+        auto record = std::span(inline_records_).subspan(inline_used_, extent);
+        if (auto encoded = paged::encode_inline_bigint_row(values, record); !encoded) {
+            return encoded;
+        }
+        stage(row, record);
+        inline_used_ += extent;
+        return {};
+    }
+
     [[nodiscard]] Result<void> prepare_slot(std::size_t extent) {
         if (extent > paged::kMaxInlineRowBytes) {
             return paged::page_error(ErrorCode::limit, "paged row records exceed the page extent");
@@ -2734,11 +2746,23 @@ template <typename Read, typename Emit>
     return {};
 }
 
+/// Select the admitted private stream or the ordinary row from the same source.
+[[nodiscard]] Result<PagedPrivateRow> read_replacement_row(const PagedTableWrite& source,
+                                                           const PagedTableBuffer* dense_source,
+                                                           std::size_t ordinal) {
+    if (dense_source) {
+        return dense_source->read_bigint_stream(ordinal);
+    }
+    return source.read_row(ordinal).transform(
+        [](PagedWriteRow&& row) { return PagedPrivateRow{row.id, std::move(row.values)}; });
+}
+
 /// Build leaves in checked canonical order, then page the first fence of each group upward.
 [[nodiscard]] Result<paged::PageRef> write_replacement_index(CatalogWriter& writer,
                                                              paged::PrimaryIndexBinding binding,
                                                              const PagedTableWrite& source,
-                                                             const ReplacementKeyOverflow& overflow) {
+                                                             const ReplacementKeyOverflow& overflow,
+                                                             const PagedTableBuffer* dense_source) {
     using Entry = ReplacementIndexEntry;
     std::optional<ReplacementIndexFences> level(std::in_place);
     std::optional<Value> previous;
@@ -2750,15 +2774,23 @@ template <typename Read, typename Emit>
         if (*ordinal >= source.row_count) {
             return paged::page_error(ErrorCode::corruption, "paged replacement key ordinal exceeds rows");
         }
-        auto row = source.read(*ordinal);
+        auto row = read_replacement_row(source, dense_source, *ordinal);
         if (!row) {
             return std::unexpected(std::move(row.error()));
         }
-        if (row->id == 0 || row->id > source.row_id_high_water ||
-            row->values.values.size() != source.columns.size()) {
+        if (row->id == 0 || row->id > source.row_id_high_water || row->width() != source.columns.size()) {
             return paged::page_error(ErrorCode::corruption, "paged replacement key row differs");
         }
-        auto key = std::move(row->values.values[binding.key_column]);
+        Value key;
+        if (const auto* stream = std::get_if<paged::CheckedInlineBigintStream>(&row->cells)) {
+            const auto value = stream->at(binding.key_column);
+            if (!value) {
+                return std::unexpected(value.error());
+            }
+            key = *value;
+        } else {
+            key = std::move(std::get<Row>(row->cells).values[binding.key_column]);
+        }
         const auto size = paged::primary_key_size(binding.key_type, key);
         if (!size) {
             return std::unexpected(size.error());
@@ -2838,7 +2870,12 @@ template <typename Read, typename Emit>
 class ReplacementColumnGroup {
   public:
     ReplacementColumnGroup(const PagedTableWrite& source, std::size_t count)
-        : source_(source), count_(count), identities_(std::min(count, paged::bigint_segment_group_rows())),
+        : source_(source),
+          dense_source_(source.columns.size() <= paged::kMaxInlineBigintRowColumns &&
+                                std::ranges::all_of(source.columns, ColumnSegment::stores_dense_bigints)
+                            ? source.private_rows
+                            : nullptr),
+          count_(count), identities_(std::min(count, paged::bigint_segment_group_rows())),
           values_(identities_.size() * source.columns.size()), present_((values_.size() + 63) / 64) {}
 
     [[nodiscard]] Result<std::uint64_t> row_id(std::size_t ordinal) {
@@ -2873,19 +2910,30 @@ class ReplacementColumnGroup {
             return {};
         }
         const auto count = std::min(limit, count_ - first);
+        first_ = std::numeric_limits<std::size_t>::max();
         std::ranges::fill(present_, 0);
         for (std::size_t lane = 0; lane < count; ++lane) {
-            auto row = source_.read(first + lane);
+            auto row = read_replacement_row(source_, dense_source_, first + lane);
             if (!row) {
                 return std::unexpected(std::move(row.error()));
             }
             if (row->id == 0 || row->id > source_.row_id_high_water ||
-                row->values.values.size() != source_.columns.size()) {
+                row->width() != source_.columns.size()) {
                 return paged::page_error(ErrorCode::corruption, "paged replacement segment row differs");
             }
             identities_[lane] = row->id;
+            if (const auto* stream = std::get_if<paged::CheckedInlineBigintStream>(&row->cells)) {
+                // The admitted group width and active count bound every strided destination.
+                const auto extent = (source_.columns.size() - 1) * count + 1;
+                if (auto copied = stream->copy_strided(std::span{values_}.subspan(lane, extent), count);
+                    !copied) {
+                    return copied;
+                }
+                continue;
+            }
+            const auto& ordinary = std::get<Row>(row->cells).values;
             for (std::size_t column = 0; column < source_.columns.size(); ++column) {
-                const auto& cell = row->values.values[column];
+                const auto& cell = ordinary[column];
                 const auto index = column * count + lane;
                 if (const auto* integer = std::get_if<std::int64_t>(&cell)) {
                     values_[index] = *integer;
@@ -2903,6 +2951,7 @@ class ReplacementColumnGroup {
     }
 
     const PagedTableWrite& source_;
+    const PagedTableBuffer* const dense_source_;
     const std::size_t count_;
     std::vector<std::uint64_t> identities_;
     std::vector<std::int64_t> values_;
@@ -2962,7 +3011,8 @@ try_sparse_table_replacement(const paged::File& file, const paged::RootEpoch& la
 
 /// Pack one successor without retaining predecessor records or borrowing across callbacks.
 [[nodiscard]] Result<paged::CatalogNameEntry>
-write_replacement_table(CatalogWriter& writer, const TableReplacement& replacement, std::uint64_t table_id) {
+write_replacement_table(CatalogWriter& writer, const TableReplacement& replacement, std::uint64_t table_id,
+                        std::optional<PagedDenseTableConstruction>* construction) {
     const auto& source = *replacement.source;
     const auto* previous = replacement.previous;
     const paged::SchemaOwner owner{table_id, previous ? previous->table.schema_version : 1};
@@ -2987,19 +3037,50 @@ write_replacement_table(CatalogWriter& writer, const TableReplacement& replaceme
                     });
     const auto dense = source.columns.size() <= paged::kMaxInlineBigintRowColumns &&
                        std::ranges::all_of(source.columns, ColumnSegment::stores_dense_bigints);
+    const auto* dense_source = dense ? source.private_rows : nullptr;
+    std::optional<PagedDenseTableConstruction> witness;
+    if (construction && dense_source && replacement.primary && source.primary_key_columns.empty() &&
+        source.columns.size() <= kMaxPagedPrimaryPointColumns && source.row_count != 0 &&
+        replacement.segment_rows == source.consolidated_rows &&
+        (replacement.segment_rows == 0 || replacement.segment_rows == source.row_count)) {
+        witness.emplace(PagedDenseTableConstruction{
+            {}, source.row_count, source.columns.size(), *replacement.primary, 0, 0, 0});
+    }
     const bool text_key = replacement.primary && source.columns[*replacement.primary].type == SqlType::text;
     std::array<std::int64_t, paged::kMaxInlineBigintRowColumns> values;
     std::vector<paged::RowValueOverflow> refs;
     ReplacementKeyOverflow overflow;
     std::uint64_t prior = 0;
     for (std::size_t ordinal = 0; ordinal < source.row_count; ++ordinal) {
-        auto current = source.read(ordinal);
+        auto current = read_replacement_row(source, dense_source, ordinal);
         if (!current) {
             return std::unexpected(std::move(current.error()));
         }
         if (current->id <= prior || current->id > source.row_id_high_water ||
-            current->values.values.size() != source.columns.size()) {
+            current->width() != source.columns.size()) {
             return paged::page_error(ErrorCode::corruption, "paged replacement rows or identities differ");
+        }
+        if (witness) {
+            std::optional<std::int64_t> key;
+            if (const auto* stream = std::get_if<paged::CheckedInlineBigintStream>(&current->cells)) {
+                if (auto value = stream->at(witness->primary)) {
+                    key = *value;
+                }
+            } else if (const auto* value = std::get_if<std::int64_t>(
+                           &std::get<Row>(current->cells).values[witness->primary])) {
+                key = *value;
+            }
+            if (!key || (ordinal != 0 && (current->id - prior != 1 ||
+                                          witness->last_key == std::numeric_limits<std::int64_t>::max() ||
+                                          *key != witness->last_key + 1))) {
+                witness.reset();
+            } else {
+                if (ordinal == 0) {
+                    witness->first_row_id = current->id;
+                    witness->first_key = *key;
+                }
+                witness->last_key = *key;
+            }
         }
         prior = current->id;
         const auto stage = [&]() -> Result<void> {
@@ -3007,10 +3088,14 @@ write_replacement_table(CatalogWriter& writer, const TableReplacement& replaceme
                 return directory.append(
                     {current->id, writer.generation, paged::SegmentRowLocation{writer.generation, ordinal}});
             }
+            if (const auto* stream = std::get_if<paged::CheckedInlineBigintStream>(&current->cells)) {
+                return rows.add_bigints(current->id, *stream);
+            }
+            auto& ordinary = std::get<Row>(current->cells).values;
             if (dense) {
                 const auto cells = std::span{values}.first(source.columns.size());
                 for (std::size_t i = 0; i < cells.size(); ++i) {
-                    const auto* cell = std::get_if<std::int64_t>(&current->values.values[i]);
+                    const auto* cell = std::get_if<std::int64_t>(&ordinary[i]);
                     if (!cell) {
                         return paged::page_error(ErrorCode::corruption, "paged replacement BIGINT differs");
                     }
@@ -3018,13 +3103,12 @@ write_replacement_table(CatalogWriter& writer, const TableReplacement& replaceme
                 }
                 return rows.add_bigints(current->id, cells);
             }
-            auto encoded =
-                write_row_values(writer, owner, current->id, current->values.values, source.columns, refs);
+            auto encoded = write_row_values(writer, owner, current->id, ordinary, source.columns, refs);
             if (!encoded) {
                 return std::unexpected(std::move(encoded.error()));
             }
             if (text_key) {
-                const auto& key = current->values.values[*replacement.primary];
+                const auto& key = ordinary[*replacement.primary];
                 if (const auto* text = std::get_if<std::string>(&key);
                     text && text->size() > paged::kMaxInlinePrimaryKeyBytes) {
                     auto ref =
@@ -3061,15 +3145,28 @@ write_replacement_table(CatalogWriter& writer, const TableReplacement& replaceme
         auto key_root = write_replacement_index(
             writer,
             {table_id, owner.schema_version, source.columns[column].type, static_cast<std::uint32_t>(column)},
-            source, overflow);
+            source, overflow, dense_source);
         if (!key_root) {
             return std::unexpected(std::move(key_root.error()));
         }
         index = *key_root;
     }
-    return write_descriptor(writer, source.name,
-                            {table_id, owner.schema_version, writer.generation, source.row_id_high_water,
-                             source.storage, *schema, *root, index, *segment, source.consolidated_rows});
+    const paged::TableDescriptor descriptor{table_id,
+                                            owner.schema_version,
+                                            writer.generation,
+                                            source.row_id_high_water,
+                                            source.storage,
+                                            *schema,
+                                            *root,
+                                            index,
+                                            *segment,
+                                            source.consolidated_rows};
+    auto entry = write_descriptor(writer, source.name, descriptor);
+    if (entry && witness) {
+        witness->table = descriptor;
+        *construction = witness;
+    }
+    return entry;
 }
 
 } // namespace
@@ -3115,7 +3212,10 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
             write.columns.size() > kMaxColumns || write.row_count > kMaxRows ||
             write.row_count > (kMaxCells - cells) / write.columns.size() ||
             write.consolidated_rows > write.row_count || write.row_count > write.row_id_high_water ||
-            (write.row_count != 0 && !write.read) ||
+            (write.row_count != 0 && !write.read && !write.private_rows) ||
+            (write.private_rows && (write.read || write.private_rows->size() != write.row_count ||
+                                    write.private_rows->column_count() != write.columns.size() ||
+                                    write.private_rows->last_row_id() > write.row_id_high_water)) ||
             (write.storage != StorageMode::column && write.storage != StorageMode::hybrid &&
              write.storage != StorageMode::row) ||
             (write.storage == StorageMode::row && write.consolidated_rows != 0)) {
@@ -3210,6 +3310,9 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
     if (auto admitted = writer.admit_minimum(minimum); !admitted) {
         return std::unexpected(std::move(admitted.error()));
     }
+    writer.try_reserve(minimum);
+    PagedDenseTableConstructions constructions{};
+    std::size_t construction_count = 0;
     std::vector<paged::CatalogNameEntry> names;
     names.reserve(metadata->tables.size() + added);
     auto next = metadata->tables.begin();
@@ -3219,9 +3322,14 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
             names.push_back(retain_name(*next++));
         }
         const auto table_id = replacement.previous ? (next++)->table_id : ++high_water;
-        auto entry = write_replacement_table(writer, replacement, table_id);
+        auto* construction =
+            construction_count < constructions.size() ? &constructions[construction_count] : nullptr;
+        auto entry = write_replacement_table(writer, replacement, table_id, construction);
         if (!entry) {
             return std::unexpected(std::move(entry.error()));
+        }
+        if (construction && *construction) {
+            ++construction_count;
         }
         names.push_back(std::move(*entry));
     }
@@ -3232,7 +3340,7 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
     if (!target) {
         return std::unexpected(std::move(target.error()));
     }
-    return PagedCatalogCommitPlan(file, *base, *target, std::move(writer).release_images());
+    return PagedCatalogCommitPlan(file, *base, *target, std::move(writer).release_images(), constructions);
 } catch (const std::bad_alloc&) {
 
     return paged::page_error(ErrorCode::limit, "cannot allocate paged table replacement publication");
@@ -3774,7 +3882,7 @@ try_sparse_table_replacement(const paged::File& file, const paged::RootEpoch& la
     if (point.ordinal >= source.row_count) {
         return paged::page_error(ErrorCode::corruption, "paged sparse replacement row is outside its source");
     }
-    auto successor = source.read(point.ordinal);
+    auto successor = source.read_row(point.ordinal);
     if (!successor) {
         return std::unexpected(std::move(successor.error()));
     }
@@ -3818,7 +3926,7 @@ try_sparse_table_replacement(const paged::File& file, const paged::RootEpoch& la
     if (!tail) {
         return std::nullopt;
     }
-    auto preceding = source.read(point.ordinal - 1);
+    auto preceding = source.read_row(point.ordinal - 1);
     if (!preceding) {
         return std::unexpected(std::move(preceding.error()));
     }
@@ -4106,7 +4214,8 @@ Result<std::optional<PagedCatalogCommitPlan>> plan_catalog_primary_append(paged:
 }
 
 /// Keep candidate images private until the file acknowledges its WAL commit.
-[[nodiscard]] Result<void> publish_paged_catalog(paged::File& file, const PagedCatalogCommitPlan& plan) {
+[[nodiscard]] Result<void> publish_paged_catalog(paged::File& file, const PagedCatalogCommitPlan& plan,
+                                                 PagedTableBindingCache* bindings) {
     if (plan.owner_ != &file || plan.page_count() == 0) {
         return paged::page_error(ErrorCode::invalid_argument, "paged catalog plan owner differs");
     }
@@ -4117,7 +4226,15 @@ Result<std::optional<PagedCatalogCommitPlan>> plan_catalog_primary_append(paged:
     if (*base != plan.base_) {
         return paged::page_error(ErrorCode::conflict, "paged catalog plan base changed");
     }
-    return std::visit([&](const auto& source) { return file.commit(plan.target_, source); }, plan.images_);
+    auto committed =
+        std::visit([&](const auto& source) { return file.commit(plan.target_, source); }, plan.images_);
+    if (committed && bindings) {
+        const auto& owner = file.published_epoch_for_writer();
+        if (owner && owner->anchor() == plan.target_ && file.owns_epoch_owner(owner)) {
+            bindings->publish_constructions(owner, plan.constructions());
+        }
+    }
+    return committed;
 }
 
 } // namespace glifistore::detail

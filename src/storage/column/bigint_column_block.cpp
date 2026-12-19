@@ -392,6 +392,25 @@ Result<std::optional<std::int64_t>> BigintColumnBlockView::value_at(std::size_t 
     return from_rank(width_ == 0 ? base_ : base_ + read_delta(deltas_, row, width_));
 }
 
+Result<void> BigintColumnBlockView::copy_dense_values(std::span<std::int64_t> output) const noexcept {
+    if (has_nulls() || output.size() != rows_) {
+        return glifistore::detail::failure_with_optional_text(ErrorCode::invalid_argument,
+                                                              "invalid dense BIGINT block destination");
+    }
+    if (width_ == 0) {
+        std::ranges::fill(output, from_rank(base_));
+    } else if (!visit_byte_delta_width(width_, [&]<core::UnsignedInteger T> noexcept {
+                   for (std::size_t row = 0; row < rows_; ++row) {
+                       output[row] = from_rank(base_ + read_dense_delta<T>(deltas_, row));
+                   }
+               })) {
+        for (std::size_t row = 0; row < rows_; ++row) {
+            output[row] = from_rank(base_ + read_delta(deltas_, row, width_));
+        }
+    }
+    return {};
+}
+
 /// Build an inclusive selection from validity and the matching packed-delta kernel.
 BigintBlockSelection BigintColumnBlockView::select_inclusive(std::int64_t lower,
                                                              std::int64_t upper) const noexcept {

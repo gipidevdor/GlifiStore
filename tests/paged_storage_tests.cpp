@@ -347,6 +347,72 @@ void expect_pair(const std::filesystem::path& path, const std::vector<std::byte>
             "main and WAL bytes match the independent oracle");
 }
 
+/// Compare a larger bounded fixture without growing the ordinary small-file read helper.
+void expect_file_exact(const std::filesystem::path& path, std::span<const std::byte> expected) {
+    require(std::filesystem::file_size(path) == expected.size(), "exact file extent");
+    std::ifstream input(path, std::ios::binary);
+    std::array<std::byte, kPageBytes> scratch;
+    while (!expected.empty()) {
+        const auto count = std::min(expected.size(), scratch.size());
+        auto bytes = std::span{scratch}.first(count);
+        input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(count));
+        require(input.good() && std::ranges::equal(bytes, expected.first(count)), "exact large file bytes");
+        expected = expected.subspan(count);
+    }
+}
+
+constexpr TestRoot kLargeStagedTarget{2, 260, 260};
+
+/// The large fixture crosses eight 32-frame groups and has a one-frame tail.
+std::vector<TestImage> large_staged_images(const RecoveryFixture& fixture) {
+    std::vector<TestImage> all;
+    all.reserve(kLargeStagedTarget.high_water);
+    all.append_range(fixture.original);
+    for (auto id = fixture.base.high_water + 1; id < kLargeStagedTarget.root; ++id) {
+        all.push_back(id == 5 ? fixture.added[1]
+                              : page(fixture.identity, 7, id, 2, std::array{std::byte{0x71}}));
+    }
+    all.push_back(root_set(fixture.identity, kLargeStagedTarget, 5, 2));
+    return all;
+}
+
+/// The larger transfer window and its optional-allocation fallback persist identical bytes.
+void staged_large_window_equivalence(const Scratch& scratch, const RecoveryFixture& fixture) {
+    const auto all = large_staged_images(fixture);
+    const auto added = std::span{all}.subspan(fixture.original.size());
+    auto staged = take(paged::StagedPageImages::create(added.size()));
+    success(staged.append(added.subspan(1)));
+    const auto rejected = staged.append(added.first(2));
+    require(!rejected && rejected.error().code == ErrorCode::limit && staged.size() == added.size() - 1,
+            "a whole over-quota resident prefix leaves the acknowledged tail intact");
+    success(staged.prepend(added.front()));
+    const auto expected = checkpoint(fixture.identity, kLargeStagedTarget, all);
+    for (const bool fallback : {false, true}) {
+        const auto path = scratch.path(fallback ? "large-staged-fallback" : "large-staged-window");
+        write_file(path, fixture.base_main());
+        write_file(wal_path(path), {});
+        auto file = take(paged::File::open(path));
+        if (fallback) {
+            glifistore::Result<void> result;
+            {
+                const glifistore::test::AllocationFailure exhausted{
+                    glifistore::test::AllocationLimits{.maximum_bytes = 16 * kPageBytes}};
+                result = file->commit(wire_anchor(fixture, kLargeStagedTarget), staged);
+            }
+            success(std::move(result));
+        } else {
+            success(file->commit(wire_anchor(fixture, kLargeStagedTarget), staged));
+        }
+        file.reset();
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) == wire_anchor(fixture, kLargeStagedTarget),
+                "the selected transport acknowledges its exact large target");
+        file.reset();
+        expect_file_exact(path, expected);
+        expect_file_exact(wal_path(path), {});
+    }
+}
+
 /// Reopens the selected root, checks its catalog link and compares main and retired WAL bytes.
 void expect_ready(const std::filesystem::path& path, const RecoveryFixture& fixture, TestRoot root,
                   const std::vector<std::byte>& expected, paged::PageRef catalog = {}) {
@@ -1697,6 +1763,7 @@ void interrupted_staged_commit(const Scratch& scratch, const RecoveryFixture& fi
 
     struct ScratchCut {
         fault::Effect effect;
+        std::size_t prefix = 37;
         bool fired = false;
         bool unlinked = false;
 
@@ -1707,7 +1774,7 @@ void interrupted_staged_commit(const Scratch& scratch, const RecoveryFixture& fi
                 cut.fired = true;
                 std::error_code error;
                 cut.unlinked = !std::filesystem::exists(event.path, error) && !error;
-                return {cut.effect, cut.effect == fault::Effect::write_prefix ? 37U : 0U};
+                return {cut.effect, cut.effect == fault::Effect::write_prefix ? cut.prefix : 0U};
             }
             return {};
         }
@@ -1723,9 +1790,16 @@ void interrupted_staged_commit(const Scratch& scratch, const RecoveryFixture& fi
                 "private prefix failure on an unlinked file does not consume quota");
     }
     expect_pair(path, base, {});
-    for (const auto& image : fixture.added) {
-        success(staged.append(image));
+    {
+        ScratchCut scratch_cut{fault::Effect::write_prefix, kPageBytes + 37};
+        fault::Observer prepare_observer{&scratch_cut, ScratchCut::observe};
+        const fault::ObserverScope scope(prepare_observer);
+        const auto failure = staged.append(std::span<const TestImage>{fixture.added});
+        require(scratch_cut.fired && scratch_cut.unlinked && !failure &&
+                    failure.error().code == ErrorCode::io && staged.size() == 0,
+                "a partially transferred contiguous prefix across page boundaries consumes no quota");
     }
+    success(staged.append(std::span<const TestImage>{fixture.added}));
 
     constexpr CutPoint cut{"staged-install-recovery",   false, write,           before,
                            kDataStart + 3 * kPageBytes, 1,     kPageBytes + 19, true};
@@ -1750,6 +1824,57 @@ void interrupted_staged_commit(const Scratch& scratch, const RecoveryFixture& fi
     torn.insert(torn.end(), prefix.begin(), prefix.end());
     expect_pair(path, torn, fixture.complete_wal());
     expect_ready(path, fixture, fixture.target, target);
+}
+
+/// Native byte cuts beyond the old window recover the exact large base or target.
+void interrupted_large_staged_commit(const Scratch& scratch, const RecoveryFixture& fixture) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const auto all = large_staged_images(fixture);
+    const auto added = std::span{all}.subspan(fixture.original.size());
+    const auto base = fixture.base_main();
+    const auto target = checkpoint(fixture.identity, kLargeStagedTarget, all);
+    const auto wal = redo(fixture.identity, fixture.base, kLargeStagedTarget, added);
+    auto staged = take(paged::StagedPageImages::create(added.size()));
+    success(staged.append(added));
+    constexpr std::array<CutPoint, 2> cuts{{
+        {"large-staged-wal", true, write, before, kWalHeaderBytes, 1, 17 * kFrameBytes + 19, false},
+        {"large-staged-main", false, write, before, kDataStart + 3 * kPageBytes, 1, 17 * kPageBytes + 19,
+         true},
+    }};
+    for (const auto& cut : cuts) {
+        const auto path = scratch.path(cut.name);
+        write_file(path, base);
+        write_file(wal_path(path), {});
+        auto file = take(paged::File::open(path));
+        const auto observed = cut.wal ? wal_path(path) : path;
+        Injection injection{cut, observed};
+        fault::Observer observer{&injection, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto outcome = file->commit(wire_anchor(fixture, kLargeStagedTarget), staged);
+            require(injection.fired && injection.wrote_prefix && !outcome &&
+                        outcome.error().code == ErrorCode::indeterminate,
+                    "the large transfer accepts an exact byte cut beyond the former window");
+        }
+        file.reset();
+        if (cut.wal) {
+            expect_file_exact(path, base);
+            expect_file_exact(wal_path(path), std::span{wal}.first(kWalHeaderBytes + cut.prefix_bytes));
+        } else {
+            auto torn = base;
+            torn.append_range(std::span{target}.subspan(base.size(), cut.prefix_bytes));
+            expect_file_exact(path, torn);
+            expect_file_exact(wal_path(path), wal);
+        }
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) ==
+                    wire_anchor(fixture, cut.recovers_target ? kLargeStagedTarget : fixture.base),
+                "the failed large transfer recovers the prescribed generation");
+        file.reset();
+        expect_file_exact(path, cut.recovers_target ? std::span{target} : std::span{base});
+        expect_file_exact(wal_path(path), {});
+    }
 }
 
 /// Checks that interrupted create preserves exact anchors and the observed WAL namespace.
@@ -2104,6 +2229,7 @@ int main() {
         const RecoveryFixture fixture;
         create_commit_and_lazy_fault_in(scratch, fixture);
         staged_commit_equivalence(scratch, fixture);
+        staged_large_window_equivalence(scratch, fixture);
         replay_binds_admitted_destination(scratch, fixture);
         owned_root_epochs(scratch, fixture);
         owned_epoch_row_scratch(scratch, fixture);
@@ -2128,6 +2254,7 @@ int main() {
         interrupted_open_or_create(fixture);
         interrupted_native_commit(scratch, fixture);
         interrupted_staged_commit(scratch, fixture);
+        interrupted_large_staged_commit(scratch, fixture);
         interrupted_live_windows(scratch, fixture);
         interrupted_reserve_consumption(scratch);
         interrupted_reclamation(scratch);

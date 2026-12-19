@@ -24,6 +24,7 @@ inline constexpr std::size_t kMaxRowValueColumns = 10000;
 inline constexpr std::size_t kMaxRowValueStreamBytes = kMaxRowValueColumns * (5 + kInlineTextBytes);
 inline constexpr std::size_t kMaxInlineRowValueStreamBytes = kMaxInlineRowBytes - 8;
 inline constexpr std::size_t kInlineBigintCellBytes = 9;
+inline constexpr std::uint8_t kInlineBigintCellTag = 1;
 inline constexpr std::size_t kMaxInlineBigintRowColumns =
     kMaxInlineRowValueStreamBytes / kInlineBigintCellBytes;
 inline constexpr auto kRowValueStreamOwnerColumn = std::uint32_t{0xFFFFFFFF};
@@ -66,6 +67,38 @@ struct EncodedRowValues {
 /// Fully initialize an exact-size private output span disjoint from the borrowed values.
 /// A rejected span is left untouched.
 [[nodiscard]] Result<void> encode_inline_bigint_row(std::span<const std::int64_t> values,
+                                                    std::span<std::byte> record) noexcept;
+
+/// A checked, borrowed stream of canonical BIGINT cells. The owner must retain
+/// these exact immutable bytes throughout the borrow.
+class CheckedInlineBigintStream {
+  public:
+    [[nodiscard]] static std::optional<CheckedInlineBigintStream> bind(std::span<const std::byte> cells,
+                                                                       std::size_t columns) noexcept;
+
+    [[nodiscard]] std::size_t size() const noexcept {
+        return cells_.size() / kInlineBigintCellBytes;
+    }
+
+    [[nodiscard]] std::span<const std::byte> cells() const noexcept {
+        return cells_;
+    }
+
+    [[nodiscard]] Result<std::int64_t> at(std::size_t column) const noexcept;
+
+    /// Decode into an exact strided destination disjoint from the borrowed stream.
+    /// Reject an invalid extent before changing the destination.
+    [[nodiscard]] Result<void> copy_strided(std::span<std::int64_t> output,
+                                            std::size_t stride) const noexcept;
+
+  private:
+    explicit CheckedInlineBigintStream(std::span<const std::byte> cells) noexcept : cells_(cells) {}
+
+    std::span<const std::byte> cells_;
+};
+
+/// Copy the already checked stream into the same ordinary inline record framing.
+[[nodiscard]] Result<void> encode_inline_bigint_row(CheckedInlineBigintStream stream,
                                                     std::span<std::byte> record) noexcept;
 
 /// Decode the exact inline bytes of a row already bound to this many NOT NULL BIGINT columns.

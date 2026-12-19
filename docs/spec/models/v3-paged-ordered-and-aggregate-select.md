@@ -24,6 +24,8 @@ any restarted traversal.
 | Aggregate or HAVING demands values | Restart the checked cursor over the same epoch for that expression. Visit members in encounter order and use the ordinary scalar expression and aggregate fold. COUNT star and admitted nonnullable direct counts use group cardinality. | One aggregate result, NULL or the first required expression or storage error. |
 | An evaluated direct BIGINT SUM first demands its column | Resolve the bound ordinal once. On the existing membership replay, charge both the member and expression steps before borrowing each cell. Ignore NULL and add only present integers in encounter order with checked addition. | The same read, NULL result, overflow prefix and exact work boundary as the ordinary fold. |
 | A direct BIGINT SUM already succeeded for this group and source column | Reuse the exact typed value and charge the full original logical fold. The first fold must complete against the checked cursor and membership before its value enters the cache. | The same value or the ordinary logical work limit. A different column still performs its own checked fold in expression order. |
+| Sole direct nonnullable BIGINT SUM, bound unary BIGINT filter on the same column, plain global group and no result window | Reuse a completed group witness for the same file owner, retained anchor, catalog, table, original column ordinal, normalized comparison and bound signed operand. Charge the retained WHERE pass work and let the ordinary direct SUM evaluator charge its retained fold work. | One newly staged scalar row with the current projection label and ordinary group semantics. A miss runs the complete checked membership scan and establishes the fold by checked replay or the proven terminal fold below. |
+| Native direct filtered SUM miss with one compact BIGINT lane | During the ordinary membership pass, privately accumulate the selected signed values while every prefix fits. Establish a successful complete source pass and sufficient replay page allowance. At the original SUM fold boundary, check the exact fold work fits and read the membership words in their original order. | On proof, reuse the private subtotal. On an arithmetic or allowance proof rejection, the unchanged replay determines the first error. |
 | ROW_NUMBER with an empty window specification | Admit all filtered ordinals against the ordinary window cap before evaluating projections. Charge one rank cell per selection. Replay the checked members and derive ROW_NUMBER from their sequential positions. An admitted global group uses position one. | Exact ordinary order and rank values without a retained ranking array. |
 | Restart | Discard current traversal frames and counters. Keep the table, schema, epoch, page reader and remaining statement page allowance. A rejected cursor remains closed. | The next visit begins at the original directory root, with the original per-traversal locator cap. |
 | Failure | Release the private cursor, bitmap and projected rows without publishing a prefix. | The first reached error. |
@@ -109,6 +111,87 @@ with duplicate keys in damaged content, the attempted decode and any
 fallback together remain bounded by O(NC). Result admission, encounter
 order, comparison count and slice stay with the ordinary operator.
 
+### Complete monotone window witness
+
+A successful dense ordered range can also witness the independent
+[relational range](v3-paged-joins.md#reuse-of-complete-ordered-windows)
+when the ordinary cache admits the complete ascending unsliced output.
+The selective cursor supplies the verified primary key on every successful
+step, including a range exclusion. Other output lanes are usable on selection.
+The cursor keeps the same locator, row, byte and read admissions.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Prepare an ascending range with zero offset and absent FETCH, an available cache entry and an issued native owner | Borrow the native cursor and track its previous signed key and live count while executing the ordinary range. | A provisional witness for this owner only. |
+| Visit a checked row | Require strictly increasing encounter keys. Abandon the witness if the live count extends past a nonempty consolidated prefix. Preserve the existing predicate debit, projection and result admission. | A monotone prefix, or ordinary evaluation without a witness. |
+| Complete the ordinary full-source traversal and finish the exact owning result | Retain its complete values, projection ordinals and live count under the existing cache bound. Bind the witness to the registered epoch owner by a weak reference. | A checked interval available for relational reuse, or the ordinary result alone. |
+| Reject, slice, expire or encounter an incompatible shape | Release the provisional witness or use the ordinary route. | No newly reusable proof of complete coverage. |
+
+This adds constant scan state and one signed comparison per reached row
+while the monotonicity check remains active. It adds constant metadata
+to the existing bounded window cache. The existing per-row checks,
+encounter order, projection and first SQL failure still govern the full
+scan. The weak owner does not prolong the lifetime of a retired root.
+
+### Dense native construction witness
+
+A short ascending unsliced unary BIGINT primary-key window can reuse an exact native file's
+canonical full-table construction before its first row scan. This witness
+is bounded in memory and has no persisted representation. It depends on
+the same immutable native owner contract as the retained checked windows.
+A reopened file, callback reader, sparse mutation, mixed placement or
+unproved predecessor has no construction witness. A successful construction
+supplies every row, including every unrequested nonnullable BIGINT cell.
+The directory is built for increasing consecutive positive RowIds and the
+primary keys are checked consecutively in the signed domain. The full row
+writer, column segment writer when applicable, and primary index writer
+still complete their ordinary checks before publication.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Full replacement from one exact immutable private row owner, admitted fixed-width BIGINT schema and pure placement | Observe consecutive RowIds and the unary primary while consuming every checked row. Decline the optional proof on inversion, gap, invalid type or overflow. | A provisional witness with complete signed key and RowId extents, schema width and live count. |
+| Complete canonical table, index and root plan; durable acknowledgement | Bind the completed witness to the new registered file epoch and the exact table descriptor. Retain at most the fixed number of cache entries. | A reusable checked construction witness. Definite rejection and indeterminate publication install no new proof. |
+| Fresh native cursor with the identical owner, table geometry and a short bound interval | Establish ordinary full-source row, cell, byte, visit and checked page-read bounds. Resolve the intersection with the dense key interval using checked distances before any direct data read. Require a nonempty selected extent of at most the live count divided by 256. | Bounded selected ordinal interval or ordinary traversal if admission declines. |
+| All selected rows read and checked using the same saved epoch and their expected RowIds and primary values | Copy owning rows in increasing encounter order. Settle the original predicate charges for the skipped prefix, each selected row and the skipped suffix. Use the ordinary projector, order, slice and result owner. | Exact result and ordinary logical work. A completed ascending unsliced range can retain the ordinary monotone window witness. |
+| Direct read, locator or key mismatch, exhausted private read allowance or allocation failure | Discard private selected rows before committing SQL work and use the fresh ordinary cursor. | Ordinary first reached diagnostic or result. No tentative partial result or work is retained. |
+
+The immutable owner is issued only after the checked canonical image plan
+has been acknowledged under the file's serialization lock. The route
+rechecks file health and exact ownership and never treats numeric root or
+table coordinates alone as sufficient authority. It uses no witness for
+foreign or externally supplied callback bytes. Like other native proof
+reuse, the skipped bytes do not incur physical rereads; a physical I/O
+fault that would occur only on such a reread is outside the invariant of
+unchanged admitted content. Reached selected reads keep checked page roles,
+fences, locator witnesses and typed decoding. Speculative read failure
+re-enters the ordinary route to determine its first checked outcome.
+
+For `N` live rows, `C` columns and `K` matching keys with `K <= 128`,
+the writer observes an additional `O(N)` scalar sequence with constant
+state and the same canonical source passes. The admitted statement keeps
+`O(KC)` private selected cells and at most bounded reader page scratch.
+It resolves `K` direct RowId lookups costing `O(K log P)` page-path work,
+`P` being directory pages, plus the same checked record or segment lane
+decoding for the selected rows. It retains `O(1)` witness metadata per
+entry. No SQL work charge is saved. The bounds include the directory's
+full-source visits, dense inline row bytes or segment group/tile requests;
+the attempted direct read also has its own cap. A failed attempt pays at
+most the bounded `K`-row direct cost before ordinary traversal. An empty
+intersection performs no selected data read and still settles every
+ordinary predicate debit. Exact work/result admission remains the same in
+all cases, including empty and signed endpoint extremes.
+
+Selectivity admission prevents repeated point-directory traversal when a
+short source can be read more cheaply by the sequential cursor. It is a
+cost decision after exact intersection, independent of geometry and
+diagnostic admission, and uses division to avoid overflowing the bound.
+The measured 1,000-row, three-column first JOIN with 16 selected keys
+showed increased latency from repeated directory-page traversal; that
+shape retains the ordinary route. The 100,000- and 1,000,000-row wide
+fixtures with 128 selected keys remain admitted. A disjoint interval
+continues to require no selected data read. Intermediate shapes require
+their own native observations.
+
 An ordinary scalar TEXT range can use the same checked inline TEXT shape as
 negative primary lookup. Prepare the range from the ordinary bound residual
 and apply a pure binary comparison over the identified column, with the
@@ -171,6 +254,123 @@ constant time and space to the ordinary live-locator traversal.
 Verify zero, nonzero, changed and pinned predecessor counts, freshly
 owned paged output, and a damaged uncached directory.
 
+### Completed filtered BIGINT SUM
+
+Under the owning file's commit mutex, up to four constant-size group
+witnesses can be retained for the direct filtered SUM shape in the state
+table. Admission requires the checked projected BIGINT source with row
+records, a sole direct SUM expression and a bound filter on the same
+original nonnullable column. DISTINCT, HAVING, ordering, ranking,
+grouping keys and result windows use ordinary execution. Preparation and
+exact parameter-count validation precede lookup. The file owner and
+exact retained epoch establish immutable source identity. Admission
+requires the native cursor's registered epoch owner as established by
+the file registry. Lookup must match the epoch object and its control
+block through the retained weak reference. The key also
+includes the catalog and table identities, original column ordinal and
+normalized predicate with its bound signed operand.
+
+A witness starts absent. Its miss records the checked group cardinality
+and exact WHERE work from the ordinary complete membership pass. For a
+nonempty group, the checked SUM replay or terminal fold establishes the
+signed integer and its exact fold work, preserving each intermediate
+overflow check in encounter order. An empty group retains the zero cardinality
+and evaluates SUM as NULL through the ordinary evaluator. Advance to
+completed only after successful result staging and final parameter
+validation. A traversal, scratch, arithmetic, work or staging failure,
+including an overflow which the final mathematical sum would cancel,
+leaves this witness absent. Round-robin replacement bounds retained space
+and does not pin roots.
+
+For a completed witness, consume the validated WHERE work at the ordinary
+membership boundary. Seed the statement-local direct SUM fold result only
+for a nonempty group. Its ordinary reuse path consumes the full original
+fold work; the ordinary projection and output admission still execute.
+Thus lookup preserves the logical work, ordered arithmetic prefix and
+final result ownership. An unvalidated owner or epoch, different bound
+filter or unsupported shape requires the ordinary checked traversals.
+Lookup examines at most four keys and retains O(1) space. A hit incurs
+common binding, constant group work and output staging, eliminating the
+two N-row traversals and membership scratch I/O. A miss adds constant
+cache lookup time and space to the terminal fold or replay below. The measured
+reuse opportunity depends on repeated admitted calls in the same epoch.
+Verify changed bound comparisons, predecessor snapshots, empty and
+nonempty groups, overflow prefixes, parameter mismatches, output labels
+and result ownership against the ordinary execution route.
+
+### Proven terminal fold on the first scan
+
+For the same registered native source and direct SUM guard, additionally
+require that preparation selects one compact nonnullable BIGINT lane.
+Bind the nonnullable signed comparison (including constant NULL and
+presence outcomes) before the traversal. On each successful unary projected
+read, consume the original predicate debit and test the native signed cell.
+Only a selected cell invokes the common membership admission and mark.
+The ordinary full row reader, bound Value comparator and membership
+operator remain the reference for unadmitted shapes. During the complete
+checked WHERE and membership traversal, accumulate
+a private signed subtotal in encounter order. Use the same signed
+addition bounds as the ordinary evaluator. Any rejected prefix abandons
+the speculative subtotal and preserves the ordinary scan, membership
+transfer and replay. No arithmetic failure is exposed by speculation.
+Source, WHERE work, row limits and existing membership write failures
+retain their original precedence.
+
+The typed scan does not box the successful unary cell or construct an
+expression context per reached row. The original signed comparison laws
+and NULL predicate behavior hold, and each row settles the same WHERE
+debit before its membership action. Membership and ordered checked
+arithmetic remain identical; any failed terminal proof replays the
+ordinary projected rows in original order. This adds constant native
+scratch and preserves the ordinary O(R) row traversal, O(RC) inline tag
+validation and bounded membership storage. Neither the typed read nor a
+constant false predicate omits a reached page or row admission.
+
+A complete, successful pass establishes every row and projected lane
+that the ordinary replay will reach. The immutable registered native
+epoch is still held by the same file owner. Before taking a terminal
+fold, conservatively prove that replay would fit its remaining source
+page allowance. The first-pass total page use bounds the fresh directory
+and row-record request counts. The directory repeats the same prefix.
+The single retained row-record page can save initial misses, and overflow
+pages take the same checked route. Segment requests require a separate
+bound because nested cached frames can change the request sequence.
+Every reached segment ordinal is in its increasing consolidated prefix.
+For one projected lane, a tile can require at most one witness and one
+column-block request, each with at most the segment directory depth in
+additional requests. Bound all such segment reads, independent of the
+retained frames, plus the manifest. Add this bound conservatively to
+first-pass use. If their sum exceeds the remaining allowance, use the
+ordinary replay. A completed cursor and fresh per-traversal row, cell
+and byte counters ensure the original replay prefix meets those limits.
+The proof applies only to the terminal sole projection in which subsequent
+SQL evaluation cannot consume any replay page allowance.
+
+At the ordinary direct SUM fold boundary, require sufficient logical
+work for all members. Debit precisely two steps per selected member.
+Check the private membership words in increasing order through the last
+selected ordinal, through the same scratch reader that ordinary replay
+uses. Since the private membership writes already succeeded, their
+checked read values establish the same member sequence. Check its
+cardinality. With the arithmetic prefixes and replay allowance already
+proved, no new deterministic source, work or arithmetic failure can
+compete with a membership read failure. The first reached scratch error
+therefore retains precedence. The verified subtotal can seed the
+statement-local direct SUM value. Complete the ordinary expression,
+projection, result staging and final parameter checks as usual.
+
+The read proof relies on the native immutable page contract and excludes
+callback readers. A shortfall in the bound, an overflowing prefix or an
+unsupported binding leaves the original checked replay responsible for
+the outcome. The speculative subtotal and page proof cost O(1) space.
+The accepted first call traverses N live rows once and at most ceil(N/64)
+membership words in order; an ordinary fallback retains both row passes,
+with at most one additional checked addition per matched row. Membership
+storage and its independent scratch I/O remain bounded by the ordinary
+contract. Measure first calls separately from completed witness hits,
+including delta, consolidated, mixed, sparse, no-match, short and
+overflow controls.
+
 For N live rows, WHERE membership occupies at most ceil(N/64) words.
 The initial scan ranges over all reached locators. A global scalar
 aggregate retains a bounded row view and, when needed, one owning running
@@ -193,3 +393,8 @@ filter, an ordered result and an aggregate group. Verify WHERE error
 precedence over aggregate arithmetic and a reached page failure without
 a result prefix. A restart witness checks the exact page allowance and
 the terminal outcome after an exhausted replay.
+
+The `paged_filtered_sum` native test verifies 75,000-row dense and sparse
+membership spills in delta, consolidated and mixed layouts. Its separate
+CTest invocation keeps the ordinary paged execution suite and the spill
+fixture within independently bounded native race checks.

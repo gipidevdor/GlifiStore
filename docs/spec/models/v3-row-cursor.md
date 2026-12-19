@@ -21,6 +21,7 @@ has no authority once its checkpoint is released.
 | Start | Validate the anchor, table ID, logical revision, directory reference and reader. An admitted empty directory ends immediately. No row value is loaded. |
 | Descend | Charge one page visit before invoking the reader. Check the directory page's extent, binding, exact lower fence, inherited exclusive upper fence and decreasing level. Extend the private stack by one checked level. |
 | Visit | Consume the next entry from the current leaf. Check strictly increasing RowId, high-water mark and version against the bound table. Skip a tombstone. Return the complete locator of a live row without reading its payload. The caller controls subsequent row-value I/O. |
+| Synchronous complete visit | Traverse the same admitted path and leaf entries. After each checked live locator, invoke the borrowed visitor and settle its result before checking any next entry or page. The visitor does not retain the locator, reenter the cursor or change the epoch. | The same ordered locator sequence, page and row visits, or the first directory or visitor failure. The terminal cursor releases traversal state. |
 | Ascend | Reuse or release finished node storage. Continue with the next checked child in encounter order before requesting another row. |
 | End or reject | An exhausted cursor returns end on future calls. A rejected read releases traversal state and closes the cursor. The first call reports its checked error and emits no partial locator. A subsequent call after rejection reports closed. |
 
@@ -39,3 +40,8 @@ bounds `H` to 32 and `C` to 256. Auxiliary space is `O(H)` pages and
 positions. Emitted locators own constant space. There is no materialized
 row-count-sized array. Include empty, wide and fragmented trees, exact
 budgets, early stop, corruption and terminal read-error witnesses.
+The synchronous complete visitor shares the individual-step traversal and
+requires one bounded callback owner, constant per-entry scratch and no
+extra pages. Visitor rejection consumes only the prefix through that
+locator. Tombstones and exact page and row budget boundaries have the same
+positions as in the individual-step reader.

@@ -360,7 +360,7 @@ Result<std::uint64_t> PagedRowSpool::append(const Row& row, std::uint64_t row_id
     return row_limit();
 }
 
-Result<Row> PagedRowSpool::read(std::uint64_t offset, std::uint64_t* successor, std::uint64_t* row_id) try {
+Result<PagedRowSpool::CheckedFrame> PagedRowSpool::read_frame(std::uint64_t offset) {
     if (!file_) {
         return failure_with_optional_text(ErrorCode::closed, "private SQL rows are closed");
     }
@@ -389,18 +389,34 @@ Result<Row> PagedRowSpool::read(std::uint64_t offset, std::uint64_t* successor, 
     if (record_checksum(metadata, bytes_) != checksum) {
         return invalid_record();
     }
-    Row row;
-    row.values.reserve(degree);
-    std::span<const std::byte> remaining{bytes_};
-    std::uint64_t id = 0;
+    return CheckedFrame{degree, body_size, bytes_};
+}
+
+std::optional<std::uint64_t>
+PagedRowSpool::decode_identity(std::span<const std::byte>& bytes) const noexcept {
     if (identity_ == IdentityMode::row_id) {
-        const auto decoded = take_read<std::uint64_t>(remaining);
-        if (!decoded || *decoded == 0) {
-            return invalid_record();
+        if (bytes.size() < kIdentityBytes) {
+            return std::nullopt;
         }
-        id = *decoded;
+        const auto decoded = core::read_le<std::uint64_t>(bytes.first<kIdentityBytes>());
+        if (decoded == 0) {
+            return std::nullopt;
+        }
+        bytes = bytes.subspan(kIdentityBytes);
+        return decoded;
     }
-    for (std::uint32_t index = 0; index < degree; ++index) {
+    return 0;
+}
+
+Result<Row> PagedRowSpool::decode_frame(CheckedFrame frame, std::uint64_t& id) const {
+    Row row;
+    row.values.reserve(frame.degree);
+    auto remaining = frame.body;
+    const auto identity = decode_identity(remaining);
+    if (!identity) {
+        return invalid_record();
+    }
+    for (std::uint32_t index = 0; index < frame.degree; ++index) {
         auto cell = decode_cell(remaining);
         if (!cell) {
             return std::unexpected(std::move(cell.error()));
@@ -410,14 +426,50 @@ Result<Row> PagedRowSpool::read(std::uint64_t offset, std::uint64_t* successor, 
     if (!remaining.empty()) {
         return invalid_record();
     }
+    id = *identity;
+    return row;
+}
+
+Result<Row> PagedRowSpool::read(std::uint64_t offset, std::uint64_t* successor, std::uint64_t* row_id) try {
+    auto frame = read_frame(offset);
+    if (!frame) {
+        return std::unexpected(std::move(frame.error()));
+    }
+    std::uint64_t id = 0;
+    auto row = decode_frame(*frame, id);
+    if (!row) {
+        return row;
+    }
     if (successor) {
         // The frame extent was checked against the remaining file size before decoding.
-        *successor = offset + kRecordOverhead + body_size;
+        *successor = offset + kRecordOverhead + frame->body_size;
     }
     if (row_id) {
         *row_id = id;
     }
     return row;
+} catch (const std::bad_alloc&) {
+
+    return row_limit();
+}
+
+Result<PagedPrivateRow> PagedRowSpool::read_bigint_stream(std::uint64_t offset, std::size_t width) try {
+    auto frame = read_frame(offset);
+    if (!frame) {
+        return std::unexpected(std::move(frame.error()));
+    }
+    static_assert(storage::paged::kInlineBigintCellBytes == kTagBytes + sizeof(std::uint64_t));
+    static_assert(storage::paged::kInlineBigintCellTag == std::to_underlying(Tag::bigint));
+    if (frame->degree == width) {
+        auto cells = frame->body;
+        if (const auto id = decode_identity(cells); id) {
+            if (const auto stream = storage::paged::CheckedInlineBigintStream::bind(cells, width)) {
+                return PagedPrivateRow{*id, *stream};
+            }
+        }
+    }
+    std::uint64_t id = 0;
+    return decode_frame(*frame, id).transform([&](Row&& row) { return PagedPrivateRow{id, std::move(row)}; });
 } catch (const std::bad_alloc&) {
 
     return row_limit();

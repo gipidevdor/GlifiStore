@@ -50,8 +50,9 @@ most two logarithmic lookups and one `O(C)` shape check before ordinary work.
 
 ## Exact sort work on the qualified native library
 
-The platform adapter admits Apple arm64 Clang build `21000401`,
-libc++ header version `220106` and macOS SDK `270200` or `270300`.
+The platform adapter admits Apple arm64 Clang build `21000401` with
+macOS SDK `270200` or `270300`, and build `21000503` with SDK
+`270300`. Both require libc++ header version `220106`.
 Debug hardening and unspecified-order randomization must be disabled.
 The exact SDK admission is a checked dependency of the native comparison
 strategy. The library's
@@ -70,7 +71,7 @@ native compiler, SDK and library combinations.
 | --- | --- |
 | The compiler, SDK and libc++ combination admits the known comparison schedule | The executor may select its qualified physical strategy. Preserve the ordinary comparison order, the work debit for each reached comparison, representative and tied-key order, and the same first checked failure. |
 | A dependency differs | Select the ordinary executor. Physical admission takes constant time without I/O. |
-| The SDK admission expands | Compare the transitive library sources and active compile choices for sorting and tree membership. Run actual native comparison traces, SQL boundary and failure cases, and paired Release controls before accepting the new SDK. |
+| The compiler or SDK admission expands | Compare the transitive library sources and active compile choices for sorting and tree membership. Run actual native comparison traces, SQL boundary and failure cases, and paired Release controls before accepting the new combination. |
 
 The admission is also shared by paged sort and ranking coordinates, bounded
 sort windows, ordered join and subquery coordinates, DISTINCT membership,

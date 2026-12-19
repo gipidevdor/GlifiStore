@@ -1,7 +1,10 @@
 /build/
 /.tools/
+/.cache/
 /CMakeUserPresets.json
-/.DS_Store
+.DS_Store
+__pycache__/
+*.pyc
 *.gsdb
 *.gsdb.wal
 *.gsdb.lock

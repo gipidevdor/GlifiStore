@@ -28,6 +28,7 @@ class RowDirectoryCursor {
 
   public:
     using Reader = std::function<Result<void>(PageRef, PageKind, std::span<std::byte>)>;
+    using Visitor = std::function<Result<void>(const RowDirectoryEntry&)>;
 
     /// Retain the checked epoch and a copy of the callback. Open performs no I/O.
     /// The caller serializes access and keeps the bound table and callback's borrowed
@@ -46,6 +47,10 @@ class RowDirectoryCursor {
     /// remain unread. Consume returned coordinates only under the retained checkpoint.
     /// An error closes the traversal and is returned by the call that encounters it.
     [[nodiscard]] Result<std::optional<RowDirectoryEntry>> next();
+
+    /// Visit every remaining checked live locator, borrowing it only for the synchronous callback.
+    /// The visitor must not reenter the cursor. A failure ends the traversal at that locator.
+    [[nodiscard]] Result<void> visit_all(const Visitor& visitor);
 
   private:
     explicit RowDirectoryCursor(std::unique_ptr<Impl> impl) noexcept;

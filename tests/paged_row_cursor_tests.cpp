@@ -154,6 +154,21 @@ void fragmented_tree() {
                 "frame reuse preserves emitted values and the retained checkpoint");
     }
     require(!registry->oldest_live_generation(), "destruction releases the retained epoch");
+    pages.visited.clear();
+    auto complete =
+        take(paged::RowDirectoryCursor::open(register_epoch(*registry), kDescriptor, pages.reader(), {7, 9}));
+    std::vector<paged::RowDirectoryEntry> received;
+    const auto visit = [&](const paged::RowDirectoryEntry& entry) -> Result<void> {
+        received.push_back(entry);
+        return {};
+    };
+    require(complete.visit_all(visit).has_value() &&
+                received == std::vector{record(3), record(9), segment, record(22, 949), record(9000, 948)} &&
+                pages.visited ==
+                    std::vector<paged::PageRef>{kDirectory, left, first, second, right, third, last},
+            "complete visitor keeps individual locator order and exact page and slot budgets");
+    require(complete.visit_all(visit).has_value() && received.size() == 5 && !take(complete.next()),
+            "a completed visitor and individual reader share the clean end state");
 }
 
 /// Exercise a leaf's maximum slot count and entry exhaustion including dead rows.
@@ -179,9 +194,23 @@ void wide_leaf_budget() {
     rejects(exhausted.next(), ErrorCode::closed, "entry exhaustion closes the cursor");
     require(pages.visited.size() == 2, "entry exhaustion causes no extra page reads");
 
+    auto visitor_exhausted =
+        take(paged::RowDirectoryCursor::open(epoch, kDescriptor, pages.reader(), {1, entries.size() - 1}));
+    std::size_t visited = 0;
+    const auto rejected =
+        visitor_exhausted.visit_all([&](const paged::RowDirectoryEntry& entry) -> Result<void> {
+            require(entry == record(1), "complete visitor receives only the live prefix");
+            ++visited;
+            return {};
+        });
+    require(!rejected && rejected.error().code == ErrorCode::limit && visited == 1 &&
+                pages.visited.size() == 3,
+            "visitor charges each trailing tombstone after emitting the available live prefix");
+    rejects(visitor_exhausted.next(), ErrorCode::closed, "a failed complete visitor closes individual reads");
+
     auto page_limited = take(paged::RowDirectoryCursor::open(epoch, kDescriptor, pages.reader(), {0, 1}));
     rejects(page_limited.next(), ErrorCode::limit, "page budget rejects before calling the reader");
-    require(pages.visited.size() == 2, "zero page budget causes no read");
+    require(pages.visited.size() == 3, "zero page budget causes no read");
 }
 
 /// Treat a canonical empty table separately from invalid checkpoint and descriptor bindings.
@@ -280,6 +309,17 @@ void rejected_successor_and_locator() {
             "the first failure retains the original diagnostic");
     rejects(cursor.next(), ErrorCode::closed, "a rejected cursor cannot retry a partial traversal");
     require(pages.visited.size() == 3, "terminal error causes no retry read");
+    pages.visited.clear();
+    auto visitor = take(paged::RowDirectoryCursor::open(epoch, kDescriptor, pages.reader()));
+    const auto visitor_cut = visitor.visit_all([&](const paged::RowDirectoryEntry& entry) -> Result<void> {
+        require(entry == record(1), "visitor reaches the checked prefix before the competing later read");
+        return std::unexpected(Error{ErrorCode::limit, "visitor rejected prefix", 23});
+    });
+    require(!visitor_cut && visitor_cut.error().code == ErrorCode::limit &&
+                visitor_cut.error().message == "visitor rejected prefix" &&
+                visitor_cut.error().offset == 23 && pages.visited.size() == 2,
+            "visitor rejection precedes the competing successor I/O error");
+    rejects(visitor.next(), ErrorCode::closed, "the rejected visitor leaves no active cursor");
 
     Pages outside;
     outside.branch(kDirectory, 1, {{1, first}, {7, {kAnchor.high_water + 1, 5}}});

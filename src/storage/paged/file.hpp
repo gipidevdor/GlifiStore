@@ -36,6 +36,9 @@ class StagedPageImages {
     ~StagedPageImages();
 
     [[nodiscard]] Result<void> append(const PageImage& image);
+    /// Transfer an already encoded contiguous sequence as one logical append.
+    /// All its ordinals become visible only on complete transfer.
+    [[nodiscard]] Result<void> append(std::span<const PageImage> images);
     /// Place one late-prepared image before the disk tail without rewriting that tail.
     [[nodiscard]] Result<void> prepend(const PageImage& image);
     [[nodiscard]] std::uint64_t size() const noexcept;
