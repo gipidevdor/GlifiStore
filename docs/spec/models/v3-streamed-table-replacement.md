@@ -34,6 +34,19 @@ checked before deriving addresses or borrowing lane spans. The checked
 input must remain unchanged across the additional indexed and column
 passes.
 
+For a dense, non-nullable BIGINT schema within the inline record bound,
+the planner borrows the private table buffer as the sole row authority
+instead of receiving an arbitrary row callback. Bind its exact owner,
+width and admitted row extent at preparation.
+Each ordinal request still admits the spool frame and validates every tag,
+including when building only the unary primary key. The
+[checked stream borrow](v3-private-sql-rows.md#checked-bigint-row-borrow)
+supplies canonical cells for inline row packing and direct key decoding.
+Copy the row into bounded record scratch before requesting another row
+from this owner. An ordinary row returned by the same decoder follows
+the existing geometry, type and index checks in the same order. Column
+transposition and sparse replacement retain the ordinary callback.
+
 For `N` reached rows, `C` columns, `V` typed bytes and `I` index pages,
 row writing uses `O(NC + V)` encoding work plus the existing catalog
 and directory construction. An eligible segment reads its prefix once

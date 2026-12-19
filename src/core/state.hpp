@@ -242,6 +242,7 @@ struct PagedJoinRange {
     std::vector<std::size_t> projections;
     std::size_t live;
     std::vector<std::int64_t> values;
+    std::weak_ptr<const storage::paged::RootEpoch> epoch{};
 };
 
 /// Retain complete narrow results for one file owner under DatabaseState::commit_mutex.
@@ -277,6 +278,13 @@ struct PagedOrderedRange {
     std::vector<std::size_t> projections;
     std::size_t work = 0;
     std::vector<std::int64_t> values{};
+
+    struct Monotone {
+        std::weak_ptr<const storage::paged::RootEpoch> epoch;
+        std::size_t live = 0;
+    };
+
+    std::optional<Monotone> monotone{};
 };
 
 /// Retain completed short windows for one file owner under DatabaseState::commit_mutex.
@@ -292,6 +300,51 @@ struct PagedCheckedCount {
     std::size_t rows;
 };
 
+struct PagedCheckedSumKey {
+    storage::paged::Anchor anchor;
+    storage::paged::PageRef catalog;
+    std::uint64_t table;
+    std::size_t column;
+    unsigned comparison;
+    std::int64_t operand;
+
+    [[nodiscard]] bool operator==(const PagedCheckedSumKey&) const = default;
+};
+
+struct PagedCheckedSum {
+    PagedCheckedSumKey key;
+    std::weak_ptr<const storage::paged::RootEpoch> epoch;
+    std::size_t count;
+    std::int64_t total;
+    std::size_t filter_work;
+    std::size_t fold_work;
+};
+
+/// A completed small BIGINT grouping before result projection and ordering.
+struct PagedCheckedGrouping {
+    static constexpr std::size_t kMaxGroups = 16;
+
+    struct Group {
+        std::int64_t key;
+        std::size_t count;
+    };
+
+    struct Key {
+        storage::paged::Anchor anchor;
+        storage::paged::PageRef catalog;
+        std::uint64_t table;
+        std::size_t column;
+
+        [[nodiscard]] bool operator==(const Key&) const = default;
+    };
+
+    Key key;
+    std::weak_ptr<const storage::paged::RootEpoch> epoch;
+    std::array<Group, kMaxGroups> groups{};
+    std::size_t size = 0;
+    std::size_t work = 0;
+};
+
 /// Retain checked scalar reads under the owning file's commit mutex.
 struct PagedScalarSelectCache {
     PagedTableBindingCache bindings;
@@ -299,6 +352,10 @@ struct PagedScalarSelectCache {
     PagedTextPrimaryGaps text_primary_gaps;
     std::array<std::optional<PagedCheckedCount>, 4> counts{};
     std::size_t next_count = 0;
+    std::array<std::optional<PagedCheckedSum>, 4> sums{};
+    std::size_t next_sum = 0;
+    std::array<std::optional<PagedCheckedGrouping>, 4> groupings{};
+    std::size_t next_grouping = 0;
 };
 
 struct DatabaseState {
@@ -440,6 +497,7 @@ using PagedSelectOverlay = std::function<std::optional<PagedSelectTable>(std::st
 [[nodiscard]] Result<QueryResult>
 run_paged_query(const storage::paged::File& file, std::shared_ptr<const storage::paged::RootEpoch> epoch,
                 const sql::Select& statement, std::span<const Value> parameters, PagedJoinRangeCache& ranges,
+                const PagedOrderedRangeCache& ordered_ranges, PagedTableBindingCache& bindings,
                 QueryPageState* page_state = nullptr, const PagedSelectOverlay* overlay = nullptr);
 /// Admit bound values before the caller opens a page-backed source.
 [[nodiscard]] Result<void> validate_select_parameters(std::span<const Value> parameters);

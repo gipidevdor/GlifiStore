@@ -60,7 +60,145 @@ to request the opt-in fixed-width route. The record includes
 handles unsupported shapes. Add `--one-worker` for a single-participant control
 within that opt-in profile.
 
-### Current native comparison on SDK 27.3
+### Checked private streams and grouped results on SDK 27.3
+
+The [current native campaign](../../engineering/evidence/native-v3-checked-streams-2026-12-19/README.md)
+compares the two exact local V3 sources on Apple M4, SDK 27.3 and Apple
+Clang build 21000503. The 55 stock processes cover both layouts at three
+sizes through 1,000,000 rows and 30 columns. The independent JOIN and
+private planner controls include 40 and 26 additional processes. All
+observations match the exact result oracles.
+
+| Durable SQL, 1,000,000 rows × 30 columns | V3 delta before → after | V3 consolidated before → after | External reference |
+| --- | ---: | ---: | ---: |
+| COUNT, first call | 65.19 → 53.91 ms | 63.79 → 50.68 ms | 24.47 ms |
+| COUNT, repeated | 1.00 → 1.92 µs | 1.13 → 1.00 µs | 23.53 ms |
+| Filtered SUM, first call | 183.38 → 176.35 ms | 134.45 → 130.40 ms | 59.84 ms |
+| Filtered SUM, repeated | 1.58 → 1.58 µs | 1.54 → 1.62 µs | 59.06 ms |
+| Grouped COUNT, first call | 193.87 → 173.79 ms | 150.71 → 124.54 ms | 216.25 ms |
+| Grouped COUNT, repeated | 191.66 ms → 3.33 µs | 148.27 ms → 3.25 µs | 211.31 ms |
+| Point lookup, first call | 110.38 → 97.71 µs | 427.83 → 292.38 µs | 91.13 µs |
+| Point lookup, repeated | 2.38 → 2.67 µs | 2.33 → 2.29 µs | 21.21 µs |
+| First ordered 128-row window | 169.66 → 166.02 ms | 268.21 → 269.52 ms | 0.178 ms |
+| First 16-key join after the covering window | 140.29 → 82.13 µs | 132.71 → 92.04 µs | 40.83 µs |
+| Repeated 16-key join | 43.25 → 16.13 µs | 44.33 → 16.75 µs | 17.00 µs |
+| BEGIN, point UPDATE and rollback | 55.04 → 74.21 µs | 52.58 → 84.50 µs | 25.13 µs |
+| Commit and checkpoint | 1.84 → 1.17 s | 1.82 → 1.19 s | 114.71 ms |
+| Process peak RSS | 16.58 → 16.72 MiB | 19.42 → 19.48 MiB | 11.78 MiB |
+
+The isolated dense private planner at a million rows reduces preparation
+from 1.278 to 0.679 s (-47.0% paired median) and total commit from 1.764
+to 1.183 s (-33.0%). Every main image and retired WAL has the same digest
+within its workload; page count and file extent are unchanged. The stock
+commit improves by 36.3% and 35.5% in paired median. The completed
+grouping hit applies only to admitted single-lane, nonnullable BIGINT
+groups with at most 16 keys and an exact registered owner. The first
+call still performs the complete checked traversal. The selected-column
+point reader validates each reached encoded tile before accessing its
+requested lane.
+
+The isolated JOIN alone on 100,000 rows takes 16.01 ms in delta and
+25.04 ms in consolidated, compared with 17.16 and 33.62 ms previously.
+The rollback control compares an identical prepared point and window
+before and after a JOIN, in 40 further processes. Without the JOIN, the
+first rollback has paired ratios of 0.986 and 1.017. After the JOIN the
+ratios are 1.265 and 1.291. The prior JOIN's preparation benefited the
+following rollback more strongly. The 680 rollback operations retain the
+same exact main and WAL images. The stock COUNT timing samples retain
+the observed variation, including individual microsecond outliers in
+the repeated delta profile. The report retains every paired observation.
+
+The first ordered window continues to require the complete checked
+source traversal. Storage extent, cold SUM, durable commit and peak
+memory remain material differences relative to the reference. The
+protected performance contract's host admission remains inconclusive
+on macOS 26C62; the paired local native results apply to the measured
+host and workloads.
+
+### Prior first-read comparison on SDK 27.3
+
+The [first-read and point-reuse campaign](../../engineering/evidence/native-v3-first-read-staging-2026-12-19/README.md)
+compares the prior accepted V3 source with the next candidate on the same
+Apple M4, SDK 27.3 and Apple Clang build 21000503. Both arms admit the
+reviewed native comparison strategies, and paired Release processes cover
+both layouts through 1,000,000 rows and 30 columns.
+
+| Durable SQL, 1,000,000 rows × 30 columns | V3 delta before → after | V3 consolidated before → after | External reference |
+| --- | ---: | ---: | ---: |
+| Filtered SUM, first call | 362.61 → 178.84 ms | 269.13 → 142.28 ms | 60.08 ms |
+| Filtered SUM, repeated | 1.71 → 1.63 µs | 1.67 → 1.71 µs | 58.99 ms |
+| Point lookup, repeated | 49.33 → 2.21 µs | 242.38 → 2.21 µs | 22.58 µs |
+| Grouped COUNT, repeated | 205.77 → 206.29 ms | 151.24 → 154.86 ms | 210.11 ms |
+| First ordered 128-row window | 175.55 → 178.81 ms | 374.15 → 279.29 ms | 0.169 ms |
+| BEGIN, point UPDATE and rollback | 121.67 → 55.33 µs | 374.46 → 56.42 µs | 24.71 µs |
+| Commit and checkpoint | 1.80 → 1.80 s | 1.80 → 1.81 s | 116.85 ms |
+| Process peak RSS | 16.48 → 16.55 MiB | 19.28 → 19.39 MiB | 11.78 MiB |
+
+A direct nonnullable BIGINT SUM on the filtered column can prove the
+ordered fold during the checked first pass. Speculative overflow or
+insufficient replay allowance takes the ordinary second traversal.
+The native point binding retains one checked fixed-width hit for
+subsequent requests on its exact registered epoch, including eligible
+sparse UPDATEs. Consolidated narrow ordered windows borrow validated
+blocks and decode only the reached key and selected cells.
+
+The independent 100,000-row join control measures an initial row-only
+join at 42.85 → 17.58 ms by retaining the complete selected narrow
+interval for the second operand. Consolidated initial join times are
+34.41 → 34.40 ms. The two paths continue to check their admitted
+source lanes and settle the ordinary work and result ownership.
+
+In the million-row control, consolidated reopen varies from 3.06 to
+5.21 ms, and the first consolidated point read from 435.25 to
+470.67 µs. The full report records each phase and the individual paired
+ratios. The stage allocation experiment was rejected after 56 checked
+observations because append latency increased with a marginal APFS
+allocation gain on large queues. The accepted candidate retains
+the ordinary private staging transport and durable publication contract.
+
+### Previous native comparison on SDK 27.3
+
+The [paired range, aggregate and WAL campaign](../../engineering/evidence/native-v3-range-sum-reuse-2026-12-18/README.md)
+compares the previous revision and the candidate on Apple M4 with Apple
+Clang build 21000503. The previous revision declines the native comparison
+strategies on this compiler. After checking 903 reachable libc++ headers,
+nine preprocessed comparison bodies and the native comparison traces, the
+candidate admits the exact compiler and SDK combination. Both layouts are
+measured in paired Release processes at 1,000, 100,000 and 1,000,000 rows.
+
+| Durable SQL, 1,000,000 rows × 30 columns | V3 delta before → after | V3 consolidated before → after | External reference |
+| --- | ---: | ---: | ---: |
+| COUNT, repeated | 1.08 → 1.13 µs | 1.04 → 1.58 µs | 23.77 ms |
+| Grouped COUNT, repeated | 12.59 s → 207.15 ms | 12.68 s → 155.63 ms | 211.76 ms |
+| Filtered SUM, first call | 363.80 → 366.02 ms | 272.55 → 269.56 ms | 59.28 ms |
+| Filtered SUM, repeated | 364.38 ms → 2.25 µs | 273.02 ms → 1.88 µs | 60.13 ms |
+| First ordered 128-row window | 179.16 → 177.85 ms | 384.74 → 380.15 ms | 0.172 ms |
+| Same ordered window, repeated | 35.46 → 36.75 µs | 36.71 → 34.33 µs | 137.50 µs |
+| First 16-key join after the covering window | 450.31 ms → 148.17 µs | 345.21 ms → 139.21 µs | 39.12 µs |
+| Commit and checkpoint | 1.84 → 1.84 s | 1.83 → 1.81 s | 116.78 ms |
+| Process peak RSS | 24.59 → 16.48 MiB | 22.23 → 19.38 MiB | 11.75 MiB |
+
+The repeated direct filtered BIGINT SUM borrows a completed witness from the
+same registered immutable epoch and charges the original logical work. The
+first SUM establishes that witness with the ordinary checked passes. An
+ascending, complete, narrow ordered window can also cover subsequent derived
+join operands. Isolated 100,000-row controls measure a first join after
+opening at 46.16 ms in delta and 34.87 ms after consolidation. With the
+covering window already established, the first join measures 161.83 and
+162.33 µs, respectively. Window preparation is measured separately.
+
+For 4,097 staged WAL frames the commit median changes from 115.25 to
+109.22 ms, with a paired median ratio of 0.956 and the same measured peak
+RSS. The frame CRC provides the checked embedded page CRC. The first
+ordered window, first filtered SUM, initial join without a covering window,
+durable commit and file size remain significant gaps.
+
+The historical protected performance contract still requires macOS build
+26B131. Local paired measurements use build 26C62. The report retains the
+inconclusive protected admission, exact oracles, observations and verification
+logs for the current host.
+
+### Previous SDK 27.3 comparison
 
 The [paired gap-reduction campaign](../../engineering/evidence/native-v3-gap-reduction-2026-12-15/README.md)
 uses Apple M4 with the same native Release settings for both GlifiStore

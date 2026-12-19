@@ -1,0 +1,110 @@
+Evidence id: GFS-EVID-NATIVE-V3-RANGE-SUM-REUSE-20261218
+Measured base revision: 66d028b801992ffdd960a44f2c1494009d8442ba
+
+Use distinct source trees based on the recorded revision. Apply the retained
+candidate-source.patch.gz to the candidate source or supply a source tree
+matching its recorded manifest. Set source, prior_source, candidate_source,
+prior_release, candidate_release, evidence and scratch to absolute paths.
+Set formatter to the executable matching the recorded .clang-format-version.
+The existing scratch parent must be on the measured filesystem. Results
+paths must be new directories. Technical build switches and paths below use
+the upstream identifiers required by the existing build interface.
+
+Run the mandatory format and format-check on the accepted candidate source
+before generating the Release source manifest:
+
+(cd "$candidate_source" && CLANG_FORMAT="$formatter" scripts/dev.sh format)
+(cd "$candidate_source" && CLANG_FORMAT="$formatter" scripts/dev.sh format-check)
+
+For each source and its corresponding release_build:
+
+CLANG_FORMAT="$formatter" cmake --preset release -G Ninja -S "$source" -B "$release_build" \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+CLANG_FORMAT="$formatter" cmake --build "$release_build" --parallel 3 --target glifistore_reference_scale
+# Final candidate additionally builds every enabled Release verification target.
+CLANG_FORMAT="$formatter" cmake --build "$candidate_release" --parallel 3 --target all glifistore_reference_scale
+
+The compiler admission audit consumes the retained comparison dependency and
+expansion hashes and the actual Release compiler commands. Use the same
+SDK and an empty output pathname. Run the direct activation witness against
+the final candidate source and matching native compiler/SDK.
+
+python3 -B "$evidence/audit-current-comparison.py" \
+  --build "$candidate_release" \
+  --retained "$candidate_source/engineering/evidence/native-v3-gap-reduction-2026-12-15/sdk-comparison-audit.json" \
+  --sdk "$(xcrun --show-sdk-path)" --output "$comparison_audit"
+/usr/bin/c++ -O3 -DNDEBUG -std=c++23 -arch arm64 \
+  -I "$candidate_source/src" -I "$candidate_source/include" \
+  "$evidence/verify-current-comparison-sdk.cpp" \
+  "$candidate_source/src/platform/ordered_sort_work.cpp" -o "$sdk_witness"
+"$sdk_witness"
+
+Run the three comparisons sequentially, with no concurrent build, test or
+benchmark process. The runner source, stock scale executable, stock fixtures
+and support scripts must have their recorded input digests.
+
+python3 -B "$evidence/native-scale.py" \
+  --repo "$candidate_source" --prior-source "$prior_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$scale_results"
+
+python3 -B "$evidence/paired-staged.py" \
+  --repo "$candidate_source" --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$staged_results" \
+  --probe "$candidate_source/engineering/evidence/native-v3-wal-apply-2026-12-15/staged-wal.cpp"
+
+python3 -B "$evidence/paired-join.py" \
+  --repo "$candidate_source" --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$join_results" \
+  --probe "$evidence/join-control.cpp" --pairs 3
+
+Use the accepted pair count recorded in join-environment.json. The join
+runner extracts the identical stock scale C++ translation unit in both
+source trees and renames only its entry point. The generated stock fixture,
+link commands, original seed hashes, per-process records and environment
+manifest establish the reproducible boundary.
+
+The protected invariant qualification records an inconclusive verdict on
+macOS 26C62 because its prescribed host build is 26B131. The local benchmark
+runners compare the actual paired native Release trees on 26C62 and do not
+alter the pinned invariant contract.
+
+For final correctness and race verification, configure separate native
+candidate trees with the sanitizers, tsan and analyze presets, keeping the
+same admitted source, pinned formatter and development library:
+
+for profile in sanitizers tsan analyze; do
+  case "$profile" in
+    sanitizers) profile_build="$sanitizers_build"; profile_target=all ;;
+    tsan) profile_build="$tsan_build"; profile_target=glifistore_race_checks ;;
+    analyze) profile_build="$analyze_build"; profile_target=glifistore_static_checks ;;
+  esac
+  CLANG_FORMAT="$formatter" cmake --preset "$profile" -G Ninja \
+    -S "$candidate_source" -B "$profile_build" \
+    -DGLIFISTORE_SQLITE_REFERENCE=ON \
+    -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+    -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+  CLANG_FORMAT="$formatter" cmake --build "$profile_build" --parallel 3 --target "$profile_target"
+done
+
+CLANG_FORMAT="$formatter" ctest --test-dir "$candidate_release" \
+  --output-on-failure --timeout 120 --no-tests=error --parallel 2
+CLANG_FORMAT="$formatter" ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  ctest --test-dir "$sanitizers_build" --output-on-failure --timeout 120 --no-tests=error --parallel 1
+CLANG_FORMAT="$formatter" TSAN_OPTIONS=halt_on_error=1 \
+  ctest --test-dir "$tsan_build" --output-on-failure --timeout 120 --no-tests=error --parallel 1 -L concurrency
+
+cmake -DBUILD_DIR="$candidate_release" -DCONFIG=Release -P "$candidate_source/scripts/verify-install.cmake"
+cmake -DBUILD_DIR="$sanitizers_build" -DCONFIG=Debug -P "$candidate_source/scripts/verify-install.cmake"
+
+(cd "$candidate_source" && CLANG_FORMAT="$formatter" scripts/dev.sh format-check)
+cmake -DROOT="$candidate_source" -P "$candidate_source/scripts/check-documentation.cmake"
+
+(cd "$candidate_source" && cmake -P scripts/build-pages.cmake)
+
+Preserve the final publication log and source manifest.

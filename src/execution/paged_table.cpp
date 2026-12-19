@@ -106,8 +106,27 @@ Result<PagedWriteRow> PagedTableBuffer::read(std::size_t ordinal) const {
     return PagedWriteRow{id, std::move(*values)};
 }
 
+Result<PagedPrivateRow> PagedTableBuffer::read_bigint_stream(std::size_t ordinal) const {
+    const auto offset = state_->offsets.at(ordinal);
+    if (!offset) {
+        return std::unexpected(offset.error());
+    }
+    auto row = state_->spool->read_bigint_stream(*offset, state_->width);
+    if (!row) {
+        return row;
+    }
+    if (row->id == 0 || row->id > state_->last || row->width() != state_->width) {
+        return invalid_table_frame();
+    }
+    return row;
+}
+
 std::size_t PagedTableBuffer::size() const noexcept {
     return state_->offsets.size();
+}
+
+std::size_t PagedTableBuffer::column_count() const noexcept {
+    return state_->width;
 }
 
 std::uint64_t PagedTableBuffer::last_row_id() const noexcept {

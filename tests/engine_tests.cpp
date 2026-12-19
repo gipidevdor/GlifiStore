@@ -2940,14 +2940,15 @@ void cached_grouping_comparison_budget(const Scratch& scratch) {
     // The first insert needs no comparison. Each duplicate compares both ways at the root.
     static_assert(kProjections * (kRows + 1) + 2 * (kRows - 1) == 10'000'000);
     const auto insert = [](std::size_t count) {
-        std::string sql = "INSERT INTO charged_groups VALUES (0)";
+        std::string sql = "INSERT INTO charged_groups VALUES (0, 0)";
         for (std::size_t row = 1; row < count; ++row) {
-            sql += ", (0)";
+            sql += ", (0, 0)";
         }
         return sql;
     };
     const auto seed = [&](const Database& db) {
-        take(db.execute("CREATE TABLE charged_groups (bucket BIGINT NOT NULL) STORAGE HYBRID"));
+        take(db.execute("CREATE TABLE charged_groups "
+                        "(bucket BIGINT NOT NULL, payload BIGINT NOT NULL) STORAGE HYBRID"));
         auto writer = take(db.begin_transaction());
         const auto batch = insert(kBatch);
         for (std::size_t row = 0; row < kRows / kBatch; ++row) {
@@ -2967,6 +2968,9 @@ void cached_grouping_comparison_budget(const Scratch& scratch) {
         require(result.rows.size() == 1 &&
                     result.rows.front().values == std::vector<Value>(kProjections, std::int64_t{kRows}),
                 "the repeated grouping key preserves every lookup charge at the admitted limit");
+        const auto repeated = take(db.query(projection + suffix));
+        require(repeated.rows.size() == 1 && repeated.rows.front().values == result.rows.front().values,
+                "the completed grouping also fits the exact ordinary work limit");
         const auto rejected = db.query(projection + ", bucket" + suffix);
         require(!rejected && rejected.error().code == ErrorCode::limit &&
                     rejected.error().message == "statement exceeds 10 million execution steps",
@@ -2988,8 +2992,9 @@ void cached_grouping_comparison_budget(const Scratch& scratch) {
     const auto reopened = take(Database::open(path, DatabaseOptions{.max_workers = 1}));
     verify(reopened);
     take(reopened.execute(
-        "INSERT INTO charged_groups VALUES (-16), (16), (-16), (16), (-16), (16), (1), (2), (3), "
-        "(4), (5), (6), (7), (8), (9), (10), (11), (12), (13), (14), (15), (17), (16), (-16)"));
+        "INSERT INTO charged_groups VALUES (-16, 0), (16, 0), (-16, 0), (16, 0), (-16, 0), (16, 0), "
+        "(1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), (10, 0), "
+        "(11, 0), (12, 0), (13, 0), (14, 0), (15, 0), (17, 0), (16, 0), (-16, 0)"));
     const auto groups = take(reopened.query("SELECT bucket, COUNT(*) FROM charged_groups GROUP BY bucket"));
     require(groups.rows.size() == 19 &&
                 groups.rows.front().values == std::vector<Value>{std::int64_t{-16}, std::int64_t{4}} &&
@@ -3002,6 +3007,9 @@ void cached_grouping_comparison_budget(const Scratch& scratch) {
                     std::vector<Value>{static_cast<std::int64_t>(bucket), std::int64_t{1}},
                 "every new representative keeps its exact signed key and count");
     }
+    const auto repeated = take(reopened.query("SELECT bucket, COUNT(*) FROM charged_groups GROUP BY bucket"));
+    require(std::ranges::equal(repeated.rows, groups.rows, {}, &Row::values, &Row::values),
+            "a grouping larger than the witness cap keeps ordinary counts on subsequent scans");
 }
 
 /// Checks dense group counts across cache slots, incomplete calibration and signed bounds.
@@ -8007,9 +8015,11 @@ void paged_bigint_projection_parity(const Scratch& scratch) {
         take(database.execute("CREATE TABLE projected_lanes "
                               "(id BIGINT PRIMARY KEY, n BIGINT NOT NULL, filter_key BIGINT NOT NULL, "
                               "untouched BIGINT NOT NULL) STORAGE COLUMN"));
+        take(database.execute("CREATE TABLE projected_empty (a BIGINT NOT NULL, b BIGINT NOT NULL) "
+                              "STORAGE COLUMN"));
         take(database.execute(
             "INSERT INTO projected_lanes VALUES (1, 9, -1, 9223372036854775807), (2, 7, 3, 71), "
-            "(3, 7, 4, 12), (4, 9, 0, 44)"));
+            "(3, 7, 4, -71), (4, 9, 0, 44)"));
         success(database.consolidate());
         take(database.execute("UPDATE projected_lanes SET n = 9 WHERE id = 2"));
     };
@@ -8020,9 +8030,9 @@ void paged_bigint_projection_parity(const Scratch& scratch) {
         seed(durable);
     }
     const auto paged = take(Database::open(path));
-    const auto verify = [&](std::string_view sql) {
-        const auto expected = take(memory.query(sql));
-        const auto actual = take(paged.query(sql));
+    const auto verify = [&](std::string_view sql, std::span<const Value> parameters = {}) {
+        const auto expected = take(memory.query(sql, parameters));
+        const auto actual = take(paged.query(sql, parameters));
         require(actual.columns == expected.columns &&
                     std::ranges::equal(actual.rows, expected.rows, {}, &Row::values, &Row::values),
                 "projected segment lanes preserve full-schema results across an updated row");
@@ -8035,7 +8045,60 @@ void paged_bigint_projection_parity(const Scratch& scratch) {
     verify("SELECT SUM(n), MIN(filter_key), SUM(n + filter_key) FROM projected_lanes WHERE filter_key >= 0");
     verify("SELECT n + ROW_NUMBER() OVER () FROM projected_lanes WHERE filter_key > 0");
     verify("SELECT n, COUNT(*) FROM projected_lanes WHERE filter_key >= 0 GROUP BY n HAVING n > 7");
+    constexpr auto grouped = "SELECT n AS bucket, COUNT(*) AS frequency FROM projected_lanes "
+                             "GROUP BY n ORDER BY bucket DESC";
+    verify(grouped);
+    verify(grouped);
+    const std::array<Value, 1> increment{std::int64_t{3}};
+    verify("SELECT COUNT(*) + ? AS shifted, n FROM projected_lanes GROUP BY n ORDER BY shifted", increment);
+    verify("SELECT filter_key, COUNT(*) FROM projected_lanes GROUP BY filter_key ORDER BY filter_key");
+    verify(grouped);
+    verify("SELECT a, COUNT(*) FROM projected_empty GROUP BY a ORDER BY a");
+    verify("SELECT a, COUNT(*) FROM projected_empty GROUP BY a ORDER BY a");
+    const auto unexpected_group_parameter = paged.query(grouped, increment);
+    const auto ordinary_group_parameter = memory.query(grouped, increment);
+    require(!unexpected_group_parameter && !ordinary_group_parameter &&
+                unexpected_group_parameter.error().code == ordinary_group_parameter.error().code &&
+                unexpected_group_parameter.error().message == ordinary_group_parameter.error().message,
+            "completed grouping preserves exact parameter admission");
+    auto grouped_pages = take(paged.query_pages(grouped));
+    const auto expected_groups = take(memory.query(grouped));
+    const auto retained_groups = take(grouped_pages.next());
+    require(retained_groups &&
+                std::ranges::equal(*retained_groups, expected_groups.rows, {}, &Row::values, &Row::values) &&
+                std::ranges::equal(grouped_pages.columns(), expected_groups.columns) &&
+                !take(grouped_pages.next()),
+            "a completed grouping stages independent ordered query pages");
     verify("SELECT SUM(n) FROM projected_lanes WHERE filter_key > 100");
+    constexpr auto filtered_sum = "SELECT SUM(n) FROM projected_lanes WHERE n >= ?";
+    const std::array<Value, 1> nine{std::int64_t{9}};
+    const std::array<Value, 1> seven{std::int64_t{7}};
+    const std::array<Value, 1> none{std::int64_t{10}};
+    const std::array<Value, 1> absent{Value{}};
+    verify(filtered_sum, nine);
+    verify(filtered_sum, nine);
+    verify("SELECT SUM(n) AS total FROM projected_lanes WHERE ? <= n", nine);
+    verify(filtered_sum, seven);
+    verify(filtered_sum, none);
+    verify(filtered_sum, none);
+    verify(filtered_sum, absent);
+    verify(filtered_sum, absent);
+    verify("SELECT SUM(n) FROM projected_lanes WHERE n > ?", nine);
+    verify("SELECT SUM(n) FROM projected_lanes WHERE n >= ? FETCH FIRST 0 ROWS ONLY", nine);
+    verify(filtered_sum, nine);
+    auto pages = take(paged.query_pages(filtered_sum, nine));
+    const auto old_rows = take(pages.next());
+    require(old_rows && old_rows->size() == 1 &&
+                old_rows->front().values == std::vector<Value>{std::int64_t{27}},
+            "completed filtered SUM owns its paged result");
+    require(!take(pages.next()), "completed filtered SUM emits precisely one row");
+    const std::array<Value, 2> extra{nine.front(), std::int64_t{0}};
+    const auto rejected_extra = paged.query(filtered_sum, extra);
+    const auto expected_extra = memory.query(filtered_sum, extra);
+    require(!rejected_extra && !expected_extra &&
+                rejected_extra.error().code == expected_extra.error().code &&
+                rejected_extra.error().message == expected_extra.error().message,
+            "completed filtered SUM retains the ordinary final parameter check");
     const auto check_rejection = [&](std::string_view sql, std::string_view diagnostic) {
         const auto expected = memory.query(sql);
         const auto actual = paged.query(sql);
@@ -8048,6 +8111,70 @@ void paged_bigint_projection_parity(const Scratch& scratch) {
     check_rejection("SELECT SUM(untouched) FROM projected_lanes WHERE id <> 4", "BIGINT overflow");
     check_rejection("SELECT SUM(untouched) FROM projected_lanes WHERE 1 / (id - 4) <= 0",
                     "invalid BIGINT division");
+    check_rejection("SELECT SUM(untouched) FROM projected_lanes WHERE untouched >= 0", "BIGINT overflow");
+    check_rejection("SELECT SUM(untouched) FROM projected_lanes WHERE untouched >= 0", "BIGINT overflow");
+    check_rejection("SELECT SUM(untouched) FROM projected_lanes WHERE untouched <> 44", "BIGINT overflow");
+    check_rejection("SELECT COUNT(*) / (n - 9) FROM projected_lanes GROUP BY n", "invalid BIGINT division");
+
+    auto predecessor = take(paged.begin_transaction());
+    const auto predecessor_result = take(predecessor.query(filtered_sum, nine));
+    const auto predecessor_groups = take(predecessor.query(grouped));
+    take(paged.execute("UPDATE projected_lanes SET n = 8 WHERE id = 1"));
+    take(memory.execute("UPDATE projected_lanes SET n = 8 WHERE id = 1"));
+    verify(filtered_sum, nine);
+    verify(filtered_sum, nine);
+    verify(grouped);
+    verify(grouped);
+    const auto pinned = take(predecessor.query(filtered_sum, nine));
+    require(std::ranges::equal(pinned.rows, predecessor_result.rows, {}, &Row::values, &Row::values) &&
+                pinned.rows.front().values == old_rows->front().values,
+            "completed filtered SUM is scoped to the pinned source epoch");
+    const auto pinned_groups = take(predecessor.query(grouped));
+    require(std::ranges::equal(pinned_groups.rows, predecessor_groups.rows, {}, &Row::values, &Row::values),
+            "completed grouping is scoped to its pinned epoch and original grouping lane");
+}
+
+/// Verify first-call direct SUM against ordinary replay across spilled and sparse membership pages.
+void paged_filtered_sum_replay_parity(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr std::int64_t rows = 75'000;
+    const auto database =
+        take(Database::open(scratch.path() / "paged-filtered-sum-replay.gsdb", {.max_workers = 1}));
+    take(database.execute("CREATE TABLE summed_rows (n BIGINT NOT NULL, payload BIGINT NOT NULL) "
+                          "STORAGE COLUMN"));
+    const auto cell = [](std::int64_t row) { return row % 10'000 == 5 ? 500 : row % 17 - 8; };
+    seed_paged_operator_rows(database, "INSERT INTO summed_rows VALUES ", rows,
+                             [&](std::string& insert, std::int64_t row) {
+                                 insert += '(' + std::to_string(cell(row)) + ',' + std::to_string(row) + ')';
+                             });
+    constexpr std::string_view direct = "SELECT SUM(n) AS total FROM summed_rows WHERE n >= ?";
+    constexpr std::string_view ordinary = "SELECT SUM(n) + 0 AS total FROM summed_rows WHERE n >= ?";
+    const auto verify = [&](std::int64_t bound, std::optional<std::int64_t> tail) {
+        std::int64_t expected = 0;
+        for (std::int64_t row = 0; row < rows; ++row) {
+            if (const auto value = cell(row); value >= bound) {
+                expected += value;
+            }
+        }
+        if (tail && *tail >= bound) {
+            expected += *tail;
+        }
+        const std::array<Value, 1> parameters{bound};
+        const auto actual = take(database.query(direct, parameters));
+        const auto replay = take(database.query(ordinary, parameters));
+        require(
+            actual.columns == replay.columns && actual.rows.size() == 1 && replay.rows.size() == 1 &&
+                actual.rows.front().values == std::vector<Value>{expected} &&
+                actual.rows.front().values == replay.rows.front().values,
+            "the first filtered SUM preserves ordinary signed fold order across private membership pages");
+    };
+    verify(-3, std::nullopt);
+    verify(500, std::nullopt);
+    success(database.consolidate());
+    verify(-3, std::nullopt);
+    verify(500, std::nullopt);
+    take(database.execute("INSERT INTO summed_rows VALUES (500, 75000)"));
+    verify(500, 500);
 }
 
 /// A terminal COUNT(*) settles the ordinary JOIN guards without retaining cells.
@@ -8440,6 +8567,12 @@ int main(int argc, char** argv) {
             ordered_text_key_intervals(scratch);
             cached_grouping_comparison_budget(scratch);
             std::cout << "paged execution tests passed\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view{argv[1]} == "--paged-filtered-sum") {
+            Scratch scratch;
+            paged_filtered_sum_replay_parity(scratch);
+            std::cout << "paged filtered SUM tests passed\n";
             return 0;
         }
         if (argc == 2 && run_paged_operator_test(argv[1])) {

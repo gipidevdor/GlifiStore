@@ -163,6 +163,21 @@ void directory_pages() {
     auto invalid = take(paged::encode_page(paged::PageKind::row_directory, kLeft, kIdentity, body));
     rejects(paged::RowDirectoryView::open(invalid, kLeft, kIdentity, kTable), ErrorCode::corruption,
             "noncanonical tombstone location bytes reject after sealing");
+    write(body, 64 + 24, std::uint64_t{0});
+    write(body, 56, std::uint16_t{0});
+    invalid = take(paged::encode_page(paged::PageKind::row_directory, kLeft, kIdentity, body));
+    rejects(paged::RowDirectoryView::open(invalid, kLeft, kIdentity, kTable), ErrorCode::corruption,
+            "zero record slot rejects before any checked leaf lookup");
+    write(body, 56, std::uint16_t{1});
+    write(body, 136, std::uint64_t{0});
+    invalid = take(paged::encode_page(paged::PageKind::row_directory, kLeft, kIdentity, body));
+    rejects(paged::RowDirectoryView::open(invalid, kLeft, kIdentity, kTable), ErrorCode::corruption,
+            "zero segment identity in an otherwise valid tail rejects before any leaf lookup");
+    write(body, 136, std::uint64_t{317});
+    write(body, 129, std::uint8_t{1});
+    invalid = take(paged::encode_page(paged::PageKind::row_directory, kLeft, kIdentity, body));
+    rejects(paged::RowDirectoryView::open(invalid, kLeft, kIdentity, kTable), ErrorCode::corruption,
+            "reserved location byte in a later slot rejects before any leaf lookup");
 
     const auto root = take(paged::encode_row_directory_branch(kRoot, kIdentity, kTable, 1, kChildren));
     std::array<std::byte, 64> branch{};

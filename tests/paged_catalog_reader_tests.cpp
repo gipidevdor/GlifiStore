@@ -489,6 +489,73 @@ void verify_native_binding_cache(const std::filesystem::path& directory) {
     require(&unrelated.schema() != &retained.schema(), "equal coordinates in separate owners cannot share");
 }
 
+/// Compare owning retained BIGINT hits and a sparse mutation probe with checked point reads.
+void verify_native_bigint_point_cache(const std::filesystem::path& path, bool consolidated) {
+    using detail::PagedTableCursor;
+    using detail::PagedTableReadLimits;
+    {
+        const auto db = take(Database::open(path));
+        take(db.execute("CREATE TABLE points (a BIGINT NOT NULL, id BIGINT PRIMARY KEY, b BIGINT NOT NULL)"));
+        take(db.execute("INSERT INTO points VALUES (3, 9, 2), (7, 4, 8), (13, 1, 14)"));
+        if (consolidated) {
+            success(db.consolidate());
+        }
+    }
+    const auto file = take(paged::File::open(path));
+    const auto epoch = take(file->pin_root_epoch());
+    const auto metadata = take(detail::read_paged_catalog_metadata(*file, *epoch, {}));
+    require(metadata.tables.size() == 1, "the native point fixture owns one checked table");
+    const auto& descriptor = metadata.tables.front().table;
+    require(descriptor.segment_manifest.is_null() != consolidated,
+            "the point fixture uses the requested physical placement");
+    const Value key{std::int64_t{4}};
+    const std::vector<Value> expected{std::int64_t{7}, std::int64_t{4}, std::int64_t{8}};
+    std::uint64_t requests = 0;
+    const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+        ++requests;
+        return file->read_snapshot_page(*epoch, ref, kind, bytes);
+    };
+    auto ordinary = take(PagedTableCursor::open(epoch, "points", read));
+    const auto original = take(ordinary.find_primary(key));
+    require(original && original->values == expected, "the ordinary point reads all checked integer cells");
+    const auto full_budget = requests;
+    detail::PagedTableBindingCache cache;
+    const auto cached = [&](PagedTableReadLimits limits = {}) {
+        return take(PagedTableCursor::open(epoch, "points", *file, limits, &cache));
+    };
+
+    auto first = cached();
+    auto owned = take(first.find_primary(key));
+    require(owned && owned->values == expected, "native binding retains a completed checked hit");
+    owned->values[0] = std::int64_t{999};
+    auto exact = cached({.max_page_reads = full_budget, .row_bytes = 27});
+    const auto repeated = take(exact.find_primary(key));
+    require(repeated && repeated->values == expected,
+            "retained hit returns an independent result at the exact page and row allowance");
+    auto probe = cached();
+    const auto staged = take(probe.probe_mutation_point(descriptor, key));
+    require(staged && staged->row_id == 2 && staged->values.values == expected,
+            "sparse mutation borrows the same checked hit identity and original cells");
+
+    const auto compare_rejection = [&](PagedTableReadLimits limits) {
+        auto normal = take(PagedTableCursor::open(epoch, "points", *file, limits));
+        auto retained = cached(limits);
+        const auto a = normal.find_primary(key);
+        const auto b = retained.find_primary(key);
+        require(!a && !b && a.error().code == b.error().code && a.error().message == b.error().message,
+                "a retained hit declines a tighter physical allowance in ordinary diagnostic order");
+    };
+    compare_rejection({.max_page_reads = full_budget - 1});
+    compare_rejection({.row_bytes = 26});
+    auto miss = cached();
+    require(!take(miss.find_primary(Value{std::int64_t{5}})),
+            "an exact hit witness cannot establish absence for a different key");
+    auto again = cached();
+    const auto again_row = take(again.find_primary(key));
+    require(again_row && again_row->values == expected,
+            "a rejected or absent point preserves the earlier checked hit");
+}
+
 /// Builds three live TEXT rows and an index that omits one of them.
 Fixture text_gap_fixture(const Value& omitted) {
     Fixture fixture;
@@ -524,6 +591,64 @@ Fixture text_gap_fixture(const Value& omitted) {
     fixture.catalog_root(fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names)),
                          table);
     return fixture;
+}
+
+/// A completed native unary projection can conservatively certify its remaining replay allowance.
+void verify_native_unary_replay(const std::filesystem::path& path) {
+    using detail::PagedTableCursor;
+    using detail::PagedTableReadLimits;
+    const auto file = take(paged::File::open(path));
+    const auto epoch = take(file->pin_root_epoch());
+    constexpr std::array<std::size_t, 1> lane{1};
+    const auto prepare = [&](PagedTableCursor& cursor) {
+        success(
+            cursor.prepare_projected_bigints(lane, PagedTableCursor::BigintProjection::include_row_records));
+        require(!cursor.completed_projected_replay_fits(),
+                "an incomplete unary scan permits no replay proof");
+    };
+    const auto visit = [](PagedTableCursor& cursor) {
+        std::vector<std::int64_t> values;
+        Row row;
+        while (take(cursor.next_projected_bigints_into(row))) {
+            values.push_back(std::get<std::int64_t>(row.values.front()));
+        }
+        return values;
+    };
+    std::uint64_t requests = 0;
+    const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+        ++requests;
+        return file->read_snapshot_page(*epoch, ref, kind, bytes);
+    };
+    auto callback = take(PagedTableCursor::open(epoch, "points", read));
+    prepare(callback);
+    const auto expected = visit(callback);
+    require(expected.size() == 3 && !callback.completed_projected_replay_fits(),
+            "a callback traversal cannot certify native replay allowance");
+    auto exhausted = take(
+        PagedTableCursor::open(epoch, "points", *file, PagedTableReadLimits{.max_page_reads = requests}));
+    prepare(exhausted);
+    require(visit(exhausted) == expected && !exhausted.completed_projected_replay_fits(),
+            "a successful full scan can exhaust its replay allowance");
+    success(exhausted.rewind());
+    rejects(exhausted.next_projected_bigints(), ErrorCode::limit,
+            "ordinary replay observes its exhausted budget");
+
+    const auto ample =
+        requests * 2 + paged::bigint_segment_unary_replay_page_bound(callback.consolidated_rows());
+    auto certified =
+        take(PagedTableCursor::open(epoch, "points", *file, PagedTableReadLimits{.max_page_reads = ample}));
+    prepare(certified);
+    require(visit(certified) == expected && certified.completed_projected_replay_fits(),
+            "complete native unary scan certifies sufficient replay allowance");
+    success(certified.rewind());
+    require(visit(certified) == expected && !certified.completed_projected_replay_fits(),
+            "certified ordinary replay succeeds and cannot issue a first-pass proof again");
+
+    auto mixed = take(PagedTableCursor::open(epoch, "points", *file));
+    prepare(mixed);
+    require(take(mixed.next()).has_value(), "mixed fixture starts with a full-width row");
+    require(visit(mixed).size() == expected.size() - 1 && !mixed.completed_projected_replay_fits(),
+            "mixed cursor readers cannot establish the single-lane proof");
 }
 
 /// Reuse requires an exact owner and admitted traversal even for an index miss.
@@ -649,6 +774,10 @@ void local_and_persisted() {
             "reopen and read the complete typed row through the V3 page cache");
     verify_native_point_binding(*file);
     verify_native_binding_cache(scratch.root);
+    verify_native_bigint_point_cache(scratch.root / "point-cache-rows.gsdb", false);
+    verify_native_bigint_point_cache(scratch.root / "point-cache-columns.gsdb", true);
+    verify_native_unary_replay(scratch.root / "point-cache-rows.gsdb");
+    verify_native_unary_replay(scratch.root / "point-cache-columns.gsdb");
     verify_visitor([&](const PagedCatalogVisitor& visitor) -> Result<PagedCatalogSummary> {
         auto summary = take(read_paged_catalog(*file, {}, visitor));
         require(summary.table_id_high_water == 58,
@@ -978,10 +1107,20 @@ void projected_dense_cursor() {
     constexpr detail::PagedTableCursor::DenseBigintRange interval{1, 50, 50};
     std::array<std::int64_t, 3> dense{};
     auto bounded = take(detail::PagedTableCursor::open(epoch, "projected", physical));
-    require(take(bounded.next_dense_bigints(dense, interval)) == DenseStep::outside &&
+    require(bounded.registered_epoch().expired(), "a callback-backed reader issues no native epoch witness");
+    require(take(bounded.next_dense_bigints(dense, interval)) == DenseStep::outside && dense[1] == 20 &&
                 take(bounded.next_dense_bigints(dense, interval)) == DenseStep::selected && dense == tail &&
                 take(bounded.next_dense_bigints(dense, interval)) == DenseStep::end,
-            "a rejected checked prefix leaves every payload lane of the selected delta available");
+            "an excluded segment reports its key and every selected delta lane remains available");
+    auto inline_miss = take(detail::PagedTableCursor::open(epoch, "projected", physical));
+    constexpr detail::PagedTableCursor::DenseBigintRange absent{1, 99, 99};
+    require(take(inline_miss.next_dense_bigints(dense, absent)) == DenseStep::outside,
+            "the first checked segment is outside the requested range");
+    dense = {};
+    require(take(inline_miss.next_dense_bigints(dense, absent)) == DenseStep::outside &&
+                dense == std::array<std::int64_t, 3>{0, 50, 0} &&
+                take(inline_miss.next_dense_bigints(dense, absent)) == DenseStep::end,
+            "an excluded inline record reports its checked key without copying other lanes");
     auto cutoff = take(detail::PagedTableCursor::open(epoch, "projected", physical, {.max_row_visits = 1}));
     auto complete_cutoff =
         take(detail::PagedTableCursor::open(epoch, "projected", physical, {.max_row_visits = 1}));

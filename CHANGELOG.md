@@ -75,6 +75,26 @@ acceptance evidence.
 
 ### Changed
 
+- Private inline BIGINT commits reuse verified canonical cell bytes for
+  row records and decode the selected index key after checking all tags.
+  Indexed column segments resolve a single row from checked block views
+  with bounded scratch. Small completed BIGINT groupings and JOIN metadata
+  reuse their exact registered epoch, and checked row-directory leaves
+  reuse their admission when decoding locations.
+  [Paired native results](engineering/evidence/native-v3-checked-streams-2026-12-19/README.md)
+- Direct filtered BIGINT SUM can establish its signed fold during the first
+  checked membership pass. Narrow consolidated windows decode selected
+  cells from fully verified blocks. Matching narrow row-backed derived
+  JOIN operands share complete checked projections, and indexed BIGINT
+  point reads and sparse UPDATEs reuse owning cells from the same registered
+  V3 binding. [Native first-read and point-reuse results](engineering/evidence/native-v3-first-read-staging-2026-12-19/README.md)
+- Complete filtered BIGINT SUM results retain their checked work and value
+  under the same registered V3 epoch. Complete ascending narrow windows can
+  supply covered derived JOIN operands, with independent result ownership.
+  Initial private UPDATEs reuse checked table bindings, and WAL frame decode
+  derives the embedded page CRC from the verified frame. The native comparison
+  gate admits the reviewed Apple Clang 21000503 and SDK 27.3 combination.
+  [Paired native results](engineering/evidence/native-v3-range-sum-reuse-2026-12-18/README.md)
 - The verified native comparison paths admit SDK 27.3 for the reviewed
   Apple Clang and libc++ combination. Durable BIGINT scans reuse projected
   row storage, and a narrow consolidated range can reject keys before

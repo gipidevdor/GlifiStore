@@ -93,6 +93,20 @@ of records in a page and the referenced incarnation is at least the logical
 row version. The checked reader enforces
 extent, page role and snapshot admission before following the reference.
 
+A checked leaf view retains its admission for the entire exact immutable
+role body. Opening it validates every location, including padding,
+reference fields, slot bounds, and the logical version relative to the
+containing leaf. An entry lookup on that same borrowed body checks the
+leaf shape and requested ordinal, then decodes the already validated
+location through the same tagged codec without repeating those content
+checks. Reusing the view never relaxes validation of a subsequent page
+body. A caller must retire the view before replacing its bytes; cross-page
+ownership, RowId fences, table revision, visit allowance and locator
+witnesses still belong to ordinary traversal in the same encounter order.
+For `E` leaf entries and `T` reached entries after opening, this performs
+`O(E)` content validation and `O(T)` coordinate decoding, with constant
+auxiliary space. The opening error and its precedence are unchanged.
+
 Branch entries are 24 bytes each. The positive inclusive minimum RowId (`u64`)
 is followed by a positive child page reference (`u64` ID and `u64` birth).
 Minimums strictly increase. Child IDs differ from the parent and their births

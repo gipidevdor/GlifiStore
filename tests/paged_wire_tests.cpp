@@ -239,6 +239,31 @@ void page_payload_extents() {
         const auto page = take(paged::encode_page(kind, kTarget.root, kIdentity, payload));
         require(page == expected, "page checksum, reserved fields and tail retain exact wire bytes");
         require(take(paged::decode_page(page)).payload_size == size, "exact payload extent decodes");
+
+        const auto frame = take(paged::encode_wal_frame(page, kTarget));
+        std::array<std::byte, paged::kWalFrameBytes + 1> displaced;
+        const auto unaligned = std::span{displaced}.last<paged::kWalFrameBytes>();
+        std::ranges::copy(frame, unaligned.begin());
+        require(take(paged::decode_wal_frame(unaligned, kTarget)) == take(paged::decode_page(page)),
+                "WAL page verification matches the standalone checksum for every payload extent");
+
+        // The frame CRC is checked first, even when the embedded page is malformed.
+        constexpr std::array<std::size_t, 9> offsets{0, 4, 6, 40, 44, 48, 64, 128, paged::kPageBytes - 1};
+        for (const auto offset : offsets) {
+            auto changed = frame;
+            changed[paged::kWalFramePrefixBytes + offset] ^= std::byte{1};
+            const auto frame_error = paged::decode_wal_frame(changed, kTarget);
+            require(!frame_error &&
+                        frame_error.error().message == "invalid paged WAL frame prefix or checksum",
+                    "the frame diagnostic precedes the malformed embedded page");
+
+            repair_crc(changed, 16);
+            const auto ordinary = paged::decode_page(std::span{changed}.last<paged::kPageBytes>());
+            const auto embedded = paged::decode_wal_frame(changed, kTarget);
+            require(!ordinary && !embedded && ordinary.error().code == embedded.error().code &&
+                        ordinary.error().message == embedded.error().message,
+                    "an independently resealed frame preserves the exact embedded page diagnostic");
+        }
     }
 }
 
@@ -257,6 +282,17 @@ void wal_images() {
                 take(core::read_le<std::uint32_t>(frame, 16)) == 0x224a99ecU &&
                 take(paged::decode_wal_frame(frame, kTarget)) == take(paged::decode_page(root)),
             "frame ID, birth and CRC bind a full page image to the target");
+    const auto stored = take(core::read_le<std::uint32_t>(root, 44));
+    for (unsigned bit = 0; bit < 32; ++bit) {
+        auto wrong_checksum = frame;
+        rewrite(wrong_checksum, paged::kWalFramePrefixBytes + 44, stored ^ (std::uint32_t{1} << bit));
+        repair_crc(wrong_checksum, 16);
+        const auto ordinary = paged::decode_page(std::span{wrong_checksum}.last<paged::kPageBytes>());
+        const auto embedded = paged::decode_wal_frame(wrong_checksum, kTarget);
+        require(!ordinary && !embedded && ordinary.error().code == embedded.error().code &&
+                    ordinary.error().message == embedded.error().message,
+                "all individual embedded checksum bit errors reject despite a valid frame CRC");
+    }
     core::Crc32c ordered;
     ordered.update(header);
     ordered.update(frame);

@@ -84,6 +84,31 @@ space or changing the ordinary route. The file owner serializes the whole
 statement. Independent low-level or compatibility calls still use their
 ordinary point-reader admission.
 
+An initial UPDATE of a committed table may use the existing bounded
+[native table binding](v3-paged-table-read.md) cache. The private
+transaction retains its exact epoch and serializes the cursor under the
+same file authority as scalar SELECT. Binding checks the actual registered
+epoch owner, schema allowance and table name. The cursor debits the
+previously measured metadata requests, checks current file health and
+borrows the immutable schema through a retained binding owner. An absent
+entry performs ordinary binding and can remember its checked metadata.
+The same four-entry cache bounds retained schemas for reads and initial
+UPDATEs. A request using an older pinned epoch may only use its own entry.
+Private table overrides keep their own metadata. A rejected statement
+discards its private candidate while the independent immutable binding can
+remain available to the matching epoch.
+
+The same native binding may retain one checked indexed BIGINT hit from an
+ordinary SELECT. A sparse UPDATE can borrow its exact RowId, segment
+location and owning row values only when the independent mutation page and
+byte allowances cover the witnessed requests and fixed-width cells. The
+mutation still checks file health, descriptor equality and dense ordinal
+geometry at their ordinary positions. Its parameter binding, old-row
+expression evaluation, predicate charges, private replacement and error
+order remain unchanged. Other keys and tighter allowances use the original
+point probe. Pinned predecessors retain their own binding and cannot
+borrow a successor's witness.
+
 With `N` checked rows of width `C`, staging a sparse replacement reads the
 checked index and row paths and allocates `O(C)` payload, plus ordinary
 binding state. Its logical predicate charge remains `3N`, separate from

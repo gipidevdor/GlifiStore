@@ -200,6 +200,37 @@ in the number of admitted right rows divided by the packed word width.
 
 ## Checked source witnesses
 
+### Native metadata and projected row ownership
+
+Each relational statement binds a named source at its ordinary point of
+demand. A native named cursor can use the database's existing
+[checked binding cache](v3-paged-table-read.md#reusable-native-select-binding)
+under the same serialized file owner as scalar SELECT. Its schema and SQL
+column owner are immutable. Each cursor, including an independent projected
+operand for the same name, keeps its own row traversal and original page
+and visit allowances. Its metadata reuse follows the ordinary cursor's
+health, canonical name, exact epoch owner and charged metadata checks.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Demand a native named source | Complete ordinary cursor binding or reuse an admitted binding with its original metadata debit. Share the cursor's immutable SQL columns when describing the source. | One private relational table descriptor and independent cursor. |
+| Demand a private overlay | Use the checked overlay schema and its independent row owner. | The ordinary overlay path and no borrowed native binding. |
+| Visit an independent projected range | Reuse a single private row destination on each projected cursor step. Consume its values before the next step. Copy only matching projected rows into the owning candidate stage. | The same checked lane sequence, admission, encounter order and strictly increasing-key witness. |
+| Inversion, rejected read, admission failure or expired metadata | Discard the speculative candidate stage or report the ordinary reached error; the source cursor's checks and ordinary fallback remain authoritative. | No newly reusable range proof or partial output. |
+
+For `M` metadata page requests, `C` columns with `B` name bytes and `W`
+distinct requested lanes, compatible repeated binding shares an owner in
+constant auxiliary space and avoids `O(M)` metadata reads and `O(C+B)`
+schema decoding. The existing bounded metadata cache still owns at most
+four entries. It does not retain source rows. Each completed operand
+traverses the same live locators, reaches the same requested blocks in the
+same order and consumes the original SQL work from its live and selected
+counts. Reusing the private row allocation retains at most `O(W)` cells
+and removes per-row allocation growth for native inline and segment lanes.
+The ordinary decoder can allocate its result for a non-inline record.
+The selected rows and any failed speculative prefix keep their original
+bounds; no proof of an unrequested consolidated lane is inferred.
+
 An unmerged source with a unary signed primary key can witness the
 ordinary monotone range strategy. While reading checked rows, compare live
 keys strictly in encounter order and abandon the witness at the first
@@ -228,6 +259,86 @@ in the preceding run. The point costs also include the checked index path and
 a staged record fault. Miss verification can read all staged keys.
 Consolidated inputs keep their existing monotone witness and ordinary
 predicate rules.
+
+### Reuse of complete ordered windows
+
+An eligible independent derived range may borrow a completed
+[monotone scalar window witness](v3-paged-ordered-and-aggregate-select.md#complete-monotone-window-witness)
+from the file owner's bounded scalar cache. It must refer to the identical
+registered epoch and table, with a matching key ordinal and schema. The
+bound schema of the ordinary named operand supplies its table identity.
+The child interval must be contained by the parent interval, including
+the inclusive or exclusive endpoint rules. Every child projection must
+name a retained parent column. A witness has complete ascending output
+and no offset or fetch. The parent key appears in the retained projection.
+Private overlays and already staged sources keep their ordinary route.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| The ordinary independent signed BIGINT primary range admits the shape and the bound source is eligible | Compare exact native ownership, table identity, endpoint containment and projected ordinals against the retained witness. | Same verified live sequence, or ordinary independent-range execution. |
+| The checked parent supplies every covered key and projected cell | Resolve the child's lower and upper positions in the retained sorted rows. Settle the ordinary independent range predicate and projection work from the verified live count and exact matching count. | A complete admitted result extent, or ordinary evaluation if the work admission declines. |
+| Transfer | Emit fresh owned rows in increasing key and encounter order. Use the existing private destination and result admission. | The original independent SELECT result, including repeated projection columns under their freshly bound labels. |
+| Expired, incompatible or incomplete witness | Use the original cursor, projection scan and fallback. | Preserve source, result and error admission under the ordinary path. |
+
+The completed parent has validated every live locator and all reached row
+and column values under the same retained file owner. The proof covers
+the original strict encounter-key and consolidated-prefix conditions of
+the independent range. Current source binding and argument checking still
+precede reuse. Reusing these immutable checked values avoids re-reading
+them while the owner is live. Work admission uses the same direct
+range computation, including its refusal and subsequent fallback.
+
+With at most K retained rows and C cached columns, locating the child
+interval takes O(log(K + 1)) comparisons. Binding a child projection of
+width W uses O(CW) comparisons and fixed bounded mapping storage. The
+result with M matching rows incurs O(MW) copies and ordinary output extent
+admission. An attempted reuse adds bounded work across four entries before
+the ordinary O(NC) full-source path. The cache retains no additional
+payload beyond its existing limit.
+
+### Same-interval reuse after a cold row-record operand
+
+The independent signed BIGINT NOT NULL unary primary range can retain
+all source lanes of its matching rows while proving encounter order in
+one ordinary checked traversal. Admit only an unconsolidated source
+within the inline row codec width, a nonempty signed interval of at most
+128 keys, at most 256 source and requested projection columns and a
+maximum matching-cell extent within the existing 64 KiB cache limit.
+The query source must have its exact registered native epoch owner. It
+has already passed ordinary binding, predicate and projection admission.
+
+The existing projected inline row decoder checks the complete carrier,
+byte budget and every BIGINT tag even when its output projection is
+one lane. Every signed payload bit pattern is a legal value. A declined
+inline decode reaches the ordinary complete row decoder. A selective
+dense range therefore checks the identical rows and diagnostics in
+encounter order while decoding all lanes only for matching rows.
+Retaining those matched lanes requires no additional page read or
+data-dependent cell check. Consolidated inputs must retain their
+original requested-lane scan and its first error because an unrequested
+column block could carry an independent fault.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| First demand, admitted row-record shape and bounded key interval | Reserve the existing cache's bounded matching-cell storage and source ordinal map privately. Traverse with the checked narrow dense reader. Verify strictly increasing encounter keys across all live records and append the current projection to its original private candidate stage. | A provisional witness with every matched source lane. Allocation failure before the scan retains the original projected strategy. |
+| Reached read error or encounter inversion | Report the ordinary reached error, or on an inversion discard the provisional witness into the ordinary independent-range fallback. | No logical work debit or retained proof from the incomplete scan. |
+| Complete source and result | Charge the original direct independent range work using the exact live and selected counts and the current requested projection width. Transfer that projection in its bound ordinal order and retain the complete matched source lanes only after the output succeeds. | A complete proof for this epoch and exact interval, with the original result ownership and charges. |
+| Later independent operand with the same checked owner, canonical table and signed interval | If all requested ordinals are retained, charge the original independent range work and transfer those cells in the requested order, including repeated ordinals. | Exact independent result without revisiting the source. Otherwise retain the ordinary route. |
+
+The same projection-coverage rule can reuse a completed ordinary projected
+range when it already contains every subsequently requested lane. It also
+requires the exact native epoch owner, canonical table and bound interval.
+No new columns are assumed checked on a consolidated source.
+
+For N reached rows, C source columns, M selected rows and W requested
+projections, the row-record route checks O(NC) tags, decodes at most
+N + MC values and copies O(MC) checked cache cells and O(MW) output
+cells. The bounded cache stores at most 8192 signed values per entry,
+independent of source cardinality. A later exact interval requires
+O(CW + MW) ordinal comparisons and output copies, with no source
+data-page I/O. Failed speculation on an encounter inversion adds at
+most one ordinary prefix scan before the existing fallback. The weak
+owner does not pin an epoch and a changed owner is a miss.
 
 Let `L` and `R` be live source counts, `J` the admitted JOIN rows and
 `B` the total bytes in staged inputs and JOIN outputs. Durable source I/O

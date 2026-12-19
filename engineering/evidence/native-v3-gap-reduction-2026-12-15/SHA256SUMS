@@ -1,4 +1,4 @@
-9bc829c8f1548031ec9bad9d2fc390f65e2dd43a33df78adbedaf8faee2f3218  ./README.md
+59d780eae630b1e73b60d7bcdbc6211e2b514f0b56fe9d2e7474237edc525998  ./README.md
 6b94cfc6f5c2a1b237faba3883520b32dfcc4f3f0ad461b98f13e84a959468ec  ./analyze-build.log.gz
 99a67a443aeb0666ee28f1dba96b531afa93ce5641a9be585f8135265647696f  ./analyze-tool-version.log
 46039d8c29c5d5100cc8303e6c1887a9ddfc986602dcdecd8f8dd6bc66bef531  ./audit-comparison-headers.py
@@ -19,16 +19,12 @@ e4366412822aa4c8d07dfffce1cb34ea7e698493a44fa7844f3e0a1e9bcffd63  ./races-repeat
 7e6a734939f9b0dd7459a868d25d78a674c409901addca0c30f2e25dd2b030ac  ./release-tests.log
 c4318065f02898464257ebaefde785fff34cc76f43a99c9af062cb69b55e34d0  ./scale-commands.jsonl
 bdc2d744eace04b363f575581e4c5dca1f5ca3dd5d69862a1c8de83a8f3dc091  ./scale-environment.json
-796542b9158ba0b7e3af2fed3d094f908750f42c78fdc432ab5fdbbbafb5f371  ./scale-raw.jsonl.gz
-3997a8223cffce0b28a55b8ca66167756b7c441006871917af46b7c71833cfd2  ./scale-summary.csv
 51b4df6b84f254cff10cf84dcb2a8f4dd0cb677a73ae1e874aacbfac956c4550  ./sdk-admission.log
 cb7c6b0721016d2804c340aca9afd630b21f5f4371501b81719af00feee50da3  ./sdk-comparison-audit.json
 dc436b0cf596caff6c5572aaca0447a3a83b2335037cfc7bf3e618a2eea415c5  ./staged-candidate-link-argv.json
 f74f65bbb47c91526caad912e479bb33b4692e1eb2b5303102e92747313a9951  ./staged-commands.jsonl
 9c70677336d1043c8d58fb69a03e3d40d1655b652601d83dbea45a197a6a617d  ./staged-environment.json
 f067ec2660367914a21d18645412c70f8caee7a689365ee6139460bdac327df5  ./staged-prior-link-argv.json
-06a974069c842d4a5d7cabde9cc44c41cfc32d2148f65a762ef8747fe6c66990  ./staged-raw.jsonl.gz
-275eef2e684d36cc357aaeabe489e05c1b2c5129a0b540358fe782429cab52d1  ./staged-summary.csv
 70a192d513ad89b600491768916fc0aa995971ca2ec10ba58807c05fdbcac8db  ./verification-coverage.json
 46e258f85343e482ac18c7fa2b9c2408aa567ec655226ed59923ee12091ffe21  ./verification-source-sha256.txt
 08cce5f269dae0e46f27ae68584142a0ec39fdb3ca12e43d257eb43b9ebff7c2  ./verification-timeout.patch.gz

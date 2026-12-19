@@ -218,6 +218,9 @@ class PagedTableCursor {
     [[nodiscard]] std::uint64_t table_id() const noexcept;
     [[nodiscard]] std::uint64_t row_id_high_water() const noexcept;
 
+    /// Identify the actual registered native epoch owner without pinning its lifetime.
+    [[nodiscard]] std::weak_ptr<const storage::paged::RootEpoch> registered_epoch() const noexcept;
+
     /// Reuse native metadata for an admitted dense UPDATE without advancing row traversal.
     [[nodiscard]] Result<std::optional<MutationPoint>>
     probe_mutation_point(const storage::paged::TableDescriptor& expected, const Value& key) const;
@@ -240,7 +243,8 @@ class PagedTableCursor {
     /// Decode all columns of the next dense BIGINT row into checked, caller-owned scratch.
     [[nodiscard]] Result<bool> next_dense_bigints(std::span<std::int64_t> output);
 
-    /// Validate the complete reached row. All output lanes are usable only on selection.
+    /// Validate the reached row and return its checked key, even on exclusion.
+    /// All other output lanes are usable only on selection.
     [[nodiscard]] Result<DenseBigintStep> next_dense_bigints(std::span<std::int64_t> output,
                                                              const DenseBigintRange& range);
 
@@ -265,6 +269,9 @@ class PagedTableCursor {
     /// Replace the private result with the next prepared row, reusing its capacity.
     /// Borrow the cells only after a true result and until the next use of the destination.
     [[nodiscard]] Result<bool> next_projected_bigints_into(Row& result);
+
+    /// Certify that a prefix replay of the completed native single-lane scan fits the remaining allowance.
+    [[nodiscard]] bool completed_projected_replay_fits() const noexcept;
 
     /// Begin a fresh traversal of the same table and epoch with the remaining page allowance.
     [[nodiscard]] Result<void> rewind();

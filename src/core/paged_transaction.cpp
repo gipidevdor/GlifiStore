@@ -13,6 +13,7 @@
 #include <cassert>
 #include <concepts>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <map>
 #include <new>
@@ -481,7 +482,8 @@ PagedWorkingCatalog::open(const paged::File& file, std::shared_ptr<const paged::
 }
 
 Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
-                                               std::span<const Value> parameters) try {
+                                               std::span<const Value> parameters,
+                                               PagedTableBindingCache& bindings) try {
     if (std::holds_alternative<sql::Select>(statement)) {
         return failure_with_optional_text(ErrorCode::invalid_argument, "paged mutation requires a write");
     }
@@ -527,7 +529,8 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
     std::optional<PagedTableCursor> cursor;
     const paged::TableDescriptor* descriptor = nullptr;
     if (!previous) {
-        auto bound = PagedTableCursor::open(state_->epoch, name, state_->file);
+        auto* reusable = std::holds_alternative<sql::Update>(statement) ? &bindings : nullptr;
+        auto bound = PagedTableCursor::open(state_->epoch, name, state_->file, {}, reusable);
         if (!bound) {
             return std::unexpected(std::move(bound.error()));
         }
@@ -756,11 +759,15 @@ PagedWorkingCatalog::plan_commit(const paged::RootEpoch& latest,
     writes.reserve(state_->changes.size());
     for (const auto& [name, table] : state_->changes) {
         const auto* source = table.get();
+        std::function<Result<PagedWriteRow>(std::size_t)> read;
+        if (source->sparse) {
+            read = [source](std::size_t row) { return source->read(row); };
+        }
         writes.push_back({name, source->schema.columns, source->schema.primary_key_columns, source->storage,
                           source->row_id_high_water, source->consolidated_rows, source->size(),
-                          [source](std::size_t row) { return source->read(row); },
-                          [source](std::size_t sorted) { return source->key_ordinal(sorted); },
-                          source->point});
+                          std::move(read),
+                          [source](std::size_t sorted) { return source->key_ordinal(sorted); }, source->point,
+                          source->sparse ? nullptr : &source->rows});
     }
     auto plan = plan_paged_table_replacements(state_->file, latest, writes);
     if (!plan) {

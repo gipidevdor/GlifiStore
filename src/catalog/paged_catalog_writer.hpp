@@ -67,6 +67,13 @@ struct PagedTableWrite {
     /// Required for a nonempty unary index. Each invocation returns an original row ordinal.
     std::function<Result<std::size_t>(std::size_t)> read_key_ordinal;
     std::optional<PagedPointWrite> point{};
+    /// Optional sole row owner, in place of the ordinary row callback. It
+    /// outlives this planning call and enables checked dense stream borrows.
+    const PagedTableBuffer* private_rows = nullptr;
+
+    [[nodiscard]] Result<PagedWriteRow> read_row(std::size_t ordinal) const {
+        return private_rows ? private_rows->read(ordinal) : read(ordinal);
+    }
 };
 
 class PagedCatalogCommitPlan {

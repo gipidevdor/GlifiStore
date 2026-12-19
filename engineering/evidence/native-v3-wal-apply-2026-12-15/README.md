@@ -28,7 +28,7 @@ riapertura nel profilo consolidato misura 2,69 → 4,81 ms, dopo
 popolamento, query e rollback. Questi tempi sono osservazioni delle
 fasi complete.
 
-[Tabella SQL completa](wal-summary.csv) · [30 osservazioni SQL](wal-raw.jsonl.gz) · [Ambiente SQL](wal-environment.json)
+[Tabella SQL completa](https://github.com/gipidevdor/GlifiStore/blob/66d028b801992ffdd960a44f2c1494009d8442ba/engineering/evidence/native-v3-wal-apply-2026-12-15/wal-summary.csv) · [30 osservazioni SQL](https://github.com/gipidevdor/GlifiStore/blob/66d028b801992ffdd960a44f2c1494009d8442ba/engineering/evidence/native-v3-wal-apply-2026-12-15/wal-raw.jsonl.gz) · [Ambiente SQL](wal-environment.json)
 
 ## Controllo delle immagini preparate
 
@@ -47,7 +47,7 @@ vanno da 0,779 a 0,945 nel caso staged grande e da 0,762 a 1,368
 nel controllo residente. Le colonne dei tempi sono mediane per
 braccio. L'ultima colonna è la mediana dei rapporti delle singole coppie.
 
-[Tabella staged completa](staged-summary.csv) · [18 osservazioni staged e residenti](staged-raw.jsonl.gz) · [Ambiente staged](staged-environment.json)
+[Tabella staged completa](https://github.com/gipidevdor/GlifiStore/blob/66d028b801992ffdd960a44f2c1494009d8442ba/engineering/evidence/native-v3-wal-apply-2026-12-15/staged-summary.csv) · [18 osservazioni staged e residenti](https://github.com/gipidevdor/GlifiStore/blob/66d028b801992ffdd960a44f2c1494009d8442ba/engineering/evidence/native-v3-wal-apply-2026-12-15/staged-raw.jsonl.gz) · [Ambiente staged](staged-environment.json)
 
 ## Controllo della riapertura
 
@@ -69,7 +69,7 @@ i rapporti appaiati per la prima apertura vanno da 0,823 a 3,086.
 La mediana appaiata è 1,027, a fronte di 1,671 per la fase completa
 del benchmark SQL, che comprende anche la chiusura dell'owner.
 
-[Tabella di riapertura](reopen-summary.csv) · [160 aperture](reopen-raw.jsonl.gz) · [Fixture e impronte](reopen-seed.json)
+[Tabella di riapertura](https://github.com/gipidevdor/GlifiStore/blob/66d028b801992ffdd960a44f2c1494009d8442ba/engineering/evidence/native-v3-wal-apply-2026-12-15/reopen-summary.csv) · [160 aperture](https://github.com/gipidevdor/GlifiStore/blob/66d028b801992ffdd960a44f2c1494009d8442ba/engineering/evidence/native-v3-wal-apply-2026-12-15/reopen-raw.jsonl.gz) · [Fixture e impronte](reopen-seed.json)
 
 ## Replay verificato
 
@@ -111,6 +111,8 @@ i 24 test del profilo.
 [Prima esecuzione ThreadSanitizer](races-initial.log) · [Limite complessivo](races-initial-profile.log.gz) · [Ripetizione](races-repeat.log) · [Copertura dei 24 casi](races-coverage.json)
 
 ## Riproduzione
+
+I risultati originali sono conservati nel commit Git `66d028b801992ffdd960a44f2c1494009d8442ba`. [Impronte originali](https://github.com/gipidevdor/GlifiStore/blob/66d028b801992ffdd960a44f2c1494009d8442ba/engineering/evidence/native-v3-wal-apply-2026-12-15/SHA256SUMS)
 
 [Comandi](wal-commands.txt) · [Sorgenti prima](prior-source-sha256.txt) · [Sorgenti candidato](candidate-source-sha256.txt) · [Impronte](SHA256SUMS)
 

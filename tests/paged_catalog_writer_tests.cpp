@@ -278,6 +278,111 @@ void publish_streamed_replacements(const std::filesystem::path& directory) {
     require(!take(cursor.next()), "the streamed matrix terminates exactly once");
 }
 
+/// Compare the checked stream to the ordinary row owner at its durable byte boundary.
+void checked_private_bigint_stream(const std::filesystem::path& directory) {
+    constexpr std::size_t width = 30;
+    constexpr std::size_t count = 600;
+    constexpr std::size_t key_column = 7;
+    detail::PagedTableBuffer rows(width);
+    std::vector<Column> columns;
+    for (std::size_t column = 0; column < width; ++column) {
+        columns.push_back({"c" + std::to_string(column), SqlType::bigint, column == key_column, false});
+    }
+    Row row;
+    row.values.resize(width);
+    for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+        for (std::size_t column = 0; column < width; ++column) {
+            row.values[column] = static_cast<std::int64_t>(column) - static_cast<std::int64_t>(ordinal);
+        }
+        row.values.front() = std::numeric_limits<std::int64_t>::min();
+        row.values.back() = std::numeric_limits<std::int64_t>::max();
+        row.values[key_column] = static_cast<std::int64_t>(count - ordinal);
+        success(rows.append(2 * ordinal + 1, row));
+    }
+    const auto checked = take(rows.read_bigint_stream(count - 1));
+    const auto* stream = std::get_if<paged::CheckedInlineBigintStream>(&checked.cells);
+    require(stream && checked.id == 2 * count - 1 && checked.width() == width,
+            "the exact private ordinal lends a complete checked BIGINT stream");
+    std::array<std::int64_t, width> expected;
+    std::ranges::transform(row.values, expected.begin(),
+                           [](const Value& value) { return std::get<std::int64_t>(value); });
+    for (std::size_t column = 0; column < width; ++column) {
+        require(take(stream->at(column)) == expected[column], "the checked stream preserves signed bits");
+    }
+    rejects(stream->at(width), ErrorCode::corruption, "a key coordinate must remain within the stream");
+    std::vector<std::byte> encoded(paged::inline_bigint_row_extent(width));
+    success(paged::encode_inline_bigint_row(*stream, encoded));
+    require(encoded == take(paged::encode_inline_bigint_row(expected)),
+            "the stream emits the exact ordinary canonical row bytes");
+    std::vector<std::byte> malformed(stream->cells().begin(), stream->cells().end());
+    malformed[3 * paged::kInlineBigintCellBytes] = std::byte{0xff};
+    require(!paged::CheckedInlineBigintStream::bind(malformed, width),
+            "a damaged non-key tag prevents binding even a valid selected key");
+
+    detail::PagedTableBuffer mixed(width);
+    row.values[3] = 9.5;
+    success(mixed.append(1, row));
+    auto other = take(mixed.read_bigint_stream(0));
+    require(other.id == 1 && std::get<Row>(other.cells).values == row.values,
+            "a same-width REAL tag falls back to the full ordinary typed row");
+
+    const auto publish = [&](const std::filesystem::path& path, bool borrowed) {
+        auto file = take(paged::File::open_or_create(path, kDatabase));
+        auto base = take(file->pin_root_epoch());
+        detail::PagedTableWrite source{.name = "dense",
+                                       .columns = columns,
+                                       .primary_key_columns = {},
+                                       .storage = StorageMode::row,
+                                       .row_id_high_water = 2 * count,
+                                       .consolidated_rows = 0,
+                                       .row_count = count,
+                                       .read = {},
+                                       .read_key_ordinal = [](std::size_t ordinal) -> Result<std::size_t> {
+                                           return count - ordinal - 1;
+                                       }};
+        if (borrowed) {
+            source.private_rows = &rows;
+        } else {
+            source.read = [&](std::size_t ordinal) { return rows.read(ordinal); };
+        }
+        auto mismatched = source;
+        mismatched.private_rows = &mixed;
+        rejects(detail::plan_paged_table_replacements(*file, *base, std::span{&mismatched, 1}),
+                ErrorCode::invalid_argument, "a competing or mismatched private owner is rejected");
+        auto wrong = source;
+        wrong.row_count = 1;
+        wrong.row_id_high_water = 1;
+        wrong.read_key_ordinal = [](std::size_t ordinal) -> Result<std::size_t> { return ordinal; };
+        wrong.private_rows = nullptr;
+        wrong.read = [&](std::size_t ordinal) { return mixed.read(ordinal); };
+        const auto ordinary_error = detail::plan_paged_table_replacements(*file, *base, std::span{&wrong, 1});
+        wrong.read = {};
+        wrong.private_rows = &mixed;
+        const auto typed_error = detail::plan_paged_table_replacements(*file, *base, std::span{&wrong, 1});
+        require(!ordinary_error && !typed_error && ordinary_error.error().code == typed_error.error().code &&
+                    ordinary_error.error().message == typed_error.error().message &&
+                    ordinary_error.error().offset == typed_error.error().offset &&
+                    take(file->anchor()) == base->anchor(),
+                "the mixed-tag fallback preserves the first schema diagnostic and the base");
+        const auto plan = take(detail::plan_paged_table_replacements(*file, *base, std::span{&source, 1}));
+        success(detail::publish_paged_catalog(*file, plan));
+        const auto actual = take(detail::read_paged_primary_row(*file, "dense", Value{std::int64_t{1}}));
+        require(actual && actual->values[key_column] == Value{1} &&
+                    actual->values.front() == Value{std::numeric_limits<std::int64_t>::min()},
+                "the same reverse ordinal builds the exact unary key");
+    };
+    const auto ordinary = directory / "private-row-ordinary.gsdb";
+    const auto typed = directory / "private-row-stream.gsdb";
+    publish(ordinary, false);
+    publish(typed, true);
+    std::ifstream original(ordinary, std::ios::binary);
+    std::ifstream candidate_file(typed, std::ios::binary);
+    require(original.good() && candidate_file.good() &&
+                std::equal(std::istreambuf_iterator<char>(original), {},
+                           std::istreambuf_iterator<char>(candidate_file), {}),
+            "borrowed rows and keys publish the same complete durable byte sequence");
+}
+
 /// Restore the same private owner after crossing a sealed offset window and rewriting its suffix.
 void restore_private_append_prefix() {
     detail::PagedTableBuffer rows(1);
@@ -968,6 +1073,7 @@ int main() try {
     const glifistore::test::ScratchDirectory scratch;
     publish_and_reopen(scratch.path());
     publish_streamed_replacements(scratch.path());
+    checked_private_bigint_stream(scratch.path());
     restore_private_append_prefix();
     restore_buffered_row_frames();
     reject_private_preparation(scratch.path());
