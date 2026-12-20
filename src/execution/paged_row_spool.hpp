@@ -42,9 +42,11 @@ class PagedRowSpool {
     static constexpr std::size_t kIdentityBytes = sizeof(std::uint64_t);
 
     enum class IdentityMode { values_only, row_id };
+    enum class TransferMode { direct, windowed };
 
     [[nodiscard]] static Result<PagedRowSpool> open(std::uint64_t byte_limit,
-                                                    IdentityMode identity = IdentityMode::values_only);
+                                                    IdentityMode identity = IdentityMode::values_only,
+                                                    TransferMode transfer = TransferMode::direct);
 
     ~PagedRowSpool();
     PagedRowSpool(PagedRowSpool&& other) noexcept;

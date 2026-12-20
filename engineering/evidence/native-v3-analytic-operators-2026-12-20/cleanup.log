@@ -1,0 +1,8 @@
+Allocated temporary iteration data removed: 2682486784 bytes (2.498 GiB).
+Allocated scratch data from three interrupted race tests removed: 11649024 bytes (11.109 MiB).
+Old benchmark result copies removed after immutable archive validation: 237568 allocated bytes (202537 logical bytes).
+Combined measured allocated artifact footprint removed: 2694373376 bytes (2.509 GiB).
+Filesystem available bytes before temporary cleanup: 280012705792.
+Filesystem available bytes after temporary cleanup: 280039202816.
+Clean detached predecessor worktree removed; candidate source, retained evidence, pinned formatter and generated local Doxygen site kept.
+No private paired benchmark database or interrupted race fixture retained.

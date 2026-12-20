@@ -1,0 +1,25 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build/analytic-iteration.QMk4kPNC/candidate-release
+    Start 111: native_format
+1/3 Test #111: native_format ....................   Passed    3.32 sec
+    Start  19: paged_ranking_coordinates
+2/3 Test  #19: paged_ranking_coordinates ........***Timeout  60.04 sec
+
+    Start  20: paged_group_coordinates
+3/3 Test  #20: paged_group_coordinates ..........***Failed   23.19 sec
+group membership replay keeps the first aggregate or late predicate failure
+
+
+33% tests passed, 2 tests failed out of 3
+
+Label Time Summary:
+concurrency    =  83.24 sec*proc (2 tests)
+quick          =  86.56 sec*proc (3 tests)
+storage        =  83.24 sec*proc (2 tests)
+tooling        =   3.32 sec*proc (1 test)
+
+Total Test time (real) =  86.56 sec
+
+The following tests FAILED:
+	 19 - paged_ranking_coordinates (Timeout)               concurrency quick storage
+	 20 - paged_group_coordinates (Failed)                  concurrency quick storage
+Errors while running CTest

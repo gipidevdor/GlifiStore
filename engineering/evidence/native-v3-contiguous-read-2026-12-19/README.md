@@ -74,7 +74,7 @@ campagna sono state ripetute sul manifesto finale.
 
 ## Risultati
 
-[Report completo delle misure native](results.md).
+[Report storico completo delle misure native](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/results.md).
 
 La scala principale contiene 85 osservazioni con confronto durevole
 su cinque forme da 1.000×3 a 1.000.000×30. Sono state inoltre validate
@@ -237,9 +237,25 @@ sincronizzazioni e il costo CPU.
 
 ## Conservazione e riproducibilità
 
-I risultati accettati, i comandi effettivi, i manifesti e le patch dei due
-sorgenti sono conservati in questa cartella. Il [registro delle campagne](../../benchmark-retention.json)
-contiene questa campagna e quella immediatamente precedente. Gli otto
+I quattordici file di osservazioni e statistiche di questa campagna storica
+sono conservati nel commit pubblicato `42b34392ded75e1e10c3a2fac1613ef4fefd003d`.
+Il contenuto dei file rimossi dal checkout corrente coincide byte per byte
+con il commit immutabile e con le impronte originali.
+[Manifesto di integrità originale](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/SHA256SUMS).
+
+| Profilo storico | Osservazioni | Riepilogo |
+| --- | --- | --- |
+| Scala principale | [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/scale-results/scale-raw.jsonl.gz) | [Statistiche](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/scale-results/scale-summary.csv) |
+| Ammissione | [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/admission-final-results/scale-raw.jsonl.gz) | [Statistiche](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/admission-final-results/scale-summary.csv) |
+| Finestre | [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/window-results/window-raw.jsonl.gz) | [Statistiche](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/window-results/window-summary.csv) |
+| JOIN | [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/join-results/join-raw.jsonl.gz) | [Statistiche](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/join-results/join-summary.csv) |
+| Planner privato | [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/planner-results/planner-raw.jsonl.gz) | [Statistiche](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/planner-results/planner-summary.csv) |
+| Letture ripetute | [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/warm-results/warm-raw.jsonl.gz) | [Statistiche](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/warm-results/warm-summary.csv) |
+| Confine di ammissione | [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/admission-boundary-results/admission-boundary-raw.jsonl.gz) | [Statistiche](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/admission-boundary-results/admission-boundary-summary.csv) |
+
+Il rapporto leggibile, i comandi effettivi, i manifesti e le patch dei due
+sorgenti rimangono in questa cartella. Il [registro delle campagne](../../benchmark-retention.json)
+identifica le campagne accettate più recenti. Gli otto
 file dei risultati della campagna checked-streams sono stati verificati
 contro il commit locale immutabile
 `085408cc8f5500aad824b50e36341d01e8ca40d3` e rimossi dal checkout corrente.

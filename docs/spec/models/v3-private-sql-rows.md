@@ -26,6 +26,36 @@ Identified transaction frames use the same checked record format with
 bounded private transfer windows and a reversible logical extent.
 [Transaction append checkpoints](v3-private-append-checkpoint.md)
 
+## Indexed relational transfer
+
+An indexed private relational stage can also select the existing transfer
+windows without identifying its frames by RowId. Its completed frame
+extent has two contiguous regions: transferred bytes and at most 16 KiB
+of admitted encoded tail. A second 16 KiB window caches checked-position
+reads of transferred bytes. Both windows and the coordinate directory belong
+to the same synchronous statement stage. A forward-only result owner keeps
+its direct transfer path.
+
+| State and guard | Action | Observable outcome |
+| --- | --- | --- |
+| Admit a complete ordinary encoded frame | Append it to the tail if it fits. Otherwise transfer the earlier tail before accepting the next frame, and transfer an oversized frame directly. | The logical frame boundary advances only after the reached transfer succeeds or the encoded bytes belong to the tail. |
+| Lookup within the admitted stage | Take bytes from the matching transferred window, fault a checked native position into that window, or take bytes from the admitted tail. A frame crossing a region boundary takes exactly the covered bytes from each region. | The ordinary frame decoder checks the complete extent, degree, checksum and typed cells before lending the row. |
+| Reached transfer fails | Reject the enclosing stage before admitting the failed frame or row read. | Release both windows, the coordinate owner and the private descriptor. No result or database mutation is exposed. |
+| Completed synchronous consumption or rejection | Drop the owner. Its last resident tail need not be transferred. | The statement retains no deferred transfer or persistent bytes. |
+
+Use the ordinary frame quota, offset directory admission, decoder and row
+order. Physical transfer batching contributes no SQL steps. Logical SQL
+admission and first SQL failure remain unchanged in the absence of private
+resource failures. Scratch errors are returned at the reached transfer;
+only successful transfers and bytes owned by the tail can supply later
+reads. For encoded extent `B` and window width `W = 16 KiB`, forward appends
+take `O(B)` byte encoding and copying and `O(1 + B/W)` positional transfers.
+Sequential frame reads have the same transfer bound. Random reads can miss
+on every reached frame and can transfer one full window per miss, or all
+covered windows for an oversized frame. The total scratch extent is at
+most B bytes, and auxiliary storage adds exactly two fixed windows per
+active indexed spool, independent of row count and encoded size.
+
 ## Checked BIGINT row borrow
 
 One synchronous replacement planner can request the encoded cell stream of

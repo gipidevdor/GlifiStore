@@ -1,0 +1,51 @@
+Evidence id GFS-EVID-NATIVE-V3-ANALYTIC-20261220
+Base revision 42b34392ded75e1e10c3a2fac1613ef4fefd003d
+Apply candidate-source.patch.gz to the base and verify candidate-source-sha256.txt.
+The initial-verification-source.patch.gz preserves the earlier test fixtures used for
+the integrated Release, ASan/UBSan and initial TSan observations. The measured
+production source manifest is identical with the final test-only refinement.
+Use the retained final publication for the three engineering paired runner, validator and report scripts.
+Copy those scripts into the reconstructed candidate checkout at the same paths and verify tooling-sha256.txt.
+Run the Python drivers from the candidate checkout with both checkout HEADs at the base revision.
+The two native Release builds used the pinned formatter, CMake Ninja and the same dependency library.
+The explicit upstream configuration and path identifiers below are retained for reproduction.
+
+# Use a clean detached predecessor and an independent candidate build.
+export CLANG_FORMAT="$PWD/.tools/venv/bin/clang-format"
+scripts/dev.sh format
+scripts/dev.sh format-check
+# Configure in each source checkout with its corresponding build directory.
+cmake --preset release -G Ninja -B "$BUILD" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$PRIOR_BUILD" --parallel 5 --target glifistore_reference_workloads glifistore_reference_scale
+cmake --build "$CANDIDATE_BUILD" --parallel 5 --target all glifistore_reference_scale
+ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 3
+
+# Exact paired profiles, no concurrent build or test jobs.
+python3 -B engineering/paired_reference_iteration.py --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" --candidate-build "$CANDIDATE_BUILD" --scratch /private/var/tmp --output "$ITERATION/paired-results"
+python3 -B engineering/validate_paired_reference_iteration.py "$ITERATION/paired-results" --prior-source "$PRIOR_SOURCE"
+python3 -B engineering/paired_reference_iteration_report.py "$ITERATION/paired-results"
+
+# The owner control uses directories prior-source, prior-release, candidate-release,
+# and paired-results directly under ITERATION. It compiles both probes from the
+# corresponding measured flags and archives. Keep the two retained source files together.
+python3 -B "$CAMPAIGN/rank-owner/paired_rank_owner.py" --candidate-source "$CANDIDATE_SOURCE" --iteration "$ITERATION" --output "$ITERATION/paired-results/rank-owner"
+# Keep both probe files and the independent validator with the owner results for replay.
+cp "$CAMPAIGN/rank-owner/rank_owner_probe.cpp" "$CAMPAIGN/rank-owner/paired_rank_owner.py" "$CAMPAIGN/rank-owner/validate-rank-owner.py" "$ITERATION/paired-results/rank-owner/"
+python3 -B "$ITERATION/paired-results/rank-owner/validate-rank-owner.py" "$ITERATION/paired-results/rank-owner"
+python3 -B engineering/paired_reference_iteration_report.py "$ITERATION/paired-results"
+
+# Run distinct quality configurations only after the two performance campaigns settle.
+cmake --preset sanitizers -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target all glifistore_reference_scale
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 3
+cmake --preset tsan -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target glifistore_race_checks
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$CANDIDATE_BUILD" -L concurrency --output-on-failure --no-tests=error -j 1
+cmake --preset analyze -G Ninja -B "$ITERATION/analysis" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$ITERATION/analysis" --parallel 4 --target glifistore_static_checks
+
+# Final test-only refinement used the same production sources and bounded test timeouts.
+cmake --build "$CANDIDATE_BUILD" --parallel 3 --target glifistore_race_checks
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$CANDIDATE_BUILD" --rerun-failed --output-on-failure --no-tests=error -j 1
+cmake --build "$ITERATION/analysis" --parallel 3 --target glifistore_static_checks
+ctest --test-dir "$ITERATION/analysis" -R 'paged_ranking_coordinates|paged_group_coordinates' --output-on-failure --no-tests=error -j 1

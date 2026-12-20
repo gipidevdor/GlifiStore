@@ -1444,7 +1444,10 @@ class PagedJoinRows {
 
     /// Rows remain unpublished while each prefix frame is written in encounter order.
     void promote() {
-        spool_.emplace(checked_result(PagedRowSpool::open(byte_limit_)));
+        const auto transfer =
+            offsets_ ? PagedRowSpool::TransferMode::windowed : PagedRowSpool::TransferMode::direct;
+        spool_.emplace(checked_result(
+            PagedRowSpool::open(byte_limit_, PagedRowSpool::IdentityMode::values_only, transfer)));
         for (const auto& row : resident_) {
             write(row);
         }
@@ -2067,8 +2070,21 @@ class PagedGroupIndex {
         };
         const auto before = [&](auto left, auto right) { return less(coordinate(left), coordinate(right)); };
         const auto [node, inserted] = checked_result(tree_.find_or_insert(Probe{row}, before));
-        auto group = inserted ? PagedGroupBucket{row, row, 0} : bucket(node);
-        if (!inserted && links_) {
+        if (inserted) {
+            increment(node, {row, row, 0});
+        } else {
+            add_member(node, row);
+        }
+        return {node, inserted};
+    }
+
+    /// Append the next selected row to a witnessed existing group.
+    void add_member(std::size_t node, std::size_t row) {
+        if (row >= rows_) {
+            fail("paged group source ordinal exceeds its input", ErrorCode::corruption);
+        }
+        auto group = bucket(node);
+        if (links_) {
             if (group.count == rows_ || row <= group.last) {
                 fail("invalid paged group member", ErrorCode::corruption);
             }
@@ -2076,7 +2092,6 @@ class PagedGroupIndex {
             group.last = row;
         }
         increment(node, group);
-        return {node, inserted};
     }
 
     /// Advance a count-only bucket by the admitted pending matches on its existing key.
@@ -5501,6 +5516,9 @@ class SelectRows {
         : rows_(rows), keys_(keys), destination_(destination), direct_(direct), allow_spill_(allow_spill) {}
 
     [[nodiscard]] std::size_t size() const noexcept {
+        if (compact_payload_) {
+            return compact_payload_->size;
+        }
         return direct_ ? destination_->size() : positions_ ? positions_->size() : rows_.size();
     }
 
@@ -5509,10 +5527,36 @@ class SelectRows {
     }
 
     [[nodiscard]] bool has_resident_payload() const noexcept {
-        return !direct_ && !spool_;
+        return !direct_ && !spool_ && !compact_payload_;
+    }
+
+    /// Share the existing payload and key allowances using exact-sized signed cell storage.
+    void prepare_compact_payload(std::uint64_t row_id_high_water, std::size_t width) noexcept {
+        assert(rows_.empty() && !spool_ && allow_spill_ && !direct_ && allow_compact_keys_ && !keys_.empty());
+        static_assert(std::in_range<std::uint32_t>(kMaxQueryRows));
+        constexpr auto allowance = kResidentPayloadBytes + kResidentKeyBytes;
+        if (!qualified_ || width == 0 || width > (allowance - sizeof(std::uint32_t)) / sizeof(std::int64_t)) {
+            return;
+        }
+        // The source cursor checks strictly increasing RowIds below this bound before decoding each row.
+        const auto capacity = static_cast<std::size_t>(
+            std::min<std::uint64_t>(row_id_high_water, std::min(kMaxQueryRows, kMaxQueryCells / width)));
+        const auto row_bytes = width * sizeof(std::int64_t) + sizeof(std::uint32_t);
+        if (capacity == 0 || capacity > allowance / row_bytes) {
+            return;
+        }
+        try {
+            compact_payload_.emplace(capacity, width);
+        } catch (const std::bad_alloc&) {
+            // Both owners are acquired before traversal. The ordinary route remains available.
+        }
     }
 
     void append(Row row, std::size_t bytes) {
+        if (compact_payload_) {
+            compact_payload_->append(row);
+            return;
+        }
         if (direct_) {
             destination_->append(std::move(row));
             return;
@@ -5530,6 +5574,7 @@ class SelectRows {
 
     /// The two reader slots remain independent while a comparator borrows both spans.
     [[nodiscard]] std::span<const Value> cells(std::size_t ordinal, std::size_t reader) {
+        assert(!compact_payload_);
         if (positions_) {
             return frame_cells(checked_result(positions_->at(ordinal)), reader);
         }
@@ -5537,6 +5582,13 @@ class SelectRows {
     }
 
     void order_and_slice(std::uint64_t offset, const std::optional<std::uint64_t>& fetch, std::size_t& work) {
+        if (compact_payload_) {
+            selected_ = slice_window({0, compact_payload_->size}, offset, fetch);
+            if (selected_->begin != compact_payload_->size) {
+                compact_payload_->sort(keys_, work);
+            }
+            return;
+        }
         if (positions_) {
             const auto output = slice_window({0, positions_->size()}, offset, fetch);
             selected_ = output;
@@ -5575,6 +5627,7 @@ class SelectRows {
     }
 
     void skip(std::size_t prefix) {
+        assert(!compact_payload_);
         if (positions_) {
             selected_ = WorkRange{prefix, positions_->size()};
         } else {
@@ -5585,6 +5638,23 @@ class SelectRows {
     /// Emit only rows retained by the final window, without building a second payload bag.
     void finish() {
         readers_ = {};
+        if (compact_payload_) {
+            assert(selected_);
+            const auto output = *selected_;
+            if (!destination_) {
+                rows_.reserve(output.end - output.begin);
+            }
+            for (auto position = output.begin; position < output.end; ++position) {
+                auto row = compact_payload_->gather(position);
+                if (destination_) {
+                    destination_->append(std::move(row));
+                } else {
+                    rows_.push_back(std::move(row));
+                }
+            }
+            compact_payload_.reset();
+            return;
+        }
         if (positions_) {
             const auto output = selected_.value_or(WorkRange{0, positions_->size()});
             if (!destination_) {
@@ -5623,6 +5693,74 @@ class SelectRows {
     static constexpr std::size_t kResidentKeyBytes = 2 * 1024 * 1024;
     static constexpr auto kSpoolBytes = kMaxQueryBytes + kMaxQueryRows * PagedRowSpool::kRecordOverhead;
     static_assert(std::in_range<std::int64_t>(kSpoolBytes));
+
+    struct CompactPayload {
+        CompactPayload(std::size_t row_capacity, std::size_t row_width)
+            : values(std::make_unique_for_overwrite<std::int64_t[]>(row_capacity * row_width)),
+              ordinals(std::make_unique_for_overwrite<std::uint32_t[]>(row_capacity)), capacity(row_capacity),
+              width(row_width) {}
+
+        void append(const Row& row) {
+            if (size >= capacity || row.values.size() != width) {
+                fail("compact SQL sort payload exceeds its admitted extent", ErrorCode::corruption);
+            }
+            auto output = std::span{values.get(), capacity * width}.subspan(size * width, width);
+            for (std::size_t column = 0; column < width; ++column) {
+                const auto* value = std::get_if<std::int64_t>(&row.values[column]);
+                if (!value) {
+                    fail("compact SQL sort payload is not a non-null BIGINT", ErrorCode::corruption);
+                }
+                output[column] = *value;
+            }
+            ++size;
+        }
+
+        [[nodiscard]] std::span<const std::int64_t> cells(std::size_t ordinal) const noexcept {
+            assert(ordinal < size);
+            return std::span<const std::int64_t>{values.get(), size * width}.subspan(ordinal * width, width);
+        }
+
+        void sort(std::span<const BoundSortKey> keys, std::size_t& work) {
+            auto order = std::span{ordinals.get(), size};
+            std::iota(order.begin(), order.end(), std::uint32_t{0});
+            auto permutation = paged_row_ordinal_range(
+                size, [&](std::size_t index) { return static_cast<std::size_t>(order[index]); },
+                [&](std::size_t index, std::size_t ordinal) {
+                    assert(ordinal < size);
+                    order[index] = static_cast<std::uint32_t>(ordinal);
+                });
+            std::ranges::sort(permutation, [&](std::size_t left, std::size_t right) {
+                const auto first = cells(left);
+                const auto second = cells(right);
+                return lexicographic_order(keys, [&](const BoundSortKey& key) {
+                           charge_key_comparison(work, nullptr, nullptr);
+                           const auto lhs = first[key.index];
+                           const auto rhs = second[key.index];
+                           if (lhs == rhs) {
+                               return 0;
+                           }
+                           return (lhs < rhs) != key.descending ? -1 : 1;
+                       }) < 0;
+            });
+        }
+
+        [[nodiscard]] Row gather(std::size_t position) const {
+            assert(position < size);
+            const auto source = cells(ordinals[position]);
+            Row row;
+            row.values.reserve(width);
+            for (const auto cell : source) {
+                row.values.emplace_back(cell);
+            }
+            return row;
+        }
+
+        std::unique_ptr<std::int64_t[]> values;
+        std::unique_ptr<std::uint32_t[]> ordinals;
+        const std::size_t capacity;
+        const std::size_t width;
+        std::size_t size = 0;
+    };
 
     struct Reader {
         std::optional<std::uint64_t> position;
@@ -5759,7 +5897,7 @@ class SelectRows {
 
   public:
     void retain_full_keys() noexcept {
-        assert(!spool_);
+        assert(!spool_ && !compact_payload_);
         allow_compact_keys_ = false;
     }
 
@@ -5773,6 +5911,7 @@ class SelectRows {
     bool allow_compact_keys_ = true;
     bool compact_keys_ = false;
     std::size_t key_bytes_remaining_ = kResidentKeyBytes;
+    std::optional<CompactPayload> compact_payload_;
     std::optional<PagedRowSpool> spool_;
     std::optional<PagedRowOffsets> positions_;
     std::optional<PagedSqlCells> permutation_;
@@ -8565,7 +8704,44 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
                 }
             }
             if (paged_groups) {
-                scan_selected([&](std::size_t row) { static_cast<void>(paged_groups->add(row, key_less)); });
+                if (single_group_key && table.columns[group_indices.front()].type == SqlType::bigint) {
+                    constexpr std::size_t kSlots = 16;
+
+                    struct Lookup {
+                        std::int64_t key = 0;
+                        std::size_t node = 0;
+                        std::size_t work = 0;
+                        std::size_t representatives = 0;
+                    };
+
+                    std::array<Lookup, kSlots> recent{};
+                    std::size_t representatives = 0;
+                    scan_selected([&](std::size_t row) {
+                        const bool cacheable = representatives != 0 && representatives <= kSlots;
+                        Value scratch;
+                        const auto* key =
+                            cacheable
+                                ? std::get_if<std::int64_t>(&input.value(row, group_indices.front(), scratch))
+                                : nullptr;
+                        auto* slot = key ? &recent[static_cast<std::uint64_t>(*key) % kSlots] : nullptr;
+                        if (slot && slot->representatives == representatives && slot->key == *key) {
+                            consume_work(work_budget, slot->work);
+                            paged_groups->add_member(slot->node, row);
+                            return;
+                        }
+                        const auto before = work_budget;
+                        const auto [node, inserted] = paged_groups->add(row, key_less);
+                        if (inserted) {
+                            // Insertion changes the comparison topology and invalidates earlier witnesses.
+                            ++representatives;
+                        } else if (slot) {
+                            *slot = {*key, node, before - work_budget, representatives};
+                        }
+                    });
+                } else {
+                    scan_selected(
+                        [&](std::size_t row) { static_cast<void>(paged_groups->add(row, key_less)); });
+                }
                 paged_groups->for_each([&](std::size_t node, const PagedGroupBucket& bucket) {
                     GroupRows group{{}, bucket.count};
                     if (!summarize_groups) {
@@ -10398,6 +10574,164 @@ bool try_projected_join_range(const PreparedQuery& plan, SubqueryScope& query, P
     return true;
 }
 
+constexpr std::size_t kRankedDenseRangeRows = 128;
+
+/// Propose a short inclusive interval without overflowing either signed endpoint.
+[[nodiscard]] std::optional<PagedTableCursor::DenseBigintRange>
+ranked_dense_range(BoundBigintWhere where) noexcept {
+    constexpr auto distance = static_cast<std::int64_t>(kRankedDenseRangeRows - 1);
+    constexpr auto lowest = std::numeric_limits<std::int64_t>::min();
+    constexpr auto highest = std::numeric_limits<std::int64_t>::max();
+    switch (where.match) {
+    case BigintMatch::equal:
+        return PagedTableCursor::DenseBigintRange{where.column, where.key, where.key};
+    case BigintMatch::less:
+        if (where.key == lowest) {
+            return std::nullopt;
+        }
+        --where.key;
+        [[fallthrough]];
+    case BigintMatch::at_most:
+        return PagedTableCursor::DenseBigintRange{
+            where.column, std::max(where.key, lowest + distance) - distance, where.key};
+    case BigintMatch::greater:
+        if (where.key == highest) {
+            return std::nullopt;
+        }
+        ++where.key;
+        [[fallthrough]];
+    case BigintMatch::at_least:
+        return PagedTableCursor::DenseBigintRange{where.column, where.key,
+                                                  std::min(where.key, highest - distance) + distance};
+    default:
+        return std::nullopt;
+    }
+}
+
+/// Check every source row when no direct extent was admitted, retaining only an exact short subsequence.
+[[nodiscard]] std::optional<std::size_t>
+scan_ranked_dense_input(PagedJoinSources& sources, const std::string& name, const PagedTableCursor& source,
+                        const BoundBigintWhere& where, const PagedTableCursor::DenseBigintRange& range,
+                        std::size_t work, std::optional<PagedJoinRows>& destination) {
+    constexpr auto mode = PagedTableCursor::BigintProjection::include_row_records;
+    constexpr std::size_t max_width = 32;
+    const auto width = source.schema().columns.size();
+    const auto high_water = source.row_id_high_water();
+    if (!source.supports_projected_bigints(mode) || !source.schema().primary_key_columns.empty() ||
+        source.indexed_primary_column() != range.column || width == 0 || width > max_width ||
+        high_water < 4 * kRankedDenseRangeRows || high_water > kMaxRows || high_water > kMaxCells / width ||
+        high_water > work / where.work() ||
+        (source.consolidated_rows() != 0 && source.consolidated_rows() != high_water)) {
+        return std::nullopt;
+    }
+    auto cursor = sources.open_projected_operand(name);
+    if (!cursor) {
+        return std::nullopt;
+    }
+    destination.emplace(width, kMaxCatalogBytes, kRankedDenseRangeRows);
+    std::array<std::int64_t, max_width> scratch{};
+    const auto cells = std::span{scratch}.first(width);
+    const auto relation = static_cast<OrderRelation>(where.match);
+    std::size_t live = 0;
+    using Step = PagedTableCursor::DenseBigintStep;
+    for (;;) {
+        const auto step = cursor->next_dense_bigints(cells, range);
+        if (!step) {
+            return std::nullopt;
+        }
+        if (*step == Step::end) {
+            return live;
+        }
+        ++live;
+        const bool matches = accepts_order(relation, cells[range.column] <=> where.key);
+        if (matches != (*step == Step::selected)) {
+            return std::nullopt;
+        }
+        if (matches) {
+            if (destination->size() == kRankedDenseRangeRows) {
+                return std::nullopt;
+            }
+            Row row;
+            row.values.reserve(width);
+            for (const auto cell : cells) {
+                row.values.emplace_back(cell);
+            }
+            destination->append(std::move(row));
+        }
+    }
+}
+
+/// Acquire a complete selected subsequence before the ordinary ranking and projection phases.
+[[nodiscard]] bool try_ranked_dense_input(const PreparedQuery& plan, SubqueryScope& query,
+                                          const std::string& name,
+                                          std::optional<PagedJoinRows>& destination) {
+    const auto& prepared = plan.prepared;
+    if (prepared.ranking.slots.empty() || prepared.group_query || !prepared.group_indices.empty() ||
+        prepared.existence || !plan.captures.empty() || !query.entries.empty() ||
+        query.parameter_count != query.parameters.size()) {
+        return false;
+    }
+    const auto where = bind_bigint_where(*plan.table, plan.statement().where, query.parameters);
+    if (!where) {
+        return false;
+    }
+    const auto range = ranked_dense_range(*where);
+    const auto* cursor = query.paged_join->projected_source(name);
+    if (!range || !cursor) {
+        return false;
+    }
+    const auto window = cursor->constructed_range(*range);
+    std::size_t live = 0;
+    try {
+        if (window) {
+            if (window->live > query.work / where->work()) {
+                return false;
+            }
+            const auto count = window->end - window->begin;
+            if (where->match != BigintMatch::equal) {
+                const bool prefix = where->match == BigintMatch::less || where->match == BigintMatch::at_most;
+                if (count == 0 || (prefix ? window->begin != 0 : window->end != window->live)) {
+                    return false;
+                }
+            }
+            auto selected = cursor->read_constructed_range(*range, *window);
+            if (!selected || selected->size() != count) {
+                return false;
+            }
+            destination.emplace(plan.table->columns.size(), kMaxCatalogBytes, count);
+            for (auto& row : *selected) {
+                destination->append(std::move(row));
+            }
+            live = window->live;
+        } else {
+            const auto scanned = scan_ranked_dense_input(*query.paged_join, name, *cursor, *where, *range,
+                                                         query.work, destination);
+            if (!scanned) {
+                destination.reset();
+                return false;
+            }
+            live = *scanned;
+        }
+    } catch (const std::bad_alloc&) {
+        destination.reset();
+        return false;
+    } catch (const ExecutionFailure&) {
+        destination.reset();
+        return false;
+    }
+    const auto count = destination->size();
+    assert(!prepared.ranking.values.empty());
+    if (live > query.work / where->work() || count > kMaxQueryRows ||
+        count > kMaxQueryCells / prepared.ranking.values.size()) {
+        destination.reset();
+        return false;
+    }
+    // All omitted comparisons are total on the checked extent. The original filter still visits
+    // every selected row, and its complete debit and window admission have already been proved.
+    consume_bigint_predicate_work(query.work, live - count, *where);
+    return true;
+}
+
 /// Evaluate a prepared block without rebinding SQL, catalog names or column types.
 QueryResult execute_query(PreparedQuery& plan, SubqueryScope& query, const CorrelationRow* rows,
                           bool independent_join_operand, PagedJoinRows* destination) {
@@ -10417,6 +10751,9 @@ QueryResult execute_query(PreparedQuery& plan, SubqueryScope& query, const Corre
                 const auto& name = plan.from ? plan.from->source.table : plan.original.table;
                 if (counts_query_without_rows(plan.statement(), plan.prepared)) {
                     return {.cardinality = query.paged_join->count(name)};
+                }
+                if (!rows && try_ranked_dense_input(plan, query, name, paged_input)) {
+                    return {.rows = &*paged_input};
                 }
                 return {.rows = &query.paged_join->materialize(name)};
             }
@@ -12031,6 +12368,18 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
         const bool direct = destination && !statement.distinct && prepared.streaming;
         SelectRows staged_rows{result.rows, statement.distinct || !prepared.streaming, prepared.sort_keys,
                                destination, direct};
+        if (!prepared.streaming && !prepared.sort_keys.empty() && !statement.distinct && !statement.where &&
+            !prepared.group_query && prepared.group_indices.empty() && !ranked &&
+            cursor.row_id_high_water() > PagedSqlCells::kResidentEntries &&
+            std::ranges::all_of(prepared.projections, [&](const SelectProjection& projection) {
+                if (projection.expression) {
+                    return false;
+                }
+                const auto& column = table.columns[projection.column];
+                return column.type == SqlType::bigint && !column.nullable;
+            })) {
+            staged_rows.prepare_compact_payload(cursor.row_id_high_water(), prepared.projections.size());
+        }
         std::optional<DistinctIndex> distinct_rows;
         if (statement.distinct) {
             staged_rows.retain_full_keys();

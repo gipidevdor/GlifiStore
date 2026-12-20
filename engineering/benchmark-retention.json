@@ -4,6 +4,18 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-NATIVE-V3-ANALYTIC-20261220",
+      "directory": "engineering/evidence/native-v3-analytic-operators-2026-12-20",
+      "accepted_source_manifest": "candidate-source-sha256.txt",
+      "results": [
+        "paired-raw.jsonl.gz",
+        "paired-summary.csv",
+        "rank-owner/rank-owner-raw.jsonl",
+        "rank-owner/rank-owner-summary.csv"
+      ],
+      "accepted_source": "sha256:b917a9e5a1edef8c3953f8c2e6a6bfb5a94b7553e512b8896583538f84eaa249"
+    },
+    {
       "evidence_id": "GFS-EVID-NATIVE-V3-COMPREHENSIVE-20261220",
       "directory": "engineering/evidence/native-v3-comprehensive-indicators-2026-12-20",
       "accepted_source_manifest": "candidate-source-sha256.txt",
@@ -12,28 +24,6 @@
         "summary.csv"
       ],
       "accepted_source": "sha256:6fd89696d2a8e706c59dd9ea2cb71380261957d16efb8247d9d0d5b13c220a07"
-    },
-    {
-      "evidence_id": "GFS-EVID-NATIVE-V3-CONTIGUOUS-READ-20261219",
-      "directory": "engineering/evidence/native-v3-contiguous-read-2026-12-19",
-      "accepted_source_manifest": "candidate-source-sha256.txt",
-      "results": [
-        "scale-results/scale-raw.jsonl.gz",
-        "scale-results/scale-summary.csv",
-        "admission-final-results/scale-raw.jsonl.gz",
-        "admission-final-results/scale-summary.csv",
-        "window-results/window-raw.jsonl.gz",
-        "window-results/window-summary.csv",
-        "join-results/join-raw.jsonl.gz",
-        "join-results/join-summary.csv",
-        "planner-results/planner-raw.jsonl.gz",
-        "planner-results/planner-summary.csv",
-        "warm-results/warm-raw.jsonl.gz",
-        "warm-results/warm-summary.csv",
-        "admission-boundary-results/admission-boundary-raw.jsonl.gz",
-        "admission-boundary-results/admission-boundary-summary.csv"
-      ],
-      "accepted_source": "sha256:bf597aab142e80739f0fe7e946d3d2b9b601d74cb3f7d75a0a3116ce10816b81"
     }
   ]
 }

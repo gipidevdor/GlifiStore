@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
@@ -2949,6 +2950,8 @@ void cached_grouping_comparison_budget(const Scratch& scratch) {
     const auto seed = [&](const Database& db) {
         take(db.execute("CREATE TABLE charged_groups "
                         "(bucket BIGINT NOT NULL, payload BIGINT NOT NULL) STORAGE HYBRID"));
+        take(db.execute("CREATE TABLE charged_dimension (id BIGINT NOT NULL)"));
+        take(db.execute("INSERT INTO charged_dimension VALUES (0)"));
         auto writer = take(db.begin_transaction());
         const auto batch = insert(kBatch);
         for (std::size_t row = 0; row < kRows / kBatch; ++row) {
@@ -2976,9 +2979,30 @@ void cached_grouping_comparison_budget(const Scratch& scratch) {
                     rejected.error().message == "statement exceeds 10 million execution steps",
                 "one group-column visit beyond the same comparison work is rejected");
     };
+    const auto verify_join = [&](const Database& db) {
+        constexpr auto kCounts = kProjections - 4;
+        // JOIN visits the left row and emits three cells. HAVING also demands membership.
+        static_assert(kCounts * (kRows + 1) + 2 * (kRows - 1) + 4 * kRows + 4 == 10'000'000);
+        std::string sql = "SELECT COUNT(*)";
+        for (std::size_t column = 1; column < kCounts; ++column) {
+            sql += ", COUNT(*)";
+        }
+        sql += ", d.id, d.id, d.id";
+        constexpr auto suffix = " FROM charged_groups g CROSS JOIN charged_dimension d GROUP BY d.id";
+        const auto result = take(db.query(sql + suffix + " HAVING TRUE"));
+        std::vector<Value> expected(kCounts, static_cast<std::int64_t>(kRows));
+        expected.resize(kCounts + 3, std::int64_t{0});
+        require(result.rows.size() == 1 && result.rows.front().values == expected,
+                "repeated paged JOIN membership preserves the exact comparison charge at the admitted limit");
+        const auto rejected = db.query(sql + ", d.id" + suffix + " HAVING TRUE");
+        require(!rejected && rejected.error().code == ErrorCode::limit &&
+                    rejected.error().message == "statement exceeds 10 million execution steps",
+                "one extra projection rejects after repeated JOIN key lookups");
+    };
     const auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
     seed(db);
     verify(db);
+    verify_join(db);
     success(db.consolidate());
     verify(db);
     const auto path = scratch.path() / "charged-group-comparisons.gsdb";
@@ -2991,6 +3015,7 @@ void cached_grouping_comparison_budget(const Scratch& scratch) {
     }
     const auto reopened = take(Database::open(path, DatabaseOptions{.max_workers = 1}));
     verify(reopened);
+    verify_join(reopened);
     take(reopened.execute(
         "INSERT INTO charged_groups VALUES (-16, 0), (16, 0), (-16, 0), (16, 0), (-16, 0), (16, 0), "
         "(1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), (10, 0), "
@@ -7144,10 +7169,11 @@ void paged_ordinal_comparison_trace() {
                 return key(pair.first) < key(pair.second);
             });
             different_heap_traces |= pattern == 3 && native_trace != row_trace;
-            const auto verify_sort = [&](auto& range, const auto& trace, const auto& expected) {
+            const auto verify_sort = [&](auto& range, const auto& trace, const auto& expected,
+                                         const auto& read, const auto& write) {
                 static_assert(std::ranges::random_access_range<std::remove_reference_t<decltype(range)>>);
                 for (std::size_t ordinal = 0; ordinal < extent; ++ordinal) {
-                    store(ordinal, ordinal);
+                    write(ordinal, ordinal);
                 }
                 std::size_t visited = 0;
                 std::ranges::sort(range, [&](std::size_t left, std::size_t right) {
@@ -7158,15 +7184,25 @@ void paged_ordinal_comparison_trace() {
                 });
                 require(visited == trace.size(), "paged sort finishes with its carrier's comparison count");
                 for (std::size_t ordinal = 0; ordinal < extent; ++ordinal) {
-                    require(load(ordinal) == expected(ordinal),
+                    require(read(ordinal) == expected(ordinal),
                             "qualified ties preserve the corresponding ordinary sort permutation");
                 }
             };
             auto paged_rows = paged_row_ordinal_range(extent, load, store);
-            verify_sort(paged_rows, row_trace,
-                        [&](std::size_t ordinal) { return read_boxed(boxed[ordinal]); });
+            const auto expected_row = [&](std::size_t ordinal) { return read_boxed(boxed[ordinal]); };
+            verify_sort(paged_rows, row_trace, expected_row, load, store);
             auto paged = PagedOrdinalRange{extent, load, store};
-            verify_sort(paged, native_trace, [&](std::size_t ordinal) { return native[ordinal]; });
+            verify_sort(
+                paged, native_trace, [&](std::size_t ordinal) { return native[ordinal]; }, load, store);
+            std::vector<std::uint32_t> resident(extent);
+            const auto resident_load = [&](std::size_t slot) {
+                return static_cast<std::size_t>(resident[slot]);
+            };
+            const auto resident_store = [&](std::size_t slot, std::size_t ordinal) {
+                resident[slot] = static_cast<std::uint32_t>(ordinal);
+            };
+            auto resident_rows = paged_row_ordinal_range(extent, resident_load, resident_store);
+            verify_sort(resident_rows, row_trace, expected_row, resident_load, resident_store);
             for (const auto probe : std::array<std::size_t, 4>{0, 17, 30, extent}) {
                 std::vector<Pair> trace;
                 const auto hit = std::lower_bound(native.cbegin(), native.cend(), probe,
@@ -7361,6 +7397,71 @@ void paged_preserved_right_membership(const Scratch& scratch) {
             "paged right accounting distinguishes duplicate pairs from unmatched rows");
 }
 
+/// Check repeated signed group keys, topology invalidation and membership replay on a paged JOIN.
+void paged_grouped_join_members(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr auto options = DatabaseOptions{.max_workers = 1};
+    constexpr auto samples = std::int64_t{530};
+    constexpr auto copies_per_key = std::int64_t{32};
+    constexpr auto missing_interval = std::int64_t{41};
+    // Duplicate right keys cross the paged membership threshold with a small durable fixture.
+    constexpr auto missing = (samples + missing_interval - 1) / missing_interval;
+    static_assert((samples - missing) * copies_per_key >
+                  static_cast<std::int64_t>(detail::PagedSqlCells::kResidentEntries));
+    const auto memory = take(Database::open(":memory:", options));
+    const auto file = take(Database::open(scratch.path() / "paged-grouped-join.gsdb", options));
+    for (const auto* database : {&memory, &file}) {
+        take(database->execute("CREATE TABLE group_sample (id BIGINT NOT NULL, bucket BIGINT NOT NULL, "
+                               "amount BIGINT) STORAGE ROW"));
+        take(database->execute("CREATE TABLE group_dimension (id BIGINT NOT NULL) STORAGE ROW"));
+        seed_paged_operator_rows(*database, "INSERT INTO group_sample VALUES ", samples,
+                                 [](std::string& insert, std::int64_t row) {
+                                     const auto key = row % missing_interval == 0 ? 9 : (row * 5) % 17 - 8;
+                                     insert += '(' + std::to_string(row) + ',' + std::to_string(key) + ',';
+                                     insert += row % 11 == 0 ? "NULL" : std::to_string(row % 29 - 14);
+                                     insert += ')';
+                                 });
+        seed_paged_operator_rows(*database, "INSERT INTO group_dimension VALUES ", 17 * copies_per_key,
+                                 [](std::string& insert, std::int64_t row) {
+                                     insert += '(' + std::to_string(row % 17 - 8) + ')';
+                                 });
+    }
+
+    constexpr std::string_view inner = " FROM group_sample s JOIN group_dimension d ON s.bucket=d.id";
+    constexpr std::string_view outer = " FROM group_sample s LEFT JOIN group_dimension d ON s.bucket=d.id";
+    constexpr std::string_view grouping = " GROUP BY d.id ORDER BY d.id";
+    const auto compare = [&](std::string_view from, std::string_view where, std::string_view projection,
+                             std::size_t groups) {
+        const auto sql = "SELECT " + std::string(projection) + std::string(from) + std::string(where) +
+                         std::string(grouping);
+        const auto expected = take(memory.query(sql));
+        const auto actual = take(file.query(sql));
+        require(actual.columns == expected.columns && actual.rows.size() == groups &&
+                    std::ranges::equal(actual.rows, expected.rows, {}, &Row::values, &Row::values),
+                "paged JOIN preserves signed group order, first representatives and aggregate membership");
+    };
+    constexpr auto projection = "d.id, COUNT(*), SUM(s.amount), COUNT(s.amount), MIN(s.id)";
+    // Removing key 7 retains sixteen groups and colliding signed keys -8 and 8.
+    compare(inner, " WHERE d.id <> 7",
+            "d.id, COUNT(*), SUM(s.amount), COUNT(s.amount), MIN(s.id), ROW_NUMBER() OVER (ORDER BY d.id)",
+            16);
+    compare(inner, "", "d.id, COUNT(*)", 17);
+    compare(outer, " WHERE d.id < 3 OR d.id IS NULL", projection, 12);
+
+    const auto verify_rejection = [&](std::string_view where, std::string_view message) {
+        const auto sql = "SELECT d.id, SUM(9223372036854775807 + s.id)" + std::string(inner) +
+                         std::string(where) + std::string(grouping);
+        const auto expected = memory.query(sql);
+        const auto actual = file.query(sql);
+        require(!expected && !actual && expected.error().code == actual.error().code &&
+                    expected.error().message == message && actual.error().message == message,
+                "group membership replay keeps the first aggregate or late predicate failure");
+    };
+    verify_rejection(" WHERE d.id <> 7", "BIGINT overflow");
+    verify_rejection(" WHERE d.id <> 7 AND 1 / (s.id - " + std::to_string(samples - 1) + ") > -2",
+                     "invalid BIGINT division");
+}
+
 /// Cross the private typed-cell page windows and check exact grouped or ordered page replay.
 void paged_operator_cells(const Scratch& scratch, std::string_view sql) {
     using namespace glifistore;
@@ -7450,6 +7551,215 @@ void paged_compact_order_windows(const Scratch& scratch) {
     require(!expected && !rejected && expected.error().code == rejected.error().code &&
                 expected.error().message == rejected.error().message,
             "final parameter rejection leaves the staged compact result private");
+
+    constexpr auto scalar = "SELECT id, score, part FROM compact_input";
+    require(!std::get<sql::Select>(take(sql::parse(scalar))).from,
+            "the fixed-width sort fixture binds the scalar durable route");
+    const auto compare_owning = [&](std::string_view statement, const QueryResult& reference) {
+        const auto owning = take(file.query(statement));
+        require(owning.columns == reference.columns &&
+                    std::ranges::equal(owning.rows, reference.rows, {}, &Row::values, &Row::values),
+                "bounded signed payload ordering preserves exact owning output");
+    };
+    const auto compare_pages = [&](std::string_view statement, std::span<const std::string> columns,
+                                   std::span<const Row> expected_rows) {
+        auto pages = take(file.query_pages(statement));
+        require(std::ranges::equal(pages.columns(), columns),
+                "bounded signed payload ordering preserves page labels");
+        std::size_t visited = 0;
+        while (const auto batch = take(pages.next())) {
+            for (const auto& row : *batch) {
+                require(visited < expected_rows.size() && row.values == expected_rows[visited].values,
+                        "bounded signed payload ordering preserves page ties and exact values");
+                ++visited;
+            }
+        }
+        require(visited == expected_rows.size(), "bounded signed payload ordering delivers the exact window");
+    };
+    const auto full = std::string(scalar) + " ORDER BY score DESC NULLS FIRST, part ASC NULLS LAST";
+    const auto reference = take(memory.query(full));
+    require(reference.rows.size() == static_cast<std::size_t>(rows), "complete ordinary ordering oracle");
+    compare_owning(full, reference);
+    compare_pages(full, reference.columns, reference.rows);
+    compare_pages(full + " OFFSET 5 ROWS FETCH NEXT 520 ROWS ONLY", reference.columns,
+                  std::span{reference.rows}.subspan(5, 520));
+    std::string expensive = std::string(scalar) + " ORDER BY part";
+    for (std::size_t key = 1; key < 512; ++key) {
+        expensive += ",part";
+    }
+    const auto reference_failure = memory.query(expensive);
+    const auto compact_failure = file.query_pages(expensive);
+    require(!reference_failure && !compact_failure && reference_failure.error().code == ErrorCode::limit &&
+                reference_failure.error().message == "statement exceeds 10 million execution steps" &&
+                compact_failure.error().code == reference_failure.error().code &&
+                compact_failure.error().message == reference_failure.error().message,
+            "compact payload compares with the same work exhaustion boundary");
+    compare_pages(expensive + " OFFSET " + std::to_string(rows) + " ROWS", reference.columns, {});
+    success(file.consolidate());
+    compare_owning(full, reference);
+    constexpr auto sparse_rows = std::int64_t{256};
+    const auto erase = "DELETE FROM compact_input WHERE id >= " + std::to_string(sparse_rows);
+    for (const auto* database : {&memory, &file}) {
+        require(take(database->execute(erase)).affected_rows == static_cast<std::size_t>(rows - sparse_rows),
+                "deletion retains a sparse live prefix below the original identity high water");
+    }
+    const auto sparse = take(memory.query(full));
+    compare_pages(full, sparse.columns, sparse.rows);
+    require(sparse.rows.size() == static_cast<std::size_t>(sparse_rows), "sparse ordinary ordering oracle");
+    std::string wide = "SELECT id,score,part";
+    for (std::size_t column = 0; column < 30; ++column) {
+        wide += ",id AS copy_" + std::to_string(column);
+    }
+    static_assert(static_cast<std::size_t>(rows) * (33 * sizeof(std::int64_t) + sizeof(std::uint32_t)) >
+                  4 * 1024 * 1024);
+    wide += " FROM compact_input ORDER BY id DESC FETCH FIRST 5 ROWS ONLY";
+    const auto fallback = take(memory.query(wide));
+    compare_pages(wide, fallback.columns, fallback.rows);
+}
+
+/// Compare dense primary-range ranking, including declined or retired native proofs.
+void paged_dense_ranked_ranges(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr auto options = DatabaseOptions{.max_workers = 1};
+    constexpr auto rows = std::int64_t{512};
+    constexpr auto lowest = std::numeric_limits<std::int64_t>::min();
+    constexpr auto highest = std::numeric_limits<std::int64_t>::max();
+    const auto memory = take(Database::open(":memory:", options));
+    const auto seed_all = [&](const Database& database) {
+        for (const auto* name : {"rank_source", "rank_low", "rank_high", "rank_small"}) {
+            take(database.execute("CREATE TABLE " + std::string(name) +
+                                  " (id BIGINT PRIMARY KEY NOT NULL, score BIGINT NOT NULL, "
+                                  "bucket BIGINT NOT NULL)" +
+                                  (std::string_view{name} == "rank_small" ? " STORAGE ROW" : "")));
+        }
+        auto transaction = take(database.begin_transaction());
+        const auto seed = [&](std::string_view name, std::int64_t first, std::int64_t count) {
+            std::string insert = "INSERT INTO " + std::string(name) + " VALUES ";
+            for (std::int64_t row = 0; row < count; ++row) {
+                if (row != 0) {
+                    insert += ',';
+                }
+                insert += '(' + std::to_string(first + row) + ',' + std::to_string(row * 11 % 23 - 11) + ',' +
+                          std::to_string(row % 3) + ')';
+            }
+            take(transaction.execute(insert));
+        };
+        seed("rank_source", -256, rows);
+        seed("rank_low", lowest, rows);
+        seed("rank_high", highest - rows + 1, rows);
+        seed("rank_small", 0, 64);
+        success(transaction.commit());
+    };
+    seed_all(memory);
+    const auto same_error = [](const Error& actual, const Error& expected) {
+        return actual.code == expected.code && actual.message == expected.message &&
+               actual.offset == expected.offset;
+    };
+
+    struct RankedCase {
+        std::string_view table;
+        std::string_view predicate;
+        Value parameter;
+        std::string_view slice{};
+    };
+
+    const std::array cases{
+        RankedCase{"rank_source", "id <= ?", std::int64_t{-129}},
+        RankedCase{"rank_source", "? > id", std::int64_t{-128}, " OFFSET 5 ROWS FETCH NEXT 17 ROWS ONLY"},
+        RankedCase{"rank_source", "id >= ?", std::int64_t{128}},
+        RankedCase{"rank_source", "? < id", std::int64_t{127}},
+        RankedCase{"rank_source", "id = ?", std::int64_t{5}},
+        RankedCase{"rank_source", "id <= ?", std::int64_t{-128}},
+        RankedCase{"rank_source", "id >= ?", std::int64_t{127}},
+        RankedCase{"rank_source", "id = ?", highest},
+        RankedCase{"rank_source", "id < ?", lowest},
+        RankedCase{"rank_source", "id > ?", highest},
+        RankedCase{"rank_source", "id <= ?", std::monostate{}},
+        RankedCase{"rank_small", "id <= ?", std::int64_t{7}},
+        RankedCase{"rank_low", "id <= ?", lowest + 3},
+        RankedCase{"rank_high", "id >= ?", highest - 3},
+    };
+
+    struct RankedQuery {
+        std::string statement;
+        std::array<Value, 1> parameters;
+        QueryResult expected;
+    };
+
+    std::vector<RankedQuery> queries;
+    queries.reserve(cases.size());
+    for (const auto& test : cases) {
+        auto statement = "SELECT id,ROW_NUMBER() OVER(ORDER BY score DESC,id), "
+                         "RANK() OVER(PARTITION BY bucket ORDER BY score), "
+                         "DENSE_RANK() OVER(PARTITION BY bucket ORDER BY score DESC) FROM " +
+                         std::string(test.table) + " WHERE " + std::string(test.predicate) + " ORDER BY id" +
+                         std::string(test.slice);
+        std::array parameters{test.parameter};
+        auto expected = take(memory.query(statement, parameters));
+        queries.push_back({std::move(statement), std::move(parameters), std::move(expected)});
+    }
+    const auto compare = [](const Database& database, const RankedQuery& query, bool owning = false) {
+        const auto& expected = query.expected;
+        if (owning) {
+            const auto actual = take(database.query(query.statement, query.parameters));
+            require(actual.columns == expected.columns &&
+                        std::ranges::equal(actual.rows, expected.rows, {}, &Row::values, &Row::values),
+                    "dense range ranking preserves exact owning output");
+        }
+        auto pages = take(database.query_pages(query.statement, query.parameters));
+        require(std::ranges::equal(pages.columns(), expected.columns),
+                "dense range ranking preserves paged labels");
+        std::size_t visited = 0;
+        while (const auto batch = take(pages.next())) {
+            for (const auto& row : *batch) {
+                require(visited < expected.rows.size() && row.values == expected.rows[visited].values,
+                        "dense range ranking preserves complete partitions, peers and encounter order");
+                ++visited;
+            }
+        }
+        require(visited == expected.rows.size(), "dense range ranking delivers every admitted row");
+    };
+    const auto verify = [&](const Database& database) {
+        for (std::size_t index = 0; index < queries.size(); ++index) {
+            compare(database, queries[index], index == 0);
+        }
+        constexpr auto rejected_select = "SELECT id,ROW_NUMBER() OVER(ORDER BY score DESC,id), "
+                                         "1 / (id + 250) FROM rank_source WHERE id <= ? ORDER BY id";
+        const std::array<Value, 1> parameters{std::int64_t{-129}};
+        const auto expected = memory.query(rejected_select, parameters);
+        const auto rejected = database.query(rejected_select, parameters);
+        const auto rejected_pages = database.query_pages(rejected_select, parameters);
+        require(!expected && !rejected && !rejected_pages && same_error(expected.error(), rejected.error()) &&
+                    same_error(expected.error(), rejected_pages.error()),
+                "dense ranked inputs preserve later projection failure");
+        constexpr auto ranked_select = "SELECT id,ROW_NUMBER() OVER(ORDER BY score DESC,id) "
+                                       "FROM rank_source WHERE id <= ? ORDER BY id";
+        const std::array<Value, 2> extra{parameters.front(), std::int64_t{0}};
+        const auto expected_extra = memory.query(ranked_select, extra);
+        const auto rejected_extra = database.query_pages(ranked_select, extra);
+        require(!expected_extra && !rejected_extra &&
+                    same_error(expected_extra.error(), rejected_extra.error()),
+                "dense ranked inputs preserve final parameter rejection");
+    };
+    const auto path = scratch.path() / "paged-ranked-ranges.gsdb";
+    {
+        const auto file = take(Database::open(path, options));
+        seed_all(file);
+        verify(file);
+        success(file.consolidate());
+        verify(file);
+    }
+    const auto reopened = take(Database::open(path, options));
+    // The first owning read starts with the reopened owner, and paged replay
+    // and a different reflected bound then exercise the checked observation.
+    compare(reopened, queries[0], true);
+    compare(reopened, queries[1]);
+    for (const auto* database : {&memory, &reopened}) {
+        take(database->execute("DELETE FROM rank_source WHERE id = -255"));
+    }
+    auto& sparse = queries.front();
+    sparse.expected = take(memory.query(sparse.statement, sparse.parameters));
+    compare(reopened, sparse);
 }
 
 bool run_paged_operator_test(std::string_view mode) {
@@ -7478,8 +7788,22 @@ bool run_paged_operator_test(std::string_view mode) {
         paged_sparse_row_id_coordinates(scratch);
         paged_preserved_right_membership(scratch);
     }
-    if (mode == "--paged-ranking") {
-        paged_compact_order_windows(scratch);
+    if (mode == "--paged-group" || mode == "--paged-ranking") {
+        // The extra fixtures own distinct scratch directories and database handles.
+        // One independent participant checks them while the original coordinate
+        // fixture runs. The future joins the worker on success or exception.
+        auto additional = std::async(std::launch::async, [mode] {
+            Scratch independent;
+            if (mode == "--paged-group") {
+                paged_grouped_join_members(independent);
+            } else {
+                paged_compact_order_windows(independent);
+                paged_dense_ranked_ranges(independent);
+            }
+        });
+        paged_operator_cells(scratch, selected->second);
+        additional.get();
+        return true;
     }
     paged_operator_cells(scratch, selected->second);
     return true;

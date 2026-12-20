@@ -146,15 +146,53 @@ and 6.692 J. These observations distinguish OS-attributed accounting from
 device-level I/O and whole-system energy. The pinned protected gate remains
 inconclusive on the changed macOS build.
 
+### Paired analytical optimization
+
+Build the immediate predecessor in a clean detached checkout and the candidate
+in its own Release build tree using the same native compiler configuration and
+reference library. The paired driver retains the preceding analytical workloads
+and five durable scale shapes through 1,000,000 rows and 30 columns. It rotates
+the prior and candidate V3 delta and consolidated arms with the independent
+reference arm, verifies each completed observation, and settles its scratch
+fixture before starting the next one.
+
+```sh
+python3 -B engineering/paired_reference_iteration.py \
+  --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" \
+  --candidate-build "$CANDIDATE_BUILD" --scratch "$SCRATCH" --output "$OUTPUT"
+python3 -B engineering/validate_paired_reference_iteration.py "$OUTPUT" \
+  --prior-source "$PRIOR_SOURCE"
+python3 -B engineering/paired_reference_iteration_report.py "$OUTPUT"
+```
+
+The [paired campaign model](../spec/models/native-reference-campaign.md#paired-analytical-optimization-qualification)
+defines the exact workload, source, resource and result checks. The measured
+strategies use a [bounded fixed-width ordering carrier](../spec/models/v3-paged-statement-results.md#bounded-resident-fixed-width-ordering),
+[checked primary-key interval ranking](../spec/models/v3-paged-ranking-range.md)
+and [repeated group-key membership](../spec/models/v3-paged-grouping.md#repeated-signed-key-membership),
+with [bounded indexed relational transfers](../spec/models/v3-private-sql-rows.md#indexed-relational-transfer).
+
+The campaign's [complete paired results](../../engineering/evidence/native-v3-analytic-operators-2026-12-20/results.md)
+contain 130 exact process observations across eight matched profiles and a
+separate 36-process ranking owner control with 180 verified queries. The
+100,000-row analytical delta medians for ordering, grouped JOIN and ranking
+decrease from 4,410.951 ms, 1,538.169 ms and 381.276 ms to 41.239 ms,
+121.159 ms and 0.102 ms respectively. The reference medians are 33.724 ms,
+23.734 ms and 0.128 ms. Results after consolidation are measured separately.
+The first ranking call after reopening decreases to 8.678 ms in delta and
+11.504 ms in consolidated storage. The million-row scale controls retain
+the exact fixture, result checks, and durability settings. The report
+includes the smaller controls and the variation in measured short calls.
+
 ### Contiguous reads, terminal cardinality and typed staging on SDK 27.3
 
-The [preceding native campaign](../../engineering/evidence/native-v3-contiguous-read-2026-12-19/README.md)
+The [19 December historical native campaign](../../engineering/evidence/native-v3-contiguous-read-2026-12-19/README.md)
 compares the exact acknowledged predecessor and final V3 production manifests on Apple M4,
 macOS build 26C62, SDK 27.3 and libc++ 220106. The 85 paired stock processes cover five
 table shapes through 1,000,000 rows and 30 columns, and the 150 additional admission
 processes cover eight small and intermediate shapes. All profiles use fresh durable
 fixtures, the same SQL result oracle and the reference checkpoint boundary. The
-[complete result tables](../../engineering/evidence/native-v3-contiguous-read-2026-12-19/results.md)
+[complete historical result tables](https://github.com/gipidevdor/GlifiStore/blob/42b34392ded75e1e10c3a2fac1613ef4fefd003d/engineering/evidence/native-v3-contiguous-read-2026-12-19/results.md)
 retain the per-shape results, preparation controls and source attestations.
 
 The table reports separate process medians before and after the change. C/P is the

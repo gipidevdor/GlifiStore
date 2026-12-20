@@ -3,6 +3,7 @@
 
 #include "allocation_failure.hpp"
 #include "catalog/paged_catalog_identity.hpp"
+#include "execution/paged_row_spool.hpp"
 #include "scratch_directory.hpp"
 #include "storage/paged/file.hpp"
 #include "storage/paged/reclamation_census.hpp"
@@ -1792,6 +1793,57 @@ void rejected_archives_preserve_files(const Scratch& scratch, const RecoveryFixt
 }
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
+/// An indexed relational frame can stay in its tail across a torn physical transfer.
+void interrupted_relational_row_window() {
+    using glifistore::Row;
+    using glifistore::detail::PagedRowSpool;
+    auto spool = take(PagedRowSpool::open(64 * 1024, PagedRowSpool::IdentityMode::values_only,
+                                          PagedRowSpool::TransferMode::windowed));
+    const Row first{{std::string(12'000, 'a')}};
+    const Row second{{std::string(6'000, 'b')}};
+    const Row oversized{{std::string(19'000, 'c')}};
+    const Row last{{std::int64_t{-5}}};
+    const auto first_offset = take(spool.append(first));
+    require(first_offset == 0, "windowed relational frames start at the same admitted extent");
+    std::uint64_t next = 0;
+    require(take(spool.read(first_offset, &next)).values == first.values,
+            "an admitted frame is immediately readable in the private encoded tail");
+
+    struct ScratchCut {
+        bool fired = false;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& cut = *static_cast<ScratchCut*>(context);
+            if (!cut.fired && event.path.native().ends_with("/payload") &&
+                event.operation == fault::Operation::write && event.boundary == fault::Boundary::before) {
+                cut.fired = true;
+                return {fault::Effect::write_prefix, 37};
+            }
+            return {};
+        }
+    } scratch_cut;
+
+    fault::Observer observer{&scratch_cut, ScratchCut::observe};
+    {
+        const fault::ObserverScope scope(observer);
+        const auto interrupted = spool.append(second);
+        require(scratch_cut.fired && !interrupted && interrupted.error().code == ErrorCode::io,
+                "a failed tail flush rejects the reached append");
+    }
+    require(!spool.read(next) && take(spool.read(first_offset)).values == first.values,
+            "the failed transfer admits no new locator and preserves the earlier tail image");
+
+    const auto second_offset = take(spool.append(second));
+    require(second_offset == next, "retry accepts the same next frame extent");
+    const auto oversized_offset = take(spool.append(oversized));
+    const auto last_offset = take(spool.append(last));
+    require(take(spool.read(last_offset)).values == last.values &&
+                take(spool.read(oversized_offset, &next)).values == oversized.values && next == last_offset &&
+                take(spool.read(second_offset, &next)).values == second.values && next == oversized_offset &&
+                take(spool.read(first_offset, &next)).values == first.values && next == second_offset,
+            "transferred, oversized and pending frames preserve every value and successor on reverse replay");
+}
+
 /// A torn private window preserves its admitted marks and can retry the same slot.
 void interrupted_reclamation_census() {
     constexpr std::uint64_t bitmap_addresses = 8 * kPageBytes;
@@ -2394,6 +2446,7 @@ int main() {
         interrupted_reserve_consumption(scratch);
         interrupted_reclamation(scratch);
         interrupted_reclamation_census();
+        interrupted_relational_row_window();
 #endif
         std::cout << "Paged create, append commit, root-only open, lazy checks, redo and rejection passed\n";
         return 0;

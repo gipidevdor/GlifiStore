@@ -228,7 +228,8 @@ PagedRowSpool::PagedRowSpool(std::unique_ptr<vfs::detail::NativeFile> file, std:
 PagedRowSpool::~PagedRowSpool() = default;
 PagedRowSpool::PagedRowSpool(PagedRowSpool&& other) noexcept = default;
 
-Result<PagedRowSpool> PagedRowSpool::open(std::uint64_t byte_limit, IdentityMode identity) try {
+Result<PagedRowSpool> PagedRowSpool::open(std::uint64_t byte_limit, IdentityMode identity,
+                                          TransferMode transfer) try {
     const auto minimum = kRecordOverhead + (identity == IdentityMode::row_id ? kIdentityBytes : 0);
     if (byte_limit < minimum || byte_limit > platform::NativeFileBackend::maximum_offset()) {
         return row_limit();
@@ -237,7 +238,9 @@ Result<PagedRowSpool> PagedRowSpool::open(std::uint64_t byte_limit, IdentityMode
     if (!file) {
         return std::unexpected(std::move(file.error()));
     }
-    auto windows = identity == IdentityMode::row_id ? std::make_unique<Windows>() : nullptr;
+    auto windows = identity == IdentityMode::row_id || transfer == TransferMode::windowed
+                       ? std::make_unique<Windows>()
+                       : nullptr;
     return PagedRowSpool{std::move(*file), byte_limit, identity, std::move(windows)};
 } catch (const std::bad_alloc&) {
 

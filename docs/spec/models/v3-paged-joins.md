@@ -43,6 +43,15 @@ with constant resident storage and linear scratch extent. Key metadata
 can retain linear space in the admitted source or stage rows. Downstream
 executors retain their ordinary bounded metadata and final results.
 
+Indexed promoted operands and intermediates admit the
+[bounded relational transfer windows](v3-private-sql-rows.md#indexed-relational-transfer)
+under their existing private frame quota. Forward-only result owners retain
+their direct transfers. The statement completes the indexed stage before
+its dependent operator borrows the rows. Row and directory admission use
+the exact same logical frame boundaries and private coordinate checks.
+The transferred portion and admitted encoded tail jointly own the frame
+bytes until the stage retires.
+
 The joined table tree is staged in operand order. A parent needs at most
 its two intermediate children. Any finished child of an active ancestor
 may remain open through execution of its sibling, under the 64-source

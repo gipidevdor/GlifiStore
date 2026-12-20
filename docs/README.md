@@ -50,6 +50,7 @@ verification limits before depending on a behavior or database format.
 - [Performance baseline and optimization priorities](doxygen/performance.md)
 - [Capacity and performance baseline](spec/capacity-performance-targets.md)
 - [V3 and external reference results by layout](development/reference-comparison.md)
+- [Paired operator optimization and primary-key ranking, 166 native observations](../engineering/evidence/native-v3-analytic-operators-2026-12-20/results.md)
 - [Comprehensive indicators: 213 observations, 25 profiles and a 17 GiB partitioned dataset](../engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/results.md)
 - [Contiguous windows, terminal counts and typed staging measurements](../engineering/evidence/native-v3-contiguous-read-2026-12-19/README.md)
 - [Dense construction, checkpoint and staged-transfer measurements](../engineering/evidence/native-v3-dense-construction-2026-12-19/README.md)

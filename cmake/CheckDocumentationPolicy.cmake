@@ -102,9 +102,44 @@ function(expect_prior_output)
     endif()
 endfunction()
 
+# Supply two accepted campaigns in registry order. Only the leading entry
+# determines the generated performance page.
+set(registry "${fixture}/engineering/benchmark-retention.json")
+set(performance_directory "engineering/evidence/accepted-performance")
+set(performance_report "${fixture}/${performance_directory}/results.md")
+set(registry_content [=[{
+  "version": 1,
+  "maximum_retained_campaigns": 2,
+  "campaigns": [
+    {"directory": "engineering/evidence/accepted-performance"},
+    {"directory": "engineering/evidence/previous-performance"}
+  ]
+}
+]=])
+set(report_content "# Accepted fixture performance\n\n[Measurements](raw.csv#checked) · [Local detail](#detail)\n\n## Detail\n\nAccepted measurement.\n")
+file(WRITE "${registry}" "${registry_content}")
+file(WRITE "${performance_report}" "${report_content}")
+file(WRITE "${fixture}/${performance_directory}/raw.csv" "rows,elapsed\n1000,1234\n")
+file(WRITE "${fixture}/engineering/evidence/previous-performance/results.md"
+    "# Previous fixture performance\n\nPrevious measurement.\n")
+
 expect_result(reject_empty_revision 1 "SOURCE_REVISION must be the full source commit SHA"
     "${CMAKE_COMMAND}" "-DSOURCE_REVISION=" "-DDOXYGEN=${CMAKE_COMMAND}" "-DDOT=${CMAKE_COMMAND}" -P "${publish}")
 expect_prior_output()
+file(WRITE "${registry}" "{\"campaigns\":[{\"directory\":\"engineering/evidence/../evidence/runs\"}]}\n")
+expect_result(reject_performance_directory 1 "Invalid retained performance campaign directory"
+    "${CMAKE_COMMAND}" "-DDOXYGEN=${CMAKE_COMMAND}" "-DDOT=${CMAKE_COMMAND}" -P "${publish}")
+expect_prior_output()
+file(WRITE "${registry}" "${registry_content}")
+file(WRITE "${performance_report}" "Performance report without a title\n")
+expect_result(reject_performance_title 1 "Retained performance report is missing its title"
+    "${CMAKE_COMMAND}" "-DDOXYGEN=${CMAKE_COMMAND}" "-DDOT=${CMAKE_COMMAND}" -P "${publish}")
+expect_prior_output()
+file(REMOVE "${performance_report}")
+expect_result(reject_missing_performance_report 1 "Accepted performance campaign has no retained report"
+    "${CMAKE_COMMAND}" "-DDOXYGEN=${CMAKE_COMMAND}" "-DDOT=${CMAKE_COMMAND}" -P "${publish}")
+expect_prior_output()
+file(WRITE "${performance_report}" "${report_content}")
 expect_result(generator_failure 1 "execute_process failed"
     "${CMAKE_COMMAND}" "-DDOXYGEN=${CMAKE_COMMAND}" -DDOT=/usr/bin/false -P "${publish}")
 expect_prior_output()
@@ -130,7 +165,8 @@ if [ "$1" = --version ]; then
 fi
 output=$(cat "$1")
 cp "$(dirname "$1")/README.md" "$output/fixture-mainpage.md"
-for page in index usage_guide runtime_architecture database_schema storage_format group__cpp__api; do
+cp "$(dirname "$1")/performance-results.md" "$output/fixture-performance.md"
+for page in index usage_guide runtime_architecture database_schema storage_format performance performance_results group__cpp__api; do
     printf '%s\n' '<p>Fixture API page</p>' > "$output/$page.html"
 done
 ]=])
@@ -163,12 +199,23 @@ expect_result(publish_complete_site 0 "runtime guide and C\\+\\+ API generated"
 file(GLOB final_stages "${fixture}/build/pages-stage-*")
 file(READ "${fixture}/build/pages/index.html" published_main)
 file(READ "${fixture}/build/pages/api/fixture-mainpage.md" generated_readme)
+file(READ "${fixture}/build/pages/api/fixture-performance.md" generated_performance)
 string(FIND "${generated_readme}" "/blob/${revision}/docs/roadmap.md#gates" roadmap_link)
 string(FIND "${generated_readme}" "[Local](#top)" local_anchor)
+string(FIND "${generated_readme}" "@ref performance" performance_link)
+string(FIND "${generated_performance}" "{#performance_results}" performance_anchor)
+string(FIND "${generated_performance}" "/blob/${revision}/${performance_directory}/raw.csv#checked" evidence_link)
+string(FIND "${generated_performance}" "[Local detail](#detail)" performance_local_anchor)
+string(FIND "${generated_performance}" "Accepted measurement." accepted_measurement)
+string(FIND "${generated_performance}" "Previous measurement." previous_measurement)
 if(EXISTS "${prior_output}" OR final_stages OR roadmap_link EQUAL -1 OR local_anchor EQUAL -1 OR
+        performance_link EQUAL -1 OR performance_anchor EQUAL -1 OR evidence_link EQUAL -1 OR
+        performance_local_anchor EQUAL -1 OR accepted_measurement EQUAL -1 OR NOT previous_measurement EQUAL -1 OR
         NOT published_main STREQUAL "<p>Completed fixture site</p>\n" OR
         NOT EXISTS "${fixture}/build/pages/api/usage_guide.html" OR
         NOT EXISTS "${fixture}/build/pages/api/group__cpp__api.html" OR
+        NOT EXISTS "${fixture}/build/pages/api/performance.html" OR
+        NOT EXISTS "${fixture}/build/pages/api/performance_results.html" OR
         NOT EXISTS "${fixture}/build/pages/assets/GlifiStore-Icon-Composer.zip")
     message(FATAL_ERROR "Complete Pages candidate was not installed cleanly; fixture retained at ${fixture}")
 endif()

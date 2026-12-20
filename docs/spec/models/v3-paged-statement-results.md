@@ -77,6 +77,77 @@ O(log N) comparisons per candidate. Include TEXT bytes compared, admitted
 physical reads and output bytes independently. The final owning API must
 allocate O(O) output, while a paged consumer can read one bounded batch.
 
+## Bounded resident fixed-width ordering
+
+The private payload and comparison allowances may share a single compact
+representation for a durable scalar ordered SELECT. A direct, non-null BIGINT
+projection owns its exact signed value in an encounter-ordered rectangular
+array. An independent array of 32-bit ordinals represents the permutation.
+The [ordinary ordering comparison](select-ordering.md) remains the logical
+operator. Each reached key charges one work unit, compares the complete signed
+domain, and reverses the sign for descending order. NULL placement has no effect
+in the admitted domain. Equal tuples remain equivalent.
+
+| State | Guard and action | Outcome |
+| --- | --- | --- |
+| Bind | The ordinary binder completes. The source is an unfiltered scalar cursor, with no grouping, ranking, DISTINCT or streaming. There is at least one ordering key, and every projected column is a direct non-null BIGINT. The high-water row identity exceeds the existing resident row prefix. The native comparison schedule is qualified. | Check the complete candidate cap before collecting any row. |
+| Admit or decline | Let `P` be the projected width, `H` the bound table's row identity high water, and `C = min(H, query row cap, query cell cap / P)`. Check the combined allocation of `C × P` signed cells and `C` ordinals against the existing 2 MiB payload and 2 MiB key allowances. Acquire both exact-sized private owners. | Either the compact private owner is ready, or the ordinary resident/paged route runs with its original work budget and cursor position. Allocation refusal also declines before traversal. |
+| Collect | Run the ordinary checked source and projector in encounter order, with candidate row/cell limits and per-cell work/byte accounting applied before append. Copy each admitted row into its next compact slice. | The initialized prefix is the complete projected candidate sequence. A source, evaluation or admission failure releases the private owner. |
+| Order | Apply the same window calculation. An exhausted OFFSET skips sorting. Otherwise initialize the permutation to encounter ordinals and use the qualified non-arithmetic row-ordinal sort carrier with the same first-difference comparator. | Only initialized ordinals move. Comparison results, tuple order including ties, work charges and the first rejected charge follow the qualified ordinary schedule. |
+| Deliver or reject | After comparison and slice have settled, gather each selected ordinal's exact projected values. | The owning API materializes the final rows. The paged API appends one row at a time to its existing private result owner. On failure release both private owners and publish no result. |
+
+Admission checks the byte limit using division before multiplication. The
+candidate cap fits the ordinal domain. The bound directory cursor checks
+strictly increasing nonzero row identities at or below its descriptor's
+high water before every locator reaches the row decoder. Therefore even a
+fragmented or corrupted directory cannot produce more than `H` admitted
+rows; it rejects at the ordinary source boundary before that could occur.
+This upper bound adds no preliminary scan or assumption about live density.
+The exact arrays are allocated for overwrite. Collection and permutation
+initialization touch only the admitted live prefix, including after deletion
+has made the table sparse. Only initialized cells and permutation slots are
+subsequently read.
+The two compact owners replace both
+ordinary resident allowances and never coexist with their payload or key cache.
+A paged output still owns its independent bounded prefix and checked scratch
+pages. The final owning API must additionally own the emitted rows. Unsupported
+input, including nullable columns, expressions, wider projections and the
+unqualified library, preserves the existing private paged fallback. The compact
+owner is local to the statement and retains no cached source values or cursor.
+
+For `N` visited rows, `P` projected cells, `K` reached keys per comparison
+and `O` delivered rows, the input lower bound is the checked source scan and
+the output lower bound is `O × P` values. Collection requires `O(N × P)`
+fixed-width copy and accounting steps after decoding. Sorting retains the
+observable comparison-driven `O(N log(1 + N) × K)` worst-case work bound,
+including the qualified heap fallback and adversarial equal keys. Gathering
+requires `O(O × P)` construction. The combined reservation is bounded by
+4 MiB, independent of the catalog extent, the emitted extent and fragmentation,
+plus bounded sort stack and one projected row. The compact route performs no
+intermediate payload or permutation scratch I/O. Source and paged output
+transfers retain their separate bounds. A declined attempt reads no rows and
+acquires at most the two bounded reservations, which it releases before fallback.
+The bounded allocation trades a resident prefix for eliminating random frame
+I/O within this domain, so peak RSS and end-to-end latency need paired native
+observations. Verify exact ties and secondary keys, signed extrema, explicit
+NULL options, full and exhausted windows, source layout transitions, work
+rejection, and both completion interfaces.
+
+A fixed-width radix sort can meet the linear input/output bound for a bounded
+key count, and a checked dense key span can justify direct indexing. Neither
+currently accounts for the native comparison-driven work schedule, including
+first work exhaustion and relative order of equal keys at completion. This
+strategy keeps the qualified comparison schedule because the contract still
+requires those observations. A linear alternative requires a separate exact
+accounting and ordering refinement before admission.
+
+The ranking and grouping coordinate test entry points use a bounded additional
+participant for their independent optimization fixtures. Each participant owns
+its own scratch directory and database handles, and the original coordinate
+fixture executes on the calling thread. The future synchronizes completion and
+propagates failure before the test returns. This keeps both complete fixtures
+within a fixed race-test process budget without changing SQL work admission.
+
 ## Group representatives
 
 A cursor COUNT group retains one representative per SQL key equivalence

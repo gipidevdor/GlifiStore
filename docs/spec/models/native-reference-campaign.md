@@ -95,3 +95,38 @@ physical extent and transfers may be larger than logical payload B due to page,
 index and WAL overhead. The large population exceeds RAM only when its fully
 materialized logical payload B exceeds the actual host's admitted RAM bytes.
 A client-partitioned run is not evidence that a single relation has that capacity.
+
+## Paired analytical optimization qualification
+
+Preserve the accepted pre-change source in a separate clean checkout and build
+it and the candidate with the same native Release configuration and reference
+library. Each retained executable belongs to exactly one source manifest; the
+reference arm uses the pre-change binary. The existing serial analytical
+fixture and scale fixture remain unchanged across arms. The analytical shapes
+use 1,000, 10,000 and 100,000 rows, with exact full-scan, complete nonindexed
+ordering, grouped JOIN, bounded three-relation JOIN and ranking oracles. These
+are the established serial sequence, not isolated first queries on reopened
+owners. The stock scale retains its small and large controls and exact query
+digests through one million rows by thirty columns.
+
+Rotate the five `(prior/delta, candidate/delta, prior/consolidated,
+candidate/consolidated, reference)` arms once per pair. Require every arm to
+complete its live oracle and its expected sample population. Compare the
+candidate and prior metrics in the same pair; a performance rejection or
+unexpected SQL failure prevents publication of that profile. Retain the
+prior/post medians, median and range of within-pair ratios, and reference
+ratios separately for time, peak RSS and retained file extent. A failed trial
+does not enter a matched statistic. Source and binary digests are rechecked
+after the serial campaign. At most one private database fixture is retained
+during a trial; all temporary owners and processes are settled before deleting
+their private scratch directories. The fixed host gate remains a distinct
+admission decision from paired observations on the actual local host.
+
+The ranking owner control independently loads the same analytical fixture,
+performs the first ranking call on the live owner before any other SELECT,
+then closes and reopens the file for a separate first call and three repeats.
+It checks each emitted rank and primary key against the unchanged sorting
+oracle. Setup and reopen remain separate intervals. The before/after resident
+counters have the process lifetime's peak semantics, while each latency has
+the individual query boundary. Exact-owner reuse after the first call does
+not establish a cold-device-cache measurement.
