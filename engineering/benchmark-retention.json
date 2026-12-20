@@ -4,6 +4,16 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-NATIVE-V3-COMPREHENSIVE-20261220",
+      "directory": "engineering/evidence/native-v3-comprehensive-indicators-2026-12-20",
+      "accepted_source_manifest": "candidate-source-sha256.txt",
+      "results": [
+        "raw.jsonl.gz",
+        "summary.csv"
+      ],
+      "accepted_source": "sha256:6fd89696d2a8e706c59dd9ea2cb71380261957d16efb8247d9d0d5b13c220a07"
+    },
+    {
       "evidence_id": "GFS-EVID-NATIVE-V3-CONTIGUOUS-READ-20261219",
       "directory": "engineering/evidence/native-v3-contiguous-read-2026-12-19",
       "accepted_source_manifest": "candidate-source-sha256.txt",
@@ -24,28 +34,6 @@
         "admission-boundary-results/admission-boundary-summary.csv"
       ],
       "accepted_source": "sha256:bf597aab142e80739f0fe7e946d3d2b9b601d74cb3f7d75a0a3116ce10816b81"
-    },
-    {
-      "evidence_id": "GFS-EVID-NATIVE-V3-DENSE-CONSTRUCTION-20261219",
-      "directory": "engineering/evidence/native-v3-dense-construction-2026-12-19",
-      "accepted_source_manifest": "candidate-source-sha256.txt",
-      "results": [
-        "scale-raw.jsonl.gz",
-        "scale-summary.csv",
-        "window-raw.jsonl.gz",
-        "window-summary.csv",
-        "join-raw.jsonl.gz",
-        "join-summary.csv",
-        "planner-raw.jsonl.gz",
-        "planner-summary.csv",
-        "staged-raw.jsonl.gz",
-        "staged-summary.csv",
-        "checkpoint-raw.jsonl.gz",
-        "checkpoint-summary.csv",
-        "small-admission-rejection-raw.jsonl.gz",
-        "small-admission-rejection-summary.csv"
-      ],
-      "accepted_source": "sha256:64e956ca95f3d0c4d838cc637efa74902010a6c7486b332881d5d68f4c832c42"
     }
   ]
 }

@@ -2,7 +2,7 @@
 
 Embedded relational database for macOS, implemented in C++23.
 
-[First SQL and C++ session](docs/doxygen/using-glifistore.md) · [SQL features](docs/spec/sql-conformance.md) · [Architecture](docs/architecture.md) · [Published API](https://gipidevdor.github.io/GlifiStore/api/)
+[First SQL and C++ session](docs/doxygen/using-glifistore.md) · [SQL features](docs/spec/sql-conformance.md) · [Architecture](docs/architecture.md) · [Performance](https://gipidevdor.github.io/GlifiStore/api/performance.html) · [Published API](https://gipidevdor.github.io/GlifiStore/api/)
 
 <p align="center">
 <img src="docs/assets/one-gesture-hero.png" width="520" alt="A continuous frame with three inner planes: the GlifiStore visual identity.">
@@ -52,8 +52,11 @@ The current SQL envelope admits up to 1,000,000 stored rows per table and
 catalog limit and separate file, WAL, and statement limits. Native campaigns
 exercise a table of 1,000,000 rows and 30 BIGINT columns in both the delta and
 consolidated layouts. The comparison records commit, reopen, query latency,
-peak RSS, and disk usage by layout and workload.
+peak RSS, disk usage, concurrency, and native process CPU, I/O and energy
+attribution by layout and workload. The comprehensive campaign also verifies
+a client-partitioned 17 GiB logical TEXT payload on a 16 GiB Mac.
 [Capacity contract](docs/spec/capacity-performance-targets.md) ·
+[Performance baseline](docs/doxygen/performance.md) ·
 [Native comparison](docs/development/reference-comparison.md)
 
 ## Native macOS

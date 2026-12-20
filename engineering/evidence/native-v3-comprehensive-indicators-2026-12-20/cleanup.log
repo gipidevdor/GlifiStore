@@ -1,0 +1,3 @@
+All 213 trial directories were removed by the campaign driver. Maximum observed allocated trial files: 45828964352 bytes; sum of per-trial allocated file totals: 94327922688 bytes (sequential observations, not simultaneous storage).
+Removed the task-owned ignored build directory, including disposable analysis tree, smoke results and test outputs: 2164252672 allocated bytes. Data-volume available bytes before/after build removal: 283933241344/283947483136 (observed change 14241792 bytes). No toolchain or user file removed.
+Older benchmark retention pruning is recorded separately in retention-publish.log. Exact measured-source reconstruction patch passed reverse apply check.

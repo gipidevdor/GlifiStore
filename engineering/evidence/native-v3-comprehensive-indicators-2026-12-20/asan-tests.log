@@ -1,0 +1,63 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+      Start 111: native_format
+ 1/26 Test #111: native_format .....................   Passed    3.47 sec
+      Start  98: reference_consolidated_large
+      Start  91: reference_delta_large
+ 2/26 Test  #91: reference_delta_large .............   Passed    1.85 sec
+      Start 105: reference_reference_large
+ 3/26 Test #105: reference_reference_large .........   Passed    0.30 sec
+      Start  85: reference_delta_crud
+ 4/26 Test  #98: reference_consolidated_large ......   Passed    2.78 sec
+      Start  92: reference_consolidated_crud
+ 5/26 Test  #85: reference_delta_crud ..............   Passed    1.15 sec
+      Start  99: reference_reference_crud
+ 6/26 Test  #92: reference_consolidated_crud .......   Passed    0.57 sec
+      Start  84: sqlite_point_update_file
+ 7/26 Test  #99: reference_reference_crud ..........   Passed    0.25 sec
+      Start  86: reference_delta_analytic
+ 8/26 Test  #86: reference_delta_analytic ..........   Passed    0.19 sec
+      Start  87: reference_delta_text
+ 9/26 Test  #87: reference_delta_text ..............   Passed    0.20 sec
+      Start  93: reference_consolidated_analytic
+10/26 Test  #93: reference_consolidated_analytic ...   Passed    0.25 sec
+      Start  82: sqlite_comparison_smoke
+11/26 Test  #84: sqlite_point_update_file ..........   Passed    0.86 sec
+      Start  94: reference_consolidated_text
+12/26 Test  #82: sqlite_comparison_smoke ...........   Passed    0.04 sec
+      Start  89: reference_delta_mixed
+13/26 Test  #94: reference_consolidated_text .......   Passed    0.22 sec
+      Start  96: reference_consolidated_mixed
+14/26 Test  #89: reference_delta_mixed .............   Passed    0.82 sec
+      Start  97: reference_consolidated_recovery
+15/26 Test  #96: reference_consolidated_mixed ......   Passed    0.65 sec
+      Start  90: reference_delta_recovery
+16/26 Test  #90: reference_delta_recovery ..........   Passed    0.18 sec
+      Start 101: reference_reference_text
+17/26 Test  #97: reference_consolidated_recovery ...   Passed    0.21 sec
+      Start  95: reference_consolidated_read
+18/26 Test #101: reference_reference_text ..........   Passed    0.12 sec
+      Start 104: reference_reference_recovery
+19/26 Test  #95: reference_consolidated_read .......   Passed    0.14 sec
+      Start 103: reference_reference_mixed
+20/26 Test #103: reference_reference_mixed .........   Passed    0.10 sec
+      Start  88: reference_delta_read
+21/26 Test #104: reference_reference_recovery ......   Passed    0.14 sec
+      Start 100: reference_reference_analytic
+22/26 Test #100: reference_reference_analytic ......   Passed    0.09 sec
+      Start   2: benchmark_process_metrics
+23/26 Test  #88: reference_delta_read ..............   Passed    0.10 sec
+      Start 102: reference_reference_read
+24/26 Test #102: reference_reference_read ..........   Passed    0.07 sec
+      Start  83: sqlite_point_update_memory
+25/26 Test  #83: sqlite_point_update_memory ........   Passed    0.05 sec
+26/26 Test   #2: benchmark_process_metrics .........   Passed    0.16 sec
+
+100% tests passed out of 26
+
+Label Time Summary:
+comparison     =  11.34 sec*proc (24 tests)
+concurrency    =   2.42 sec*proc (9 tests)
+quick          =   3.63 sec*proc (2 tests)
+tooling        =  14.97 sec*proc (26 tests)
+
+Total Test time (real) =   9.26 sec

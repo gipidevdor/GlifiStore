@@ -114,6 +114,16 @@ two-column bulk insertion and exact integer aggregation. It supplies a baseline
 instrument and measurements; it is not the complete performance acceptance matrix.
 The comparison dependency is optional and is not part of the database runtime.
 
+The [comprehensive native campaign](models/native-reference-campaign.md)
+extends that instrument with measured serial latency distributions, durable
+single and batched mutations, ordered and nonindexed reads, grouped and
+multi-relation workloads, variable TEXT, concurrent clients, and process-exit
+recovery. Its partitioned large-value profile records the verified logical
+payload and the observed process residency. The [comparative results](../development/reference-comparison.md)
+specify the actual populations and native counters. Device-level traffic,
+whole-system energy, physical power-loss behavior and audited industry
+benchmark compliance retain separate obligations.
+
 The reference engine's synchronous, fullfsync and WAL checkpoint contracts must
 be considered when interpreting file-mode comparisons. Requesting settings
 and reading them back does not qualify equivalent physical power-loss behavior.

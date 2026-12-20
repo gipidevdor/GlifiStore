@@ -1,0 +1,28 @@
+Evidence id: GFS-EVID-NATIVE-V3-COMPREHENSIVE-20261220
+Base revision: fce64eb7ba4523cd34c449bf822648e84b7565f8
+Apply candidate-source.patch.gz to the base and verify candidate-source-sha256.txt.
+The following native commands use the pinned formatter in .tools/venv.
+The explicit upstream configuration and path identifiers are recorded for reproduction.
+
+scripts/dev.sh format
+cmake --preset release -G Ninja -B build -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build build --parallel 5 --target all glifistore_reference_scale
+ctest --test-dir build --output-on-failure --no-tests=error -j 3
+python3 -B engineering/reference_campaign.py --build build --scratch /private/var/tmp --output build/reference-smoke-final --mode smoke
+python3 -B engineering/reference_campaign.py --build build --scratch /private/var/tmp --output build/reference-campaign-final --mode full --large-mib 17408 --timeout 300 --large-timeout 3600
+python3 -B engineering/validate_reference_campaign.py build/reference-campaign-final --build build
+python3 -B engineering/reference_campaign_report.py build/reference-campaign-final
+
+The full profile was run sequentially after Release correctness tests. The 17 GiB logical payload profiles were run once per engine; the scale, serial, concurrent and recovery profiles have three independent observations per engine. The run leaves no fixture or executable in the evidence directory.
+
+cmake --preset sanitizers -B build -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build build --parallel 5 --target glifistore_reference_scale glifistore_reference_workloads glifistore_reference_concurrency glifistore_reference_large glifistore_benchmark_process_metrics_tests glifistore_sqlite_comparison
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir build -R '^(reference_|benchmark_process_metrics|sqlite_)' --output-on-failure --no-tests=error -j 2
+
+cmake --preset tsan -B build -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build build --parallel 5 --target glifistore_race_checks
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build -L concurrency --output-on-failure --no-tests=error -j 1
+
+# Analysis uses an isolated disposable build tree while the instrumented race tests run.
+cmake --preset analyze -G Ninja -B build/reference-analyze-tree -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build build/reference-analyze-tree --parallel 5 --target glifistore_static_checks

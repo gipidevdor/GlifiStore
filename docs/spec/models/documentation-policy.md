@@ -55,6 +55,28 @@ double-dot prefixes, hidden subdirectories and competing diagnostics.
 | All admitted documents pass | Report the checked count and return success; enter `accepted`. |
 | Pages publication request | Complete this check before discovering the generator or changing generated output; rejection stops publication. |
 
+## Accepted performance report publication
+
+The Pages candidate owns a private Doxygen input page for the latest accepted
+benchmark campaign. Admission follows the first entry in the retention registry,
+whose order is the publication order. The registry directory must be a real,
+root-relative evidence directory with an admitted single-component name. The
+latest campaign's `results.md`, when present, is a checked Markdown source in the
+same documentation inventory. Read it once, assign the stable performance report
+page identity, and resolve its relative evidence links against the exact selected
+Git revision. When a campaign retains its narrative in `README.md` instead, the
+generated page links to that original report. Reject an unsafe or missing source
+before Doxygen generation. The original source and raw evidence stay immutable.
+
+The candidate must contain both the Performance overview and the complete report
+page before it can replace the existing site. The overview's dated baseline can
+refer to a specific immutable observation while the generated report follows the
+latest accepted campaign. For `B` bytes of report text, staging performs bounded
+linear text traversal, uses O(B) private text and output, and does not copy trial
+databases, executables or raw observations into the site. Review of this extension
+requires the existing naming gate, path admission, selected-campaign identity,
+navigation links, rendered complete report and failure-before-publication checks.
+
 ## Invariants, review and limits
 
 - **DOC-1:** acceptance requires a nonempty complete inventory for the declared

@@ -2,7 +2,10 @@
 
 GitHub Pages publishes the product site at
 <https://gipidevdor.github.io/GlifiStore/> and the current README, first-session
-guide, design guides and public C++ reference under `/api/`. The guide diagrams
+guide, design guides, performance documentation and public C++ reference under
+`/api/`. The [Performance guide](https://gipidevdor.github.io/GlifiStore/api/performance.html)
+links to the [complete comparison report](https://gipidevdor.github.io/GlifiStore/api/performance_results.html)
+and retains the evidence boundaries and optimization priorities. The guide diagrams
 cover the runtime, catalog, commit and file layout. The first-session page
 includes the same C++ source used by the installed-package smoke test.
 The source revision on the generated homepage identifies the checkout used
@@ -35,6 +38,13 @@ to specific headings. The homepage's source-document links use that same
 revision. Absolute links in the README and design guides retain their written
 destinations.
 
+The Performance overview keeps its dated optimization baseline. Its nested
+complete report follows the newest accepted campaign in the benchmark retention
+registry, and relative links in that report lead to the same campaign at the
+published source revision. The original measurements and raw evidence are kept
+in the repository; the generated site contains the readable report. Both
+Performance pages are required before the publisher installs the candidate site.
+
 The `pages.yml` workflow builds on pushes to `main`, pull requests and manual
 dispatch. Only `main` can deploy, using the `github-pages` environment and Pages
 and OIDC permissions scoped to the deployment job. Select **GitHub Actions** as
@@ -45,7 +55,9 @@ Third-party action revisions are pinned, and the workflow logs the Doxygen and G
 Check the workflow result and public site after publication. Confirm that the
 homepage identifies the embedded relational prototype. Open the first-session
 example, the API pages for `glifistore::Database` and `glifistore::Transaction`,
-the runtime and schema diagrams, and the linked source documentation.
+the runtime and schema diagrams, the performance baseline and complete report,
+and the linked source documentation. Confirm that the report's evidence links
+resolve to the source revision used for the published site.
 
 ## Language statistics
 

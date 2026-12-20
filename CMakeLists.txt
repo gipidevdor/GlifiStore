@@ -218,6 +218,13 @@ if(GLIFISTORE_BENCHMARKS)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(glifistore_benchmark_process_metrics_tests tests/benchmark_process_metrics_tests.cpp)
+    target_include_directories(glifistore_benchmark_process_metrics_tests PRIVATE
+        "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/benchmarks")
+    target_link_libraries(glifistore_benchmark_process_metrics_tests PRIVATE glifistore_foundation)
+    glifistore_native(glifistore_benchmark_process_metrics_tests)
+    add_test(NAME benchmark_process_metrics COMMAND glifistore_benchmark_process_metrics_tests)
+    set_tests_properties(benchmark_process_metrics PROPERTIES LABELS "quick;tooling" TIMEOUT 30)
     if(GLIFISTORE_EXPERIMENTAL_METAL)
         foreach(kernel IN ITEMS metal_bigint_filter metal_bigint_order metal_bigint_count)
             add_executable(glifistore_${kernel}_tests tests/${kernel}_tests.cpp)

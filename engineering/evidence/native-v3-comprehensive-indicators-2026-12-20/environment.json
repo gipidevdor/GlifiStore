@@ -1,0 +1,268 @@
+{
+  "git_head": "fce64eb7ba4523cd34c449bf822648e84b7565f8",
+  "source_manifest_sha256": "6fd89696d2a8e706c59dd9ea2cb71380261957d16efb8247d9d0d5b13c220a07",
+  "build": {
+    "CMAKE_BUILD_TYPE": "Release",
+    "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+    "CMAKE_CXX_FLAGS": "",
+    "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+    "CMAKE_OSX_ARCHITECTURES": "",
+    "CMAKE_OSX_SYSROOT": "",
+    "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+  },
+  "binaries": {
+    "glifistore_reference_concurrency": {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_concurrency",
+      "sha256": "a22c7e96bb22a20a07bf766c18a8adc679680270d8ddb7a0a4a7e85a8391aa01",
+      "linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_concurrency:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    "glifistore_reference_large": {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_large",
+      "sha256": "7dd5b3aa157fae084b434131e24e186a7aed267ceedfa76637eef4637fd6a8e5",
+      "linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_large:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    "glifistore_reference_scale": {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_scale",
+      "sha256": "81652391c8f3eb5ccba1eaf7acadc5ea8a4b2a2f5c5e3930c2741266166a2099",
+      "linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    "glifistore_reference_workloads": {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_workloads",
+      "sha256": "b02941e24f124f49a35f21e1a94330695c97d40311e7d21e483d261823cfa16b",
+      "linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_workloads:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    }
+  },
+  "compiler": "Apple clang version 21.0.0 (clang-2100.5.3.3)\nTarget: arm64-apple-darwin27.3.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "host": "Mac16,3",
+  "ram_bytes": 17179869184,
+  "processors": 10,
+  "macos": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3\nBuildVersion:\t\t26C62",
+  "volume": "/dev/disk3s5  965595304 356338768 559582360    39%    /System/Volumes/Data",
+  "plan": [
+    [
+      "scale",
+      [
+        "1000",
+        "3"
+      ],
+      3
+    ],
+    [
+      "scale",
+      [
+        "10000",
+        "3"
+      ],
+      3
+    ],
+    [
+      "scale",
+      [
+        "10000",
+        "30"
+      ],
+      3
+    ],
+    [
+      "scale",
+      [
+        "100000",
+        "30"
+      ],
+      3
+    ],
+    [
+      "scale",
+      [
+        "1000000",
+        "30"
+      ],
+      3
+    ],
+    [
+      "crud",
+      [
+        "1000",
+        "100"
+      ],
+      3
+    ],
+    [
+      "crud",
+      [
+        "10000",
+        "20"
+      ],
+      3
+    ],
+    [
+      "crud",
+      [
+        "100000",
+        "3"
+      ],
+      3
+    ],
+    [
+      "analytic",
+      [
+        "1000",
+        "20"
+      ],
+      3
+    ],
+    [
+      "analytic",
+      [
+        "10000",
+        "8"
+      ],
+      3
+    ],
+    [
+      "analytic",
+      [
+        "100000",
+        "3"
+      ],
+      3
+    ],
+    [
+      "text",
+      [
+        "1000",
+        "100"
+      ],
+      3
+    ],
+    [
+      "text",
+      [
+        "10000",
+        "20"
+      ],
+      3
+    ],
+    [
+      "read",
+      [
+        "10000",
+        "256",
+        "1"
+      ],
+      3
+    ],
+    [
+      "read",
+      [
+        "10000",
+        "256",
+        "2"
+      ],
+      3
+    ],
+    [
+      "read",
+      [
+        "10000",
+        "256",
+        "4"
+      ],
+      3
+    ],
+    [
+      "read",
+      [
+        "10000",
+        "256",
+        "8"
+      ],
+      3
+    ],
+    [
+      "mixed",
+      [
+        "10000",
+        "32",
+        "2"
+      ],
+      3
+    ],
+    [
+      "mixed",
+      [
+        "10000",
+        "32",
+        "4"
+      ],
+      3
+    ],
+    [
+      "mixed",
+      [
+        "10000",
+        "32",
+        "8"
+      ],
+      3
+    ],
+    [
+      "mixed",
+      [
+        "1000",
+        "128",
+        "2"
+      ],
+      3
+    ],
+    [
+      "recovery",
+      [
+        "1000",
+        "1",
+        "1"
+      ],
+      3
+    ],
+    [
+      "recovery",
+      [
+        "10000",
+        "1",
+        "1"
+      ],
+      3
+    ],
+    [
+      "large",
+      [
+        "32"
+      ],
+      1
+    ],
+    [
+      "large",
+      [
+        "17408"
+      ],
+      1
+    ]
+  ],
+  "argv": [
+    "engineering/reference_campaign.py",
+    "--build",
+    "build",
+    "--scratch",
+    "/private/var/tmp",
+    "--output",
+    "build/reference-campaign-final",
+    "--mode",
+    "full",
+    "--large-mib",
+    "17408",
+    "--timeout",
+    "300",
+    "--large-timeout",
+    "3600"
+  ]
+}

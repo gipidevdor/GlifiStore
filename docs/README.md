@@ -14,7 +14,7 @@ verification limits before depending on a behavior or database format.
 | Pull a result in batches or understand a spill to disk | [Client contract](spec/client-semantics-v1.md) and [paged statement results](spec/models/v3-paged-statement-results.md). |
 | Understand file layout, commit order or recovery | [File format and recovery](doxygen/storage-format.md), [storage V3](spec/storage-v3.md) and the [native recovery model](spec/models/v3-file-foundation.md). |
 | Check paging coverage and remaining integration work | [Architecture](architecture.md) and [integration gates](roadmap.md#final-integration-gates). |
-| Compare delta and consolidated layouts on macOS | [Scale and performance comparison](development/reference-comparison.md) and [capacity profile](spec/capacity-performance-targets.md). |
+| Compare delta and consolidated layouts on macOS | [Performance guide](doxygen/performance.md), [published performance report](https://gipidevdor.github.io/GlifiStore/api/performance_results.html) and [capacity profile](spec/capacity-performance-targets.md). |
 | Verify a change | [Verification profiles](development/verification.md), [status and residual risks](status.md) and [retained evidence](../engineering/evidence/). |
 | Generate Doxygen or preview the website | [Local documentation preview](development/building.md#preview-the-runtime-guide-and-c-api) and [GitHub publication](development/github-publication.md). |
 
@@ -47,8 +47,10 @@ verification limits before depending on a behavior or database format.
 ## Planning and evidence
 
 - [Roadmap and acceptance criteria](roadmap.md)
+- [Performance baseline and optimization priorities](doxygen/performance.md)
 - [Capacity and performance baseline](spec/capacity-performance-targets.md)
 - [V3 and external reference results by layout](development/reference-comparison.md)
+- [Comprehensive indicators: 213 observations, 25 profiles and a 17 GiB partitioned dataset](../engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/results.md)
 - [Contiguous windows, terminal counts and typed staging measurements](../engineering/evidence/native-v3-contiguous-read-2026-12-19/README.md)
 - [Dense construction, checkpoint and staged-transfer measurements](../engineering/evidence/native-v3-dense-construction-2026-12-19/README.md)
 - [Checked private row streams, grouped counts, point reads and JOIN measurements](../engineering/evidence/native-v3-checked-streams-2026-12-19/README.md)

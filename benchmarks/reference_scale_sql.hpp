@@ -119,9 +119,17 @@ class Reference {
                     row.values.emplace_back(static_cast<std::int64_t>(sqlite3_column_int64(handle, column)));
                 } else if (type == SQLITE_NULL) {
                     row.values.emplace_back();
+                } else if (type == SQLITE_TEXT) {
+                    const auto* text = sqlite3_column_text(handle, column);
+                    const auto bytes = sqlite3_column_bytes(handle, column);
+                    if (!text || bytes < 0) {
+                        return failure(SQLITE_NOMEM, "reference text result");
+                    }
+                    row.values.emplace_back(
+                        std::string(reinterpret_cast<const char*>(text), static_cast<std::size_t>(bytes)));
                 } else {
                     return std::unexpected(
-                        Error{ErrorCode::execution, "reference query emitted a noninteger cell"});
+                        Error{ErrorCode::execution, "reference query emitted an unsupported cell"});
                 }
             }
             result.rows.push_back(std::move(row));
@@ -247,9 +255,15 @@ class Reference {
                 bound = sqlite3_bind_int64(raw, position, *integer);
             } else if (std::holds_alternative<std::monostate>(args[index])) {
                 bound = sqlite3_bind_null(raw, position);
+            } else if (const auto* text = std::get_if<std::string>(&args[index]);
+                       text && std::in_range<int>(text->size())) {
+                // This statement owner is finalized before the synchronous execute/query returns.
+                // The caller's argument span therefore outlives every read of the borrowed text.
+                bound = sqlite3_bind_text(raw, position, text->data(), static_cast<int>(text->size()),
+                                          SQLITE_STATIC);
             } else {
-                return std::unexpected(
-                    Error{ErrorCode::invalid_argument, "reference benchmark binds integer or NULL"});
+                return std::unexpected(Error{ErrorCode::invalid_argument,
+                                             "reference benchmark binds bounded integer, text or NULL"});
             }
             if (bound != SQLITE_OK) {
                 return failure(bound, "reference bind");

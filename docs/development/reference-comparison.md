@@ -51,7 +51,7 @@ build/glifistore_reference_scale reference    durable single 1000 3 "$SCRATCH/re
 ```
 
 The direct probe leaves its fixture files in the chosen scratch directory.
-The [campaign driver](../../engineering/evidence/native-v3-paged-reference-2026-12-13/commands.txt)
+The [historical scale campaign driver](../../engineering/evidence/native-v3-paged-reference-2026-12-13/commands.txt)
 isolates and cleans up each trial and records the pairs, environment and
 capacity witnesses for report generation.
 Append `--paged-consolidation` to a native consolidated durable scale command
@@ -60,9 +60,95 @@ to request the opt-in fixed-width route. The record includes
 handles unsupported shapes. Add `--one-worker` for a single-participant control
 within that opt-in profile.
 
+## Comprehensive native indicators
+
+The opt-in comparison also builds the serial workload, concurrent-client and
+partitioned large-value probes. See the [campaign model](../spec/models/native-reference-campaign.md)
+for the exact boundaries, validation and resource admission. Run the independent
+comparison profiles in a native Release configuration and keep other benchmark
+and build jobs quiescent during the measurements.
+
+```sh
+cmake --build build --parallel 3 --target glifistore_reference_scale \
+  glifistore_reference_workloads glifistore_reference_concurrency glifistore_reference_large
+python3 -B engineering/reference_campaign.py --build build --scratch "$SCRATCH" \
+  --output "$OUTPUT" --mode smoke
+python3 -B engineering/validate_reference_campaign.py "$OUTPUT" --build build
+python3 -B engineering/reference_campaign_report.py "$OUTPUT"
+```
+
+Use a new output directory and `--mode full` for the larger fixed matrix. To
+exercise a logical working set above host RAM, set `--large-mib` to an admitted
+multiple of 32 greater than the capacity in MiB. For example, 17,408 MiB on a
+16 GiB host, if the required scratch headroom is available. The partitioned
+population scans and checks every TEXT byte with bounded client residency.
+It is a client-partitioned dataset, with every owner created and closed separately.
+
+The suite covers batched loading through one million rows and thirty columns,
+point and range queries, aggregate and nonindexed full scans and ordering,
+grouped and multi-relation JOINs, window ranking, durable single and batched
+INSERT/UPDATE/DELETE, variable-width TEXT, concurrent read and mixed workloads,
+and verified reopen after abrupt process loss. Raw samples are retained for
+empirical latency percentiles when the population is sufficient. The process
+telemetry provides CPU time, attributed disk bytes and block operations, page
+faults, context switches, resident memory and available energy attribution.
+These are process counters; complete device IOPS, device write amplification,
+system energy and physical power-loss qualification require separate instrumentation.
+The concurrency and recovery profiles state their checkpoint and ownership
+boundaries explicitly. The standard workload families use common admitted SQL;
+they do not produce audited official industry benchmark scores.
+
+### Native observations, 20 December 2026
+
+The [accepted comprehensive campaign](../../engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/README.md)
+contains 213 accepted observations, 25 complete matched profiles and 4,991
+independently verified summary rows. The [full report](../../engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/results.md)
+includes the empirical latency distributions, throughput, CPU and energy
+attribution, disk bytes and block operations, peak RSS, file extent, and
+exact result and configuration witnesses. The native source measurement
+uses Apple M4 with 16 GiB RAM and the same 26C62 macOS build as the prior
+campaign. The reference checkpoint and explicit consolidation remain
+separate timed phases.
+
+| Indicator and measured boundary | V3 delta | V3 consolidated | External reference |
+| --- | ---: | ---: | ---: |
+| Load, 1,000,000 × 30 | 2.851 s | 2.853 s | 3.212 s |
+| Commit and checkpoint, 1,000,000 × 30 | 1.047 s | 1.064 s | 0.111 s |
+| Complete durable load, consolidation included when requested | 256,304 rows/s | 167,456 rows/s | 300,919 rows/s |
+| First COUNT on published owner, 1,000,000 × 30 | 115.58 µs | 122.33 µs | 24.370 ms |
+| UPDATE P99, 1,000 rows, 100 durable samples per process | 23.825 ms | 22.769 ms | 15.957 ms |
+| Full materialized scan, 100,000 rows | 24.732 ms | 26.371 ms | 10.676 ms |
+| Complete nonindexed ordering, 100,000 rows | 4.394 s | 4.404 s | 33.945 ms |
+| Grouped JOIN, 100,000 rows | 1.546 s | 1.544 s | 23.787 ms |
+| Window rank, 100,000 input rows, 128 rows emitted | 382.06 ms | 386.99 ms | 125.58 µs |
+| Read-only throughput, eight clients with 10,000 rows | 28,516 op/s | 16,912 op/s | 302,558 op/s |
+| Mixed writer throughput, eight clients, final checkpoint included | 61.75 op/s | 61.11 op/s | 250.12 op/s |
+| Recovery parent elapsed, 10,000 rows | 7.457 ms | 7.328 ms | 9.636 ms |
+| 17 GiB logical TEXT, partitioned, scan with reopen and verification | 82.892 s | 91.407 s | 16.110 s |
+| 17 GiB logical TEXT, process peak RSS | 55.98 MiB | 82.23 MiB | 46.58 MiB |
+| 17 GiB logical TEXT, main file lengths | 21.366 GiB | 42.666 GiB | 17.071 GiB |
+
+The larger-than-RAM fixture consists of 544 independent partition files and
+139,264 verified text values. The one independent observation per profile
+establishes the admitted logical extent and local process residency, with
+no between-process variability estimate. It is a client-partitioned
+population. The reference leaves a WAL for the process-exit recovery trial;
+native commit has already retired its WAL. Both verify the committed value
+and absence of the uncommitted sentinel. The experiment addresses process
+loss; device-level fault and power-loss behavior remain separate.
+
+The broadened matrix exposes general ordering, window ranking, grouped
+JOIN and access concurrency as substantial measured performance gaps in
+addition to persistent extent and commit cost. Process-attributed bytes
+written per logical SQL payload byte at a million rows are 5.897, 12.240
+and 0.881 respectively; total process-attributed energy is 5.487, 7.366
+and 6.692 J. These observations distinguish OS-attributed accounting from
+device-level I/O and whole-system energy. The pinned protected gate remains
+inconclusive on the changed macOS build.
+
 ### Contiguous reads, terminal cardinality and typed staging on SDK 27.3
 
-The [current native campaign](../../engineering/evidence/native-v3-contiguous-read-2026-12-19/README.md)
+The [preceding native campaign](../../engineering/evidence/native-v3-contiguous-read-2026-12-19/README.md)
 compares the exact acknowledged predecessor and final V3 production manifests on Apple M4,
 macOS build 26C62, SDK 27.3 and libc++ 220106. The 85 paired stock processes cover five
 table shapes through 1,000,000 rows and 30 columns, and the 150 additional admission
@@ -179,7 +265,7 @@ paired Release observations apply to the stated host and workload boundaries.
 
 ### Prior dense constructions and checkpoint reuse on SDK 27.3
 
-The [preceding native campaign](../../engineering/evidence/native-v3-dense-construction-2026-12-19/README.md)
+The [historical native campaign](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/README.md)
 compares the two exact local V3 sources on Apple M4. The 85 paired stock
 observations cover both layouts and the reference at five table shapes
 through 1,000,000 rows and 30 columns; the independent live/reopened

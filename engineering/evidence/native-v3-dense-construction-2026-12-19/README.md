@@ -12,6 +12,11 @@ Il manifesto SHA-256 del candidato finale è
 Entrambi i bracci usano la stessa combinazione nativa e il medesimo motore
 SQL di riferimento.
 
+Le osservazioni grezze e le tabelle di questa campagna storica sono
+conservate nella [revisione immutabile](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/README.md), con il
+[manifesto di integrità originale](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/SHA256SUMS). Il checkout
+attuale conserva la descrizione e le evidenze di correttezza.
+
 ## Cambiamenti e obblighi verificati
 
 - La sostituzione canonica completa produce una testimonianza limitata
@@ -81,8 +86,8 @@ variante respinta, con manifesto e patch della sua esatta versione
 La campagna finale ricompila i sorgenti accettati e comprende anche i
 controlli 10.000×3 e 10.000×30.
 
-[Diagnostica delle ammissioni](small-admission-rejection-summary.csv) ·
-[Osservazioni](small-admission-rejection-raw.jsonl.gz) ·
+[Diagnostica delle ammissioni](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/small-admission-rejection-summary.csv) ·
+[Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/small-admission-rejection-raw.jsonl.gz) ·
 [Manifesto della variante](small-admission-rejection-candidate-source-sha256.txt) ·
 [Patch](small-admission-rejection-candidate-source.patch.gz)
 
@@ -97,7 +102,7 @@ riferimento comprende il checkpoint e il picco RSS appartiene al processo
 intero. Le tabelle riportano mediane per profilo; nel CSV sono registrati
 anche rapporti appaiati per ogni metrica, i minimi e i massimi.
 
-[Tabella completa](scale-summary.csv) · [Osservazioni](scale-raw.jsonl.gz) ·
+[Tabella completa](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/scale-summary.csv) · [Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/scale-raw.jsonl.gz) ·
 [Ambiente](scale-environment.json) · [Comandi effettivi](scale-commands.jsonl)
 
 ### 1.000 righe × 3 colonne
@@ -309,7 +314,7 @@ Le mediane appaiate della finestra sull'owner registrato sono 0,116 e
 0,086. Dopo la riapertura, il percorso ordinario ha rapporti appaiati
 1,044 e 1,053. Tutte le coppie sulla costruzione registrata migliorano.
 
-[Tabella finestre](window-summary.csv) · [Osservazioni](window-raw.jsonl.gz) ·
+[Tabella finestre](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/window-summary.csv) · [Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/window-raw.jsonl.gz) ·
 [Ambiente](window-environment.json) · [Probe](window-control.cpp)
 
 ## Controllo indipendente JOIN dopo riapertura
@@ -330,7 +335,7 @@ conservata attraverso una nuova apertura, che rimane un carico
 ordinario. Tutte le coppie delta della prima query isolata mostrano
 la variazione della latenza e sono registrate integralmente.
 
-[Tabella JOIN](join-summary.csv) · [Osservazioni](join-raw.jsonl.gz) ·
+[Tabella JOIN](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/join-summary.csv) · [Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/join-raw.jsonl.gz) ·
 [Ambiente](join-environment.json)
 
 ## Checkpoint transazionale dopo riapertura
@@ -357,7 +362,7 @@ risultato. Nelle tre coppie il rapporto appaiato delle ripetizioni è
 migliorano dell'80,7% e dell'82,4% in mediana appaiata. Il picco RSS di
 queste fixture varia di meno dell'1% in mediana appaiata.
 
-[Tabella checkpoint](checkpoint-summary.csv) · [Osservazioni](checkpoint-raw.jsonl.gz) ·
+[Tabella checkpoint](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/checkpoint-summary.csv) · [Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/checkpoint-raw.jsonl.gz) ·
 [Ambiente](checkpoint-environment.json) · [Probe](checkpoint-control.cpp)
 
 ## Pianificazione e trasporto durevole isolati
@@ -381,7 +386,7 @@ I rapporti della pianificazione variano da 0,997× a 1,074×. Il
 caricamento privato a 1.000 righe mostra anche una variazione del
 +22,0% appaiato, riportata nella tabella completa.
 
-[Tabella planner](planner-summary.csv) · [Osservazioni](planner-raw.jsonl.gz) ·
+[Tabella planner](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/planner-summary.csv) · [Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/planner-raw.jsonl.gz) ·
 [Ambiente](planner-environment.json) · [Probe](private-planner.cpp)
 
 Il controllo del trasporto staged usa 56 processi (sette coppie per
@@ -405,7 +410,7 @@ valori; nelle prove short e residenti i rapporti di commit restano
 attorno a 1. Il picco delle fixture SQL complete diminuisce grazie alla
 promozione contigua e alla preparazione residente limitata.
 
-[Tabella staged](staged-summary.csv) · [Osservazioni](staged-raw.jsonl.gz) ·
+[Tabella staged](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/staged-summary.csv) · [Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/fce64eb7ba4523cd34c449bf822648e84b7565f8/engineering/evidence/native-v3-dense-construction-2026-12-19/staged-raw.jsonl.gz) ·
 [Ambiente](staged-environment.json) · [Probe](staging-preparation.cpp)
 
 ## Anomalie di acquisizione del lock

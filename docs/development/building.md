@@ -140,9 +140,13 @@ The runtime, catalog, commit and file-layout diagrams are rendered as SVGs durin
 the build. Their sources are in [`docs/doxygen/diagrams`](../doxygen/diagrams).
 Doxygen reports broken references and invalid documentation commands as build
 errors. The generated site includes the [first session](../doxygen/using-glifistore.md),
-architecture, schema and recovery guides, and a C++ reference grouped by API area.
+architecture, schema and recovery guides, a [Performance guide](../doxygen/performance.md),
+and a C++ reference grouped by API area.
 The first session includes a V3 CLI example and the source used by the installed-package
 smoke test. Open `build/pages/api/index.html` to go directly to the guides and API.
+Open `build/pages/api/performance.html` for the performance baseline and optimization
+priorities, or `build/pages/api/performance_results.html` for the complete retained
+comparison report and its evidence links.
 The publisher validates a complete candidate before replacing `build/pages`.
 A reported failure during generation preserves the previous site and removes
 the candidate workspace. See the [publication guide](github-publication.md)

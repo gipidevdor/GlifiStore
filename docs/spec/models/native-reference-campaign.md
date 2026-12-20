@@ -1,0 +1,97 @@
+# Native comprehensive reference campaign
+
+This development-only campaign extends the [native scale model](native-reference-scale.md)
+with independent serial workloads, concurrent clients, process-exit recovery and
+process-attributed resource counters. It compares three durable profiles on the
+same host: delta, explicitly consolidated and independent reference. The scope is
+the common admitted SQL subset; official standardized OLTP/OLAP scores require
+their full transaction, schema, compliance and audit rules.
+
+## States and outcomes
+
+| State and guard | Transition and outcome |
+| --- | --- |
+| Admit | Require an Apple-native Release build, exact executable identities, a new output directory and existing disposable scratch parent. Bound rows, participants, operation counts, timeout and disk extent before launching. |
+| Prepare | Allocate a fresh private trial directory. Rotate the profile order for each repeated observation. Each child owns its database and processes; the driver owns its temporary directory. |
+| Execute | Launch an explicit argument vector in one process at a time. Capture complete stdout, stderr, status, native settings, and elapsed time. The workload validates its fixture, successful observations and expected rejection outcomes. |
+| Validate | Require one JSON record, admitted workload and shape, exact engine identity, finite positive durations, bounded complete samples, success and stated oracle. Compare independent result coordinates where present. Classify timeout, resource rejection or incorrect result as a failed trial, with its diagnostic. |
+| Clean | Reap the child before deleting only its allocated temporary directory. Preserve the observed file allocation and all accepted raw records. A failed trial cannot contribute a successful timing. |
+| Summarize | Compute per-trial metrics, independent profile medians, within-process nearest-rank distributions and observed ranges. Derive throughput from completed operations and the same measured wall boundary; omit undefined or unobserved values. |
+| Publish | Retain accepted raw observations, exact source and binary identities, commands, environment, findings and checksums. Apply the two-campaign retention registry only after validation; link superseded observations to their immutable history. |
+
+The campaign's scope, fixture SQL, resource counters, worker and durability
+settings are data associated with every observation. An unavailable native metric
+is represented as unavailable; zero is a measured counter value only when its
+source supports that distinction. Process-attributed disk bytes and block
+operations are distinct from device traffic and device IOPS. Process CPU time can
+exceed wall time with parallel participants. Process energy, when exposed, is an
+OS attribution rather than a whole-device energy measurement. Percentiles use
+explicitly identified sample populations; insufficient populations have no
+qualified tail estimate. A reopen or abrupt process exit does not flush operating
+system caches or establish a power-loss recovery guarantee.
+
+## Bounds and verification obligations
+
+For `T` trials, `S` operation samples, `N` input rows, `C` columns and `K`
+emitted cells, the driver has O(T + S) retained record coordinates and O(S log S)
+summary ordering cost. Child execution and storage costs follow the workload's
+model, including preparation, failed admission, result materialization and cleanup.
+Only one fresh fixture is retained during a child observation. For large working
+sets, distinct partition owners and their admitted byte budget are explicit;
+client dispatch and full logical bytes read are reported separately from device
+bytes. Admission must account for available disk headroom and the host memory
+size, and the large profile may report an unsupported or unexecuted population.
+No privileged cache flushing, system-wide workload changes or kernel settings are
+required. Timeout and abnormal completion preserve the diagnostic and bounded
+cleanup; a child failure never establishes a performance result.
+
+The independent fixtures use exact typed value, row, order, transaction and
+result oracles. Validate all declared samples and successful/failed operation
+counts before summarizing. Source identity covers the executed native code and
+the driver; compile mode and linked reference provenance remain part of the
+environment. Compare successful arms only within the same profile and measure
+preparation, durable checkpoint, consolidation and client dispatch boundaries
+separately. Tests cover malformed admission, complete JSON, representative small
+profiles and exact results; native Release campaigns retain raw evidence. The
+formal protected-performance gate, structural coverage, physical durability and
+official benchmark certification remain separate obligations.
+
+The [offline validator](../../../engineering/validate_reference_campaign.py)
+admits a completed output directory and checks measured source bytes, exact
+trial coordinates, rotation and recorded argument vectors, the independent
+integer and serial fixture oracles, role-specific concurrent attempt counts,
+recovery boundaries and large logical byte totals. It requires diagnostic
+records for rejected trials and excludes incomplete matched populations from
+summaries. It recomputes the statistics, including sample counts, nearest-rank
+percentiles, medians, ranges and derived throughput; optional binary verification
+requires the original measured Release executables. The validator checks the
+retained observation against its contract. It cannot reopen the cleaned fixture
+or independently establish the authenticity of the underlying operating system
+counter. The live trial performs those physical-file and native API checks.
+
+## Partitioned large-value working set
+
+The large-value probe accepts an explicitly sized, fresh durable dataset in
+one or more independent partitions. Every partition contains the same schema,
+consecutive global primary keys and independently regenerable non-NULL ASCII
+TEXT values. Each fixed payload is 128 KiB. At most 256 records (32 MiB logical
+payload) occupy one partition. The total logical payload is a positive multiple
+of 32 MiB, capped at 32 GiB. Allocation admission checks a conservative eightfold
+extent allowance before starting; a failed check creates no database.
+
+| State | Guard and transition |
+| --- | --- |
+| Admitted | Target fresh private directory and bounded requested payload. Create the directory exclusively. |
+| Loading | One partition owner at a time, fixed bind batch, a single transaction per partition, followed by the reference checkpoint and optional explicit consolidation. Count committed rows and phase durations. |
+| Ready | All partitions exist, logical bytes are exactly the requested amount; close each owner before scanning. |
+| Scanning | Open each partition, perform a complete ordered read, close owner; verify every key and every TEXT byte against the deterministic oracle and sum logical payload. Record open, complete materialization and verification times separately. |
+| Accepted | The fixture and full scan have identical cardinality and logical byte totals. A complete raw record includes process-attributed metrics, file allocation and timings. Any failed Result aborts the trial and leaves cleanup to the private-directory owner. |
+
+For `N` records, `B` payload bytes and `P` partitions, client fixture generation,
+output verification and logical read are O(N+B+P) and retain O(32 MiB) output
+plus one fixed bind batch and current engine owner. Client-retained data do not
+grow with P except the constant-dimensional counters and path generator. The
+physical extent and transfers may be larger than logical payload B due to page,
+index and WAL overhead. The large population exceeds RAM only when its fully
+materialized logical payload B exceeds the actual host's admitted RAM bytes.
+A client-partitioned run is not evidence that a single relation has that capacity.

@@ -1,0 +1,7 @@
+-- Documentation policy passed: 485 source files checked
+-- Preparing Pages output in /Users/gpicchiarelli/Documents/GlifiStore/build/pages-stage-6a4597461cd1
+1.18.0
+dot - graphviz version 16.1.2 (20261121.0218)
+-- Apple product site, runtime guide and C++ API generated in /Users/gpicchiarelli/Documents/GlifiStore/build/pages
+PASS: published Performance overview, nested full report, main and site links, exact retained campaign links and all 1867 rendered table rows.
+PASS: escaped registry directory, dangling report symlink and missing report rejected; historical README fallback link generated.
