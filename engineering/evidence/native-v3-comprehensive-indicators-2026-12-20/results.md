@@ -6,7 +6,7 @@ Revisione di base del checkout `fce64eb7ba4523cd34c449bf822648e84b7565f8`. Manif
 
 Osservazioni accettate **213/213**; respinte **0**. Profili comparabili completi **25/25**.
 
-[Tabella completa con mediane e intervalli osservati tra processi](summary.csv) · [Dati grezzi](raw.jsonl.gz) · [Ambiente e piano](environment.json) · [Esito campagna](outcome.json)
+[Tabella completa con mediane e intervalli osservati tra processi](https://github.com/gipidevdor/GlifiStore/blob/93773cc7d82d485f4101a90e3c3742e0a5db51c7/engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/summary.csv) · [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/93773cc7d82d485f4101a90e3c3742e0a5db51c7/engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/raw.jsonl.gz) · [Ambiente e piano](environment.json) · [Esito campagna](outcome.json)
 
 ## Interpretazione degli indicatori
 

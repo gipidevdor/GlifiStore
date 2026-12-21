@@ -1,0 +1,12 @@
+engineering/paired_system_campaign.py: OK
+engineering/paired_system_report.py: OK
+engineering/paired_reference_iteration.py: OK
+engineering/validate_paired_reference_iteration.py: OK
+engineering/paired_reference_iteration_report.py: OK
+engineering/reference_campaign.py: OK
+engineering/reference_serial_oracle.py: OK
+engineering/validate_reference_campaign.py: OK
+engineering/reference_campaign_report.py: OK
+engineering/evidence/native-v3-paged-reference-2026-12-13/run.py: OK
+.clang-format: OK
+.clang-format-version: OK

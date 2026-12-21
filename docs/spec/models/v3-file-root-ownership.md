@@ -24,7 +24,9 @@ root descriptor and no independent authority over the native handle.
 | Snapshot row fault into private scratch | Apply the same snapshot guards, validate the row page envelope in the supplied scratch and consume the checked body's table, schema and slot witnesses in that image. | A checked borrowing row view after one read and envelope check. Rejection after admission may overwrite private scratch and yields no view. |
 | File destruction | Release the registry and native handles. | Live epoch handles retain their immutable descriptors and scope. |
 
-File calls remain externally serialized. Distinct holders can release
+File mutation and cache operations remain externally serialized. Checked
+immutable snapshot reads can overlap under the
+[shared SELECT file authority](v3-concurrent-select.md). Distinct holders can release
 epochs independently on other threads. The admitted cap is 2 to 4,096
 distinct registered generations. It includes the current owner, earlier
 owners still held and the candidate being prepared. Releasing the last

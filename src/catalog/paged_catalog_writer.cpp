@@ -240,6 +240,7 @@ class CatalogWriter {
         }
         staged_.emplace(std::move(*source));
         std::vector<paged::PageImage>{}.swap(images_);
+        staged_->try_buffer_appends();
         return {};
     }
 

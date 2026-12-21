@@ -29,6 +29,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <shared_mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -253,7 +254,7 @@ struct PagedJoinRange {
     std::weak_ptr<const storage::paged::RootEpoch> epoch{};
 };
 
-/// Retain complete narrow results for one file owner under DatabaseState::commit_mutex.
+/// Retain complete narrow results within one admitted SELECT lane.
 struct PagedJoinRangeCache {
     static constexpr std::size_t kMaxEntries = 4;
     static constexpr std::size_t kMaxRows = 128;
@@ -295,7 +296,7 @@ struct PagedOrderedRange {
     std::optional<Monotone> monotone{};
 };
 
-/// Retain completed short windows for one file owner under DatabaseState::commit_mutex.
+/// Retain completed short windows within one admitted SELECT lane.
 struct PagedOrderedRangeCache {
     std::array<std::optional<PagedOrderedRange>, PagedJoinRangeCache::kMaxEntries> entries{};
     std::size_t next = 0;
@@ -356,7 +357,7 @@ struct PagedCheckedGrouping {
     std::size_t work = 0;
 };
 
-/// Retain checked scalar reads under the owning file's commit mutex.
+/// Retain checked scalar reads within one admitted SELECT lane.
 struct PagedScalarSelectCache {
     PagedTableBindingCache bindings;
     PagedOrderedRangeCache ranges;
@@ -369,17 +370,25 @@ struct PagedScalarSelectCache {
     std::size_t next_grouping = 0;
 };
 
+/// Private, reusable statement evidence for one admitted reader of the file.
+struct PagedReadLane {
+    std::mutex mutex;
+    PagedJoinRangeCache joins;
+    PagedScalarSelectCache scalar;
+};
+
 struct DatabaseState {
-    std::mutex commit_mutex;
+    std::shared_mutex commit_mutex;
     concurrency::ImmutablePublication<CatalogState> current;
     concurrency::ImmutablePublication<PagedSqlGeneration> paged_current;
     std::unique_ptr<storage::paged::File> file;
-    PagedJoinRangeCache paged_join_ranges;
-    PagedScalarSelectCache paged_scalar_select;
+    // Exactly max_workers lanes for a durable owner, and no allocation for memory-only owners.
+    // The writer uses the first lane's binding cache under exclusive file access.
+    std::unique_ptr<PagedReadLane[]> paged_reads;
     // Admission evidence is scoped to the file and exact anchor under commit_mutex.
     std::optional<PagedCatalogExtent> paged_catalog_extent;
     PagedCheckpointCache paged_checkpoint;
-    // Chosen once at open. The file pins roots and serializes I/O under commit_mutex.
+    // Chosen once at open. The file pins roots and excludes mutations from shared SELECT I/O.
     bool paged_sql = false;
     std::atomic<bool> poisoned{false};
     std::size_t max_workers = 1;

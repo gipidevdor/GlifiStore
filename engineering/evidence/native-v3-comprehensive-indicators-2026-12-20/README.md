@@ -12,8 +12,14 @@ aggiunti rispetto a quella revisione. L'implementazione produttiva del motore
 
 ## Rapporto e validazione
 
-- [Rapporto completo, con sintesi e tabelle per profilo](results.md).
-- [Riepiloghi CSV (4.991 righe)](summary.csv) e [213 osservazioni grezze](raw.jsonl.gz).
+Le misure appartengono alla campagna storica. I due file originali delle
+osservazioni e delle statistiche sono conservati nel commit pubblicato `93773cc7d82d485f4101a90e3c3742e0a5db51c7`.
+Entrambi coincidono byte per byte con le impronte originali e con il commit
+immutabile. I dati grezzi e il CSV sono stati rimossi dal checkout corrente.
+[Manifesto di integrità originale](https://github.com/gipidevdor/GlifiStore/blob/93773cc7d82d485f4101a90e3c3742e0a5db51c7/engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/SHA256SUMS).
+
+- [Rapporto completo, con sintesi e tabelle per profilo](https://github.com/gipidevdor/GlifiStore/blob/93773cc7d82d485f4101a90e3c3742e0a5db51c7/engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/results.md).
+- [Riepiloghi CSV (4.991 righe)](https://github.com/gipidevdor/GlifiStore/blob/93773cc7d82d485f4101a90e3c3742e0a5db51c7/engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/summary.csv) e [213 osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/93773cc7d82d485f4101a90e3c3742e0a5db51c7/engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/raw.jsonl.gz).
 - [Piano e identità binarie](environment.json), [comandi](commands.jsonl),
   [esito](outcome.json) e [validazione offline](validator.log).
 - [Release 112 test](release-tests.log) e [smoke 24 osservazioni](smoke-outcome.json).
@@ -97,6 +103,7 @@ python3 -B engineering/reference_campaign_report.py "$OUTPUT"
 
 I dati temporanei di tutte le osservazioni sono rimossi dal driver. La
 campagna non conserva database di prova o copie di eseguibili. Il
-[registro di pulizia](cleanup.log) quantifica gli artefatti rimossi e la
-[retention](retention-publish.log) conserva soltanto le due campagne accettate
-più recenti con i riferimenti storici immutabili.
+[registro di pulizia](cleanup.log) quantifica gli artefatti rimossi. Il
+[registro di pubblicazione precedente](retention-publish.log) conserva la
+verifica della pulizia svolta allora. Il [registro delle campagne](../../benchmark-retention.json)
+identifica le due campagne accettate più recenti.

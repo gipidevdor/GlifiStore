@@ -393,6 +393,88 @@ void verify_native_point_binding(paged::File& file) {
     }
 }
 
+/// Verify the typed native overflow envelope and the cursor's original per-page debit.
+void verify_native_overflow_reads(paged::File& file) {
+    using detail::PagedTableCursor;
+    const auto epoch = take(file.pin_root_epoch());
+    const auto label = long_label();
+    const paged::OverflowOwner owner{1, 7, 0, label.size()};
+    const paged::PageRef index_ref{
+        (label.size() + paged::kOverflowChunkBytes - 1) / paged::kOverflowChunkBytes + 1, kGeneration};
+    paged::PageImage ordinary_index;
+    paged::PageImage native_index;
+    success(file.read_snapshot_page(*epoch, index_ref, paged::PageKind::overflow_index, ordinary_index));
+    const auto expected = take(paged::OverflowIndexView::open(ordinary_index, index_ref, kDatabase, owner));
+    const auto actual = take(file.read_snapshot_overflow_index(*epoch, index_ref, owner, native_index));
+    require(expected.owner() == actual.owner() && expected.size() == actual.size() && actual.size() > 1,
+            "native overflow reads preserve the complete index and owner");
+    paged::PageImage ordinary_chunk;
+    paged::PageImage native_chunk;
+    for (std::uint32_t ordinal = 0; ordinal < actual.size(); ++ordinal) {
+        require(actual.chunk(ordinal) == expected.chunk(ordinal), "native overflow preserves chunk order");
+        const auto ref = *actual.chunk(ordinal);
+        success(file.read_snapshot_page(*epoch, ref, paged::PageKind::overflow_chunk, ordinary_chunk));
+        const auto checked =
+            take(paged::decode_overflow_chunk(ordinary_chunk, ref, kDatabase, owner, ordinal));
+        const auto direct =
+            take(file.read_snapshot_overflow_chunk(*epoch, ref, owner, ordinal, native_chunk));
+        require(std::ranges::equal(checked, direct), "native overflow returns the same complete chunk bytes");
+    }
+    auto other_owner = owner;
+    ++other_owner.column;
+    const auto bad_index = paged::OverflowIndexView::open(ordinary_index, index_ref, kDatabase, other_owner);
+    const auto bad_native_index =
+        file.read_snapshot_overflow_index(*epoch, index_ref, other_owner, native_index);
+    rejects(bad_index, ErrorCode::corruption, "generic overflow rejects the wrong body owner");
+    rejects(bad_native_index, ErrorCode::corruption, "native overflow rejects the wrong body owner");
+    require(bad_index.error().message == bad_native_index.error().message,
+            "typed overflow body rejection retains the generic diagnostic");
+    const auto first_ref = *expected.chunk(0);
+    success(file.read_snapshot_page(*epoch, first_ref, paged::PageKind::overflow_chunk, ordinary_chunk));
+    const auto wrong_ordinal = paged::decode_overflow_chunk(ordinary_chunk, first_ref, kDatabase, owner, 1);
+    const auto wrong_native_ordinal =
+        file.read_snapshot_overflow_chunk(*epoch, first_ref, owner, 1, native_chunk);
+    rejects(wrong_ordinal, ErrorCode::corruption, "generic overflow rejects a mismatched ordinal");
+    rejects(wrong_native_ordinal, ErrorCode::corruption, "native overflow rejects a mismatched ordinal");
+    require(wrong_ordinal.error().message == wrong_native_ordinal.error().message,
+            "typed overflow retains the generic chunk ordinal diagnostic");
+
+    std::uint64_t requests = 0;
+    const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+        ++requests;
+        return file.read_snapshot_page(*epoch, ref, kind, bytes);
+    };
+    auto reference = take(PagedTableCursor::open(epoch, "alpha", read));
+    const auto first = take(reference.next());
+    const auto first_budget = requests;
+    const auto last = take(reference.next());
+    const auto total_budget = requests;
+    require(first && last && last->values.front() == Value{label} && total_budget > first_budget + 1,
+            "generic oracle reaches overflow pages after the first row");
+    for (auto budget = first_budget; budget < total_budget; ++budget) {
+        const detail::PagedTableReadLimits limits{.max_page_reads = budget};
+        auto ordinary = take(PagedTableCursor::open(epoch, "alpha", read, limits));
+        auto native = take(PagedTableCursor::open(epoch, "alpha", file, limits));
+        const auto ordinary_prefix = take(ordinary.next());
+        const auto native_prefix = take(native.next());
+        require(ordinary_prefix && native_prefix && ordinary_prefix->values == first->values &&
+                    native_prefix->values == first->values,
+                "the admitted prefix is identical before the overflow read");
+        const auto rejected = ordinary.next();
+        const auto native_rejected = native.next();
+        rejects(rejected, ErrorCode::limit, "ordinary cursor exhausts the overflow allowance");
+        rejects(native_rejected, ErrorCode::limit, "native cursor exhausts the same overflow allowance");
+        require(rejected.error().message == native_rejected.error().message,
+                "native overflow does not advance the first exhausted allowance");
+    }
+    auto native = take(PagedTableCursor::open(epoch, "alpha", file, {.max_page_reads = total_budget}));
+    const auto native_first = take(native.next());
+    const auto native_last = take(native.next());
+    require(native_first && native_last && native_first->values == first->values &&
+                native_last->values == last->values,
+            "the exact logical page allowance yields the complete native TEXT value");
+}
+
 /// A shared binding preserves metadata charges and the exact native snapshot authority.
 void verify_native_binding_cache(const std::filesystem::path& directory) {
     using detail::PagedTableCursor;
@@ -554,6 +636,65 @@ void verify_native_bigint_point_cache(const std::filesystem::path& path, bool co
     const auto again_row = take(again.find_primary(key));
     require(again_row && again_row->values == expected,
             "a rejected or absent point preserves the earlier checked hit");
+
+    // Alternate the repeatedly used key with two distinct checked keys, then reject a tighter allowance.
+    for (const auto other_key : {std::int64_t{9}, std::int64_t{1}, std::int64_t{9}}) {
+        requests = 0;
+        auto reference = take(PagedTableCursor::open(epoch, "points", read));
+        const auto other_expected = take(reference.find_primary(Value{other_key}));
+        const auto other_budget = requests;
+        require(other_expected && other_budget > 0, "alternating point oracle has a checked hit");
+        auto other_hit = cached({.max_page_reads = other_budget, .row_bytes = 27});
+        const auto other_row = take(other_hit.find_primary(Value{other_key}));
+        require(other_row && other_row->values == other_expected->values,
+                "the alternate point retains its own checked cells and allowance");
+        auto hot = cached({.max_page_reads = full_budget, .row_bytes = 27});
+        const auto hot_row = take(hot.find_primary(key));
+        require(hot_row && hot_row->values == expected,
+                "alternating successful hits preserve the repeated key and its original values");
+        const PagedTableReadLimits short_other{.max_page_reads = other_budget - 1};
+        auto ordinary_other = take(PagedTableCursor::open(epoch, "points", *file, short_other));
+        auto cached_other = cached(short_other);
+        const auto ordinary_error = ordinary_other.find_primary(Value{other_key});
+        const auto cached_error = cached_other.find_primary(Value{other_key});
+        require(!ordinary_error && !cached_error &&
+                    ordinary_error.error().code == cached_error.error().code &&
+                    ordinary_error.error().message == cached_error.error().message,
+                "an alternate retained key cannot override a shorter ordinary page allowance");
+        auto mutation = cached();
+        const auto hot_probe = take(mutation.probe_mutation_point(descriptor, key));
+        require(hot_probe && hot_probe->row_id == 2 && hot_probe->values.values == expected,
+                "recency and rejected alternate reads preserve the checked mutation identity");
+    }
+
+    // The same table coordinates in a successor root require their own page and point admission.
+    const auto prior_anchor = epoch->anchor();
+    const paged::PageRef next_root{prior_anchor.high_water + 1U, prior_anchor.generation + 1U};
+    const paged::Anchor next{next_root.birth, next_root.id, prior_anchor.identity, next_root};
+    auto roots = epoch->roots();
+    roots.generation = next.generation;
+    roots.high_water = next.high_water;
+    roots.previous_root = prior_anchor.root;
+    const std::array<paged::PageImage, 1> images{take(paged::encode_root_set(next, roots))};
+    success(file->commit(next, images));
+    const auto successor = take(file->pin_root_epoch());
+    const Value evicted{std::int64_t{1}};
+    const std::vector<Value> evicted_values{std::int64_t{13}, std::int64_t{1}, std::int64_t{14}};
+    for (const auto& owner : {successor, epoch}) {
+        auto normal = take(PagedTableCursor::open(owner, "points", *file));
+        auto retained = take(PagedTableCursor::open(owner, "points", *file, {}, &cache));
+        const auto ordinary_row = take(normal.find_primary(evicted));
+        const auto retained_row = take(retained.find_primary(evicted));
+        require(ordinary_row && retained_row && ordinary_row->values == evicted_values &&
+                    retained_row->values == evicted_values,
+                "point-page evidence changes owner only through an exact checked lookup");
+        auto smaller = take(PagedTableCursor::open(owner, "points", *file, {.row_bytes = 26}, &cache));
+        auto smaller_normal = take(PagedTableCursor::open(owner, "points", *file, {.row_bytes = 26}));
+        const auto a = smaller_normal.find_primary(evicted);
+        const auto b = smaller.find_primary(evicted);
+        require(!a && !b && a.error().code == b.error().code && a.error().message == b.error().message,
+                "point-page evidence retains the ordinary first row-byte rejection after owner change");
+    }
 }
 
 /// Builds three live TEXT rows and an index that omits one of them.
@@ -791,6 +932,7 @@ void local_and_persisted() {
     require(row && row->values == std::vector<Value>{long_label(), std::int64_t{10}, 9.25, false},
             "reopen and read the complete typed row through the V3 page cache");
     verify_native_point_binding(*file);
+    verify_native_overflow_reads(*file);
     verify_native_binding_cache(scratch.root);
     verify_native_bigint_point_cache(scratch.root / "point-cache-rows.gsdb", false);
     verify_native_bigint_point_cache(scratch.root / "point-cache-columns.gsdb", true);

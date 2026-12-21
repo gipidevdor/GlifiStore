@@ -100,9 +100,9 @@ they do not produce audited official industry benchmark scores.
 
 ### Native observations, 20 December 2026
 
-The [accepted comprehensive campaign](../../engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/README.md)
+The [historical comprehensive campaign](../../engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/README.md)
 contains 213 accepted observations, 25 complete matched profiles and 4,991
-independently verified summary rows. The [full report](../../engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/results.md)
+independently verified summary rows. The [full report](https://github.com/gipidevdor/GlifiStore/blob/93773cc7d82d485f4101a90e3c3742e0a5db51c7/engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/results.md)
 includes the empirical latency distributions, throughput, CPU and energy
 attribution, disk bytes and block operations, peak RSS, file extent, and
 exact result and configuration witnesses. The native source measurement
@@ -183,6 +183,61 @@ The first ranking call after reopening decreases to 8.678 ms in delta and
 11.504 ms in consolidated storage. The million-row scale controls retain
 the exact fixture, result checks, and durability settings. The report
 includes the smaller controls and the variation in measured short calls.
+
+### Paired system qualification
+
+The system driver rotates the same five arms across the complete comprehensive
+matrix. The prior checkout must be clean and the two native Release builds
+must use matching build configuration and linked dependencies. The driver
+checks each record against the same admitted fixture and result oracle,
+retains the independent process observations and recomputes their comparable
+latency, throughput and resource indicators. The offline replay also checks
+the retained command coordinates, source manifests and measured identities.
+See the [paired system model](../spec/models/native-reference-campaign.md#paired-system-qualification).
+
+```sh
+python3 -B engineering/paired_system_campaign.py run \
+  --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" \
+  --candidate-build "$CANDIDATE_BUILD" --scratch "$SCRATCH" \
+  --output "$OUTPUT" --mode full --large-mib 17408
+python3 -B engineering/paired_system_campaign.py verify "$OUTPUT" \
+  --prior-source "$PRIOR_SOURCE"
+python3 -B engineering/paired_system_report.py "$OUTPUT"
+```
+
+The smoke mode controls the eight workload families with short fixtures.
+The full mode includes each admitted combination of row count, width,
+client count and large-value working set. Run other builds and tests outside
+the measurement interval. Keep the workload's required scratch headroom
+available for each independent process and its validation.
+
+The reader strategy admits independent [bounded SELECT cache lanes](../spec/models/v3-concurrent-select.md)
+under shared file authority. The commit strategy retains a bounded
+[private staging tail](../spec/models/v3-private-commit-staging.md) and
+reuses the [checked frame checksum](../spec/models/v3-bulk-commit-transfer.md)
+for immutable resident images. Both preserve the existing durable commit
+ordering. The new comparison also exercises the compact JOIN carrier,
+owning result transfer and typed overflow reads documented in the
+[JOIN](../spec/models/v3-paged-joins.md), [statement result](../spec/models/v3-paged-statement-results.md)
+and [overflow](../spec/models/v3-overflow-leaf.md) models.
+
+The [accepted system campaign](../../engineering/evidence/native-v3-concurrent-durable-2026-12-20/README.md)
+contains 355 accepted observations and 3,386 independently recalculated
+summary rows across all 25 profiles. The
+[complete results](../../engineering/evidence/native-v3-concurrent-durable-2026-12-20/results.md)
+retain the latency, throughput, scaling, file residency, CPU and attributed
+I/O and energy measurements. At eight readers, delta throughput increases
+from 28,524 to 276,793 operations/s and consolidated throughput from
+16,913 to 240,344 operations/s. The reference measures 359,272 operations/s.
+Million-row × 30-column commit and checkpoint decrease to 897 and 891 ms,
+compared with 108 ms for the reference. The mixed writer rate remains
+about 59–60 operations/s with the final checkpoint included, against 251
+for the reference. The 17 GiB population passes every result oracle. Its
+delta scan duration increases in the single pair, while consolidated scan
+duration and both layouts' process CPU and energy decrease. Release and
+ASan/UBSan each pass 112 cases, and all 34 integrated race-profile cases
+and enabled native static-analysis targets pass. The local protected gate
+remains inconclusive on macOS build 26C62.
 
 ### Contiguous reads, terminal cardinality and typed staging on SDK 27.3
 

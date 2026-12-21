@@ -415,6 +415,36 @@ void staged_large_window_equivalence(const Scratch& scratch, const RecoveryFixtu
     }
 }
 
+/// Retain a bounded tail across whole, split and prefixed transport windows.
+void buffered_staged_tail_equivalence(const Scratch& scratch, const RecoveryFixture& fixture) {
+    const auto all = large_staged_images(fixture);
+    const auto added = std::span{all}.subspan(fixture.original.size());
+    const auto tail = added.subspan(1);
+    constexpr auto disk_prefix = paged::StagedPageImages::kResidentTailPages + 1;
+    auto staged = take(paged::StagedPageImages::create(added.size()));
+    success(staged.append(tail.first(disk_prefix)));
+    staged.try_buffer_appends();
+    for (const auto& image : tail.subspan(disk_prefix)) {
+        success(staged.append(image));
+    }
+    success(staged.prepend(added.front()));
+    const auto excess = staged.append(added.front());
+    require(!excess && excess.error().code == ErrorCode::limit && staged.size() == added.size(),
+            "buffered staged ownership counts both disk and resident images under the same quota");
+    const auto path = scratch.path("buffered-staged-tail");
+    write_file(path, fixture.base_main());
+    write_file(wal_path(path), {});
+    auto file = take(paged::File::open(path));
+    success(file->commit(wire_anchor(fixture, kLargeStagedTarget), staged));
+    file.reset();
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == wire_anchor(fixture, kLargeStagedTarget),
+            "buffered staged ownership acknowledges the exact large target");
+    file.reset();
+    expect_file_exact(path, checkpoint(fixture.identity, kLargeStagedTarget, all));
+    expect_file_exact(wal_path(path), {});
+}
+
 /// Reopens the selected root, checks its catalog link and compares main and retired WAL bytes.
 void expect_ready(const std::filesystem::path& path, const RecoveryFixture& fixture, TestRoot root,
                   const std::vector<std::byte>& expected, paged::PageRef catalog = {}) {
@@ -1966,6 +1996,22 @@ void interrupted_staged_commit(const Scratch& scratch, const RecoveryFixture& fi
         }
     };
 
+    auto ordinary = take(paged::StagedPageImages::create(fixture.added.size()));
+    {
+        const glifistore::test::AllocationFailure exhausted{
+            glifistore::test::AllocationLimits{.maximum_bytes = 16 * kPageBytes}};
+        ordinary.try_buffer_appends();
+    }
+    {
+        ScratchCut scratch_cut{fault::Effect::write_prefix};
+        fault::Observer prepare_observer{&scratch_cut, ScratchCut::observe};
+        const fault::ObserverScope scope(prepare_observer);
+        const auto failure = ordinary.append(fixture.added.front());
+        require(scratch_cut.fired && !failure && failure.error().code == ErrorCode::io &&
+                    ordinary.size() == 0,
+                "optional resident-tail allocation refusal retains immediate scratch transfers");
+    }
+
     for (const auto effect : {fault::Effect::write_prefix, fault::Effect::fail_diagnostic_allocation}) {
         ScratchCut scratch_cut{effect};
         fault::Observer prepare_observer{&scratch_cut, ScratchCut::observe};
@@ -2022,7 +2068,47 @@ void interrupted_large_staged_commit(const Scratch& scratch, const RecoveryFixtu
     const auto target = checkpoint(fixture.identity, kLargeStagedTarget, all);
     const auto wal = redo(fixture.identity, fixture.base, kLargeStagedTarget, added);
     auto staged = take(paged::StagedPageImages::create(added.size()));
-    success(staged.append(added));
+    constexpr auto tail_pages = paged::StagedPageImages::kResidentTailPages;
+    constexpr auto disk_prefix = tail_pages + 1;
+    success(staged.append(added.first(disk_prefix)));
+    staged.try_buffer_appends();
+    success(staged.append(added.subspan(disk_prefix, tail_pages)));
+
+    struct BufferedCut {
+        fault::Effect effect;
+        bool fired = false;
+        bool matched_extent = false;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& cut = *static_cast<BufferedCut*>(context);
+            if (!cut.fired && event.path.native().ends_with("/payload") &&
+                event.operation == fault::Operation::write && event.boundary == fault::Boundary::before) {
+                cut.fired = true;
+                cut.matched_extent =
+                    event.offset == disk_prefix * kPageBytes && event.requested == tail_pages * kPageBytes;
+                return {cut.effect, cut.effect == fault::Effect::write_prefix ? kPageBytes + 37 : 0U};
+            }
+            return {};
+        }
+    };
+
+    for (const auto effect : {fault::Effect::write_prefix, fault::Effect::fail_diagnostic_allocation}) {
+        BufferedCut cut{effect};
+        fault::Observer observer{&cut, BufferedCut::observe};
+        const fault::ObserverScope scope(observer);
+        const auto excess = staged.append(added);
+        require(!excess && excess.error().code == ErrorCode::limit && !cut.fired,
+                "over-quota append rejects before promoting a full resident tail");
+        const auto failure = staged.append(added[disk_prefix + tail_pages]);
+        require(cut.fired && cut.matched_extent && !failure && failure.error().code == ErrorCode::io &&
+                    staged.size() == disk_prefix + tail_pages,
+                "a failed group promotion preserves all previously admitted resident ordinals");
+    }
+    for (const auto& image : added.subspan(disk_prefix + tail_pages)) {
+        success(staged.append(image));
+    }
+    require(staged.size() == added.size(),
+            "retry rewrites the same staged extent and admits the remaining images");
     constexpr std::array<CutPoint, 2> cuts{{
         {"large-staged-wal", true, write, before, kWalHeaderBytes, 1, 17 * kFrameBytes + 19, false},
         {"large-staged-main", false, write, before, kDataStart + 3 * kPageBytes, 1, 17 * kPageBytes + 19,
@@ -2416,6 +2502,7 @@ int main() {
         create_commit_and_lazy_fault_in(scratch, fixture);
         staged_commit_equivalence(scratch, fixture);
         staged_large_window_equivalence(scratch, fixture);
+        buffered_staged_tail_equivalence(scratch, fixture);
         replay_binds_admitted_destination(scratch, fixture);
         owned_root_epochs(scratch, fixture);
         owned_epoch_row_scratch(scratch, fixture);

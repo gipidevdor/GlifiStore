@@ -15,15 +15,16 @@ private checked row frames for SQL reads and subsequent statements.
 | State and guard | Action | Result |
 | --- | --- | --- |
 | Open a durable handle | Recover admitted redo, check catalog metadata and enable the file's canonical epoch owner. | A checked append-only root can serve SQL. |
-| Bind an eligible public query | Under the file mutex, pin the current epoch and evaluate with the checked cursor. | Reads target one exact committed generation, including after writes. |
+| Bind an eligible public query | Pin the current publication, then admit a SELECT cache lane and shared file access for the checked cursor. | Reads target one exact committed generation, including after writes. |
 | Begin a durable transaction | Use the bounded immutable publication to retain the current epoch. Check health again after acquisition. | Later commits cannot change its read root. Acquisition can complete while the writer performs durable I/O. |
 | Read in a transaction without private writes | Resolve the statement's checked FROM and subquery names under the retained root. Use cursor reads and private operator pages. | Validation of selected rows and indexes precedes their use. Private read storage has no publication authority. |
 | Prepare a durable mutation | Check catalog dimensions and affected rows under the retained epoch. Bind one candidate table through the private mutation operator. | The transaction keeps its preceding view until the new candidate passes the statement's checks. |
 | Read after staging writes | Resolve changed names against the transaction's private page owners and other names under its retained root. | The writer's own changes are visible alongside its retained base. |
 | Attempt a commit | Check the observed table revisions against the current checked SQL generation and admit target pages through the file owner. | Conflict closes the transaction. A successful durable installation makes its target epoch readable. An indeterminate WAL outcome poisons the owner. |
 
-File access, root selection and private durable preparation share the
-commit mutex.
+File access uses the shared read and exclusive mutation modes of the
+commit mutex under the [concurrent V3 SELECT](v3-concurrent-select.md) model.
+Root publication and private durable preparation retain exclusive file access.
 The native record reader checks into cursor-owned scratch before granting
 a borrowing row view. Alternate reader callbacks keep the same reference,
 role and page-budget checks. Each segment reader and its buffers borrow

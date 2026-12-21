@@ -93,7 +93,7 @@ as read-only linear lookup tables generated from the canonical byte
 recurrence. This preserves the ordinary full-byte oracle even for
 arbitrary prefix and page contents.
 
-The live writer advances the footer only after computing C from the
+The live writer advances the footer only after computing C for the
 actual frame bytes it is about to write. Complete WAL inspection
 advances the footer only after the actual stored frame passes its
 original CRC, page and admission checks. Installed pages still follow
@@ -131,6 +131,35 @@ competing frame and page errors with the complete-byte oracle. Positive
 cases include empty, partial and full payloads and arbitrary stored
 reference coordinates. Measure the staged commit and recovery boundaries
 separately, with the resident installation serving as a control.
+
+## Encode the frame of a validated resident image
+
+A successful pre-arm page admission validates its stored CRC `C` on
+the exact resident image. The synchronous commit lends that immutable
+owner until installation completes. A private staging-tail window can
+also borrow its complete initialized resident pages from their original
+owner. For either strategy, with `P` page bytes and the CRC field at
+offset `M`, the full stored-page CRC is
+`C XOR Z(P - M, C)`. For the newly assembled zero-checksum frame prefix
+`A`, its canonical frame CRC is therefore
+`Z(P, crc(A)) XOR C XOR Z(P - M, C)`.
+
+| State and guard | Action | Observable outcome |
+| --- | --- | --- |
+| Frame encoding follows successful pre-arm admission and borrows the same immutable resident image | Form the canonical prefix with a zero frame CRC. Compute the concatenation using the checked page CRC and the existing fixed shifts. | Exact ordinary frame CRC and prefix bytes, with no additional payload scan. |
+| Encoding reads a scratch-backed disk window, including a mixed disk and resident window | Compute the ordinary CRC over the newly reached image bytes. | Current physical bytes retain their independent checksum authority. |
+| Current WAL decode | Verify its complete actual frame before decoding the embedded page and applying the admitted destination. | Unchanged first error, installation and recovery. |
+
+Standalone frame encoding checks its actual borrowed page before the
+resident calculation. No external page
+descriptor or previous disk read authorizes a checksum substitution.
+The refinement adds constant computation and no retained frame metadata
+or I/O. It avoids one `O(P)` CRC pass for each qualified resident image.
+For the large staged strategy only its bounded resident tail and a
+wholly resident prefix window can use this proof. Disk window reads
+and their ordinary fallback remain independent. Compare the derived and
+full-frame prefixes and independent golden bytes for all payload extents,
+and exercise invalid input through the ordinary checked encoder.
 
 For F frames of B bytes and transport window W, checking and sealing
 cost O(FB), bounded by the bytes that must reach both files. The live

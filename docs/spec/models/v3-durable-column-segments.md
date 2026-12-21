@@ -176,3 +176,49 @@ RowIds and exact versions, cross-directory navigation, binding precedence,
 reached corrupt pages, and a projected scalar that reads no other columns.
 SQL write preparation, dependency revalidation, snapshot publication and
 resident transitions retain their own acceptance obligations.
+
+## Physical extent and open refinements
+
+The current segment has fixed physical geometry. For `R` rows, it
+admits `T = ceil(R / 256)` witness pages and
+`G = ceil(T / 7)` groups, each owning one page per column. There are also
+the manifest and bounded directory levels. The block codec reduces bytes
+inside a page; the physical group page remains 16 KiB even when its
+encoded payload occupies only a fraction of that extent. A witness page
+stores 16 bytes per reached lane and a fixed header.
+
+For one million rows and 30 columns, this geometry alone allocates 3,907
+witness pages (61.05 MiB) and 16,770 group pages (262.03 MiB). For
+comparison, the tagged row representation fits 54 such records per page,
+with 18,519 record pages (289.36 MiB). The full row directory adds 2,956
+pages (46.19 MiB), and a rebuilt unary BIGINT primary index adds 1,233
+pages (19.27 MiB). Retaining an already admitted index avoids the latter
+rebuild where the selected publication strategy permits it. The fixed
+group extent and per-row witnesses explain why a smaller bit-packed
+payload need not reduce the allocated file. Each new complete page adds
+its corresponding WAL and main-file transfer.
+
+An open design alternative packs variable-size encoded groups within
+bounded checked slot pages, with qualified references, slot indices and
+exact byte extents in the segment directory. Another alternative encodes a
+dense increasing RowId sequence and uniform versions as checked runs,
+retaining explicit witnesses for fragmented and mixed-version inputs.
+These designs need an ADR and a reviewed operational refinement before
+implementation. The reader must validate the exact typed owner, slot
+geometry, lane identity, all reached bytes and first failure order, retain
+bounded random access and handle existing V3 pages. The writer must bound
+packing and ownership by actual compressed bytes and a checked worst-case
+extent for full-width or adversarial values, with an ordinary fallback
+when the compact representation provides no benefit. The tagged row
+codec and per-row directory remain separate extent limits for unconsolidated
+table storage.
+
+Current consolidation preserves earlier immutable page addresses. General
+page reclamation is an explicit checked graph traversal, admits at most
+256 Reserve credits and remains blocked by retained older participants.
+Reusing credits avoids future extent growth but does not reduce the
+committed high water. Repeating a full graph traversal at every small
+commit would add work proportional to the retained database. Scalable
+retirement, free-page ownership and physical compaction require separate
+bounded models and durable transitions that preserve registered snapshots,
+recovery and exact incarnation checks. They remain open.

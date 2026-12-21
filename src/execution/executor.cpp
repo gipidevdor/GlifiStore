@@ -1274,14 +1274,31 @@ class PagedJoinRowIds {
 
 /// Own a bounded resident prefix or checked private row frames.
 class PagedJoinRows {
+    static constexpr unsigned kPairFieldBits = 20;
+    static constexpr auto kPairFieldMask = (std::uint64_t{1} << kPairFieldBits) - 1;
+    static_assert(kMaxRows <= kPairFieldMask);
+
+    struct PairedRows {
+        const PagedJoinRows* left;
+        const PagedJoinRows* right;
+        PagedSqlCells coordinates;
+        std::size_t count = 0;
+        mutable std::optional<std::size_t> cached_row{};
+        mutable std::pair<std::size_t, std::size_t> cached_pair{};
+    };
+
   public:
     enum class Access { indexed, sequential };
 
     PagedJoinRows(std::size_t width, std::size_t bytes, std::size_t max_rows,
                   std::optional<std::size_t> primary = {}, std::size_t consolidated = 0,
-                  PagedTableCursor* point_source = nullptr, Access access = Access::indexed)
-        : width_(width), max_rows_(max_rows), byte_limit_(spool_limit(bytes, max_rows)), primary_(primary),
-          consolidated_(consolidated), point_source_(point_source), row_ids_(max_rows) {
+                  PagedTableCursor* point_source = nullptr, Access access = Access::indexed,
+                  bool dense_source = false)
+        : width_(width), max_rows_(max_rows), byte_limit_(spool_limit(bytes, max_rows)),
+          dense_stride_(dense_source ? PagedRowSpool::kRecordOverhead + width * kCatalogBigintCellBytes : 0),
+          primary_(primary), consolidated_(consolidated), point_source_(point_source), row_ids_(max_rows) {
+        assert(!dense_source ||
+               (access == Access::indexed && storage::paged::inline_bigint_row_extent(width) != 0));
         if (access == Access::indexed) {
             offsets_.emplace(max_rows_, byte_limit_);
         }
@@ -1289,18 +1306,55 @@ class PagedJoinRows {
 
     /// Borrow an immutable transaction-private relation without copying its rows.
     explicit PagedJoinRows(PagedSelectTable source) noexcept
-        : width_(source.columns.size()), max_rows_(source.row_count), byte_limit_(0), consolidated_(0),
-          point_source_(nullptr), override_(source), row_ids_(source.row_count) {}
+        : width_(source.columns.size()), max_rows_(source.row_count), byte_limit_(0), dense_stride_(0),
+          consolidated_(0), point_source_(nullptr), override_(source), row_ids_(source.row_count) {}
 
     [[nodiscard]] std::size_t size() const noexcept {
         if (override_) {
             return override_->row_count;
         }
+        if (pairs_) {
+            return pairs_->count;
+        }
         return spool_ ? spooled_rows_ : resident_.size();
     }
 
     [[nodiscard]] bool spools_rows() const noexcept {
-        return override_.has_value() || spool_.has_value();
+        return override_.has_value() || spool_.has_value() || pairs_.has_value();
+    }
+
+    [[nodiscard]] bool stores_pairs() const noexcept {
+        return pairs_.has_value();
+    }
+
+    /// Borrow completed committed named operands, which outlive this private intermediate.
+    void prefer_pair_storage(const PagedJoinRows& left, const PagedJoinRows& right, std::size_t row_limit) {
+        assert(!override_ && offsets_ && size() == 0 && !point_source_ && !primary_ &&
+               row_limit <= max_rows_);
+        assert(!left.override_ && !right.override_ && !left.pairs_ && !right.pairs_ &&
+               width_ == left.width_ + right.width_);
+        const auto resident_rows = kMaxResidentBytes / (sizeof(Row) + width_ * sizeof(Value));
+        if (left.size() == 0 || right.size() == 0 || left.size() <= resident_rows / right.size()) {
+            return;
+        }
+        if (auto coordinates = PagedSqlCells::open(row_limit)) {
+            pairs_.emplace(PairedRows{&left, &right, std::move(*coordinates)});
+        }
+    }
+
+    /// Publish an exact pair only after the common JOIN row and cell admission.
+    void append_pair(std::size_t left, std::size_t right) {
+        assert(pairs_);
+        if (left >= pairs_->left->size() || right >= pairs_->right->size() || left > kPairFieldMask ||
+            right > kPairFieldMask) {
+            fail("private JOIN pair exceeds its source extent", ErrorCode::corruption);
+        }
+        const auto encoded = (std::uint64_t{left} << kPairFieldBits) | std::uint64_t{right};
+        if (auto added = pairs_->coordinates.write(pairs_->count, static_cast<std::int64_t>(encoded));
+            !added) {
+            throw ExecutionFailure{std::move(added.error())};
+        }
+        ++pairs_->count;
     }
 
     [[nodiscard]] std::optional<std::size_t> ordered_primary() const noexcept {
@@ -1333,21 +1387,11 @@ class PagedJoinRows {
     }
 
     void append(Row row, std::uint64_t row_id = 0) {
-        assert(!override_);
         assert(row.values.size() == width_);
-        if (size() >= max_rows_) {
-            fail("private SQL row count exceeds limit", ErrorCode::limit);
-        }
-        if (point_source_) {
-            row_ids_.append(row_id);
-        }
+        admit_row(row_id);
         if (primary_) {
             const auto* key = std::get_if<std::int64_t>(&row.values[*primary_]);
-            if (!key || (last_primary_ && *last_primary_ >= *key)) {
-                primary_.reset();
-            } else {
-                last_primary_ = *key;
-            }
+            observe_primary(key ? std::optional{*key} : std::nullopt);
         }
         if (!spool_) {
             if (const auto bytes = resident_extent(row)) {
@@ -1360,23 +1404,70 @@ class PagedJoinRows {
         write(row);
     }
 
+    /// Consume a complete checked cursor input before its temporary stream expires.
+    template <typename Cells>
+        requires(std::same_as<Cells, std::span<const std::int64_t>> ||
+                 std::same_as<Cells, storage::paged::CheckedInlineBigintStream>)
+    void append_dense(Cells cells, std::uint64_t row_id) {
+        assert(dense_stride_ != 0 && cells.size() == width_);
+        const auto cell = [&](std::size_t column) {
+            if constexpr (std::same_as<Cells, storage::paged::CheckedInlineBigintStream>) {
+                return checked_result(cells.at(column));
+            } else {
+                return cells[column];
+            }
+        };
+        if (!spool_) {
+            Row row;
+            row.values.reserve(width_);
+            for (std::size_t column = 0; column < width_; ++column) {
+                row.values.emplace_back(cell(column));
+            }
+            append(std::move(row), row_id);
+            return;
+        }
+        admit_row(row_id);
+        if (primary_) {
+            observe_primary(cell(*primary_));
+        }
+        admit_frame(checked_result(spool_->append_bigints(cells, 0)));
+    }
+
     /// Resolve an exact ordinal on an indexed source.
     [[nodiscard]] Row read_row(std::size_t ordinal) const {
         assert(ordinal < size());
         if (override_) {
             return checked_width(checked_result(override_->read_row(override_->owner, ordinal)));
         }
+        if (pairs_) {
+            Row row;
+            row.values.reserve(width_);
+            Value scratch;
+            for (std::size_t column = 0; column < width_; ++column) {
+                row.values.push_back(value(ordinal, column, scratch));
+            }
+            return row;
+        }
         assert(offsets_);
         if (!spool_) {
             return resident_[ordinal];
         }
-        const auto offset = checked_result(offsets_->at(ordinal));
+        if (dense_stride_ != 0) {
+            load_dense(ordinal);
+            Row row;
+            row.values.reserve(width_);
+            for (const auto cell : dense_cache_) {
+                row.values.emplace_back(cell);
+            }
+            return row;
+        }
+        const auto offset = frame_offset(ordinal);
         return checked_width(checked_result(spool_->read(offset)));
     }
 
     /// Resolve the next row of a forward-only result at its admitted frame boundary.
     [[nodiscard]] Row read_next(std::size_t ordinal, std::uint64_t& offset) const {
-        assert(!override_ && !offsets_ && ordinal < size());
+        assert(!override_ && !pairs_ && !offsets_ && ordinal < size());
         if (!spool_) {
             return resident_[ordinal];
         }
@@ -1389,8 +1480,26 @@ class PagedJoinRows {
     /// Borrow completed resident rows. A spooled cell copies into the caller's scratch.
     [[nodiscard]] const Value& value(std::size_t ordinal, std::size_t column, Value& scratch) const {
         assert(ordinal < size() && column < width_);
+        if (pairs_) {
+            const auto [left, right] = pair_at(ordinal);
+            const auto left_width = pairs_->left->width_;
+            const auto& cell = column < left_width
+                                   ? pairs_->left->value(left, column, scratch)
+                                   : pairs_->right->value(right, column - left_width, scratch);
+            const auto* key = std::get_if<std::int64_t>(&cell);
+            if (!key) {
+                fail("private JOIN pair source has invalid BIGINT cell", ErrorCode::corruption);
+            }
+            scratch = *key;
+            return scratch;
+        }
         if (!spools_rows()) {
             return resident_[ordinal].values[column];
+        }
+        if (dense_stride_ != 0) {
+            load_dense(ordinal);
+            scratch = dense_cache_[column];
+            return scratch;
         }
         if (cached_ != ordinal) {
             cache_ = read_row(ordinal);
@@ -1402,6 +1511,76 @@ class PagedJoinRows {
 
   private:
     static constexpr std::size_t kMaxResidentBytes = 128 * 1024;
+
+    void admit_row(std::uint64_t row_id) {
+        assert(!override_ && !pairs_);
+        if (size() >= max_rows_) {
+            fail("private SQL row count exceeds limit", ErrorCode::limit);
+        }
+        if (point_source_) {
+            row_ids_.append(row_id);
+        }
+    }
+
+    void observe_primary(std::optional<std::int64_t> key) {
+        assert(primary_);
+        if (!key || (last_primary_ && *last_primary_ >= *key)) {
+            primary_.reset();
+        } else {
+            last_primary_ = *key;
+        }
+    }
+
+    [[nodiscard]] std::uint64_t frame_offset(std::size_t ordinal) const {
+        assert(offsets_);
+        if (dense_stride_ != 0) {
+            return checked_result(core::checked_multiply(ordinal, dense_stride_));
+        }
+        return checked_result(offsets_->at(ordinal));
+    }
+
+    void load_dense(std::size_t ordinal) const {
+        assert(dense_stride_ != 0 && spool_);
+        if (cached_ == ordinal) {
+            return;
+        }
+        const auto frame = checked_result(spool_->read_bigint_stream(frame_offset(ordinal), width_));
+        if (frame.id != 0 || frame.width() != width_) {
+            fail("private SQL row has invalid width", ErrorCode::corruption);
+        }
+        dense_cache_.resize(width_);
+        if (const auto* stream = std::get_if<storage::paged::CheckedInlineBigintStream>(&frame.cells)) {
+            if (auto copied = stream->copy_strided(dense_cache_, 1); !copied) {
+                throw ExecutionFailure{std::move(copied.error())};
+            }
+        } else {
+            const auto& row = std::get<Row>(frame.cells);
+            for (std::size_t column = 0; column < width_; ++column) {
+                const auto* value = std::get_if<std::int64_t>(&row.values[column]);
+                if (!value) {
+                    fail("private SQL source has invalid BIGINT cell", ErrorCode::corruption);
+                }
+                dense_cache_[column] = *value;
+            }
+        }
+        cached_ = ordinal;
+    }
+
+    [[nodiscard]] std::pair<std::size_t, std::size_t> pair_at(std::size_t ordinal) const {
+        assert(pairs_ && ordinal < pairs_->count);
+        if (pairs_->cached_row != ordinal) {
+            const auto encoded =
+                static_cast<std::uint64_t>(checked_result(pairs_->coordinates.read(ordinal)));
+            const auto left = static_cast<std::size_t>(encoded >> kPairFieldBits);
+            const auto right = static_cast<std::size_t>(encoded & kPairFieldMask);
+            if (left >= pairs_->left->size() || right >= pairs_->right->size()) {
+                fail("private JOIN pair exceeds its source extent", ErrorCode::corruption);
+            }
+            pairs_->cached_row = ordinal;
+            pairs_->cached_pair = {left, right};
+        }
+        return pairs_->cached_pair;
+    }
 
     [[nodiscard]] Row checked_width(Row row) const {
         if (row.values.size() != width_) {
@@ -1432,14 +1611,21 @@ class PagedJoinRows {
         return bytes;
     }
 
-    void write(const Row& row) {
-        const auto offset = checked_result(spool_->append(row));
-        if (offsets_) {
+    void admit_frame(std::uint64_t offset) {
+        if (dense_stride_ != 0) {
+            if (offset != frame_offset(spooled_rows_)) {
+                fail("private SQL frame stride differs", ErrorCode::corruption);
+            }
+        } else if (offsets_) {
             if (auto added = offsets_->append(offset); !added) {
                 throw ExecutionFailure{std::move(added.error())};
             }
         }
         ++spooled_rows_;
+    }
+
+    void write(const Row& row) {
+        admit_frame(checked_result(spool_->append(row)));
     }
 
     /// Rows remain unpublished while each prefix frame is written in encounter order.
@@ -1459,10 +1645,12 @@ class PagedJoinRows {
     const std::size_t width_;
     const std::size_t max_rows_;
     const std::uint64_t byte_limit_;
+    const std::size_t dense_stride_;
     std::optional<std::size_t> primary_;
     const std::size_t consolidated_;
     PagedTableCursor* const point_source_;
     std::optional<PagedSelectTable> override_;
+    std::optional<PairedRows> pairs_;
     PagedJoinRowIds row_ids_;
     std::optional<std::int64_t> last_primary_;
     std::vector<Row> resident_;
@@ -1472,6 +1660,7 @@ class PagedJoinRows {
     std::optional<PagedRowOffsets> offsets_;
     mutable std::optional<std::size_t> cached_;
     mutable Row cache_;
+    mutable std::vector<std::int64_t> dense_cache_;
 };
 
 const Value* SubqueryEntry::scalar(Value& scratch) const {
@@ -1592,11 +1781,23 @@ class PagedJoinSources {
                 }
             }
             auto* point_source = cursor.row_only_primary_column() ? &cursor : nullptr;
+            const bool dense_source =
+                cursor.supports_projected_bigints(PagedTableCursor::BigintProjection::include_row_records) &&
+                storage::paged::inline_bigint_row_extent(schema.columns.size()) != 0;
             source.rows.emplace(schema.columns.size(), kMaxCatalogBytes, kMaxRows, primary,
-                                cursor.consolidated_rows(), point_source);
-            while (auto row = checked_result(cursor.next())) {
-                const auto row_id = point_source ? cursor.last_row_id() : 0;
-                source.rows->append(std::move(*row), row_id);
+                                cursor.consolidated_rows(), point_source, PagedJoinRows::Access::indexed,
+                                dense_source);
+            if (dense_source) {
+                std::vector<std::int64_t> scratch(schema.columns.size());
+                while (auto row = checked_result(cursor.next_dense_bigint_source(scratch))) {
+                    const auto row_id = point_source ? cursor.last_row_id() : 0;
+                    std::visit([&](auto cells) { source.rows->append_dense(cells, row_id); }, *row);
+                }
+            } else {
+                while (auto row = checked_result(cursor.next())) {
+                    const auto row_id = point_source ? cursor.last_row_id() : 0;
+                    source.rows->append(std::move(*row), row_id);
+                }
             }
         }
         return *source.rows;
@@ -8610,11 +8811,24 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
         const auto* packed_groups =
             single_group_key && !input.base && input.delta && input.delta->stores_bigints() ? input.delta
                                                                                             : nullptr;
-        if ((packed_groups || !dense_group_key.empty()) && qualified_comparisons) {
+        const bool paged_signed_groups =
+            single_group_key && input.paged_join && input.paged_join->spools_rows() && !ranked &&
+            *row_count <= PagedSqlCells::kResidentEntries &&
+            ColumnSegment::stores_dense_bigints(table.columns[group_indices.front()]);
+        if ((packed_groups || !dense_group_key.empty() || paged_signed_groups) && qualified_comparisons) {
             const auto group_column = group_indices.front();
             // Read signed keys once, borrowing complete live block runs for unfiltered input.
             const auto scan_keys = [&](const auto& accept) {
-                if (statement.where) {
+                if (paged_signed_groups) {
+                    Value scratch;
+                    scan_selected([&](std::size_t row) {
+                        const auto* key = std::get_if<std::int64_t>(&input.value(row, group_column, scratch));
+                        if (!key) {
+                            fail("private GROUP BY source has invalid BIGINT cell", ErrorCode::corruption);
+                        }
+                        accept(row, *key);
+                    });
+                } else if (statement.where) {
                     scan_selected([&](std::size_t row) {
                         accept(row, packed_groups ? packed_groups->bigints_at(row)[group_column]
                                                   : dense_group_key[row]);
@@ -9607,11 +9821,15 @@ struct JoinOutput {
             ++*cardinality;
             return;
         }
-        if (!paged && stage.local.delta.stores_bigints()) {
+        if (stage.local.delta.stores_bigints() && (!paged || paged->stores_pairs())) {
             // Admitted BIGINT cells fit the byte cap and add no per-cell work units.
             static_assert(kMaxQueryCells <= kMaxQueryBytes / kCatalogBigintCellBytes);
             static_assert(kCatalogBigintCellBytes < kTextBytesPerWorkUnit);
             assert(width == ordinary_width && pair.left_row != kNoRow && pair.right_row != kNoRow);
+            if (paged) {
+                paged->append_pair(pair.left_row, pair.right_row);
+                return;
+            }
             const auto cells = stage.local.delta.append_bigints_row(width);
             copy_join_bigints(pair.left, pair.left_row, cells.first(pair.left_width));
             copy_join_bigints(pair.right, pair.right_row, cells.subspan(pair.left_width));
@@ -9806,7 +10024,8 @@ class PreservedRightRows {
 
 /// Materialize accepted pairs only. All candidate cell reads borrow the retained source tables.
 void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRows& second,
-                      SubqueryScope& query, std::size_t* cardinality, PagedJoinRows* paged = nullptr) {
+                      SubqueryScope& query, std::size_t* cardinality, PagedJoinRows* paged = nullptr,
+                      bool borrow_named_pairs = false) {
     const auto& left = stage.left->table();
     const auto& right = stage.right->table();
     const auto kind = stage.source.join.kind;
@@ -9844,6 +10063,10 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
             admit(first, first_count, left.columns.size(), second_count);
             admit(second, second_count, right.columns.size(), first_count);
         }
+    }
+    if (borrow_named_pairs) {
+        assert(paged && !cardinality && first.paged_join && second.paged_join);
+        paged->prefer_pair_storage(*first.paged_join, *second.paged_join, row_limit);
     }
     JoinOutput output{
         stage, left.columns.size() + right.columns.size(), row_limit, work, cardinality, kMaxQueryBytes,
@@ -10173,7 +10396,14 @@ void materialize_paged_join(RelationPlan& stage, SubqueryScope& query, const Cor
     } else {
         std::optional<PagedJoinRows> right;
         const InputRows second{paged_join_operand(*stage.right, query, rows, right)};
-        build_join_stage(stage, first, second, query, cardinality, output);
+        const auto kind = stage.source.join.kind;
+        const bool borrow_named_pairs = output && !cardinality && !rows && stage.captures.empty() &&
+                                        stage.left->base && stage.right->base &&
+                                        (kind == sql::Join::Kind::inner || kind == sql::Join::Kind::cross) &&
+                                        stage.merges.empty() && stage.local.delta.stores_bigints() &&
+                                        !query.paged_join->overrides(stage.left->source.table) &&
+                                        !query.paged_join->overrides(stage.right->source.table);
+        build_join_stage(stage, first, second, query, cardinality, output, borrow_named_pairs);
     }
 }
 
@@ -12386,6 +12616,16 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
             const auto capacity = std::min(kMaxQueryRows, kMaxQueryCells / prepared.projections.size());
             distinct_rows.emplace(DistinctRowOrder{staged_rows, work}, capacity, true);
         }
+        const auto record_row = [&](Row&& row, std::size_t row_bytes, DistinctIndex::Hint hint) {
+            result_bytes += row_bytes;
+            staged_rows.append(std::move(row), result_bytes);
+            if (distinct_rows) {
+                distinct_rows->insert(hint, staged_rows.size() - 1);
+            }
+            if (prepared.streaming && remaining && (!distinct_rows || staged_rows.size() > offset)) {
+                --*remaining;
+            }
+        };
         const auto append = [&](const Evaluation& evaluation) {
             if (!distinct_rows && prepared.streaming && offset != 0) {
                 --offset;
@@ -12409,14 +12649,7 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                     fail("query result exceeds 64 MiB limit", ErrorCode::limit);
                 }
             }
-            result_bytes += row_bytes;
-            staged_rows.append(std::move(row), result_bytes);
-            if (distinct_rows) {
-                distinct_rows->insert(hint, staged_rows.size() - 1);
-            }
-            if (prepared.streaming && remaining && (!distinct_rows || staged_rows.size() > offset)) {
-                --*remaining;
-            }
+            record_row(std::move(row), row_bytes, hint);
         };
         auto bigint = bind_bigint_where(table, statement.where, parameters, &prepared.bindings);
         const auto sum_epoch = bigint && prepared.group_query ? cursor.registered_epoch().lock() : nullptr;
@@ -12448,6 +12681,13 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
         if (projected && bigint) {
             bigint->column = find_column(table, cursor.schema().columns[bigint->column].name);
         }
+        const bool owns_identity_row =
+            !projected && !statement.where && !statement.distinct && !prepared.group_query &&
+            prepared.group_indices.empty() && !ranked && !prepared.bindings.correlation_rows &&
+            std::ranges::equal(prepared.projections, std::views::iota(std::size_t{0}, table.columns.size()),
+                               [](const SelectProjection& projection, std::size_t column) {
+                                   return !projection.expression && projection.column == column;
+                               });
         const auto next = paged_row_reader(projected);
         const bool unary_grouping = projected && grouping_column && table.columns.size() == 1 &&
                                     prepared.group_indices.front() == 0 && !statement.where;
@@ -12862,6 +13102,27 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                             project();
                         }
                     }
+                }
+            }
+        } else if (owns_identity_row) {
+            while (auto row = checked_result(cursor.next())) {
+                if (prepared.streaming && offset != 0) {
+                    --offset;
+                    continue;
+                }
+                admit_select_row(staged_rows.size(), prepared.projections.size());
+                if (row->values.size() != prepared.projections.size()) {
+                    fail("paged cursor row differs from its bound projection", ErrorCode::corruption);
+                }
+                const auto budget = kMaxQueryBytes - result_bytes;
+                std::size_t row_bytes = 0;
+                for (const auto& cell : row->values) {
+                    consume_work(work, 1);
+                    account_select_cell(cell, budget, row_bytes);
+                }
+                record_row(std::move(*row), row_bytes, {});
+                if (remaining == std::uint64_t{0}) {
+                    break;
                 }
             }
         } else {

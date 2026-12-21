@@ -9,7 +9,7 @@ a relational FROM tree or expression subquery uses one checked snapshot.
 
 | State | Guard and action | Outcome |
 | --- | --- | --- |
-| Bound arguments | Retain one issued epoch and serialize its file owner. Resolve the left and right schema through checked catalog pages. Expose both schemas to the ordinary JOIN and SELECT binder. | The ordinary plan owns resolved slots and result labels. Neither source has visited a row page. An admitted zero FETCH can finish here. |
+| Bound arguments | Retain one issued epoch and admit a SELECT lane with shared file access. Resolve the left and right schema through checked catalog pages. Expose both schemas to the ordinary JOIN and SELECT binder. | The ordinary plan owns resolved slots and result labels. Neither source has visited a row page. An admitted zero FETCH can finish here. |
 | Sources | Read checked live locators in RowId order. Stage each exact typed row in its source owner. Self joins use the same staged source. A terminal fixed-width product count takes both checked live locator counts without acquiring row payloads. | Ready sources have an exact size. A source fault releases private state and produces no output. |
 | Prefix | Borrow a resident row after staging finishes. The stage can retain up to 128 KiB of admitted native rows, counting row descriptors, value allocation capacities and TEXT capacity with its terminator. | Small stages can finish without acquiring a temporary file. |
 | Promote | The next exact row exceeds the resident allowance. Open one private scratch descriptor and append every retained row in encounter order. Settle the new row after the prefix and release the resident payload. | The completed stage owns frame offsets by encounter ordinal. It does not return to resident mode. A partial write releases the private staged relation. |
@@ -51,6 +51,77 @@ its dependent operator borrows the rows. Row and directory admission use
 the exact same logical frame boundaries and private coordinate checks.
 The transferred portion and admitted encoded tail jointly own the frame
 bytes until the stage retires.
+
+## Fixed-width pair coordinates
+
+After both named, committed operands have completed their ordinary checked
+staging, an independent INNER or CROSS JOIN with exclusively nonnullable
+BIGINT columns can choose a private pair-coordinate owner. Both exact
+source owners live in the statement catalog until every dependent operator
+retires. Coordinates refer only to those immutable sources. Require no
+additional merged column, private transaction source or dependent
+correlation. Consider the strategy when the product's upper extent can
+exceed the ordinary resident row allowance. Failure to acquire its optional
+fixed cell windows before matching leaves the ordinary row owner.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Admit indexed pair stage after complete source staging | Bind both original source owners and reserve a checked private cell extent under the ordinary JOIN row and cell limit. | Empty pair stage, no temporary row frame. |
+| Visit candidate or match | Keep the ordinary matcher, candidate order, comparisons, right permutation and work. An accepted pair must fit the original JOIN row and cell allowance. Charge the original width before publishing its coordinate. | Both zero-based source ordinals fit their immutable source counts and each 20-bit field. One private signed cell owns the two packed unsigned coordinates. |
+| Consume completed intermediate | Check the reached packed cell, both ordinal bounds and the requested lane against its original source. Resolve a full row only when the consumer demands a complete owning row. | The original selected typed cell, representative and match encounter order. |
+| Rejection or completion | Retire the pair cells before releasing the named operands. | No retained source borrow, published row or database mutation. |
+
+Nonnullable BIGINT schema and completed checked source staging establish
+the same fixed payload fact as the ordinary packed resident matcher: every
+cell uses nine logical bytes, each contributes zero TEXT-byte debit, and
+the original one-million-cell limit is below the 64 MiB intermediate
+payload limit. Hence no per-match payload read or separate byte-budget
+subtraction is needed. The ordinary row-count failure still precedes the
+width work debit. No aggregate, filter, projection or output window runs
+before the complete matcher succeeds. A demanded lane must still be a
+BIGINT; reached source, private coordinate and scratch faults reject
+execution. Physical scratch reads of unused payload can disappear, and
+any remaining transfer failures occur at the reached physical action,
+separate from the preserved first logical SQL failure.
+
+For M accepted pairs and W output columns, the pair stage uses O(M)
+private cells and fixed resident page windows. Appending a pair uses
+constant physical coordinate work and no O(W) payload copy. A lane read
+has a checked pair lookup and a source lane lookup; a full row read visits
+W lanes. Matching and source staging retain their original bounds,
+including the right-key ordering and immutable source extent. Outer,
+nullable, generic mixed-width, derived-operand, private transaction and
+dependent shapes preserve the ordinary row stage. The optional
+acquisition either installs an empty owner or leaves the ordinary route,
+without replaying input.
+
+## Fixed-stride named BIGINT sources
+
+The committed named-source cursor can admit its complete nonnullable BIGINT
+schema and a canonical inline row width. Preserve the ordinary checked
+live-row traversal, metadata and byte/visit allowances and primary
+identity observation. The resident prefix still owns ordinary boxed rows.
+After promotion, the stage admits the cursor's complete checked inline
+cell stream or its complete decoded signed lanes before advancing again.
+Use the existing checked private frame encoding, checksum, append extent
+and transfer windows. No input borrow survives the append.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Dense committed named source | Admit the exact width and synchronous cursor storage before traversal. | One fixed frame stride equal to the existing frame overhead plus nine bytes per cell. |
+| Append reached row | Check the original row allowance, update the source's same identity and primary order witness, then write the ordinary encoded frame from the complete signed input. Check each published offset against the ordinal's checked stride product. | The ordinary typed payload and encounter order. No indexed frame-offset page is needed for this format. |
+| Borrow a row | Resolve its checked stride coordinate. Validate the complete frame extent, checksum, degree and BIGINT tags using the existing spool decoder. Decode its signed lanes into one reusable owning scratch vector. | Lend a requested BIGINT through caller scratch, or construct the demanded complete owned row. Later reads cannot invalidate an earlier caller's scratch. |
+| Unadmitted shape or physical failure | Use the ordinary source before scanning if its schema or width declines the strategy. Otherwise reject any reached checked source, append, extent or spool decoding failure. | Same logical row admission, no published state or unvalidated borrowed data. |
+
+For N rows and W columns the dense source uses O(NW) private frame bytes
+and fixed transfer windows after its existing bounded resident prefix.
+It removes the O(N) separate coordinate directory and the per-row boxed
+allocation after promotion. Frame validation and copying remain O(W);
+subsequent lane borrows of a decoded row take constant physical work.
+Checked non-inline record decoders remain available on the cursor for a
+reached image that cannot bind its canonical stream. Declined table
+widths, heterogeneous/nullable schema and transaction-private sources
+retain their original staging and decoding.
 
 The joined table tree is staged in operand order. A parent needs at most
 its two intermediate children. Any finished child of an active ancestor
@@ -214,7 +285,7 @@ in the number of admitted right rows divided by the packed word width.
 Each relational statement binds a named source at its ordinary point of
 demand. A native named cursor can use the database's existing
 [checked binding cache](v3-paged-table-read.md#reusable-native-select-binding)
-under the same serialized file owner as scalar SELECT. Its schema and SQL
+within the same admitted SELECT lane as scalar SELECT. Its schema and SQL
 column owner are immutable. Each cursor, including an independent projected
 operand for the same name, keeps its own row traversal and original page
 and visit allowances. Its metadata reuse follows the ordinary cursor's

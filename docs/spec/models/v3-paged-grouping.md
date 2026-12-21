@@ -79,6 +79,24 @@ takes one checked key read and one ordinary bucket/member update per hit.
 The auxiliary witness space is constant. The existing `O(G + M)` private
 cell allowance for M members and scratch-page window bounds are unchanged.
 
+For a qualified nonranked paged source with a unary nonnullable BIGINT
+group key and at most 16,384 input rows, the ordinary resident membership
+map can use native signed keys when the source has spilled or retains
+pair coordinates. The existing packed BIGINT map and its comparator
+apply directly. Read each selected key from the immutable stage once,
+then use the signed order and the original key comparison debit. The
+map visits the same qualified comparison topology as its ordinal-key
+counterpart. A new key owns its exact signed value; the first encountered
+member remains the representative. NULL and other key domains, small
+in-memory inputs, ranked contexts and larger inputs keep their ordinary
+admission. The first selected key is read when it enters the map, even
+if the initial empty-map insertion requires no comparison. Reached
+private read failure can therefore precede a later physical access.
+Logical work, WHERE visits, bucket order, member fold and first SQL
+failure remain unchanged. For M selected rows and G groups, key reads
+take O(M) and comparison work remains O(M log(G+1)); membership retains
+its existing bounded resident ordinal extent and O(G) key descriptors.
+
 ## Physical fusion boundary
 
 A grouped JOIN completes its matcher and intermediate row, byte and work
@@ -92,7 +110,8 @@ FETCH, or visit errors in a different group or projection order. Preserving
 those boundaries requires separate admission witnesses and deferred fold
 outcomes with exact work debits for every reached group and demanded
 expression, including changes in topology and intermediate overflow.
-The current optimization keeps those phase boundaries and checked
-membership replay. A future late-materialization strategy can consider
-retaining only checked pair coordinates or requested lanes for immutable
-operands with sufficiently long lifetimes after full JOIN admission.
+The [fixed-width pair coordinate strategy](v3-paged-joins.md#fixed-width-pair-coordinates)
+keeps those phase boundaries and checked membership replay. It retains
+pair coordinates for independently owned, fully staged committed named
+operands with sufficient lifetime, avoiding intermediate typed payload
+copies while meeting the original complete JOIN admission.

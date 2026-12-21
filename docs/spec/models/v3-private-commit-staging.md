@@ -69,6 +69,60 @@ This changes no page encoding or semantic admission order. It replaces 256
 positional writes with one contiguous transfer and retains at most the
 existing prefix and transfer scratch during the synchronous promotion.
 
+## Bounded resident staging tail
+
+The SQL catalog writer may repeat the private prefix promotion in bounded
+groups once it owns a scratch file. The ordinary immediate-transfer mode
+retains its existing append and failure contract. The buffered mode keeps at
+most 64 complete immutable page images in a resident tail, with all earlier
+pages in the scratch file. After transferring its complete encoded prefix
+and releasing that resident allocation, the SQL writer may acquire the
+optional exact-sized tail. Allocation refusal leaves subsequent appends on
+the ordinary immediate-transfer mode. The tail uses less than the existing
+256-page prefix allowance.
+
+| State and guard | Transition and outcome |
+| --- | --- |
+| Open buffered owner, admitted append fits the resident tail | Copy the complete image sequence into unused slots. Acknowledge the complete append by advancing the initialized extent. |
+| A new admitted append cannot fit the resident tail | Write the existing complete resident tail contiguously at the disk tail position. On success advance the disk extent and reset the resident count. A failed transfer preserves all previously admitted resident images and the prior disk extent. |
+| Existing tail settled, admitted new append exceeds its resident capacity | Transfer the complete new sequence at the now-admitted disk position. A failed transfer consumes no new ordinal; the previous tail remains admitted at its successfully transferred coordinates. |
+| Existing tail settled, admitted new append fits | Copy it into the empty resident tail and acknowledge the new extent. |
+| Prepend or close | The same optional prefix precedes both extents. Release the owners on close, including any unacknowledged disk suffix. |
+| Read a checked ordinal window | If wholly resident, borrow the exact initialized page images synchronously. Otherwise read the checked disk intersection, with the late prefix and resident suffix copied into the existing transfer scratch as reached. |
+| Commit | The complete sequence is immutable from admission through WAL installation. Ordinary ordered page validation, current image frame CRC encoding, durable WAL frame revalidation, application and synchronization proceed through the same bounded readers. A short final resident tail need not be written to scratch. |
+
+Quota and checked size admission occur before promotion, allocation or I/O.
+The logical sequence is the optional prefix followed by committed disk images
+and initialized resident images. A physical partial write during promotion
+cannot retire resident images or admit a later append. A retry rewrites the
+same physical range. A failure during private preparation remains definite
+before the WAL arm. The scratch transfer is reached only when the resident
+owner must release space for an admitted append. This is the existing
+resident-prefix ownership and promotion contract repeated within the
+original bounded allowance. No SQL evaluation or durable diagnostic is
+speculated or omitted. The ordinary immediate-transfer source remains
+available to callers that require a physical transfer at each append.
+
+For `F` pages produced one at a time after the initial promotion and capacity
+`B = 64`, collection copies `O(FP)` page bytes into the bounded tail, with
+`floor((F - 1)/B)` contiguous scratch transfers for nonzero `F` and
+zero transfers for an empty tail. Each promotion writes `B` pages,
+and the final initialized extent contains the remaining 1 to `B`
+images. Every promoted image is written at most once in a successful
+execution, and the final tail's images need no scratch write. The repeated stage validation and
+WAL emission still each read the disk prefix once, borrow the resident
+suffix when its window is contiguous and settle the same checks. A window
+crossing an extent boundary copies at most one bounded resident suffix.
+The actual synchronized WAL is still read and decoded before main
+installation. The 64-page tail (1 MiB) adds no extent proportional to
+`F`; it can coexist with the bounded 32-frame transfer workspace and
+is allocated after the retiring initial prefix is released. The optional
+allocation decline adds at most one bounded failed reservation.
+Verify contiguous, split and prefixed windows, quota rejection before
+promotion, group partial writes and retry, exact main and WAL bytes and
+first reached checked failures. Measure preparation and durable commit
+together against the actual prior source.
+
 Verify exact bytes after equivalent in-memory and staged commits across a
 transfer window, quota rejection and first invalid image precedence, staged
 append retry after a cut, and canonical WAL recovery after an installation

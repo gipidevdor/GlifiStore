@@ -71,7 +71,8 @@ outcome, not a usable C++ object. `Empty` is a valid moved-from handle.
 The shared authority has
 `Q_D = {Initializing, Healthy, Poisoned, Destroyed}` and starts in `Initializing`.
 Its abstract data are current committed catalog `C_g`, generation `g`, strong
-owners, optional V3 paged file, commit mutex, executor-creation mutex, optional
+owners, optional V3 paged file, shared/exclusive commit mutex, bounded
+SELECT cache lanes, executor-creation mutex, optional
 executor and atomic health flag `p`. `Healthy` has `p = false`; `Poisoned` has
 `p = true`. Once set, `p` is never cleared in that authority instance.
 
@@ -81,7 +82,7 @@ Orthogonal modes are:
 | --- | --- | --- |
 | Persistence | `Memory` or `File`, fixed by `open` | Exact path `:memory:` selects an independent memory database; other nonempty paths delegate to V3 storage |
 | Requested participants | `0..16`, fixed by options | Zero is an initial selection policy, not a dynamic workload controller |
-| Resolved participants `w` | `1..16`, fixed after open | Zero resolves to `clamp(hardware_concurrency(), 1, 8)`; explicit `1..16` is retained |
+| Resolved participants `w` | `1..16`, fixed after open | Zero resolves to `clamp(hardware_concurrency(), 1, 8)`; explicit `1..16` is retained; file handles admit up to `w` independent SELECT lanes |
 | Executor presence | Absent or owned executor | Created lazily for eligible consolidation, SELECT work or private write preparation |
 | Batch schedules | Independent flags and positive thresholds, fixed by `open` | Eligible SELECT, bulk writes and consolidation share one executor and transaction authority. |
 

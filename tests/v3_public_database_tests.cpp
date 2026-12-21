@@ -13,20 +13,24 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <latch>
 #include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -1845,6 +1849,143 @@ void consolidated_point_allocation_cuts() {
     throw std::runtime_error("allocation sweep never reached the successful point update");
 }
 
+/// Exercise shared reader lanes, saturation, epoch changes and private transaction overlays.
+void concurrent_paged_readers(const std::filesystem::path& path, bool consolidated) {
+    constexpr std::size_t clients = 6;
+    constexpr std::int64_t rows = 512;
+    constexpr std::int64_t attempts = 24;
+    constexpr std::int64_t writes = 8;
+    const auto db = take(Database::open(path, {.max_workers = 2}));
+    take(db.execute("CREATE TABLE read_source (id BIGINT PRIMARY KEY NOT NULL, "
+                    "a BIGINT NOT NULL, b BIGINT NOT NULL)"));
+    {
+        auto seed = take(db.begin_transaction());
+        std::string insert = "INSERT INTO read_source VALUES ";
+        for (std::int64_t id = 1; id <= rows; ++id) {
+            if (id != 1) {
+                insert += ',';
+            }
+            const auto payload = id == 1 ? 0 : id;
+            insert += '(' + std::to_string(id) + ',' + std::to_string(payload) + ',' +
+                      std::to_string(-payload) + ')';
+        }
+        take(seed.execute(insert));
+        success(seed.commit());
+    }
+    if (consolidated) {
+        success(db.consolidate());
+    }
+    constexpr auto point = "SELECT id,a,b FROM read_source WHERE id=?";
+    const std::array<Value, 2> extra{std::int64_t{1}, std::int64_t{0}};
+    const auto expected_error = db.query(point, extra);
+    require(!expected_error, "the ordinary parameter mismatch rejects before publishing a result");
+    auto old = take(db.begin_transaction());
+    auto overlay = take(db.begin_transaction());
+    take(overlay.execute("UPDATE read_source SET a=999,b=-999 WHERE id=2"));
+
+    std::atomic<std::int64_t> acknowledged{0};
+    std::array<std::exception_ptr, clients> failures{};
+    std::latch ready(static_cast<std::ptrdiff_t>(clients));
+    std::latch start(1);
+    const std::array<Value, 1> first_key{std::int64_t{1}};
+    const std::array<Value, 1> second_key{std::int64_t{2}};
+    const std::array<Value, 1> rank_bound{rows - 4};
+    const auto read = [&](std::size_t client) {
+        ready.count_down();
+        start.wait();
+        try {
+            std::int64_t previous = 0;
+            for (std::int64_t attempt = 0; attempt < attempts; ++attempt) {
+                const auto id =
+                    attempt % 2 == 0
+                        ? 1
+                        : 2 + (attempt * 17 + static_cast<std::int64_t>(client) * 31) % (rows - 1);
+                const auto floor = acknowledged.load(std::memory_order_acquire);
+                const std::array<Value, 1> key{id};
+                const auto output = take(db.query(point, key));
+                require(output.rows.size() == 1 && output.rows.front().values.size() == 3,
+                        "concurrent point SELECT has its own complete shape");
+                const auto& row = output.rows.front();
+                const auto a = take(row.get<std::int64_t>(1)).get();
+                require(a >= 0 && a <= rows && take(row.get<std::int64_t>(0)).get() == id &&
+                            take(row.get<std::int64_t>(2)).get() == -a,
+                        "concurrent binding preserves key and atomic tuple identity");
+                if (id == 1) {
+                    require(a >= floor && a >= previous && a <= writes,
+                            "a newly admitted read sees an acknowledged or later whole generation");
+                    previous = a;
+                } else {
+                    require(a == id, "an unrelated row remains unchanged during publication");
+                }
+                if (attempt % 4 == 0) {
+                    auto pages = take(
+                        db.query_pages("SELECT id,ROW_NUMBER() OVER (ORDER BY a DESC,id) FROM read_source "
+                                       "WHERE id > ? ORDER BY id",
+                                       rank_bound));
+                    auto expected = rows - 3;
+                    while (const auto batch = take(pages.next())) {
+                        for (const auto& member : *batch) {
+                            require(member.values ==
+                                        std::vector<Value>{Value{expected}, Value{rows - expected + 1}},
+                                    "concurrent ranked pages preserve full selection and peer order");
+                            ++expected;
+                        }
+                    }
+                    require(expected == rows + 1, "concurrent ranked page result is complete");
+                    const auto rejected = db.query_pages(point, extra);
+                    require(!rejected && rejected.error().code == expected_error.error().code &&
+                                rejected.error().message == expected_error.error().message,
+                            "concurrent rejected results retain the ordinary diagnostic");
+                }
+            }
+        } catch (...) {
+            failures[client] = std::current_exception();
+        }
+    };
+    std::array<std::jthread, clients> readers;
+    try {
+        for (std::size_t client = 0; client < clients; ++client) {
+            readers[client] = std::jthread(read, client);
+        }
+    } catch (...) {
+        start.count_down();
+        throw;
+    }
+    ready.wait();
+    start.count_down();
+    for (std::int64_t sequence = 1; sequence <= writes; ++sequence) {
+        const std::array<Value, 2> values{sequence, -sequence};
+        take(db.execute("UPDATE read_source SET a=?,b=? WHERE id=1", values));
+        acknowledged.store(sequence, std::memory_order_release);
+        const auto pinned = take(old.query(point, first_key));
+        require(pinned.rows.front().values == std::vector<Value>{Value{std::int64_t{1}},
+                                                                 Value{std::int64_t{0}},
+                                                                 Value{std::int64_t{0}}},
+                "the older root remains readable across exclusive publications");
+        const auto private_row = take(overlay.query(point, second_key));
+        require(private_row.rows.front().values == std::vector<Value>{Value{std::int64_t{2}},
+                                                                      Value{std::int64_t{999}},
+                                                                      Value{std::int64_t{-999}}},
+                "transaction-private input remains local while other readers and the writer proceed");
+    }
+    for (auto& reader : readers) {
+        reader.join();
+    }
+    for (const auto& failure : failures) {
+        if (failure) {
+            std::rethrow_exception(failure);
+        }
+    }
+    overlay.rollback();
+    old.rollback();
+    require(take(db.query(point, first_key)).rows.front().values ==
+                std::vector<Value>{Value{std::int64_t{1}}, Value{writes}, Value{-writes}},
+            "all completed reads leave the final writer generation visible");
+    require(take(db.query(point, second_key)).rows.front().values ==
+                std::vector<Value>{Value{std::int64_t{2}}, Value{std::int64_t{2}}, Value{std::int64_t{-2}}},
+            "the discarded private overlay has no publication authority");
+}
+
 } // namespace
 
 int main() try {
@@ -1878,6 +2019,8 @@ int main() try {
     paged_delete_keeps_survivor_locations(scratch.path() / "paged-delete.gsdb");
     packed_consolidation_tiles();
     consolidated_point_allocation_cuts();
+    concurrent_paged_readers(scratch.path() / "concurrent-readers-rows.gsdb", false);
+    concurrent_paged_readers(scratch.path() / "concurrent-readers-columns.gsdb", true);
     return EXIT_SUCCESS;
 } catch (const std::exception& error) {
 

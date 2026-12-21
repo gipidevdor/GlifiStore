@@ -193,7 +193,10 @@ For a durable handle, each acquired publication pins a file root.
 The file admits up to 4096 distinct live generations, including the
 current root and a prepared successor. A commit requiring another slot
 returns `busy` before arming durable publication. Readers of a retained
-root serialize page I/O through the file owner.
+root can share file access through bounded independent SELECT cache lanes;
+mutation, reclamation and publication retain exclusive file ownership.
+[Concurrent V3 SELECT](models/v3-concurrent-select.md) specifies admission
+and cache lifetime.
 
 Indeterminate commit outcomes poison atomic database health. New snapshot acquisition
 checks that state before and after pinning, and an operation observing poison fails
@@ -206,7 +209,9 @@ shared ownership, allocation and complete query operations have no lock-free pro
 `Database::open(path, DatabaseOptions)` accepts `max_workers`, counting the caller.
 The default zero selects at most eight participants from the reported hardware
 concurrency, with a minimum of one; one is serial, and explicit bounds two through
-sixteen are accepted. A greater value returns `invalid_argument`.
+sixteen are accepted. The same bound determines how many independent durable
+SELECT cache lanes the owning database admits. A greater value returns
+`invalid_argument`.
 
 Explicit consolidation builds independent columns. The following modes are
 enabled by `Database::open(path)` and by default-initialized options. They use

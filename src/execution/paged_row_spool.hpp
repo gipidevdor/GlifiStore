@@ -55,9 +55,16 @@ class PagedRowSpool {
     PagedRowSpool& operator=(const PagedRowSpool&) = delete;
 
     [[nodiscard]] Result<std::uint64_t> append(const Row& row, std::uint64_t row_id = 0);
+    /// Encode complete checked signed lanes or copy a checked canonical cell stream.
+    [[nodiscard]] Result<std::uint64_t> append_bigints(std::span<const std::int64_t> values,
+                                                       std::uint64_t row_id);
+    [[nodiscard]] Result<std::uint64_t> append_bigints(storage::paged::CheckedInlineBigintStream values,
+                                                       std::uint64_t row_id);
     /// Decode one whole frame and advance an optional sequential reader only on success.
     [[nodiscard]] Result<Row> read(std::uint64_t offset, std::uint64_t* successor = nullptr,
                                    std::uint64_t* row_id = nullptr);
+    /// Lend a fully checked signed cell stream until the next spool operation, or decode the row.
+    [[nodiscard]] Result<PagedPrivateRow> read_bigint_stream(std::uint64_t offset, std::size_t width);
 
   private:
     friend class PagedTableBuffer;
@@ -83,10 +90,6 @@ class PagedRowSpool {
     [[nodiscard]] std::span<std::byte> prepare_frame(std::size_t degree, std::size_t body_size,
                                                      std::uint64_t row_id);
     [[nodiscard]] Result<std::uint64_t> finish_frame();
-    [[nodiscard]] Result<std::uint64_t> append_bigints(std::span<const std::int64_t> values,
-                                                       std::uint64_t row_id);
-    [[nodiscard]] Result<std::uint64_t> append_bigints(storage::paged::CheckedInlineBigintStream values,
-                                                       std::uint64_t row_id);
     template <typename Cells>
         requires(std::same_as<Cells, std::span<const std::int64_t>> ||
                  std::same_as<Cells, storage::paged::CheckedInlineBigintStream>)
@@ -98,7 +101,6 @@ class PagedRowSpool {
     [[nodiscard]] std::optional<std::uint64_t>
     decode_identity(std::span<const std::byte>& bytes) const noexcept;
     [[nodiscard]] Result<Row> decode_frame(CheckedFrame frame, std::uint64_t& id) const;
-    [[nodiscard]] Result<PagedPrivateRow> read_bigint_stream(std::uint64_t offset, std::size_t width);
 
     std::unique_ptr<vfs::detail::NativeFile> file_;
     std::unique_ptr<Windows> windows_;

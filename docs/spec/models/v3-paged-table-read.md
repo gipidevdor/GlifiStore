@@ -25,7 +25,7 @@ domains and overflow values use the common typed row reader.
 
 Any caller-provided page reader remains valid for the source's lifetime and
 fills a complete scratch image or returns an error. File callers must keep
-the file alive and serialize its I/O. Every referenced page stays within
+the file alive and retain shared read or exclusive file authority. Every referenced page stays within
 the retained epoch and outside its reserved credits before the callback
 runs. A page cache can grant a borrow only under the same retained identity,
 reference birth and expected role. Records share the checked scratch row
@@ -85,8 +85,8 @@ sequence and first failure behavior.
 
 ## Reusable native SELECT binding
 
-The scalar file SELECT owner may keep four checked bindings under its
-commit mutex. A binding is admitted by successful ordinary cursor open.
+Each admitted [SELECT lane](v3-concurrent-select.md) may keep four checked
+bindings. A binding is admitted by successful ordinary cursor open.
 It owns the decoded table and schema, the derived column facts and an
 immutable SQL column lookup. It records the effective schema allowance and
 the number of metadata page requests. The canonical table name is the one
@@ -147,19 +147,19 @@ pinned and new epochs, and ordinary indexed hit and miss outcomes.
 
 ### Checked BIGINT point hits
 
-Each registered native binding can retain one successful indexed hit on a
+Each registered native binding can retain up to two successful indexed hits on a
 unary non-null BIGINT primary key in a schema of at most 32 non-null BIGINT
 columns. The witness stores the exact signed key, the checked RowId and
 segment location, the observed data page requests, and a fixed array of
 integer cells. The binding already identifies the actual file-issued epoch,
-descriptor and schema. Its owner serializes both the cursor and this
+descriptor and schema. Its lane owner serializes both the cursor and this
 optional witness. No page image or additional epoch owner is retained.
 
 | State and guard | Action | Outcome |
 | --- | --- | --- |
-| Fresh native indexed lookup after ordinary health and metadata admission, exact matching key, sufficient page and row-byte allowances | Debit the previously checked data page requests and copy the fixed-width cells into an independent result owner. | The ordinary checked hit with the same RowId/location and logical allowance. |
+| Fresh native indexed lookup after ordinary health and metadata admission, exact matching key, sufficient page and row-byte allowances | Search the two fixed slots, select the exact matching witness, mark the other slot as the next replacement, debit the previously checked data page requests and copy the fixed-width cells into an independent result owner. | The ordinary checked hit with the same RowId/location and logical allowance. |
 | Witness unavailable or either allowance is insufficient | Follow the ordinary point reader, including its original diagnostic order and absence check. | The ordinary hit, confirmed miss or first rejection. |
-| Successful ordinary indexed BIGINT hit under an eligible binding | Record the actual data requests and returned location and cells in the single bounded slot. | A checked read witness for the matching immutable binding. |
+| Successful ordinary indexed BIGINT hit under an eligible binding after lookup declines to reuse | If the same key is already retained, replace that slot; otherwise replace the next slot (initially slot zero). Record the actual data requests and returned location and cells, and mark the other slot as next replacement. | A checked read witness for the matching immutable binding, with the most recently accepted other key retained when capacity permits. |
 
 The admitted row stream contains exactly nine bytes per non-null BIGINT
 cell. Its width fits the inline codec, and the same byte count is charged
@@ -168,10 +168,64 @@ therefore declines the fast path. Rejection, file poisoning, changes of
 epoch, schema, table or key, and callback readers retain their original
 checks. A hit copies its cells in O(C) time and space and issues no data
 page I/O. A declined attempt is constant time before the ordinary index
-and directory traversal. Retention costs at most 32 signed cells and one
-fixed-size location and request count per admitted binding, and does not
-cache index misses. Releasing a statement or replacing a binding never
+and directory traversal. The bounded two-slot recency rule requires at most
+two comparisons, one slot index change and no growing allocation. An
+alternating frequently used key remains retained across new successful
+reads of other keys provided that it is reached again between replacements.
+Retention costs at most twice 32 signed cells plus two fixed-size locations
+and request counts and one recency coordinate per admitted binding. Index
+misses, allowance rejections and rejected physical reads leave both values
+and their recency unchanged. Releasing a statement or replacing a binding never
 changes previously returned owning rows.
+
+### Bounded native point-page memo
+
+An admitted SELECT lane may retain previously reached envelope-checked
+pages for ordinary native nonnullable BIGINT point lookups. The memo
+holds one active exact registered epoch and table descriptor, with no
+strong epoch pin. It belongs to the lane's binding-cache owner, independently
+of its four schema bindings. Each cursor retains the memo's owner through
+use, and the lane or exclusive file authority prevents overlapping mutation
+of that memo. Other readers use disjoint lane owners.
+
+The fixed slots admit only the table's primary-index root, row-directory
+root and segment manifest, two recent column-directory pages, and three
+recent column-block pages when the bound schema has at most three columns.
+Only reached pages of the expected kind can enter these slots. Page images
+are acquired lazily, after their native checked read. There is no shared
+file cache mutation. This scope targets the common repeated root and segment
+tile requests without retaining an entire index, segment or table.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Fresh native point read on a checked binding, nonnullable BIGINT schema and healthy registered epoch | Require the memo's exact weak control block, epoch object, table descriptor and schema width. On change invalidate the slot references, keeping only the bounded scratch allocation for later use. | Empty or matching point-page memo. Callback readers and ineligible bindings retain ordinary physical reads. |
+| Reached point page in ordinary traversal | Settle the original point-reader reference and request guard, then the cursor's original content and allowance guard. For a matching admitted role, reference and exact memo owner, copy the prior checked page envelope bytes into the current caller-owned page scratch. The ordinary downstream index, directory, manifest, witness and column block checks still run with their original coordinates, including stored-key and row-byte admission. | Same logical requests and same reached body validation; only a repeated native envelope read is omitted. |
+| No matching memo slot | Use the ordinary `File::read_snapshot_page` admission and checked transfer. If it succeeds, optionally allocate or reuse one fixed image slot in the corresponding role partition, copy the checked envelope and record the slot as provisional. Promote a reached slot within that bounded partition. | Original checked transfer or first error. Optional retention allocation failure leaves the successful transfer available. |
+| Complete ordinary bound point hit with matching stored key and admitted row | Finalize newly reached slots. | Reusable envelope evidence under the same registered owner. |
+| Point miss, rejected page, incomplete row or failed operation | Discard provisional references. Keep the existing ordinary absence confirmation and error path. | No newly reusable evidence derived from a failed or incomplete lookup. |
+
+All ordinary logical page requests are debited before memo access. The
+shared file authority keeps health and the checked epoch registry stable
+through the statement. Every reused image was previously checked under
+that exact file owner, immutable epoch and role; numeric coordinates alone
+cannot grant authority. The inherited immutable-owner physical reread
+qualification is the same as for the checked point hit: a physical I/O
+fault occurring only on an omitted reread of unchanged admitted content
+is outside that witness invariant. Semantic page validation and all
+private result admission still occur on each reached use. The memo never
+grants authority to unverified callback bytes or a reopened owner.
+
+For P admitted SELECT lanes and B fixed page bytes, optional memo image
+storage is at most 8PB (2 MiB at sixteen lanes and 16 KiB pages); a lane
+that has reached only row storage uses at most two images. No additional
+registry slots or retained row owners are needed. Each request adds a
+bounded role selection and at most three slot comparisons; reuse copies
+one page, the same payload extent as the ordinary checked file copy.
+An uncached request has unchanged native I/O and at most one extra
+bounded retained page copy. A failed operation leaves ordinary cursor
+and result rejection behavior intact. Qualification must cover changing
+keys, eviction, short page and row allowances, distinct owners, row and
+segment placement, and concurrent lanes with the same statement oracle.
 
 For an all-`BIGINT NOT NULL` schema within the inline codec width, a
 miss witness can decode the checked row into one reusable native span.
@@ -289,8 +343,8 @@ end, the candidate interval is private and authorizes no lookup.
 
 The probe and retained endpoints each use at most 64 bytes with a separate
 length. The cursor declines retention if a nearer endpoint would exceed that
-bound. Comparisons include embedded zero bytes. The fixed number of interval
-slots is serialized by the database commit mutex. Each witness identifies its
+bound. Comparisons include embedded zero bytes. Each admitted SELECT lane
+owns a fixed number of interval slots. Each witness identifies its
 exact native epoch owner through a weak reference and carries its table ID.
 The weak reference lets the file and epoch release their own resources. The same epoch
 qualifies the catalog binding, index, locator sequence and stored bytes.

@@ -55,6 +55,18 @@ class OverflowIndexView {
     [[nodiscard]] std::optional<PageRef> chunk(std::size_t ordinal) const noexcept;
 
   private:
+    friend class File;
+    friend Result<std::span<const std::byte>> decode_overflow_chunk(std::span<const std::byte>, PageRef,
+                                                                    Identity, OverflowOwner, std::uint32_t);
+
+    /// Only the checked envelope reader may bypass the raw page decoder.
+    [[nodiscard]] static Result<OverflowIndexView> open_body(std::span<const std::byte> body, PageRef ref,
+                                                             Identity identity, OverflowOwner owner);
+    [[nodiscard]] static Result<std::span<const std::byte>> open_chunk_body(std::span<const std::byte> body,
+                                                                            PageRef ref, Identity identity,
+                                                                            OverflowOwner owner,
+                                                                            std::uint32_t ordinal);
+
     /// Keep the validated directory bytes borrowed and its ownership tuple by value.
     OverflowIndexView(std::span<const std::byte> body, OverflowOwner owner, Identity identity,
                       std::size_t count) noexcept
@@ -78,13 +90,13 @@ class OverflowIndexView {
                                                                        OverflowOwner owner,
                                                                        std::uint32_t ordinal);
 
-/// Fill caller-owned staging bytes. A failed transfer can leave a partial output in this buffer.
+/// Copy the reached checked chunks in logical order into caller-owned private staging.
 template <typename Reader>
-    requires requires(Reader& reader, PageRef ref, PageKind kind, std::span<std::byte> output) {
-        { reader(ref, kind, output) } -> std::same_as<Result<void>>;
+    requires requires(Reader& reader, PageRef ref, std::uint32_t ordinal, PageImage& scratch) {
+        { reader(ref, ordinal, scratch) } -> std::same_as<Result<std::span<const std::byte>>>;
     }
-[[nodiscard]] Result<void> read_overflow_into(const OverflowIndexView& index, std::uint64_t offset,
-                                              std::span<std::byte> output, Reader&& read_page) {
+[[nodiscard]] Result<void> read_checked_overflow_into(const OverflowIndexView& index, std::uint64_t offset,
+                                                      std::span<std::byte> output, Reader&& read_chunk) {
     const auto owner = index.owner();
     if (offset > owner.logical_bytes || output.size() > owner.logical_bytes - offset) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "range exceeds paged overflow value"});
@@ -97,20 +109,39 @@ template <typename Reader>
         if (!ref) {
             return std::unexpected(Error{ErrorCode::corruption, "missing paged overflow chunk reference"});
         }
-        if (auto read = read_page(*ref, PageKind::overflow_chunk, scratch); !read) {
-            return std::unexpected(std::move(read.error()));
-        }
-        auto chunk = decode_overflow_chunk(scratch, *ref, index.identity(), owner, ordinal);
+        auto chunk = read_chunk(*ref, ordinal, scratch);
         if (!chunk) {
             return std::unexpected(std::move(chunk.error()));
         }
         const auto skip = static_cast<std::size_t>(offset % kOverflowChunkBytes);
+        const auto expected =
+            std::min<std::uint64_t>(kOverflowChunkBytes, owner.logical_bytes - (offset - skip));
+        if (chunk->size() != expected) {
+            return page_error(ErrorCode::corruption, "checked overflow chunk extent differs");
+        }
         const auto count = std::min(chunk->size() - skip, output.size() - written);
         std::ranges::copy(chunk->subspan(skip, count), output.subspan(written).begin());
         written += count;
         offset += count;
     }
     return {};
+}
+
+/// Fill caller-owned staging bytes from untyped checked page callbacks.
+template <typename Reader>
+    requires requires(Reader& reader, PageRef ref, PageKind kind, std::span<std::byte> output) {
+        { reader(ref, kind, output) } -> std::same_as<Result<void>>;
+    }
+[[nodiscard]] Result<void> read_overflow_into(const OverflowIndexView& index, std::uint64_t offset,
+                                              std::span<std::byte> output, Reader&& read_page) {
+    return read_checked_overflow_into(
+        index, offset, output,
+        [&](PageRef ref, std::uint32_t ordinal, PageImage& scratch) -> Result<std::span<const std::byte>> {
+            if (auto read = read_page(ref, PageKind::overflow_chunk, scratch); !read) {
+                return std::unexpected(std::move(read.error()));
+            }
+            return decode_overflow_chunk(scratch, ref, index.identity(), index.owner(), ordinal);
+        });
 }
 
 /// The callback retains an admitted immutable snapshot and fills one complete scratch page.

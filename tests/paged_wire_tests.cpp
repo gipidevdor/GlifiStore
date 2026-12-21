@@ -241,6 +241,11 @@ void page_payload_extents() {
         require(take(paged::decode_page(page)).payload_size == size, "exact payload extent decodes");
 
         const auto frame = take(paged::encode_wal_frame(page, kTarget));
+        const auto ordinary_prefix = paged::encode_prepared_wal_prefix(page, kTarget.root);
+        const auto checked_prefix = paged::encode_checked_wal_prefix(page, kTarget.root);
+        require(ordinary_prefix == checked_prefix &&
+                    std::ranges::equal(checked_prefix, std::span{frame}.first<paged::kWalFramePrefixBytes>()),
+                "a verified resident page produces the exact complete-byte WAL prefix");
         std::array<std::byte, paged::kWalFrameBytes + 1> displaced;
         const auto unaligned = std::span{displaced}.last<paged::kWalFrameBytes>();
         std::ranges::copy(frame, unaligned.begin());

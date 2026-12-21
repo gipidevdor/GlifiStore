@@ -12,6 +12,12 @@ authority. A failure during preparation leaves the durable owner usable.
 Promotion of the complete resident prefix may transfer its already checked
 contiguous images together. The original memory prefix remains owned until
 the new scratch owner acknowledges the full sequence.
+After releasing that prefix, the SQL producer may retain a bounded resident
+tail and promote its complete groups to the private file. The tail remains
+owned until each transfer succeeds, and the final suffix can remain resident
+through synchronous commit. A caller that needs immediate scratch transfer
+keeps that mode. The existing checked image sequence and durable authority
+are identical for either strategy.
 Once the durable WAL is armed, a failure requires reopen through normal V3
 recovery. The main and WAL wire formats are unchanged.
 

@@ -163,9 +163,12 @@ struct WalFooter {
 [[nodiscard]] Result<WalHeaderImage> encode_wal_header(const WalHeader& header);
 [[nodiscard]] Result<WalHeader> decode_wal_header(std::span<const std::byte> bytes);
 [[nodiscard]] Result<WalFrameImage> encode_wal_frame(std::span<const std::byte> image, const Anchor& target);
-/// The synchronous writer already validated this immutable image and its target reference.
+/// Encode the checksum over the current image after admitting its target reference.
 [[nodiscard]] WalFramePrefix encode_prepared_wal_prefix(std::span<const std::byte, kPageBytes> image,
                                                         PageRef ref) noexcept;
+/// The synchronous caller verified the page checksum on these exact unchanged resident bytes.
+[[nodiscard]] WalFramePrefix encode_checked_wal_prefix(std::span<const std::byte, kPageBytes> image,
+                                                       PageRef ref) noexcept;
 /// Append the canonical complete frame to the finalized ordered checksum.
 /// The caller has computed or verified the stored CRC against the actual frame.
 [[nodiscard]] std::uint32_t

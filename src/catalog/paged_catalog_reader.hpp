@@ -173,14 +173,16 @@ struct PagedTextPrimaryGaps {
     std::size_t next{};
 };
 
-/// Bounded immutable binding witnesses, serialized by the native SELECT owner.
+/// Bounded binding witnesses owned by one admitted SELECT lane.
 class PagedTableBindingCache {
     friend class PagedTableCursor;
     friend Result<void> publish_paged_catalog(storage::paged::File&, const PagedCatalogCommitPlan&,
                                               PagedTableBindingCache*);
     struct Entry;
+    struct PointPages;
 
     std::array<std::shared_ptr<const Entry>, 4> entries_{};
+    std::shared_ptr<PointPages> point_pages_;
     std::size_t next_{};
     std::weak_ptr<const storage::paged::RootEpoch> construction_epoch_;
     PagedDenseTableConstructions constructions_{};
@@ -191,10 +193,27 @@ class PagedTableBindingCache {
         construction_epoch_ = epoch;
         constructions_ = constructions;
     }
+
+  public:
+    PagedTableBindingCache() = default;
+    PagedTableBindingCache(const PagedTableBindingCache&) = delete;
+    PagedTableBindingCache& operator=(const PagedTableBindingCache&) = delete;
+    PagedTableBindingCache(PagedTableBindingCache&&) = delete;
+    PagedTableBindingCache& operator=(PagedTableBindingCache&&) = delete;
+    ~PagedTableBindingCache() = default;
+
+    /// Borrow only writer-published values under shared file access; never share mutable bindings.
+    void inherit_constructions(const PagedTableBindingCache& writer_cache) noexcept {
+        if (construction_epoch_.owner_before(writer_cache.construction_epoch_) ||
+            writer_cache.construction_epoch_.owner_before(construction_epoch_)) {
+            construction_epoch_ = writer_cache.construction_epoch_;
+            constructions_ = writer_cache.constructions_;
+        }
+    }
 };
 
 /// Read one bound row-backed table under an immutable append-only epoch.
-/// The caller retains and serializes the file reader's dependencies through the cursor's lifetime.
+/// The caller retains the file read authority and its private cursor dependencies through its lifetime.
 class PagedTableCursor {
     struct Impl;
 

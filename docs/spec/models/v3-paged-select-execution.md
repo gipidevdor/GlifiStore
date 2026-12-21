@@ -9,8 +9,9 @@
 The logical operator binds one named table and evaluates visible rows
 in encounter order. Its projection names, constraints, scalar
 comparison and NULL behavior follow the ordinary prepared SELECT.
-The admitting SQL authority provides one serialized, current V3
-cursor with checked schema. It keeps the file and generation alive
+The admitting SQL authority provides a privately admitted V3
+cursor with checked schema under [shared file access](v3-concurrent-select.md).
+It keeps the file and selected generation alive
 until the SELECT returns.
 
 | State and guard | Action and result |

@@ -32,6 +32,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <shared_mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -748,29 +749,53 @@ struct StatementCache {
                               published && static_cast<bool>(database.file), page_state);
 }
 
-/// Run a paged SELECT against a retained epoch under the held file lock.
+/// Admit one independent cache owner before acquiring shared access to the file authority.
+template <typename Read>
+    requires std::same_as<std::invoke_result_t<Read&, detail::PagedReadLane&>, Result<QueryResult>>
+[[nodiscard]] Result<QueryResult> with_paged_read(detail::DatabaseState& database, Read&& read) {
+    assert(database.paged_reads && database.max_workers != 0);
+    const auto lanes = std::span{database.paged_reads.get(), database.max_workers};
+    const auto execute = [&](detail::PagedReadLane& lane) {
+        const std::shared_lock file_lock(database.commit_mutex);
+        if (&lane != &lanes.front()) {
+            lane.scalar.bindings.inherit_constructions(lanes.front().scalar.bindings);
+        }
+        return std::invoke(read, lane);
+    };
+    for (auto& lane : lanes) {
+        const std::unique_lock lane_lock(lane.mutex, std::try_to_lock);
+        if (lane_lock.owns_lock()) {
+            return execute(lane);
+        }
+    }
+    // At saturation wait for one lane, without holding shared file access while queued.
+    const std::lock_guard lane_lock(lanes.front().mutex);
+    return execute(lanes.front());
+}
+
+/// Run a paged SELECT against a retained epoch and its independently admitted cursor cache.
 [[nodiscard]] Result<QueryResult> read_paged_select(detail::DatabaseState& database,
                                                     std::shared_ptr<const storage::paged::RootEpoch> snapshot,
                                                     const sql::Select& select,
                                                     std::span<const Value> parameters,
                                                     detail::QueryPageState* page_state) {
-    assert(database.file);
-    if (auto healthy = require_healthy_database(&database); !healthy) {
-        return std::unexpected(std::move(healthy.error()));
-    }
-    if (auto admitted = detail::validate_select_parameters(parameters); !admitted) {
-        return std::unexpected(std::move(admitted.error()));
-    }
-    constexpr auto request_limit = std::uint64_t{1} << 22;
-    auto cursor =
-        detail::PagedTableCursor::open(snapshot, select.table, *database.file,
-                                       {.max_page_reads = request_limit, .max_row_visits = request_limit},
-                                       &database.paged_scalar_select.bindings);
-    if (!cursor) {
-        return std::unexpected(std::move(cursor.error()));
-    }
-    return detail::run_paged_select(*cursor, select, parameters, *snapshot, database.paged_scalar_select,
-                                    page_state);
+    return with_paged_read(database, [&](detail::PagedReadLane& lane) -> Result<QueryResult> {
+        assert(database.file);
+        if (auto healthy = require_healthy_database(&database); !healthy) {
+            return std::unexpected(std::move(healthy.error()));
+        }
+        if (auto admitted = detail::validate_select_parameters(parameters); !admitted) {
+            return std::unexpected(std::move(admitted.error()));
+        }
+        constexpr auto request_limit = std::uint64_t{1} << 22;
+        auto cursor = detail::PagedTableCursor::open(
+            snapshot, select.table, *database.file,
+            {.max_page_reads = request_limit, .max_row_visits = request_limit}, &lane.scalar.bindings);
+        if (!cursor) {
+            return std::unexpected(std::move(cursor.error()));
+        }
+        return detail::run_paged_select(*cursor, select, parameters, *snapshot, lane.scalar, page_state);
+    });
 }
 
 /// Execute a bound relational query under the retained file authority.
@@ -778,16 +803,16 @@ struct StatementCache {
 read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storage::paged::RootEpoch> snapshot,
                    const sql::Select& select, std::span<const Value> parameters,
                    detail::QueryPageState* page_state, const detail::PagedSelectOverlay* overlay = nullptr) {
-    const std::lock_guard lock(database.commit_mutex);
-    if (auto healthy = require_healthy_database(&database); !healthy) {
-        return std::unexpected(std::move(healthy.error()));
-    }
-    if (auto admitted = detail::validate_select_parameters(parameters); !admitted) {
-        return std::unexpected(std::move(admitted.error()));
-    }
-    return detail::run_paged_query(*database.file, std::move(snapshot), select, parameters,
-                                   database.paged_join_ranges, database.paged_scalar_select.ranges,
-                                   database.paged_scalar_select.bindings, page_state, overlay);
+    return with_paged_read(database, [&](detail::PagedReadLane& lane) -> Result<QueryResult> {
+        if (auto healthy = require_healthy_database(&database); !healthy) {
+            return std::unexpected(std::move(healthy.error()));
+        }
+        if (auto admitted = detail::validate_select_parameters(parameters); !admitted) {
+            return std::unexpected(std::move(admitted.error()));
+        }
+        return detail::run_paged_query(*database.file, std::move(snapshot), select, parameters, lane.joins,
+                                       lane.scalar.ranges, lane.scalar.bindings, page_state, overlay);
+    });
 }
 
 /// Evaluate an autocommit query from a committed generation.
@@ -800,7 +825,6 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
             return std::unexpected(std::move(snapshot.error()));
         }
         if (detail::supports_paged_select(select)) {
-            const std::lock_guard lock(database.commit_mutex);
             return read_paged_select(database, (*snapshot)->epoch, select, parameters, page_state);
         }
         return read_paged_sources(database, (*snapshot)->epoch, select, parameters, page_state);
@@ -838,7 +862,7 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
         return std::unexpected(std::move(prepared.error()));
     }
     if (auto committed =
-            detail::publish_paged_catalog(*database.file, plan, &database.paged_scalar_select.bindings);
+            detail::publish_paged_catalog(*database.file, plan, &database.paged_reads[0].scalar.bindings);
         !committed) {
         if (committed.error().code == ErrorCode::indeterminate) {
             database.poisoned.store(true, std::memory_order_release);
@@ -1101,7 +1125,6 @@ template <typename Mutation>
                                       parameters, page_state, &overlay);
         }
         if (transaction->paged_snapshot && detail::supports_paged_select(*select)) {
-            const std::lock_guard lock(transaction->database->commit_mutex);
             return read_paged_select(*transaction->database, transaction->paged_snapshot, *select, parameters,
                                      page_state);
         }
@@ -1146,7 +1169,7 @@ template <typename Mutation>
             return std::unexpected(std::move(observed.error()));
         }
         return transaction->paged_working->stage(parsed, parameters,
-                                                 transaction->database->paged_scalar_select.bindings);
+                                                 transaction->database->paged_reads[0].scalar.bindings);
     }
     const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
     if (auto observed = observe(transaction->observed_tables, table); !observed) {
@@ -1357,6 +1380,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
         if (!paged) {
             return std::unexpected(std::move(paged.error()));
         }
+        state->paged_reads = std::make_unique<detail::PagedReadLane[]>(state->max_workers);
         state->file = std::move(*file);
         state->paged_sql = true;
         state->paged_current.publish(std::move(*paged));

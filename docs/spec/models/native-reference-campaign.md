@@ -130,3 +130,28 @@ oracle. Setup and reopen remain separate intervals. The before/after resident
 counters have the process lifetime's peak semantics, while each latency has
 the individual query boundary. Exact-owner reuse after the first call does
 not establish a cold-device-cache measurement.
+
+## Paired system qualification
+
+Extend the same five-arm comparison to the complete comprehensive profile
+inventory. Keep the existing fixture coordinates, workload oracles, operation
+counts and durability settings. Within the admitted plan, run reader and mixed
+client profiles first, followed by durable scale, serial mutation, recovery,
+analytical, TEXT and partitioned large-value profiles. Preserve the existing
+repetition counts. The large population retains its explicit logical extent
+and conservative scratch admission. One private child and fixture are live at
+a time, including in the recovery profile. Rotate the five arms per repeated
+profile and keep the raw operation samples, exact output, process metrics,
+command identity and source/binary manifest checks from the analytical driver.
+
+Separate the profile coordinate (rows, width or operation count, participant
+count or logical payload MiB) from its metric. An empty coordinate is absent.
+Produce per-arm medians, within-pair ratio intervals and independent external
+reference medians. Validate role-specific attempt counts, successful write
+acknowledgments, rejected attempts, checkpoint and reopen intervals and the
+exact workload results with the existing independent comprehensive oracles.
+Zero counters have their original measured meaning. Reports retain latency,
+throughput, CPU occupancy, residency, file extent, attributed traffic and
+energy with their stated boundaries. Abort an incomplete profile rather than
+publish a statistic from a partial pair. The preceding accepted analytical
+campaign remains separately reproducible from its recorded revision.

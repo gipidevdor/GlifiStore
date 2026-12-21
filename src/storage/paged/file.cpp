@@ -49,16 +49,21 @@ concept CommitImageRead =
         { read(ordinal, scratch) } -> std::same_as<Result<std::span<const std::byte, kPageBytes>>>;
     };
 
+struct CommitWindow {
+    std::span<const PageImage> images;
+    bool resident; ///< The bytes remain owned and immutable through both commit phases.
+};
+
 template <typename Window>
 concept CommitImageWindow = requires(const Window& window, std::uint64_t first, std::size_t count) {
-    { window(first, count) } -> std::same_as<Result<std::span<const PageImage>>>;
+    { window(first, count) } -> std::same_as<Result<CommitWindow>>;
 };
 
 /// Advance only complete synchronous windows. A failed speculative large read
 /// settles the ordinary smaller windows before reporting its original failure.
 template <CommitImageWindow Window, typename Visit, typename Recover>
     requires requires(const Visit& visit, const Recover& recover, std::uint64_t first, std::size_t count,
-                      std::span<const PageImage> images) {
+                      CommitWindow images) {
         { visit(first, images) } -> std::same_as<Result<void>>;
         { recover(first, count) } -> std::same_as<Result<void>>;
     }
@@ -489,8 +494,8 @@ template <CommitImageRead Read, CommitImageWindow Window>
         }
         return {};
     };
-    const auto visit = [&](std::uint64_t, std::span<const PageImage> images) -> Result<void> {
-        for (const auto& image : images) {
+    const auto visit = [&](std::uint64_t, CommitWindow window_pages) -> Result<void> {
+        for (const auto& image : window_pages.images) {
             if (auto checked = inspect(image); !checked) {
                 return checked;
             }
@@ -531,12 +536,14 @@ write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLoca
     std::array<std::span<const std::byte>, 2 * kLargeStagedCommitFrames> slices;
     auto ordered_crc = detail::storage_crc32c(log_header);
     std::uint64_t offset = kWalHeaderBytes;
-    const auto visit = [&](std::uint64_t first, std::span<const PageImage> images) -> Result<void> {
+    const auto visit = [&](std::uint64_t first, CommitWindow window_pages) -> Result<void> {
+        const auto images = window_pages.images;
         const auto count = images.size();
+        const auto encode = window_pages.resident ? encode_checked_wal_prefix : encode_prepared_wal_prefix;
         for (std::size_t index = 0; index < count; ++index) {
             const auto& image = images[index];
             const PageRef ref{wal_frame_id(header, locations, first + index), header.target.generation};
-            prefixes[index] = encode_prepared_wal_prefix(image, ref);
+            prefixes[index] = encode(image, ref);
             slices[2 * index] = prefixes[index];
             slices[2 * index + 1] = image;
             ordered_crc = append_checked_wal_frame_crc(ordered_crc, prefixes[index]);
@@ -609,7 +616,24 @@ struct StagedPageImages::Impl {
 
     std::unique_ptr<NativeFile> file;
     std::uint64_t capacity;
-    std::uint64_t tail_pages = 0;
+
+    /// Settle the prior initialized tail before releasing any of its ownership.
+    [[nodiscard]] Result<void> promote_tail() {
+        if (resident_pages == 0) {
+            return {};
+        }
+        const auto pages = std::span<const PageImage>{*resident_tail}.first(resident_pages);
+        if (auto written = file->write(disk_pages * kPageBytes, std::as_bytes(pages)); !written) {
+            return written;
+        }
+        disk_pages += resident_pages;
+        resident_pages = 0;
+        return {};
+    }
+
+    std::uint64_t disk_pages = 0;
+    std::unique_ptr<std::array<PageImage, kResidentTailPages>> resident_tail;
+    std::size_t resident_pages = 0;
     std::unique_ptr<PageImage> prefix;
     std::array<PageImage, kCommitFrames> transfer;
 };
@@ -635,7 +659,20 @@ Result<StagedPageImages> StagedPageImages::create(std::uint64_t max_pages) try {
 }
 
 std::uint64_t StagedPageImages::size() const noexcept {
-    return impl_ ? impl_->tail_pages + static_cast<std::uint64_t>(impl_->prefix != nullptr) : 0;
+    return impl_ ? impl_->disk_pages + impl_->resident_pages +
+                       static_cast<std::uint64_t>(impl_->prefix != nullptr)
+                 : 0;
+}
+
+void StagedPageImages::try_buffer_appends() noexcept {
+    if (impl_ && !impl_->resident_tail) {
+        try {
+            impl_->resident_tail =
+                std::make_unique_for_overwrite<std::array<PageImage, kResidentTailPages>>();
+        } catch (const std::bad_alloc&) {
+            // Optional resident space does not change the ordinary append contract.
+        }
+    }
 }
 
 Result<void> StagedPageImages::append(const PageImage& image) {
@@ -650,10 +687,23 @@ Result<void> StagedPageImages::append(std::span<const PageImage> images) try {
         return page_error(ErrorCode::limit, "staged page quota is full");
     }
     static_assert(kMaxWalFrames <= std::numeric_limits<std::size_t>::max() / kPageBytes);
-    if (auto written = impl_->file->write(impl_->tail_pages * kPageBytes, std::as_bytes(images)); !written) {
+    if (impl_->resident_tail) {
+        if (images.size() > kResidentTailPages - impl_->resident_pages) {
+            if (auto promoted = impl_->promote_tail(); !promoted) {
+                return promoted;
+            }
+        }
+        if (images.size() <= kResidentTailPages) {
+            auto destination = std::span{*impl_->resident_tail}.subspan(impl_->resident_pages, images.size());
+            std::ranges::copy(images, destination.begin());
+            impl_->resident_pages += images.size();
+            return {};
+        }
+    }
+    if (auto written = impl_->file->write(impl_->disk_pages * kPageBytes, std::as_bytes(images)); !written) {
         return written;
     }
-    impl_->tail_pages += images.size();
+    impl_->disk_pages += images.size();
     return {};
 } catch (const std::bad_alloc&) {
 
@@ -694,7 +744,45 @@ Result<void> StagedPageImages::read(std::uint64_t ordinal, std::span<std::byte> 
             --ordinal;
         }
     }
-    return impl_->file->read(ordinal * kPageBytes, bytes);
+    if (ordinal < impl_->disk_pages && !bytes.empty()) {
+        const auto disk_count = static_cast<std::size_t>(
+            std::min<std::uint64_t>(impl_->disk_pages - ordinal, bytes.size() / kPageBytes));
+        const auto disk = bytes.first(disk_count * kPageBytes);
+        if (auto loaded = impl_->file->read(ordinal * kPageBytes, disk); !loaded) {
+            return loaded;
+        }
+        bytes = bytes.subspan(disk.size());
+        ordinal += disk_count;
+    }
+    if (!bytes.empty()) {
+        assert(impl_->resident_tail && ordinal >= impl_->disk_pages);
+        const auto resident = std::span<const PageImage>{*impl_->resident_tail}.first(impl_->resident_pages);
+        const auto first = static_cast<std::size_t>(ordinal - impl_->disk_pages);
+        const auto suffix = resident.subspan(first, bytes.size() / kPageBytes);
+        std::ranges::copy(std::as_bytes(suffix), bytes.begin());
+    }
+    return {};
+}
+
+std::span<const PageImage> StagedPageImages::resident_window(std::uint64_t ordinal,
+                                                             std::size_t count) const noexcept {
+    if (!impl_ || count == 0 || ordinal > size() || count > size() - ordinal) {
+        return {};
+    }
+    if (impl_->prefix) {
+        if (ordinal == 0) {
+            return count == 1 ? std::span<const PageImage>{impl_->prefix.get(), 1}
+                              : std::span<const PageImage>{};
+        }
+        --ordinal;
+    }
+    if (!impl_->resident_tail || ordinal < impl_->disk_pages) {
+        return {};
+    }
+    const auto first = static_cast<std::size_t>(ordinal - impl_->disk_pages);
+    return std::span<const PageImage>{*impl_->resident_tail}
+        .first(impl_->resident_pages)
+        .subspan(first, count);
 }
 
 struct PagePin::Budget {
@@ -1395,6 +1483,36 @@ Result<RowDirectoryView> File::read_snapshot_row_directory(const RootEpoch& epoc
     return RowDirectoryView::open_body(body, ref, table);
 }
 
+Result<OverflowIndexView> File::read_snapshot_overflow_index(const RootEpoch& epoch, PageRef ref,
+                                                             OverflowOwner owner, PageImage& scratch) const {
+    if (auto admitted = admit_snapshot_read(epoch, ref, PageKind::overflow_index, scratch.size());
+        !admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+    auto envelope = read_typed_main_page(impl_->main, epoch.anchor(), ref, PageKind::overflow_index, scratch);
+    if (!envelope) {
+        return std::unexpected(std::move(envelope.error()));
+    }
+    const auto body = std::span<const std::byte>{scratch}.subspan(kPageHeaderBytes, envelope->payload_size);
+    return OverflowIndexView::open_body(body, ref, epoch.anchor().identity, owner);
+}
+
+Result<std::span<const std::byte>> File::read_snapshot_overflow_chunk(const RootEpoch& epoch, PageRef ref,
+                                                                      OverflowOwner owner,
+                                                                      std::uint32_t ordinal,
+                                                                      PageImage& scratch) const {
+    if (auto admitted = admit_snapshot_read(epoch, ref, PageKind::overflow_chunk, scratch.size());
+        !admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+    auto envelope = read_typed_main_page(impl_->main, epoch.anchor(), ref, PageKind::overflow_chunk, scratch);
+    if (!envelope) {
+        return std::unexpected(std::move(envelope.error()));
+    }
+    const auto body = std::span<const std::byte>{scratch}.subspan(kPageHeaderBytes, envelope->payload_size);
+    return OverflowIndexView::open_chunk_body(body, ref, epoch.anchor().identity, owner, ordinal);
+}
+
 /// Check the pin budget and cache role, then install a verified miss before eviction.
 Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
     auto current = anchor();
@@ -1589,8 +1707,8 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
             std::span<std::byte, kPageBytes>) -> Result<std::span<const std::byte, kPageBytes>> {
         return std::span<const std::byte, kPageBytes>{images[static_cast<std::size_t>(ordinal)]};
     };
-    const auto window = [&](std::uint64_t first, std::size_t count) -> Result<std::span<const PageImage>> {
-        return images.subspan(static_cast<std::size_t>(first), count);
+    const auto window = [&](std::uint64_t first, std::size_t count) -> Result<CommitWindow> {
+        return CommitWindow{images.subspan(static_cast<std::size_t>(first), count), true};
     };
     return impl_->commit_source(target, images.size(), read, window, images, kCommitFrames);
 }
@@ -1620,12 +1738,15 @@ Result<void> File::commit(const Anchor& target, const StagedPageImages& images) 
     const auto replay_scratch = transport ? std::as_writable_bytes(std::span<PageImage>{*transport})
                                                 .first(kLargeStagedCommitFrames * kWalFrameBytes)
                                           : std::span<std::byte>{};
-    const auto window = [&](std::uint64_t first, std::size_t count) -> Result<std::span<const PageImage>> {
+    const auto window = [&](std::uint64_t first, std::size_t count) -> Result<CommitWindow> {
+        if (const auto resident = images.resident_window(first, count); !resident.empty()) {
+            return CommitWindow{resident, true};
+        }
         const auto pages = transfer.first(count);
         if (auto loaded = images.read(first, std::as_writable_bytes(pages)); !loaded) {
             return std::unexpected(std::move(loaded.error()));
         }
-        return pages;
+        return CommitWindow{pages, false};
     };
     return impl_->commit_source(target, images.size(), read, window, {}, transfer.size(), replay_scratch);
 }

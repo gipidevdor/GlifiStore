@@ -35,7 +35,7 @@ are separate properties with no current guarantee.
 | --- | --- | --- |
 | `SpscQueue<T, Capacity>` | One producer, one consumer; endpoints quiescent for destruction or reassignment | Fixed payload storage; constant cursor work per attempt; native index atomics checked separately |
 | `ImmutablePublication<T>` | One serialized publisher; concurrent acquisition; immutable shared snapshot values | Database uses 128 acquisition slots and 16 validation attempts; `busy` on exhaustion |
-| Database readers | Shared database state, separate thread-confined transactions | Pin acquisition and in-memory SELECT evaluation proceed without the commit mutex. File-backed SELECT evaluation holds it for the checked file authority. |
+| Database readers | Shared database state, separate thread-confined transactions | Pin acquisition and in-memory SELECT evaluation proceed without the commit mutex. Durable SELECTs admit a bounded private cache lane and shared file ownership. |
 | Database writers | One commit mutex and private transaction working state | Serialized table-dependency validation, merge, I/O and publication; disjoint-table writers may both commit |
 | `ParallelExecutor` | One admitted batch; owned workers, borrowed callback batch until completion | Bounded participants; blocking control plane; busy before callbacks |
 
@@ -131,13 +131,14 @@ concurrent error does not retroactively retract a previously returned result.
 
 Snapshot acquisition uses immutable publication without acquiring the commit
 mutex. A begin operation overlapping writer I/O can pin the previously
-published generation. File-backed SELECTs acquire the commit mutex before
-using the shared file authority, including its cursor and reuse state. The
+published generation. File-backed SELECTs acquire one cache lane and then
+shared file ownership before using the checked file authority. The
 acquired pin still supplies visibility if publication advances before
 evaluation begins. A transaction keeps that pin across statements and
 writing transactions validate table dependencies at commit.
 [Concurrent writers](../adr/0013-concurrent-table-writers.md) ·
-[Durable snapshots](models/v3-durable-sql-snapshots.md)
+[Durable snapshots](models/v3-durable-sql-snapshots.md) ·
+[Concurrent V3 SELECT](models/v3-concurrent-select.md)
 
 ## Read and mutation ownership
 
@@ -163,6 +164,8 @@ caller. Zero selects `max(1, min(hardware_concurrency(), 8))`; a hardware report
 zero selects one. One is serial. Values from two through sixteen select an explicit
 upper bound. Values above sixteen return an invalid-argument error. The reported
 hardware count is advisory; it supplies no wall-clock or dedicated-core guarantee.
+The durable SELECT lane count uses the same fixed bound independently of
+internal batch admission.
 The existing `Database::open(path)` retains default options.
 
 The database creates one executor lazily behind a separate initialization mutex.

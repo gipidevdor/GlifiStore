@@ -211,8 +211,9 @@ struct ParallelThresholds {
 /// Parallel work shares one executor. When a batch cannot be admitted because
 /// the executor is busy, the operation continues on the caller thread.
 struct DatabaseOptions {
-    /// Maximum participants per engine batch, including the caller. Zero selects
-    /// one to eight based on hardware concurrency. One runs serially. The maximum is 16.
+    /// Maximum participants per engine batch, including the caller, and the number of
+    /// independent durable SELECT cache lanes. Zero selects one to eight based on hardware
+    /// concurrency. One runs serially. The maximum is 16.
     std::size_t max_workers = 0;
     /// Opt in to parallel row materialization for eligible SELECTs on consolidated tables.
     bool enable_parallel_queries = false;

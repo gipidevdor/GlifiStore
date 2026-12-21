@@ -77,6 +77,33 @@ O(log N) comparisons per candidate. Include TEXT bytes compared, admitted
 physical reads and output bytes independently. The final owning API must
 allocate O(O) output, while a paged consumer can read one bounded batch.
 
+## Owning cursor identity projection
+
+The scalar named-source cursor already owns the complete checked row in its
+declared column order. A bound direct projection of every source column
+exactly once in that order can transfer the row's owner to the ordinary
+result collector, including a blocking ORDER BY. Require the ordinary
+unprojected cursor, no WHERE, DISTINCT, grouping, aggregate, ranking or
+active correlation. Projection labels remain those of the ordinary binder.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Visit checked source row | Advance the same owning cursor. For streaming OFFSET, discard the reached row before projection and decrement OFFSET. | Identical source visits and early stop. |
+| Admit candidate | Apply the ordinary result row and cell guard. Visit each cell in column order, settle its one projection work unit, then apply the ordinary typed payload-byte admission. | Same accepted extent and first logical failure, including when a byte guard competes with a later work charge. |
+| Transfer | Move the complete admitted row into the existing result collector, advancing the same streaming FETCH and byte counters. | The original typed values and ownership, including binary TEXT, with no second projected cell allocation or copy. |
+| Finish or reject | Use the same candidate promotion, sort, OFFSET/FETCH window, page destination and final parameter-count check. | The ordinary result order or private rejection without a published prefix. |
+
+No cell is retained from the source cursor after its row moves, and no
+later cursor operation can invalidate the collector's owned payload.
+There is no correlated ownership debit on the admitted shape. For N
+visited rows, P columns and B selected payload bytes, accounting remains
+O(NP) in the worst case and the source must decode its checked bytes.
+The transfer adds constant ownership work per admitted row, avoiding an
+additional O(B + NP) projected payload copy. Resident, compact and
+ordinary paged ordering owners keep their original bounds and comparisons;
+emitted rows or page delivery still require their existing owning values.
+Declined shapes use the ordinary projector with no speculative traversal.
+
 ## Bounded resident fixed-width ordering
 
 The private payload and comparison allowances may share a single compact

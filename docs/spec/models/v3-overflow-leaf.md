@@ -35,6 +35,34 @@ range admission. On error the caller discards the staging bytes. This lets
 the typed row reader fill its owned values without retaining a second value
 buffer.
 
+## Checked native overflow reads
+
+An ordinary raw-page callback and a native snapshot callback implement the
+same checked index and chunk operator. The native callback first debits the
+cursor's existing page-read allowance, admits the exact retained epoch,
+reference and role and reads directly into its private page scratch. The
+typed file method validates the page envelope and CRC once and passes its
+checked body to the index or chunk validator. Only the file authority can
+invoke the body-only entry points. The validators retain all owner,
+reference, extent, ordinal and distinct-child checks. Generic callbacks
+continue to validate the complete supplied page and use the same body checks.
+
+Both strategies use the same increasing logical chunk walk, requested
+offset, output bounds, copy and error precedence. Rejected native reads may
+change the private scratch, but return no borrowed body and expose no
+partial SQL row. No additional read is performed after a rejected page or
+exhausted allowance. Each returned body borrows the exact scratch until the
+next transfer into that scratch. It cannot outlive the synchronous caller.
+For `P` reached pages and `B` requested bytes the native path checks
+O(P * page bytes) envelope bytes, O(P) owner coordinates and copies O(B)
+bytes into the admitted value. Scratch remains one index and one chunk
+page. It eliminates the intermediate complete-page copy and the duplicate
+envelope CRC check while retaining the same positional file operations and
+typed body checks. The immutable on-disk bytes and persistence semantics are
+unchanged. Native evidence must compare complete TEXT values, bounds and
+diagnostics with the generic route, including malformed body ownership,
+short final chunks, page-read exhaustion and reopened owners.
+
 ## Exact body bytes
 
 Kinds `overflow_index` and `overflow_chunk` both use a 40-byte prefix, in order

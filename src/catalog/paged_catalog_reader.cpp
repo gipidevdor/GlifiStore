@@ -407,8 +407,10 @@ using RecordPageReader = std::function<Result<paged::RowPageView>(paged::PageRef
 class TableRecordReader {
   public:
     TableRecordReader(paged::Identity identity, const PagedCatalogPageReader& reader,
-                      const RecordPageReader& record_reader) noexcept
-        : identity_(identity), read_(reader), read_record_page_(record_reader) {}
+                      const RecordPageReader& record_reader,
+                      const paged::RowValueOverflowReader* native_overflow = nullptr) noexcept
+        : identity_(identity), read_(reader), read_record_page_(record_reader),
+          native_overflow_(native_overflow) {}
 
     TableRecordReader(const TableRecordReader&) = delete;
     TableRecordReader& operator=(const TableRecordReader&) = delete;
@@ -426,6 +428,7 @@ class TableRecordReader {
     paged::Identity identity_;
     const PagedCatalogPageReader& read_;
     const RecordPageReader& read_record_page_;
+    const paged::RowValueOverflowReader* native_overflow_;
     paged::PageRef row_ref_;
     paged::PageImage row_image_;
     std::optional<paged::RowPageView> row_page_;
@@ -718,6 +721,9 @@ TableRecordReader::record(const paged::RowDirectoryEntry& entry, const paged::Ro
 /// Reads an overflow value through its checked owner and index.
 [[nodiscard]] Result<void> TableRecordReader::read_overflow(paged::PageRef index, paged::OverflowOwner owner,
                                                             std::span<std::byte> bytes) const {
+    if (native_overflow_) {
+        return (*native_overflow_)(index, owner, bytes);
+    }
     paged::PageImage page;
     if (auto loaded = read_(index, paged::PageKind::overflow_index, page); !loaded) {
         return loaded;
@@ -1233,9 +1239,134 @@ struct PagedTableBindingCache::Entry {
     std::optional<std::size_t> primary_column;
     std::optional<paged::InlineTextRowShape> inline_text;
     bool projected_bigints{};
-    // Both native cursor lookup and mutation hold the same owning SQL mutex.
-    mutable std::optional<Point> point;
+    // Cursor lookup and mutation of this entry are confined to its lane or exclusive file authority.
+    mutable std::array<std::optional<Point>, 2> points{};
+    mutable std::size_t next_point{};
     mutable std::optional<ObservedRange> observed_range;
+
+    void touch_point(std::size_t slot) const noexcept {
+        assert(slot < points.size());
+        next_point = (slot + 1) % points.size();
+    }
+
+    /// Replace the less recently reached slot, preserving a previously checked key's identity.
+    void retain_point(Point value) const noexcept {
+        static_assert(std::is_nothrow_move_constructible_v<Point>);
+        const auto existing =
+            std::ranges::find_if(points, [&](const auto& point) { return point && point->key == value.key; });
+        const auto slot =
+            existing == points.end() ? next_point : static_cast<std::size_t>(existing - points.begin());
+        points[slot].emplace(std::move(value));
+        touch_point(slot);
+    }
+};
+
+/// A lane's optional envelope-checked point pages. The ordinary consumers still validate their bodies.
+struct PagedTableBindingCache::PointPages {
+    struct Frame {
+        paged::PageRef ref{};
+        paged::PageKind kind{};
+        std::unique_ptr<paged::PageImage> image;
+        bool provisional{};
+    };
+
+    void begin(const std::shared_ptr<const paged::RootEpoch>& owner, const paged::TableDescriptor& descriptor,
+               std::size_t width) noexcept {
+        if (epoch.lock().get() == owner.get() && !epoch.owner_before(owner) && !owner.owner_before(epoch) &&
+            table == descriptor && columns == width) {
+            return;
+        }
+        epoch = owner;
+        table = descriptor;
+        columns = width;
+        for (auto& frame : frames) {
+            frame.ref = {};
+            frame.provisional = false;
+        }
+    }
+
+    [[nodiscard]] Result<void> read(const paged::File& file, const paged::RootEpoch& owner,
+                                    paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+        assert(bytes.size() == paged::kPageBytes);
+        const auto slots = partition(ref, kind);
+        if (slots.empty()) {
+            return file.read_snapshot_page(owner, ref, kind, bytes);
+        }
+        const auto matching = std::ranges::find_if(
+            slots, [&](const Frame& frame) { return frame.ref == ref && frame.kind == kind && frame.image; });
+        if (matching != slots.end()) {
+            std::ranges::copy(*matching->image, bytes.begin());
+            std::rotate(slots.begin(), matching, matching + 1);
+            return {};
+        }
+        if (auto loaded = file.read_snapshot_page(owner, ref, kind, bytes); !loaded) {
+            return loaded;
+        }
+        try {
+            auto& frame = slots.back();
+            if (!frame.image) {
+                frame.image = std::make_unique_for_overwrite<paged::PageImage>();
+            }
+            std::ranges::copy(bytes, frame.image->begin());
+            frame.ref = ref;
+            frame.kind = kind;
+            frame.provisional = true;
+            std::rotate(slots.begin(), slots.end() - 1, slots.end());
+        } catch (const std::bad_alloc&) {
+            // Optional retention cannot change a successful checked page transfer.
+        }
+        return {};
+    }
+
+    /// Only a complete checked indexed hit admits newly retained envelopes for another operation.
+    void complete(bool accepted) noexcept {
+        for (auto& frame : frames) {
+            if (frame.provisional) {
+                if (!accepted) {
+                    frame.ref = {};
+                }
+                frame.provisional = false;
+            }
+        }
+    }
+
+  private:
+    /// Keep independent root slots and short recent segment-directory and data partitions.
+    [[nodiscard]] std::span<Frame> partition(paged::PageRef ref, paged::PageKind kind) noexcept {
+        const auto slots = std::span{frames};
+        switch (kind) {
+        case paged::PageKind::index:
+            if (ref == table.primary_index) {
+                return slots.first<1>();
+            }
+            break;
+        case paged::PageKind::row_directory:
+            if (ref == table.row_directory) {
+                return slots.subspan<1, 1>();
+            }
+            break;
+        case paged::PageKind::segment_manifest:
+            if (ref == table.segment_manifest) {
+                return slots.subspan<2, 1>();
+            }
+            break;
+        case paged::PageKind::column_directory:
+            return slots.subspan<3, 2>();
+        case paged::PageKind::column_block:
+            if (columns <= 3) {
+                return slots.subspan<5, 3>();
+            }
+            break;
+        default:
+            break;
+        }
+        return {};
+    }
+
+    std::weak_ptr<const paged::RootEpoch> epoch;
+    paged::TableDescriptor table{};
+    std::size_t columns{};
+    std::array<Frame, 8> frames{};
 };
 
 struct PagedTableCursor::Impl {
@@ -1269,6 +1400,9 @@ struct PagedTableCursor::Impl {
               }
               return paged::RowPageView::open(image, ref, epoch->anchor().identity, table.table_id,
                                               table.schema_version);
+          }),
+          overflow_reader([this](paged::PageRef ref, paged::OverflowOwner owner, std::span<std::byte> bytes) {
+              return read_native_overflow(ref, owner, bytes);
           }) {}
 
     [[nodiscard]] bool content_page(paged::PageRef ref) const noexcept {
@@ -1294,6 +1428,38 @@ struct PagedTableCursor::Impl {
             return admitted;
         }
         return file ? file->read_snapshot_page(*epoch, ref, kind, bytes) : read(ref, kind, bytes);
+    }
+
+    [[nodiscard]] Result<void> memo_point_read(paged::PageRef ref, paged::PageKind kind,
+                                               std::span<std::byte> bytes) {
+        if (auto admitted = admit_read(ref, bytes.size()); !admitted) {
+            return admitted;
+        }
+        assert(file && point_pages);
+        return point_pages->read(*file, *epoch, ref, kind, bytes);
+    }
+
+    /// Debit each reached page before its typed file read into private scratch.
+    [[nodiscard]] Result<void> read_native_overflow(paged::PageRef ref, paged::OverflowOwner owner,
+                                                    std::span<std::byte> bytes) {
+        assert(file);
+        paged::PageImage index_image;
+        if (auto admitted = admit_read(ref, index_image.size()); !admitted) {
+            return admitted;
+        }
+        auto index = file->read_snapshot_overflow_index(*epoch, ref, owner, index_image);
+        if (!index) {
+            return std::unexpected(std::move(index.error()));
+        }
+        return paged::read_checked_overflow_into(
+            *index, 0, bytes,
+            [&](paged::PageRef chunk, std::uint32_t ordinal,
+                paged::PageImage& scratch) -> Result<std::span<const std::byte>> {
+                if (auto admitted = admit_read(chunk, scratch.size()); !admitted) {
+                    return std::unexpected(std::move(admitted.error()));
+                }
+                return file->read_snapshot_overflow_chunk(*epoch, chunk, owner, ordinal, scratch);
+            });
     }
 
     [[nodiscard]] std::size_t schema_budget() const noexcept {
@@ -1505,8 +1671,8 @@ struct PagedTableCursor::Impl {
             return LocatedRecord{std::nullopt, {}, **entry};
         }
         if (!records) {
-            records =
-                std::make_unique<TableRecordReader>(epoch->anchor().identity, checked_reader, record_reader);
+            records = std::make_unique<TableRecordReader>(epoch->anchor().identity, checked_reader,
+                                                          record_reader, file ? &overflow_reader : nullptr);
         }
         auto image = records->record(**entry, *location);
         if (!image) {
@@ -1982,17 +2148,21 @@ struct PagedTableCursor::Impl {
     }
 
     /// Borrow an exact checked hit only when both applicable physical allowances cover its read.
-    [[nodiscard]] const PagedTableBindingCache::Entry::Point*
-    checked_bigint_point(const Value& key, std::uint64_t page_reads, std::size_t byte_budget) const noexcept {
-        if (!retained_binding || !retained_binding->point) {
-            return nullptr;
-        }
+    [[nodiscard]] std::optional<std::size_t> checked_bigint_point(const Value& key, std::uint64_t page_reads,
+                                                                  std::size_t byte_budget) const noexcept {
         const auto* integer = std::get_if<std::int64_t>(&key);
-        const auto& point = *retained_binding->point;
-        return integer && point.key == *integer && point.page_reads <= page_reads &&
-                       point.width * kCatalogBigintCellBytes <= byte_budget
-                   ? &point
-                   : nullptr;
+        if (!retained_binding || !integer) {
+            return std::nullopt;
+        }
+        const auto& points = retained_binding->points;
+        for (std::size_t slot = 0; slot < points.size(); ++slot) {
+            const auto& point = points[slot];
+            if (point && point->key == *integer && point->page_reads <= page_reads &&
+                point->width * kCatalogBigintCellBytes <= byte_budget) {
+                return slot;
+            }
+        }
+        return std::nullopt;
     }
 
     /// Settle the ordinary binding charge before borrowing retained metadata from the file cursor.
@@ -2015,9 +2185,12 @@ struct PagedTableCursor::Impl {
             return limit("paged catalog page read budget exhausted");
         }
         limits.max_page_reads -= binding_page_reads;
-        if (const auto* point = checked_bigint_point(key, limits.max_page_reads, row_budget())) {
-            limits.max_page_reads -= point->page_reads;
-            return std::optional{point->copy_row()};
+        if (const auto slot = checked_bigint_point(key, limits.max_page_reads, row_budget())) {
+            const auto& point = *retained_binding->points[*slot];
+            limits.max_page_reads -= point.page_reads;
+            auto row = point.copy_row();
+            retained_binding->touch_point(*slot);
+            return std::optional{std::move(row)};
         }
         using Point = PagedTableBindingCache::Entry::Point;
         static_assert(Point::kMaxColumns <= paged::kMaxInlineBigintRowColumns);
@@ -2027,14 +2200,30 @@ struct PagedTableCursor::Impl {
                                 schema().columns.size() <= Point::kMaxColumns;
         const auto available = limits.max_page_reads;
         PagedPrimaryLocation location;
-        auto row = read_bound_paged_primary_row(epoch->anchor(), table, schema(), column, key, checked_reader,
+        std::optional<PagedCatalogPageReader> memo_reader;
+        if (may_retain && point_pages && file->owns_epoch_owner(epoch)) {
+            try {
+                memo_reader.emplace(
+                    [this](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+                        return memo_point_read(ref, kind, bytes);
+                    });
+                point_pages->begin(epoch, table, schema().columns.size());
+            } catch (const std::bad_alloc&) {
+                // Retain the ordinary reader when optional memo admission fails.
+            }
+        }
+        const auto& point_reader = memo_reader ? *memo_reader : checked_reader;
+        auto row = read_bound_paged_primary_row(epoch->anchor(), table, schema(), column, key, point_reader,
                                                 row_budget(), std::numeric_limits<std::uint64_t>::max(),
                                                 may_retain ? &location : nullptr);
+        if (memo_reader) {
+            point_pages->complete(row && *row);
+        }
         if (may_retain && row && *row && (**row).values.size() == schema().columns.size()) {
             Point point{*integer, available - limits.max_page_reads, location, {}, (**row).values.size()};
             std::ranges::transform((**row).values, point.values.begin(),
                                    [](const Value& value) { return std::get<std::int64_t>(value); });
-            retained_binding->point.emplace(std::move(point));
+            retained_binding->retain_point(std::move(point));
         }
         return row;
     }
@@ -2100,10 +2289,12 @@ struct PagedTableCursor::Impl {
     paged::SchemaDefinition owned_schema;
     const paged::SchemaDefinition* schema_view = &owned_schema;
     std::shared_ptr<const PagedTableBindingCache::Entry> retained_binding;
+    std::shared_ptr<PagedTableBindingCache::PointPages> point_pages;
     std::optional<PagedDenseTableConstruction> construction;
     std::optional<RangeExtent> range_observation;
     PagedCatalogPageReader checked_reader;
     RecordPageReader record_reader;
+    paged::RowValueOverflowReader overflow_reader;
     std::unique_ptr<TableRecordReader> records;
     std::optional<paged::BigintSegmentReader> segment;
     std::optional<paged::RowDirectoryCursor> directory;
@@ -2179,6 +2370,19 @@ Result<PagedTableCursor> PagedTableCursor::bind_source(std::shared_ptr<const pag
     if (may_retain && !witness) {
         impl->remember_binding(*bindings);
     }
+    if (impl->retained_binding && impl->projected_bigints && impl->primary_column &&
+        impl->schema().primary_key_columns.empty() &&
+        impl->schema().columns.size() <= PagedTableBindingCache::Entry::Point::kMaxColumns) {
+        assert(bindings);
+        try {
+            if (!bindings->point_pages_) {
+                bindings->point_pages_ = std::make_shared<PagedTableBindingCache::PointPages>();
+            }
+            impl->point_pages = bindings->point_pages_;
+        } catch (const std::bad_alloc&) {
+            // Optional retention does not change ordinary binding admission.
+        }
+    }
     if (may_retain && native->owns_epoch_owner(impl->epoch) &&
         bindings->construction_epoch_.lock().get() == impl->epoch.get() &&
         !bindings->construction_epoch_.owner_before(impl->epoch) &&
@@ -2252,11 +2456,12 @@ PagedTableCursor::probe_mutation_point(const paged::TableDescriptor& expected, c
     };
     const auto available = limits.max_page_reads - impl_->binding_page_reads;
     PagedPrimaryLocation location;
-    const auto* point = impl_->checked_bigint_point(key, available, limits.row_bytes);
+    const auto slot = impl_->checked_bigint_point(key, available, limits.row_bytes);
     auto row = [&]() -> Result<std::optional<Row>> {
-        if (point) {
-            location = point->location;
-            return std::optional{point->copy_row()};
+        if (slot) {
+            const auto& point = *impl_->retained_binding->points[*slot];
+            location = point.location;
+            return std::optional{point.copy_row()};
         }
         return read_bound_paged_primary_row(epoch.anchor(), impl_->table, impl_->schema(),
                                             *impl_->primary_column, key, read, limits.row_bytes, available,
@@ -2271,6 +2476,9 @@ PagedTableCursor::probe_mutation_point(const paged::TableDescriptor& expected, c
     if (impl_->table != expected || location.row_id == 0 ||
         (location.segment && location.segment->ordinal != location.row_id - 1)) {
         return paged::page_error(ErrorCode::corruption, "paged transaction geometry differs");
+    }
+    if (slot) {
+        impl_->retained_binding->touch_point(*slot);
     }
     return MutationPoint{location.row_id, std::move(**row)};
 } catch (const std::bad_alloc&) {

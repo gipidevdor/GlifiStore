@@ -4,6 +4,16 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-NATIVE-V3-CONCURRENT-DURABLE-20261220",
+      "directory": "engineering/evidence/native-v3-concurrent-durable-2026-12-20",
+      "accepted_source_manifest": "candidate-source-sha256.txt",
+      "results": [
+        "paired-raw.jsonl.gz",
+        "paired-summary.csv"
+      ],
+      "accepted_source": "sha256:f97f29a9754d7ba726b0a83986ed6327fadd878f3c4dcdec1770b973301ad34b"
+    },
+    {
       "evidence_id": "GFS-EVID-NATIVE-V3-ANALYTIC-20261220",
       "directory": "engineering/evidence/native-v3-analytic-operators-2026-12-20",
       "accepted_source_manifest": "candidate-source-sha256.txt",
@@ -14,16 +24,6 @@
         "rank-owner/rank-owner-summary.csv"
       ],
       "accepted_source": "sha256:b917a9e5a1edef8c3953f8c2e6a6bfb5a94b7553e512b8896583538f84eaa249"
-    },
-    {
-      "evidence_id": "GFS-EVID-NATIVE-V3-COMPREHENSIVE-20261220",
-      "directory": "engineering/evidence/native-v3-comprehensive-indicators-2026-12-20",
-      "accepted_source_manifest": "candidate-source-sha256.txt",
-      "results": [
-        "raw.jsonl.gz",
-        "summary.csv"
-      ],
-      "accepted_source": "sha256:6fd89696d2a8e706c59dd9ea2cb71380261957d16efb8247d9d0d5b13c220a07"
     }
   ]
 }

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "storage/paged/epochs.hpp"
+#include "storage/paged/overflow.hpp"
 #include "storage/paged/rows.hpp"
 #include "storage/paged/wire.hpp"
 
@@ -27,6 +28,8 @@ struct Limits {
 /// Commit borrows this owner synchronously. An append changes size only on success.
 class StagedPageImages {
   public:
+    static constexpr std::size_t kResidentTailPages = 64;
+
     [[nodiscard]] static Result<StagedPageImages> create(std::uint64_t max_pages);
 
     StagedPageImages(StagedPageImages&&) noexcept;
@@ -36,9 +39,11 @@ class StagedPageImages {
     ~StagedPageImages();
 
     [[nodiscard]] Result<void> append(const PageImage& image);
-    /// Transfer an already encoded contiguous sequence as one logical append.
-    /// All its ordinals become visible only on complete transfer.
+    /// Retain an already encoded contiguous sequence as one logical append.
+    /// All its ordinals become visible only on complete retention.
     [[nodiscard]] Result<void> append(std::span<const PageImage> images);
+    /// Optionally acquire a bounded resident tail for subsequent appends.
+    void try_buffer_appends() noexcept;
     /// Place one late-prepared image before the disk tail without rewriting that tail.
     [[nodiscard]] Result<void> prepend(const PageImage& image);
     [[nodiscard]] std::uint64_t size() const noexcept;
@@ -49,6 +54,8 @@ class StagedPageImages {
     struct Impl;
 
     explicit StagedPageImages(std::unique_ptr<Impl> impl) noexcept;
+    [[nodiscard]] std::span<const PageImage> resident_window(std::uint64_t ordinal,
+                                                             std::size_t count) const noexcept;
     [[nodiscard]] Result<void> read(std::uint64_t ordinal, std::span<std::byte> bytes) const;
 
     std::unique_ptr<Impl> impl_;
@@ -79,7 +86,9 @@ class PagePin {
     std::shared_ptr<Budget> budget_;
 };
 
-/// Internal, exclusively open paged owner. Callers serialize all operations on one handle.
+/// Internal, exclusively open paged owner. Callers serialize mutations and cache operations.
+/// Under shared read authority excluding those operations, anchor, epoch ownership checks and
+/// snapshot reads may overlap using disjoint caller scratch and retained immutable epochs.
 class File {
     struct Impl;
 
@@ -119,9 +128,9 @@ class File {
     /// Borrow the current root owner. Requires a healthy file, active epoch ownership and serialization.
     /// The caller captures its own strong copy before releasing serialization.
     [[nodiscard]] const std::shared_ptr<const RootEpoch>& published_epoch_for_writer() const noexcept;
-    /// Validate the epoch's exact registry while the caller serializes the file owner.
+    /// Validate the epoch's exact registry while the caller holds file read or exclusive authority.
     [[nodiscard]] bool owns_epoch(const RootEpoch& epoch) const noexcept;
-    /// Validate the registered epoch control block under the same serialization.
+    /// Validate the registered epoch control block under the same authority.
     [[nodiscard]] bool owns_epoch_owner(const std::shared_ptr<const RootEpoch>& epoch) const noexcept;
     /// Copies one checked page. A rejected call leaves the destination untouched.
     [[nodiscard]] Result<void> read_page(PageRef ref, PageKind kind, std::span<std::byte> destination) const;
@@ -141,6 +150,14 @@ class File {
     [[nodiscard]] Result<RowDirectoryView> read_snapshot_row_directory(const RootEpoch& epoch, PageRef ref,
                                                                        std::uint64_t table,
                                                                        PageImage& scratch) const;
+    /// Validate the index envelope and owner once in caller-owned private scratch.
+    [[nodiscard]] Result<OverflowIndexView> read_snapshot_overflow_index(const RootEpoch& epoch, PageRef ref,
+                                                                         OverflowOwner owner,
+                                                                         PageImage& scratch) const;
+    /// Borrow the checked bytes of one reached overflow chunk until scratch is reused.
+    [[nodiscard]] Result<std::span<const std::byte>>
+    read_snapshot_overflow_chunk(const RootEpoch& epoch, PageRef ref, OverflowOwner owner,
+                                 std::uint32_t ordinal, PageImage& scratch) const;
     /// Pins an immutable page through the owner's bounded clean cache.
     [[nodiscard]] Result<PagePin> pin_page(PageRef ref, PageKind kind);
     /// Ordered images cover the complete new tail and can consume durable Reserve credits.

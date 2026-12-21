@@ -77,8 +77,7 @@ void put_prefix(std::span<std::byte> body, OverflowOwner owner, std::uint32_t co
 
 /// Check the page envelope and bound the payload to the expected value coordinates.
 [[nodiscard]] Result<std::span<const std::byte>> checked_body(std::span<const std::byte> page, PageRef ref,
-                                                              Identity identity, OverflowOwner owner,
-                                                              PageKind kind) {
+                                                              Identity identity, PageKind kind) {
     const auto header = decode_page(page);
     if (!header) {
         return std::unexpected(header.error());
@@ -88,14 +87,21 @@ void put_prefix(std::span<std::byte> body, OverflowOwner owner, std::uint32_t co
         return std::unexpected(
             Error{ErrorCode::corruption, "paged overflow page does not match expected envelope"});
     }
-    const auto body = page.subspan(kPageHeaderBytes, header->payload_size);
+    return page.subspan(kPageHeaderBytes, header->payload_size);
+}
+
+/// Bind the complete body before reading its ordinal directory or value bytes.
+[[nodiscard]] Result<void> check_body_owner(std::span<const std::byte> body, OverflowOwner owner) {
+    if (body.size() < kBodyPrefixBytes) {
+        return page_error(ErrorCode::corruption, "paged overflow page does not match expected envelope");
+    }
     const OverflowOwner found{get<std::uint64_t>(body, 8), get<std::uint64_t>(body, 16),
                               get<std::uint32_t>(body, 24), get<std::uint64_t>(body, 32)};
     if (get<std::uint16_t>(body, 0) != 1 || get<std::uint16_t>(body, 2) != 0 ||
         get<std::uint32_t>(body, 28) != 0 || found != owner) {
         return std::unexpected(Error{ErrorCode::corruption, "paged overflow owner or prefix does not match"});
     }
-    return body;
+    return {};
 }
 
 } // namespace
@@ -156,17 +162,28 @@ void put_prefix(std::span<std::byte> body, OverflowOwner owner, std::uint32_t co
         return std::unexpected(
             Error{ErrorCode::invalid_argument, "invalid expected paged overflow index owner"});
     }
-    const auto body = checked_body(page, ref, identity, owner, PageKind::overflow_index);
+    const auto body = checked_body(page, ref, identity, PageKind::overflow_index);
     if (!body) {
         return std::unexpected(body.error());
     }
+    return open_body(*body, ref, identity, owner);
+}
+
+Result<OverflowIndexView> OverflowIndexView::open_body(std::span<const std::byte> body, PageRef ref,
+                                                       Identity identity, OverflowOwner owner) {
+    if (!valid_owner(ref, identity, owner) || owner.logical_bytes > kMaxOverflowBytes) {
+        return page_error(ErrorCode::invalid_argument, "invalid expected paged overflow index owner");
+    }
+    if (auto bound = check_body_owner(body, owner); !bound) {
+        return std::unexpected(std::move(bound.error()));
+    }
     const auto count = chunk_count(owner);
-    if (get<std::uint32_t>(*body, 4) != count || body->size() - kBodyPrefixBytes != count * kRefBytes ||
-        !checked_references(ref, count, [&](std::size_t index) noexcept { return get_ref(*body, index); })) {
+    if (get<std::uint32_t>(body, 4) != count || body.size() - kBodyPrefixBytes != count * kRefBytes ||
+        !checked_references(ref, count, [&](std::size_t index) noexcept { return get_ref(body, index); })) {
         return std::unexpected(
             Error{ErrorCode::corruption, "invalid paged overflow index extent or references"});
     }
-    return OverflowIndexView{*body, owner, identity, count};
+    return OverflowIndexView{body, owner, identity, count};
 }
 
 /// Return the qualified chunk location only for an admitted ordinal.
@@ -191,15 +208,32 @@ std::optional<PageRef> OverflowIndexView::chunk(std::size_t ordinal) const noexc
         return std::unexpected(
             Error{ErrorCode::invalid_argument, "invalid expected paged overflow chunk ordinal"});
     }
-    const auto body = checked_body(page, ref, identity, owner, PageKind::overflow_chunk);
+    const auto body = checked_body(page, ref, identity, PageKind::overflow_chunk);
     if (!body) {
         return std::unexpected(body.error());
     }
-    if (get<std::uint32_t>(*body, 4) != ordinal || body->size() - kBodyPrefixBytes != required) {
+    return OverflowIndexView::open_chunk_body(*body, ref, identity, owner, ordinal);
+}
+
+Result<std::span<const std::byte>> OverflowIndexView::open_chunk_body(std::span<const std::byte> body,
+                                                                      PageRef ref, Identity identity,
+                                                                      OverflowOwner owner,
+                                                                      std::uint32_t ordinal) {
+    if (!valid_owner(ref, identity, owner) || owner.logical_bytes > kMaxOverflowBytes) {
+        return page_error(ErrorCode::invalid_argument, "invalid expected paged overflow chunk owner");
+    }
+    const auto required = chunk_size(owner, ordinal);
+    if (required == 0) {
+        return page_error(ErrorCode::invalid_argument, "invalid expected paged overflow chunk ordinal");
+    }
+    if (auto bound = check_body_owner(body, owner); !bound) {
+        return std::unexpected(std::move(bound.error()));
+    }
+    if (get<std::uint32_t>(body, 4) != ordinal || body.size() - kBodyPrefixBytes != required) {
         return std::unexpected(
             Error{ErrorCode::corruption, "paged overflow chunk ordinal or extent does not match"});
     }
-    return body->subspan(kBodyPrefixBytes);
+    return body.subspan(kBodyPrefixBytes);
 }
 
 } // namespace glifistore::storage::paged

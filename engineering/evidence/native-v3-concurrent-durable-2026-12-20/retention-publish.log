@@ -1,0 +1,7 @@
+Verified all 31 current checksums and two exact archived result blobs at 93773cc7d82d485f4101a90e3c3742e0a5db51c7
+Prune 598754 logical bytes, 602112 allocated bytes; 29 retained checksums
+Rewrite historical links in campaign README/results, documentation index and reference comparison
+Validated new campaign 355 observations, 25 profiles, 3386 summary rows and 199 source identities
+Accepted campaign registry: GFS-EVID-NATIVE-V3-CONCURRENT-DURABLE-20261220, GFS-EVID-NATIVE-V3-ANALYTIC-20261220
+Verified the 29 retained checksums after archive retirement
+Removed 598754 logical bytes, 602112 previously allocated bytes

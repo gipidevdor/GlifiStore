@@ -20,11 +20,12 @@ import reference_campaign as campaign
 import validate_reference_campaign as validation
 
 
-def validate_identity(output, env, profiles, prior_source, oracle):
+def validate_identity(output, env, profiles, prior_source, oracle, *, runner_path=Path(paired.__file__),
+                      support=None):
     require, sha = validation.require, oracle["sha"]
-    require(env["runner_sha256"] == sha(Path(paired.__file__)) and
+    require(env["runner_sha256"] == sha(runner_path) and
             env["campaign_oracle_sha256"] == sha(campaign.ORACLE) and
-            env["support_sha256"] == paired.support_identity(sha),
+            env["support_sha256"] == (paired.support_identity(sha) if support is None else support),
             "qualification or fixture oracle identity differs")
     arms = env["arms"]
     require(isinstance(arms, dict) and set(arms) == {"prior", "candidate"}, "invalid measured arms")
@@ -71,7 +72,7 @@ def validate_identity(output, env, profiles, prior_source, oracle):
                 "paired binary identities or dynamic dependencies differ")
 
 
-def validate_command(argv, env, arm, engine, workload, coords, prefixes):
+def validate_command(argv, env, arm, engine, workload, coords, prefixes, *, scratch_prefix="paired-analytic-"):
     require = validation.require
     require(isinstance(argv, list) and argv and all(isinstance(item, str) and item for item in argv),
             "invalid native command observation")
@@ -79,7 +80,7 @@ def validate_command(argv, env, arm, engine, workload, coords, prefixes):
     binary = env["arms"][binary_arm]["binaries"][campaign.binary_for(workload)]["path"]
     prefix = Path(argv[-1])
     require(prefix.is_absolute() and prefix.name == "trial" and prefix not in prefixes and
-            prefix.parent.name.startswith("paired-analytic-") and prefix.parent.name != "paired-analytic-" and
+            prefix.parent.name.startswith(scratch_prefix) and prefix.parent.name != scratch_prefix and
             prefix.parent.parent == Path(env["scratch"]), "native trial scratch prefix differs")
     require(argv == campaign.argument_vector(binary, engine, workload, coords, prefix),
             "native command differs from profile or binary identity")

@@ -8,8 +8,10 @@
 
 An `EpochRegistry` is local to one exclusive database owner and one nonzero
 database identity. A successful create reserves storage for 1 to 4,096 entries
-and starts with an empty registry. One caller serializes registry operations
-and quiesces them before registry destruction. An entry records a generation
+and starts with an empty registry. The file owner serializes registration
+and quiesces all operations before registry destruction. Scope and owner
+checks may overlap each other under shared access excluding registration.
+An entry records a generation
 and a weak pointer to the immutable `RootEpoch` for that generation. The
 entries are ordered by generation. Publisher nodes, prepared tokens, readers
 and other retained holders share strong owners under the existing immutable

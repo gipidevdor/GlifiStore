@@ -102,6 +102,13 @@ template <core::UnsignedInteger T, std::size_t Offset, std::size_t Extent>
     return core::read_le<T>(bytes.template subspan<Offset, sizeof(T)>());
 }
 
+/// Substitute the stored little-endian checksum into its formerly zeroed field.
+[[nodiscard]] std::uint32_t
+page_crc_with_stored_field(std::span<const std::byte, kPageBytes> image) noexcept {
+    const auto stored = get<std::uint32_t, kPageCrcOffset>(image);
+    return stored ^ shift_crc(kPageCrcShift, stored);
+}
+
 /// Write a fixed-width field within an admitted wire image.
 template <core::UnsignedInteger T, std::size_t Offset, std::size_t Extent>
 void put(std::span<std::byte, Extent> bytes, T value) noexcept {
@@ -458,7 +465,7 @@ Result<WalFrameImage> encode_wal_frame(std::span<const std::byte> image, const A
             Error{ErrorCode::invalid_argument, "paged WAL image does not match the target"});
     }
     auto result = Result<WalFrameImage>{std::in_place};
-    const auto prefix = encode_prepared_wal_prefix(image.first<kPageBytes>(), page->ref);
+    const auto prefix = encode_checked_wal_prefix(image.first<kPageBytes>(), page->ref);
     const auto out = std::span{*result};
     std::ranges::copy(prefix, out.begin());
     std::ranges::copy(image, out.subspan<kWalFramePrefixBytes>().begin());
@@ -475,6 +482,16 @@ WalFramePrefix encode_prepared_wal_prefix(std::span<const std::byte, kPageBytes>
     crc.update(out);
     crc.update(image);
     put<std::uint32_t, kWalFrameCrcOffset>(out, crc.checksum());
+    return bytes;
+}
+
+WalFramePrefix encode_checked_wal_prefix(std::span<const std::byte, kPageBytes> image, PageRef ref) noexcept {
+    WalFramePrefix bytes{};
+    const auto out = std::span{bytes};
+    put_ref<0>(out, ref);
+    const auto prefix_crc = detail::storage_crc32c(out);
+    const auto frame_crc = shift_crc(kEmbeddedPageShift, prefix_crc) ^ page_crc_with_stored_field(image);
+    put<std::uint32_t, kWalFrameCrcOffset>(out, frame_crc);
     return bytes;
 }
 
@@ -506,8 +523,7 @@ Result<PageHeader> decode_wal_frame(std::span<const std::byte> bytes, const Anch
         // and compare the resulting page CRC with the stored field's canonical substitution.
         const auto embedded =
             get<std::uint32_t, kWalFrameCrcOffset>(in) ^ shift_crc(kEmbeddedPageShift, *prefix_crc);
-        const auto stored = get<std::uint32_t, kPageCrcOffset>(image);
-        return embedded == (stored ^ shift_crc(kPageCrcShift, stored));
+        return embedded == page_crc_with_stored_field(image);
     });
     if (!page) {
         return std::unexpected(std::move(page.error()));

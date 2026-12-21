@@ -7821,6 +7821,9 @@ void paged_join_parity(const Scratch& scratch) {
         take(database.execute("CREATE TABLE paged_empty_fixed (id BIGINT NOT NULL)"));
         take(database.execute("CREATE TABLE paged_product (id BIGINT PRIMARY KEY, qty BIGINT NOT NULL) "
                               "STORAGE COLUMN"));
+        take(database.execute("CREATE TABLE paged_copies (k BIGINT NOT NULL, position BIGINT NOT NULL)"));
+        take(database.execute("INSERT INTO paged_copies VALUES "
+                              "(1,-16),(1,-15),(1,-14),(1,-13),(1,-12),(1,-11),(1,-10),(1,-9),(0,0),(4,16)"));
         take(database.execute("INSERT INTO paged_left VALUES (3, 5, ?), (1, NULL, 'none'), "
                               "(8, 5, 'duplicate'), (7, -1, 'left only')",
                               std::string(9'000, 'p')));
@@ -7865,6 +7868,12 @@ void paged_join_parity(const Scratch& scratch) {
                   "FROM paged_left l FULL JOIN paged_right r ON l.k = r.k "
                   "ORDER BY l.id DESC, n OFFSET 2 ROWS FETCH NEXT 3 ROWS ONLY");
     verify(paged, "SELECT COUNT(*) FROM paged_product a JOIN paged_product b ON a.id = b.id");
+    verify(paged, "SELECT * FROM paged_product a JOIN paged_product b ON a.id = b.id "
+                  "WHERE (a.id,b.qty) = (4000,4)");
+    // The repeated right keys force pair cells beyond their resident page windows,
+    // but keep the grouped intermediate within the bounded resident membership map.
+    verify(paged, "SELECT d.position,COUNT(*),SUM(a.id),MIN(a.qty) FROM paged_product a "
+                  "JOIN paged_copies d ON a.qty=d.k GROUP BY d.position ORDER BY d.position");
     verify(paged, "SELECT a.id AS left_id, b.id AS right_id FROM paged_product a "
                   "JOIN paged_product b ON a.id = b.id ORDER BY right_id DESC, left_id "
                   "OFFSET 5 ROWS FETCH NEXT 7 ROWS ONLY");
@@ -7938,6 +7947,15 @@ void paged_join_parity(const Scratch& scratch) {
                   "(SELECT COUNT(*) FROM paged_product) FROM paged_left FETCH FIRST ROW ONLY");
     verify(paged, "SELECT 1 / (a.id - a.id) FROM paged_product a CROSS JOIN paged_product b "
                   "FETCH FIRST 0 ROWS ONLY");
+    constexpr auto pair_limit =
+        "SELECT SUM(9223372036854775807 + a.id) FROM paged_product a JOIN paged_product b ON a.qty=b.qty";
+    const auto capped = memory.query(pair_limit);
+    const auto capped_paged = paged.query(pair_limit);
+    require(!capped && !capped_paged && capped.error().code == ErrorCode::limit &&
+                capped_paged.error().code == capped.error().code &&
+                capped.error().message == "JOIN intermediate exceeds row or cell limit" &&
+                capped_paged.error().message == capped.error().message,
+            "packed pair admission rejects the full intermediate before the aggregate failure");
     for (const auto* sql : {"SELECT l.id FROM paged_left l JOIN paged_right r "
                             "ON 1 / (l.id - 3) = r.rid FETCH FIRST 1 ROW ONLY",
                             "SELECT 1 / (a.id - a.id) FROM paged_product a CROSS JOIN paged_product b "
@@ -8272,6 +8290,15 @@ void paged_sort_payload_parity(const Scratch& scratch) {
                     std::ranges::equal(first.rows, second.rows, {}, &Row::values, &Row::values),
                 "paged comparison keys and DISTINCT preserve typed window results");
     };
+    constexpr auto identity_stream = "SELECT * FROM payloads OFFSET 1 ROW FETCH FIRST 4 ROWS ONLY";
+    compare(identity_stream);
+    const std::array<Value, 1> extra{std::int64_t{0}};
+    const auto rejected_identity = memory.query(identity_stream, extra);
+    const auto rejected_identity_pages = paged.query_pages(identity_stream, extra);
+    require(!rejected_identity && !rejected_identity_pages &&
+                rejected_identity.error().code == rejected_identity_pages.error().code &&
+                rejected_identity.error().message == rejected_identity_pages.error().message,
+            "identity projection preserves final parameter rejection and exposes no page reader");
     compare("SELECT body FROM payloads ORDER BY body DESC OFFSET 3 ROWS FETCH FIRST 2 ROWS ONLY");
     compare("SELECT DISTINCT body FROM payloads OFFSET 21 ROWS FETCH FIRST 2 ROWS ONLY");
     compare("SELECT DISTINCT sort_key, body FROM payloads ORDER BY sort_key NULLS LAST, body DESC "
@@ -8296,6 +8323,7 @@ void paged_sort_payload_parity(const Scratch& scratch) {
 
     auto transaction = take(paged.begin_transaction());
     auto pages = take(transaction.query_pages("SELECT body FROM payloads ORDER BY body"));
+    auto identity_pages = take(transaction.query_pages(identity_stream));
     transaction.rollback();
     auto deletion = take(paged.execute_pages("DELETE FROM payloads WHERE id = 0"));
     require(deletion.affected_rows() == 1 && !take(deletion.next()),
@@ -8316,6 +8344,19 @@ void paged_sort_payload_parity(const Scratch& scratch) {
     }
     require(batches > 1 && visited == row_count && !take(pages.next()),
             "end of stream is repeatable and contains every retained row");
+    const auto expected_identity = take(memory.query(identity_stream));
+    require(std::ranges::equal(identity_pages.columns(), expected_identity.columns),
+            "streaming full-row projection retains the original labels");
+    std::size_t identity_visited = 0;
+    while (const auto next = take(identity_pages.next())) {
+        for (const auto& row : *next) {
+            require(identity_visited < expected_identity.rows.size() &&
+                        row.values == expected_identity.rows[identity_visited++].values,
+                    "the transferred cursor rows retain their complete payload after snapshot release");
+        }
+    }
+    require(identity_visited == expected_identity.rows.size(),
+            "streaming ownership preserves OFFSET and FETCH across private output pages");
     auto writer = take(paged.begin_transaction());
     take(writer.execute("UPDATE payloads SET sort_key = 'private' WHERE id = 1"));
     auto private_pages = take(writer.query_pages("SELECT sort_key FROM payloads WHERE id = 1"));
