@@ -1902,12 +1902,12 @@ void retained_redo_prefix(const Scratch& scratch) {
     }
 }
 
-/// Construct the aligned intent and complete seal from independent canonical full-image frames.
-std::vector<std::byte> tail_intent_archive(TestIdentity identity, TestRoot base, TestRoot target,
-                                           std::span<const TestImage> pages) {
+/// Bind independent canonical full-image frames into the exact metadata-only record.
+std::vector<std::byte> intent_metadata(TestIdentity identity, TestRoot base, TestRoot target,
+                                       std::span<const TestImage> pages, std::uint8_t publication) {
     auto logical = redo(identity, base, target, pages);
     auto header = std::span{logical}.first(kWalHeaderBytes);
-    store(header, 111, 2, 1);
+    store(header, 111, publication, 1);
     store(header, 104, 0, 4);
     store(header, 104, checksum(header), 4);
     seal_footer(logical);
@@ -1915,6 +1915,14 @@ std::vector<std::byte> tail_intent_archive(TestIdentity identity, TestRoot base,
     std::vector<std::byte> result;
     result.append_range(header);
     result.append_range(footer);
+    return result;
+}
+
+/// Construct the aligned intent and complete seal from independent canonical full-image frames.
+std::vector<std::byte> tail_intent_archive(TestIdentity identity, TestRoot base, TestRoot target,
+                                           std::span<const TestImage> pages) {
+    auto result = intent_metadata(identity, base, target, pages, 2);
+    const auto ordered_crc = load(std::span{result}.last(kFooterBytes), 24, 4);
     const auto prepared_crc = checksum(result);
     result.resize(kPageBytes);
     std::array<std::byte, 48> seal{};
@@ -1922,7 +1930,7 @@ std::vector<std::byte> tail_intent_archive(TestIdentity identity, TestRoot base,
     store(seal, 8, target.generation);
     store(seal, 16, pages.size());
     store(seal, 24, target.high_water);
-    store(seal, 32, load(footer, 24, 4), 4);
+    store(seal, 32, ordered_crc, 4);
     store(seal, 36, prepared_crc, 4);
     store(seal, 40, checksum(seal), 4);
     result.append_range(seal);
@@ -1955,6 +1963,15 @@ struct TailIntentFixture {
 
     [[nodiscard]] std::vector<std::byte> sealed_wal() const {
         return tail_intent_archive(original.identity, original.base, target, images);
+    }
+
+    [[nodiscard]] std::vector<std::byte> cow_wal() const {
+        return intent_metadata(original.identity, original.base, target, images, 3);
+    }
+
+    [[nodiscard]] std::vector<std::byte> equal_base() const {
+        const std::array pages{original.original.front(), original.migrated.front()};
+        return checkpoint(original.identity, original.base, pages);
     }
 
     [[nodiscard]] paged::Anchor descriptor() const {
@@ -2065,6 +2082,123 @@ void tail_intent_recovery(const Scratch& scratch) {
     success(file->commit(fixture.descriptor(), fixture.images));
     file.reset();
     expect_pair(path, fixture.target_main(false), {});
+}
+
+/// Verify provisional rollback, exact roll-forward and strict post-retirement corruption admission.
+void cow_intent_recovery(const Scratch& scratch) {
+    const TailIntentFixture fixture;
+    const auto path = scratch.path("cow-intent-recovery");
+    const auto log = wal_path(path);
+    const auto base = fixture.base_main();
+    const auto equal_base = fixture.equal_base();
+    const auto provisional = fixture.provisional_main();
+    const auto target = fixture.target_main(false);
+    const auto marker = fixture.cow_wal();
+    const auto base_descriptor = fixture.original.descriptor(fixture.original.base);
+    const auto recover = [&](std::span<const std::byte> reached, std::span<const std::byte> wal,
+                             const paged::Anchor& expected, const std::vector<std::byte>& expected_main) {
+        write_file(path, reached);
+        write_file(log, wal);
+        const auto opened = take(paged::File::open(path));
+        require(take(opened->anchor()) == expected,
+                "COW intent selects its independently checked generation");
+        expect_pair(path, expected_main, {});
+    };
+    const auto reject = [&](std::span<const std::byte> reached, std::span<const std::byte> wal,
+                            ErrorCode error = ErrorCode::corruption) {
+        write_file(path, reached);
+        write_file(log, wal);
+        const auto opened = paged::File::open(path);
+        require(!opened && opened.error().code == error, "contradictory COW authority must reject");
+        require(std::ranges::equal(read_file(path), reached) && std::ranges::equal(read_file(log), wal),
+                "rejected COW authority preserves both files");
+    };
+
+    require(marker.size() == kWalHeaderBytes + kFooterBytes, "independent COW marker has no image frames");
+    write_file(path, base);
+    write_file(log, {});
+    auto file = take(paged::File::open(path, {.enable_cow_commit = true}));
+    auto historical = take(file->pin_root_epoch());
+    success(file->commit(fixture.descriptor(), fixture.images));
+    TestImage historical_bytes{};
+    success(file->read_snapshot_page(*historical, historical->anchor().root, paged::PageKind::root_set,
+                                     historical_bytes));
+    require(historical_bytes == fixture.original.migrated.front() &&
+                take(file->anchor()) == fixture.descriptor(),
+            "live COW publication preserves the exact older snapshot root");
+    file.reset();
+    expect_pair(path, target, {});
+
+    // Neither a short header nor a short footer can authorize an extra physical extent.
+    for (const auto count :
+         {std::size_t{0}, std::size_t{27}, kWalHeaderBytes - 1, kWalHeaderBytes, marker.size() - 1}) {
+        recover(base, std::span{marker}.first(count), base_descriptor, base);
+        reject(provisional, std::span{marker}.first(count));
+    }
+    recover(base, marker, base_descriptor, base);
+    recover(std::span{provisional}.first(base.size() + kPageBytes + 49), marker, base_descriptor, base);
+    recover(provisional, marker, fixture.descriptor(), target);
+    recover(target, marker, fixture.descriptor(), target);
+    // The marker remains provisional until retirement: a complete-looking target anchor is not enough.
+    auto short_home = target;
+    short_home.resize(base.size() + kPageBytes + 49);
+    recover(short_home, marker, base_descriptor, equal_base);
+    auto bad_home = target;
+    bad_home[base.size() + 11] ^= std::byte{1};
+    recover(bad_home, marker, base_descriptor, equal_base);
+    auto wrong_digest = provisional;
+    const auto different = page(fixture.original.identity, 7, 3, 3, std::array{std::byte{0x41}});
+    std::ranges::copy(different, std::span{wrong_digest}.subspan(base.size()).begin());
+    recover(wrong_digest, marker, base_descriptor, base);
+    auto torn_peer = target;
+    torn_peer[kPageBytes + 64] ^= std::byte{1};
+    recover(torn_peer, marker, fixture.descriptor(), target);
+    torn_peer.resize(base.size() + 51);
+    recover(torn_peer, marker, base_descriptor, equal_base);
+
+    auto damaged_marker = marker;
+    damaged_marker[104] ^= std::byte{1};
+    reject(provisional, damaged_marker);
+    damaged_marker = marker;
+    damaged_marker.back() ^= std::byte{1};
+    reject(provisional, damaged_marker);
+    damaged_marker = marker;
+    damaged_marker.push_back(std::byte{});
+    reject(provisional, damaged_marker);
+    auto bad_base = provisional;
+    bad_base[64] ^= std::byte{1}; // The exact preserved base parity anchor must survive.
+    reject(bad_base, marker);
+    bad_base = provisional;
+    bad_base[kDataStart + kPageBytes + 12] ^= std::byte{1};
+    reject(bad_base, marker);
+    bad_base = provisional;
+    const auto unrelated = anchor(fixture.original.identity, {8, 2, 2, 1});
+    std::ranges::copy(unrelated, std::span{bad_base}.subspan(kPageBytes).begin());
+    reject(bad_base, marker);
+    bad_base = provisional;
+    bad_base.push_back(std::byte{});
+    reject(bad_base, marker);
+    // A checked full digest cannot authorize a contradictory typed target boundary.
+    auto wrong_pages = fixture.images;
+    wrong_pages.back() =
+        alternating_root_set(fixture.original.identity, fixture.target, {2, 1, 1, 1}, {4, 3});
+    auto wrong_boundary = base;
+    wrong_boundary.append_range(std::as_bytes(std::span{wrong_pages}));
+    const auto wrong_marker =
+        intent_metadata(fixture.original.identity, fixture.original.base, fixture.target, wrong_pages, 3);
+    reject(wrong_boundary, wrong_marker);
+
+    // An acknowledged, retired commit cannot be silently rolled back after anchor damage.
+    auto acknowledged_damage = target;
+    acknowledged_damage[kPageBytes + 64] ^= std::byte{1};
+    reject(acknowledged_damage, {});
+    write_file(path, provisional);
+    write_file(log, marker);
+    const auto quota = kWalHeaderBytes + fixture.images.size() * kFrameBytes + kFooterBytes - 1;
+    const auto limited = paged::File::open(path, {.wal_bytes = quota});
+    require(!limited && limited.error().code == ErrorCode::limit,
+            "COW metadata does not bypass complete logical quota");
+    expect_pair(path, provisional, marker);
 }
 
 struct CompactWalFixture {
@@ -3618,6 +3752,217 @@ void interrupted_tail_intent(const Scratch& scratch) {
     expect_pair(path, fixture.target_main(false), {});
 }
 
+/// Exercise every reached COW intent barrier and both recovery branches, including restarted repair.
+void interrupted_cow_intent(const Scratch& scratch) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const TailIntentFixture fixture;
+    const auto base = fixture.base_main();
+    const auto marker = fixture.cow_wal();
+    const auto target = fixture.target_main(false);
+    const auto base_descriptor = fixture.original.descriptor(fixture.original.base);
+    const auto begin = static_cast<std::uint64_t>(base.size());
+    const paged::Limits limits{.enable_cow_commit = true};
+    const auto path = scratch.path("cow-intent-cuts");
+    const auto log = wal_path(path);
+    const auto prepare = [&](const paged::Limits& selected) {
+        write_file(path, base);
+        write_file(log, {});
+        return take(paged::File::open(path, selected));
+    };
+    const std::array cuts{CutPoint{"cow-marker-header", true, write, before, 0, 1, 21, false},
+                          CutPoint{"cow-marker-footer", true, write, before, kWalHeaderBytes, 1, 19, false},
+                          CutPoint{"cow-marker-sync-before", true, sync, before, 0, 1, 0, false},
+                          CutPoint{"cow-marker-sync-after", true, sync, after, 0, 1, 0, false},
+                          CutPoint{"cow-home-prefix", false, write, before, begin, 1, kPageBytes + 19, false},
+                          CutPoint{"cow-home-complete", false, write, after, begin, 1, 0, true},
+                          CutPoint{"cow-anchor-prefix", false, write, before, kPageBytes, 1, 51, true},
+                          CutPoint{"cow-anchor-complete", false, write, after, kPageBytes, 1, 0, true},
+                          CutPoint{"cow-home-sync-before", false, sync, before, 0, 1, 0, true},
+                          CutPoint{"cow-home-sync-after", false, sync, after, 0, 1, 0, true},
+                          CutPoint{"cow-retire-before", true, resize, before, 0, 2, 0, true},
+                          CutPoint{"cow-retire-after", true, resize, after, 0, 2, 0, true},
+                          CutPoint{"cow-retire-sync-before", true, sync, before, 0, 2, 0, true},
+                          CutPoint{"cow-retire-sync-after", true, sync, after, 0, 2, 0, true}};
+    auto staged = take(paged::StagedPageImages::create(fixture.images.size()));
+    success(staged.append(std::span{fixture.images}));
+    for (const auto& cut : cuts) {
+        auto file = prepare(limits);
+        Injection injection{cut, cut.wal ? log : path};
+        injection.after_wal_arm = cut.wal;
+        fault::Observer observer{&injection, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto outcome = file->commit(fixture.descriptor(), staged);
+            require(injection.fired && !outcome && outcome.error().code == ErrorCode::indeterminate,
+                    "an armed COW intent failure poisons the owner");
+        }
+        const auto archive = read_file(log);
+        require(archive.size() <= marker.size() &&
+                    std::ranges::equal(archive, std::span{marker}.first(archive.size())),
+                "COW fault leaves only the exact independently checked marker prefix");
+        file.reset();
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) == (cut.recovers_target ? fixture.descriptor() : base_descriptor),
+                "live COW cuts reconcile exact home data or their untouched base");
+        file.reset();
+        expect_pair(path, cut.recovers_target ? target : base, {});
+    }
+
+    // Force interrupted rollback with a premature valid target anchor and incomplete fresh data.
+    auto partial_home = target;
+    partial_home.resize(base.size() + kPageBytes + 49);
+    const auto equal_base = fixture.equal_base();
+    for (const auto& cut : {CutPoint{"cow-restore-prefix", false, write, before, kPageBytes, 1, 51, false},
+                            CutPoint{"cow-restore-truncate", false, resize, after, 0, 1, 0, false},
+                            CutPoint{"cow-restore-sync", false, sync, before, 0, 1, 0, false},
+                            CutPoint{"cow-restore-retirement", true, resize, before, 0, 1, 0, false}}) {
+        write_file(path, partial_home);
+        write_file(log, marker);
+        Injection injection{cut, cut.wal ? log : path};
+        fault::Observer observer{&injection, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto reopened = paged::File::open(path);
+            require(injection.fired && !reopened && reopened.error().code == ErrorCode::indeterminate,
+                    "interrupted COW rollback retains prepared repair authority");
+        }
+        auto file = take(paged::File::open(path));
+        require(take(file->anchor()) == base_descriptor, "COW rollback retries to the exact durable base");
+        file.reset();
+        expect_pair(path, equal_base, {});
+    }
+
+    const auto provisional = fixture.provisional_main();
+    for (const auto& cut : {CutPoint{"cow-repair-prefix", false, write, before, kPageBytes, 1, 51, true},
+                            CutPoint{"cow-repair-sync", false, sync, before, 0, 1, 0, true},
+                            CutPoint{"cow-repair-retirement", true, resize, before, 0, 1, 0, true}}) {
+        write_file(path, provisional);
+        write_file(log, marker);
+        Injection injection{cut, cut.wal ? log : path};
+        fault::Observer observer{&injection, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto reopened = paged::File::open(path);
+            require(injection.fired && !reopened && reopened.error().code == ErrorCode::indeterminate,
+                    "COW roll-forward remains authorized across interrupted anchor repair");
+        }
+        auto file = take(paged::File::open(path));
+        require(take(file->anchor()) == fixture.descriptor(), "COW repair retries to the exact target");
+        file.reset();
+        expect_pair(path, target, {});
+    }
+
+    write_file(path, provisional);
+    write_file(log, marker);
+    for (const auto boundary : {before, after}) {
+        const CutPoint read_cut{"cow-recovery-read", false, read, boundary, begin, 1, 0, false};
+        Injection failed_read{read_cut, path};
+        fault::Observer read_observer{&failed_read, Injection::observe, true};
+        {
+            const fault::ObserverScope scope(read_observer);
+            const auto reopened = paged::File::open(path);
+            require(failed_read.fired && !reopened && reopened.error().code == ErrorCode::io,
+                    "a reached transport failure does not authorize provisional rollback");
+        }
+        expect_pair(path, provisional, marker);
+    }
+
+    // Independent transport counters distinguish the metadata mode from ordinary framed redo.
+    struct CowTrace {
+        const std::filesystem::path& path;
+        const std::filesystem::path& log;
+        bool armed = false;
+        std::size_t sync_count = 0;
+        std::size_t pre_arm_wal_syncs = 0;
+        std::array<char, 5> order{};
+        std::uint64_t wal_written = 0;
+        std::uint64_t main_written = 0;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& trace = *static_cast<CowTrace*>(context);
+            if (event.boundary == before) {
+                if (event.operation == write && event.path == trace.log) {
+                    trace.armed = true;
+                    trace.wal_written += event.requested;
+                } else if (event.operation == write && event.path == trace.path) {
+                    trace.main_written += event.requested;
+                }
+                if (event.operation == sync) {
+                    if (!trace.armed && event.path == trace.log) {
+                        ++trace.pre_arm_wal_syncs;
+                    } else if (trace.armed && (event.path == trace.path || event.path == trace.log)) {
+                        if (trace.sync_count < trace.order.size()) {
+                            trace.order[trace.sync_count] = event.path == trace.path ? 'M' : 'W';
+                        }
+                        ++trace.sync_count;
+                    }
+                }
+            }
+            return {};
+        }
+    };
+
+    for (const auto use_cow : {true, false}) {
+        const paged::Limits selected{.enable_cow_commit = true, .cow_commit_min_frames = use_cow ? 1U : 4U};
+        auto file = prepare(selected);
+        CowTrace trace{path, log};
+        fault::Observer observer{&trace, CowTrace::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            success(file->commit(fixture.descriptor(), staged));
+        }
+        require(trace.sync_count == 3 && std::string_view{trace.order.data(), trace.sync_count} == "WMW" &&
+                    (use_cow ? trace.wal_written == marker.size() : trace.wal_written > marker.size()) &&
+                    trace.main_written == (fixture.images.size() + 1) * kPageBytes,
+                "COW writes only 160 marker bytes and uses WMW; threshold fallback retains framed redo");
+        file.reset();
+        expect_pair(path, target, {});
+        if (use_cow) {
+            std::cout << "V3 COW commit witness: " << trace.wal_written << " WAL bytes, "
+                      << trace.main_written << " main bytes, "
+                      << std::string_view{trace.order.data(), trace.sync_count} << '\n';
+        }
+    }
+
+    // An existing installed redo prefix is immutable until its own retirement boundary succeeds.
+    auto file = prepare({.retain_small_redo = true, .enable_cow_commit = true});
+    const auto& original = fixture.original;
+    success(file->commit(original.descriptor(original.target), original.successor));
+    const auto retained =
+        aligned_redo(redo(original.identity, original.base, original.target, original.successor, true));
+    expect_pair(path, original.target_main(false), retained);
+    const TestRoot fourth{4, 5, 5, 1};
+    const std::array<TestImage, 3> next{
+        page(original.identity, 7, 3, 4, std::array{std::byte{0x76}}),
+        page(original.identity, 3, 4, 4, std::array{std::byte{0x64}}),
+        alternating_root_set(original.identity, fourth, original.target, {4, 4}),
+    };
+    const CutPoint drain_cut{"cow-prefix-retirement", true, resize, before, 0, 1, 0, false};
+    Injection failed_drain{drain_cut, log};
+    fault::Observer drain_observer{&failed_drain, Injection::observe};
+    {
+        const fault::ObserverScope scope(drain_observer);
+        const auto rejected = file->commit(original.descriptor(fourth), next);
+        require(failed_drain.fired && !rejected && rejected.error().code == ErrorCode::io &&
+                    take(file->anchor()) == original.descriptor(original.target),
+                "failed retained-prefix retirement is a definite pre-arm COW failure");
+    }
+    expect_pair(path, original.target_main(false), retained);
+    CowTrace trace{path, log};
+    fault::Observer observer{&trace, CowTrace::observe};
+    {
+        const fault::ObserverScope scope(observer);
+        success(file->commit(original.descriptor(fourth), next));
+    }
+    require(trace.pre_arm_wal_syncs == 1 && trace.wal_written == marker.size() && trace.sync_count == 3 &&
+                std::string_view{trace.order.data(), trace.sync_count} == "WMW",
+            "successful retry synchronizes retained retirement before the new COW marker");
+    file.reset();
+    const std::array pages{original.successor.front(), original.migrated.front(), next[0], next[1], next[2]};
+    expect_pair(path, alternating_checkpoint(original.identity, fourth, original.target, pages), {});
+}
+
 /// Observe exact compact stream prefixes, complete recovery and ordinary framing fallback.
 void interrupted_compact_wal(const Scratch& scratch) {
     using enum fault::Boundary;
@@ -4015,6 +4360,7 @@ int main() {
         compact_wal_recovery(scratch);
         retained_redo_prefix(scratch);
         tail_intent_recovery(scratch);
+        cow_intent_recovery(scratch);
         compact_wal_alternating_peer(scratch);
         recover_reclaimed_pages(scratch);
         live_reclamation_selection(scratch);
@@ -4027,6 +4373,7 @@ int main() {
         interrupted_alternating_commit(scratch);
         interrupted_retained_redo(scratch);
         interrupted_tail_intent(scratch);
+        interrupted_cow_intent(scratch);
         interrupted_compact_wal(scratch);
         interrupted_staged_commit(scratch, fixture);
         interrupted_large_staged_commit(scratch, fixture);

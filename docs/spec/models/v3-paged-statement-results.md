@@ -230,6 +230,35 @@ observations. Verify exact ties and secondary keys, signed extrema, explicit
 NULL options, full and exhausted windows, source layout transitions, work
 rejection, and both completion interfaces.
 
+### Reuse for completed relational inputs
+
+The same bounded compact payload operator can consume a completed paged
+relational row stage from the ordinary binder and matcher. Require an
+ordinary ungrouped, unranked, unfiltered blocking SELECT with explicit sort
+keys, no DISTINCT or existence-only projection and only direct projected
+non-null BIGINT source columns. The exact completed input row count replaces
+the cursor high-water upper bound. The count must exceed the existing
+resident-prefix limit, and the same `C = min(input count, query row cap,
+query cell cap / P)` and combined 4 MiB allowance govern the candidate.
+Use the unchanged compact allocation, initialized-prefix collection,
+qualified non-arithmetic row carrier, comparator and window delivery.
+Only the existing ordinary row projector appends admitted rows, preserving
+its logical work and row/cell limits. An ordinary failure before sorting or
+an exhausted output window retains its existing priority. A declined
+allocation or incomplete descriptor leaves the ordinary materialization and
+paged sort path untouched. The completed relational input owners outlive the
+new payload through the statement and are not borrowed by the result.
+
+The input staging and matching costs remain independent of this refinement.
+After a completed input of `N` rows with `P` projected lanes, representation
+and sorting bounds are the same as the existing compact scalar strategy.
+The alternative uses the same separate bounded result-sort allowance and
+cannot coexist with its ordinary payload and compact-key caches. It does not
+spend the shared right-key or row leases. Check full and sliced results,
+including ties, signed ordering, exact work-limit rejection, nullable and
+non-integer fallback, and both completion APIs. Use paired measurements of
+large joined inputs that previously spilled the projected row sort.
+
 A fixed-width radix sort can meet the linear input/output bound for a bounded
 key count, and a checked dense key span can justify direct indexing. Neither
 currently accounts for the native comparison-driven work schedule, including

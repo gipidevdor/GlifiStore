@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <concepts>
 #include <cstddef>
 #include <limits>
 #include <memory>
@@ -92,6 +93,49 @@ class ResidentOperatorBudget {
   private:
     const std::size_t capacity_;
     std::size_t available_;
+};
+
+/// Own a complete fixed-width array under the same statement credit as resident rows.
+/// The caller initializes every admitted coordinate before any read and retains the owner
+/// through the matching operation. Allocation failure retires the optional reservation.
+template <std::integral T>
+    requires(!std::same_as<T, bool>)
+class ResidentOperatorArray {
+  public:
+    ResidentOperatorArray(const ResidentOperatorArray&) = delete;
+    ResidentOperatorArray& operator=(const ResidentOperatorArray&) = delete;
+    ResidentOperatorArray(ResidentOperatorArray&&) noexcept = default;
+
+    [[nodiscard]] static std::optional<ResidentOperatorArray> try_open(ResidentOperatorBudget& budget,
+                                                                       std::size_t count) noexcept {
+        if (count == 0 || count > budget.available() / sizeof(T)) {
+            return std::nullopt;
+        }
+        ResidentOperatorBudget::Lease credit(&budget);
+        if (!credit.reserve(count * sizeof(T))) {
+            return std::nullopt;
+        }
+        try {
+            auto values = std::make_unique_for_overwrite<T[]>(count);
+            return ResidentOperatorArray(std::move(credit), std::move(values), count);
+        } catch (const std::bad_alloc&) {
+            return std::nullopt;
+        }
+    }
+
+    [[nodiscard]] std::span<T> cells() & noexcept {
+        return {values_.get(), count_};
+    }
+
+  private:
+    ResidentOperatorArray(ResidentOperatorBudget::Lease credit, std::unique_ptr<T[]> values,
+                          std::size_t count) noexcept
+        : credit_(std::move(credit)), values_(std::move(values)), count_(count) {}
+
+    // The array retires before its reservation by reverse member destruction.
+    ResidentOperatorBudget::Lease credit_;
+    std::unique_ptr<T[]> values_;
+    const std::size_t count_;
 };
 
 /// One database-wide credit pool. Claims never wait for available credit.

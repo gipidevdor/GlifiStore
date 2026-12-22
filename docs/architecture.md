@@ -114,7 +114,11 @@ pages remain protected until those readers release their owners.
 The memory catalog shares immutable schema, row-directory sections and
 column blocks across snapshots. File-backed SQL resolves rows and metadata
 from checked pages and bounds row payload throughout private preparation.
-Automatic placement, background consolidation and record-level write
+For eligible dense BIGINT tables, explicit incremental consolidation
+preserves the segment identity, clean groups, row versions and logical
+revision, replacing only dirty groups and affected locator paths.
+[Incremental column groups](spec/models/v3-incremental-column-groups.md).
+Automatic placement, background consolidation and general predicate-level
 conflict detection remain product work.
 
 ## Storage modes
@@ -165,6 +169,14 @@ partial native transfers. [Alternating anchor model](spec/models/v3-alternating-
 [Bounded commit transfers](spec/models/v3-bulk-commit-transfer.md) ·
 [Native observations](../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md)
 
+With `enable_cow_commit`, an admitted fresh contiguous tail uses a
+160-byte metadata intent, binding the exact predecessor and target roots
+and the complete virtual ordered image stream. Recovery validates the
+provisional target before selecting it or restoring the checked predecessor.
+The protocol retains ordered WAL, main-file and WAL retirement
+synchronizations. Other destination geometries use their existing
+checked protocols. [COW intent](spec/models/v3-cow-intent.md)
+
 `reclaim_pages()` makes selected unreachable internal addresses eligible for
 reuse. It requires a checked graph and a safe reader horizon, publishes the
 credits through the same WAL protocol and leaves the file high water intact.
@@ -195,7 +207,14 @@ completing a file-backed statement therefore have different progress
 properties. Native atomic metadata, shared-owner
 lifetime, blocking worker coordination and storage I/O each have their
 own progress contract. The dependency protocol uses table granularity.
-Serializable isolation remains a separate verification obligation.
+The admitted exact-hit path validates stable RowIds and record versions.
+With `enable_group_commit`, up to eight overlapping compatible callers
+with at most 64 disjoint edited keys share one durable publication under
+the same writer authority. The ordinary table dependency guard governs
+other SQL histories. General predicate validation and serializable isolation
+remain separate verification obligations.
+[Exact-hit dependencies](spec/models/v3-row-version-validation.md) ·
+[Bounded group commit](spec/models/v3-bounded-group-commit.md) ·
 [Durable SQL snapshots](spec/models/v3-durable-sql-snapshots.md)
 
 ## Parallel execution

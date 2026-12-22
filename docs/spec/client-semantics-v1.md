@@ -157,8 +157,10 @@ come from the supplying row and have their own binding domain.
 ## Snapshots and commits
 
 A transaction pins the committed generation present when it begins. Its own changes
-are visible to it. Other commits do not change its snapshot. Commit publishes one
-new generation after the persistence boundary succeeds. An unfinished transaction
+are visible to it. Other commits do not change its snapshot. A successful write
+commit publishes a new generation after the persistence boundary succeeds. The
+optional bounded group commit profile may publish one generation for multiple
+overlapping compatible writes. An unfinished transaction
 rolls back when destroyed; rollback discards private state and does not write a
 compensating transaction.
 
@@ -179,6 +181,15 @@ publication remain ordered under one writer authority. See
 [table validation](models/concurrent-table-writers.md) and
 [row-version validation](models/v3-row-version-validation.md).
 Read-only transactions must not manufacture a new write generation.
+
+`DatabaseOptions::enable_group_commit` admits at most eight overlapping
+writers with exact-hit unchanged-key histories on the same table and at most
+64 distinct keys in the group. The leader validates actual row and snapshot
+owners and publishes the union once before any member acknowledges. Incompatible
+requests retain their ordinary independent outcomes in the captured order.
+The optional common preparation result follows the [group model](models/v3-bounded-group-commit.md).
+The published generation still identifies a logical database version, with
+several disjoint acknowledged transactions potentially sharing it.
 
 Pure V3 placement advances the physical table revision while retaining
 the logical revision. A writing transaction's observed-only tables compare
@@ -203,6 +214,12 @@ Acknowledgement is still after the complete durable home boundary.
 Unsealed interrupted tails can roll back under the checked original
 base; the complete seal binds the checked roll-forward target.
 See [sealed tail intent](models/v3-tail-intent.md).
+
+The opt-in `enable_cow_commit` profile admits a checked wholly fresh extension
+with a metadata-only provisional intent. It synchronizes WAL, the complete
+fresh pages and target anchor together, and WAL retirement. A complete
+prepared marker identifies the sole provisional transition during recovery.
+See [COW intent](models/v3-cow-intent.md).
 Explicit consolidation depends on the `COLUMN` and `HYBRID` tables with a
 nonempty delta in its captured snapshot. It publishes their new layouts
 together. Other tables retain their revisions, so disjoint writers can commit.

@@ -13,9 +13,12 @@ one complete redo transaction, synchronizes home pages and anchors,
 retires the WAL and then publishes its target. That contract remains the
 authority for the ordinary profile. The implemented
 [retained redo prefix](v3-retained-redo-prefix.md) amortizes retirement
-after fully synchronized home publication. Acknowledgement from WAL before
-home installation and grouping independently prepared members remain
-separate proposed transitions here.
+after fully synchronized home publication. The [bounded exact-hit group commit](v3-bounded-group-commit.md) refinement
+can combine overlapping disjoint row replacements into a single installed
+physical generation. The [metadata-only COW intent](v3-cow-intent.md) can
+transfer that complete fresh target without full-image redo. Acknowledgement
+from WAL before home installation and general multigeneration group
+membership remain separate proposed transitions here.
 
 ## Authority and state
 

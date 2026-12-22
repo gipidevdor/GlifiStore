@@ -96,7 +96,29 @@ class NativeFile {
 
     /// Delegate exact transfer with the backend's checked offset and completion loop.
     [[nodiscard]] Result<void> read(std::uint64_t offset, std::span<std::byte> bytes) const {
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+        if (auto admitted = backend_.admit_transfer(offset, bytes.size()); !admitted) {
+            return admitted;
+        }
+        const auto before = testing::observe(
+            {testing::Operation::read, testing::Boundary::before, observed_path_, offset, bytes.size(), 0});
+        if (before.effect != testing::Effect::proceed) {
+            assert(before.effect != testing::Effect::write_prefix);
+            return std::unexpected(testing::injected_error(before.effect));
+        }
+        if (auto transferred = backend_.read(offset, bytes); !transferred) {
+            return transferred;
+        }
+        const auto after = testing::observe({testing::Operation::read, testing::Boundary::after,
+                                             observed_path_, offset, bytes.size(), bytes.size()});
+        if (after.effect != testing::Effect::proceed) {
+            assert(after.effect != testing::Effect::write_prefix);
+            return std::unexpected(testing::injected_error(after.effect));
+        }
+        return {};
+#else
         return backend_.read(offset, bytes);
+#endif
     }
 
     /// Check the range before hooks, then expose a completed transfer or an injected prefix failure.

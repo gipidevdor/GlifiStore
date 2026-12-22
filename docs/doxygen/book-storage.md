@@ -424,7 +424,8 @@ witness pages is
 ```
 
 Manifest mode zero uses W = 1. Modes one and two use W = 3 and admit
-at most 768 rows per witness page. Each witness is two full 64-bit
+at most 768 rows per witness page. The mixed typed mode three selects
+the corresponding canonical witness geometry by row count. Each witness is two full 64-bit
 coordinates and each expanded page has a 40-byte role prefix.
 A body containing 768 witnesses occupies 12,328 bytes and therefore fits
 within P. Access to a logical ordinal verifies its immutable row witness
@@ -441,7 +442,11 @@ declared span must refer to the exact same qualified physical image.
 The physical mapping must be validated before the reader admits an
 individual inner group and tile. Every subsequently accessed tile receives
 its own validation. Parallel and scalar preparation share the logical
-encoder outcome and produce the same successful packing geometry.
+encoder outcome and produce the same successful packing geometry. Mode
+three binds each group to its exact SQL schema type and allows the
+established carrier geometry within its admitted shape. The complete
+reached tile is validated against that type's domain, including validity
+and declared precision.
 
 A column prefix with one million rows and 30 columns has T = 3,907,
 G = 559 and t_final = 1. Witness pages fall from 3,907 to 1,675.
@@ -466,11 +471,28 @@ under the same schema and logical consolidated prefix.
 [ADR 0076](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0076-v3-retained-row-placement.md)
 defines a further refinement for row-backed consolidation. Its
 guarded transition uses an exact retained catalog checkpoint and
-descriptor to change the consolidated prefix and table revision while
+descriptor to change the consolidated prefix and physical revision while
 sharing the previous row and index graph when the placement rule
-still selects rows. The implementation and empirical qualification of this refinement
-have their own evidence obligations. The campaigns examined in Section
-4.10 identify their respective candidate source manifests.
+still selects rows. Pure placement preserves logical contents, RowIds,
+row versions and the logical table revision under ADR 0086.
+
+The optional prepared consolidation profile also admits incremental
+replacement of dirty column groups under ADR 0088. It binds a checked
+predecessor extent and dense live RowIds, a nonnullable BIGINT schema
+of at most 32 columns and at most eight dirty 1,792-row groups.
+Dirty groups contain record overlays, newly appended positions or an
+extended partial prior group. Clean groups and unaffected directory
+subtrees retain their qualified page references. The writer emits the
+dirty witness and column pages, changes only the affected row-record
+locators and publishes one new immutable manifest. A full ordered
+checked traversal still validates reached clean tiles and witnesses.
+Only dirty cells require reconstruction and encoding. For `D` dirty
+groups and `C` columns this part of the work is `O(D × 1792 × C)`,
+in addition to the retained locator and validation scan and the changed
+tree paths. Ineligible shapes retain the complete staged path. The
+mixed-coordinate segment mode, fragmented RowIds and adaptive
+background consolidation require further placement refinements.
+[Incremental group model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-incremental-column-groups.md).
 
 See the [durable BIGINT segment model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-durable-column-segments.md),
 [block codec model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/bigint-column-block.md),
@@ -578,15 +600,22 @@ same snapshot, observe disjoint name sets and modify only their respective
 sets, the first commit preserves the dependency revisions of the second.
 Both transactions may commit in succession, subject to the remaining
 admission conditions. If both depend on a table changed by the first
-commit, even when they update different rows, the second fails the revision
-test. A conflict closes the rejected write transaction. Readers retain
+commit, even when they update different rows, the conservative revision
+test fails. A conflict closes the rejected write transaction. Readers retain
 their original snapshots throughout. A read-only commit releases its
 context without issuing a new generation.
 
-The contract establishes table-level optimistic dependency validation
-for admitted SQL operations and modeled schedules. General
-serializability and finer-grained conflict detection require their own
-proofs and verification.
+Pure placement preserves logical revisions. Replacements in the admitted
+exact-hit immutable-key BIGINT profile can further validate disjoint
+same-table changes using the original and current RowIds, row versions,
+values and unchanged predicate domain. General predicate, range and
+absence validation requires further proofs. With the opt-in group profile,
+one queued leader can prepare and durably publish a disjoint union of
+at most eight overlapping requests and 64 combined exact-hit keys.
+Incompatible requests use individual commit validation. The one
+catalog and file authority remains responsible for the complete target.
+[Exact-hit model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-row-version-validation.md) ·
+[Group commit model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-group-commit.md).
 
 ### Worked concurrent transaction schedule
 
@@ -643,7 +672,7 @@ and [publication model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/
 
 @image html book-storage-commit.svg "Figure 4.3. Mirrored durable acknowledgment and error transitions."
 
-The ordinary WAL represents at most one pending redo transaction. A complete wire
+The ordinary full-image WAL represents at most one pending redo transaction. A complete wire
 stream comprises a 128-byte header binding the base and target anchors
 to one database identity, distinct frames ordered by physical address,
 and a 32-byte footer binding the target generation, frame count and
@@ -769,16 +798,15 @@ can resume after torn or already completed home writes and anchor
 steps. Write authority requires the complete admission proof, including
 allocation, binding, frame and footer checks.
 
-### Alternating anchor qualification candidate
+### Alternating anchor protocol
 
 [ADR 0075](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0075-v3-alternating-durable-anchors.md)
-is accepted for native qualification. It defines an alternating mode
-alongside the mirrored protocol already represented by the retained
-native campaigns. The candidate source implements the new mode coordinates in the
-anchor, WAL and RootSet, together with the SQL writer's target mode.
-Acceptance as the production default requires integrated correctness,
-race and exact fault verification as well as comparative native
-measurements.
+defines the alternating mode alongside the mirrored protocol.
+Ordinary SQL publications use alternating anchors. The mode binds the
+anchor, WAL header and RootSet, with the original mirrored recovery
+authority for complete redo. The earlier accepted alternating-placement
+campaign measures this transition. Physical-media durability and
+the pinned protected performance environment remain separate obligations.
 
 The anchor tuple becomes `A_g = (generation, high_water, identity, root,
 mode)`. Mode zero preserves the canonical mirrored wire bytes. Mode
@@ -803,8 +831,8 @@ closed database with this unequal pair, including its zero-length WAL.
 An incomplete WAL header that reaches its complete descriptor binds
 to the exact selected base anchor before the recovery owner retires it.
 
-Complete synchronized redo continues to precede every home-file write.
-For an alternating target at generation g + 1, the writer installs the
+For ordinary alternating redo, complete synchronized redo precedes home-file
+writes. For a target at generation g + 1, the writer installs the
 after-images and one target anchor at slot s(g+1), synchronizes the main
 file, then retires and synchronizes the WAL. Since
 s(g+1) differs from s(g), the previously selected base remains
@@ -831,13 +859,52 @@ This transition eliminates one 16 KiB anchor write and one full main-file
 synchronization per ordinary alternating commit, reducing the number of
 mandatory full file synchronization requests from four to three. Recovery
 retains the two-copy repair. The O(FB) frame transfer cost and
-the deferred empty-WAL synchronization obligations still apply.
-Native qualification must measure the actual synchronization count and
-exercise each modeled interruption boundary, checking the precise error
-outcomes and recovered bytes. Candidate performance requires its own
-empirical evaluation.
+the deferred empty-WAL synchronization obligations still apply. The
+native fault fixtures verify modeled interruption boundaries, recovery
+and error outcomes. The accepted campaigns separately quantify durable
+timing and process-attributed resource use.
 
 See the [alternating anchor operational model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-alternating-durable-anchors.md).
+
+### Prepared fresh-tail intent and metadata-only COW
+
+Two optional intent modes avoid duplicated full page images when
+every prepared target page occupies the strict fresh tail above the
+checked base high water. The final image is the target RootSet at the
+last address, and both base and target have empty Reserve credit and
+allocator ledger sets. The original complete logical WAL quota remains
+authoritative. The sealed mode of ADR 0084 synchronizes the prepared
+intent, full tail, separate commit seal, target anchor and marker
+retirement in five ordered requests.
+
+With `enable_cow_commit`, ADR 0087 permits a 160-byte metadata-only
+prepared marker. The checked WAL publication discriminator at byte 111
+has value three. The 128-byte header binds the exact base and target
+anchors. The 32-byte footer binds generation, frame count and ordered
+digest over the virtual complete frames. The writer synchronizes the
+marker, writes the fresh data and target parity anchor followed by a
+common main-file synchronization, then retires and synchronizes the
+marker. Thus one admitted commit requests WAL, main and WAL full
+synchronization and transfers the data images only to the main file.
+Acknowledgment follows the last successful request. An ineligible
+placement keeps its existing complete or other admitted transport.
+
+Recovery of a complete prepared COW marker requires the exact untouched
+base parity anchor, checked base boundary and extent, and a permitted
+other slot. A complete canonical tail with matching ordered digest
+and checked target RootSet permits roll-forward. A short tail or one
+whose reached content fails its provisional checks permits restoration
+of the permitted peer and truncation to the exact base extent. Reached
+read errors, contradictory base state and unrelated valid peers reject.
+Both repair modes preserve the base until the armed repair succeeds.
+The empty-WAL mode continues to require the strict valid anchor pair
+and exact extent. These guards prevent a corrupted acknowledged target
+from invoking the provisional rollback authority. A group commit may
+use the COW profile when its complete combined plan independently
+admits the same fresh-tail conditions.
+
+See the [sealed tail intent model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-tail-intent.md)
+and the [metadata-only COW model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-cow-intent.md).
 
 ### Transfer granularity and synchronization cost
 
@@ -1045,6 +1112,9 @@ independent validation.
 | BIGINT block round trips, signed extrema, validity, packed groups and projected values | [column_block_tests.cpp](https://github.com/gipidevdor/GlifiStore/blob/main/tests/column_block_tests.cpp), [paged_catalog_writer_values_tests.cpp](https://github.com/gipidevdor/GlifiStore/blob/main/tests/paged_catalog_writer_values_tests.cpp) |
 | Root registration, stale owners, committed rows and reopen, rebase and rollback | [paged_epoch_tests.cpp](https://github.com/gipidevdor/GlifiStore/blob/main/tests/paged_epoch_tests.cpp), [v3_public_database_tests.cpp](https://github.com/gipidevdor/GlifiStore/blob/main/tests/v3_public_database_tests.cpp) |
 | Partial private writes, definite deferred sync failure, overlap, armed poison and replay | [concurrent_writer_fault_tests.cpp](https://github.com/gipidevdor/GlifiStore/blob/main/tests/concurrent_writer_fault_tests.cpp), [paged_storage_tests.cpp](https://github.com/gipidevdor/GlifiStore/blob/main/tests/paged_storage_tests.cpp) |
+| Group queue saturation, disjoint/stale/overlapping keys and common armed outcomes | [concurrent_writer_fault_tests.cpp](https://github.com/gipidevdor/GlifiStore/blob/main/tests/concurrent_writer_fault_tests.cpp) |
+| Metadata-only COW wire, crash and repeated recovery cuts | [paged_wire_tests.cpp](https://github.com/gipidevdor/GlifiStore/blob/main/tests/paged_wire_tests.cpp), [paged_storage_tests.cpp](https://github.com/gipidevdor/GlifiStore/blob/main/tests/paged_storage_tests.cpp), [paged_protocol_model_tests.cpp](https://github.com/gipidevdor/GlifiStore/blob/main/tests/paged_protocol_model_tests.cpp) |
+| Incremental dirty-group rewrites, reused qualified pages and pinned epochs | [paged_catalog_writer_tests.cpp](https://github.com/gipidevdor/GlifiStore/blob/main/tests/paged_catalog_writer_tests.cpp) |
 
 The `--durable-read-overlap` fault fixture in
 `concurrent_writer_fault_tests.cpp` uses controlled pauses during
@@ -1141,7 +1211,7 @@ retains checked row-backed pages during logical consolidation. Consolidation
 changes from 8.013 to 0.661 s, main extent from 2,570 to 1,288.5 MiB and
 attributed writes from 9,755.875 to 4,885.125 MiB. The consolidated scan with
 reopen and verification reaches 0.411 s against 0.422 s for reference.
-The [final campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-alternating-placement-2026-12-22/README.md)
+The [historical campaign](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-alternating-placement-2026-12-22/README.md)
 retains the separate 32 MiB control and acknowledges the single-pair limit.
 
 The subsequent compact-redo and checked-source campaign keeps the
@@ -1151,17 +1221,47 @@ framing reduces attributed writes in the 1,000-row CRUD control from
 reduce attributed writes from 7.625 to 4.625 MiB. Median mixed writer
 service declines and write P95 rises; the retained report distinguishes
 those latency controls from reduced byte traffic. Large staged transfers
-retain their fixed frame geometry. The [compact-redo paired record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md)
+retain their fixed frame geometry. The [compact-redo paired record](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md)
 retains the independent reconstruction and native resource evidence.
+
+### Dedicated COW and incremental placement observations
+
+The latest optional COW campaign compares ordinary and intent modes
+on the preceding and candidate native Release source, separately
+from the ordinary system profile. In the 1,000,000 × 30 fixture the
+non-timed I/O witness records the same main-file transfer of
+186,974,208 bytes and 11,411 fresh pages with both ordinary and COW
+writers. The requested WAL bytes decrease from 187,231,848 to 160.
+The synchronization order remains WAL, main, WAL in both arms. In
+five paired timing observations, commit and checkpoint P50 decreases
+from 656.149 to 577.346 ms, while process-attributed commit writes
+decrease from 573,739,008 to 386,506,752 bytes. The external reference
+P50 is 152.791 ms. Complete loading and checkpoint reaches 3.429 s
+with COW, compared with ordinary 3.527 s and reference 3.463 s.
+The [COW measurements](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/group-cow-results.md)
+and [exact I/O witness](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/cow-protocol-witness.json)
+preserve the distinction between requested bytes, process writes and
+latency.
+
+At one million rows and eight BIGINT columns, incremental consolidation
+with one dirty group retains all 557 clean groups. Added main pages
+decrease from 4,280 to 18, attributed writes from 281,620,480 to
+585,728 bytes and consolidation time from 304.425 to 111.902 ms.
+With four dirty groups, the candidate adds 33 pages and takes 112.658 ms
+against the predecessor's 299.862 ms. Peak RSS remains around 17.4 MiB.
+The retained validation scan accounts for continued work on full extent
+even with few changed pages. The [incremental campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/incremental-results.md)
+includes clean/small controls, independent verification of group
+identities and all reopened cells, and the limitations of sparse
+updates across mixed-prefix placement.
 
 ### Assurance boundary
 
-The compact-redo and checked-source campaign reports 113 passing Release
-tests and the same number in ASan/UBSan, with all 35 entries
-of its ThreadSanitizer inventory exercised in two selections.
-Static analysis completed across the enabled targets with the
-documented LLVM 23.1.7 profile. The protected native performance gate is inconclusive because it
-requires macOS build 26B131 and the recorded host ran build 26C91.
+The latest accepted campaign records 119 passing Release tests and
+119 passing ASan/UBSan tests. The integrated race and static-analysis
+results are recorded in @ref book_verification. The protected native
+performance gate is inconclusive because it requires macOS build
+26B131 and the recorded host ran build 26C91.
 
 The observed source manifests and paired data establish the
 recorded local campaign evidence. Exhaustive fault schedules, power-loss

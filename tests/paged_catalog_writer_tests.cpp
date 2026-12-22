@@ -12,6 +12,7 @@
 #include "storage/column/bigint_column_block.hpp"
 #include "storage/paged/column_segment.hpp"
 #include "storage/paged/primary_insert.hpp"
+#include "storage/paged/row_cursor.hpp"
 #include "storage/paged/row_values.hpp"
 
 #include <algorithm>
@@ -1593,6 +1594,155 @@ void checked_consolidation(const std::filesystem::path& directory) {
             "typed staging preserves the entire durable byte sequence across a short tail");
 }
 
+/// A checked dirty-group placement retains exact unchanged column pages, logical versions and key paths.
+void incremental_column_groups(const std::filesystem::path& directory) {
+    const auto path = directory / "incremental-groups.gsdb";
+    const auto predecessor_path = directory / "incremental-groups-before.gsdb";
+    const auto successor_path = directory / "incremental-groups-after.gsdb";
+    const auto stride = paged::column_segment_group_rows();
+    const auto rows = 10 * stride + 17;
+    constexpr std::size_t extra = 32;
+    const auto seed = [](auto& owner, std::size_t first, std::size_t count) {
+        while (count != 0) {
+            const auto group = std::min<std::size_t>(count, 512);
+            std::string sql = "INSERT INTO ledger VALUES ";
+            for (std::size_t offset = 0; offset < group; ++offset) {
+                const auto id = std::to_string(first + offset);
+                sql += (offset ? ",(" : "(") + id + "," + id + ")";
+            }
+            take(owner.execute(sql));
+            first += group;
+            count -= group;
+        }
+    };
+    constexpr auto select = "SELECT id,n FROM ledger ORDER BY id";
+    {
+        const auto db = take(Database::open(path, {.enable_paged_consolidation = true}));
+        take(db.execute("CREATE TABLE ledger (id BIGINT PRIMARY KEY,n BIGINT NOT NULL) STORAGE HYBRID"));
+        auto transaction = take(db.begin_transaction());
+        seed(transaction, 1, rows);
+        success(transaction.commit());
+        success(db.consolidate());
+        auto overlay = take(db.begin_transaction());
+        take(overlay.execute("UPDATE ledger SET n = -7 WHERE id = 1"));
+        success(overlay.commit());
+        auto append = take(db.begin_transaction());
+        seed(append, rows + 1, extra);
+        success(append.commit());
+        auto pinned = take(db.begin_transaction());
+        const auto expected = take(pinned.query(select));
+        require(expected.rows.size() == rows + extra && expected.rows.front().values[1] == Value{-7},
+                "the immutable dirty predecessor exposes its overlay and appended rows");
+        require(std::filesystem::copy_file(path, predecessor_path), "capture the exact dirty main image");
+        require(std::filesystem::file_size(path.string() + ".wal") == 0 &&
+                    std::filesystem::copy_file(path.string() + ".wal", predecessor_path.string() + ".wal"),
+                "capture the dirty predecessor's bound empty WAL");
+        const auto full_growth = [&] {
+            const auto cold = take(paged::File::open(predecessor_path));
+            const auto epoch = take(cold->pin_root_epoch());
+            const auto staged = take(detail::prepare_paged_consolidation(*cold, epoch));
+            require(staged.has_value(), "the same predecessor admits complete staged consolidation");
+            const auto complete = take(detail::plan_paged_consolidation_commit(*cold, *staged));
+            return (complete.target().high_water - complete.base().high_water) * paged::kPageBytes;
+        }();
+        const auto bytes = std::filesystem::file_size(path);
+        success(db.consolidate());
+        const auto delta = std::filesystem::file_size(path) - bytes;
+        require(delta < full_growth, "the admitted dirty-group placement grows less than the exact complete "
+                                     "plan for this predecessor");
+        require(
+            std::ranges::equal(take(db.query(select)).rows, expected.rows, {}, &Row::values, &Row::values) &&
+                std::ranges::equal(take(pinned.query(select)).rows, expected.rows, {}, &Row::values,
+                                   &Row::values),
+            "placement and the older pinned epoch preserve every visible value");
+        pinned.rollback();
+        const auto placed = std::filesystem::file_size(path);
+        success(db.consolidate());
+        require(std::filesystem::file_size(path) == placed, "clean physical placement is a no-op");
+        require(std::filesystem::copy_file(path, successor_path), "capture the exact placed main image");
+        require(std::filesystem::file_size(path.string() + ".wal") == 0 &&
+                    std::filesystem::copy_file(path.string() + ".wal", successor_path.string() + ".wal"),
+                "capture the placed successor's bound empty WAL");
+
+        // A dirty overlay within an already full logical prefix must still be consolidated.
+        const auto key = static_cast<std::int64_t>(2 * stride + 1);
+        auto later = take(db.begin_transaction());
+        take(later.execute("UPDATE ledger SET n = -8 WHERE id = ?", std::array{Value{key}}));
+        success(later.commit());
+        const auto dirty_bytes = std::filesystem::file_size(path);
+        success(db.consolidate());
+        require(std::filesystem::file_size(path) > dirty_bytes,
+                "a dirty full prefix is admitted for incremental placement");
+        const auto point = take(db.query("SELECT n FROM ledger WHERE id = ?", std::array{Value{key}}));
+        require(point.rows.front().values == std::vector<Value>{Value{-8}},
+                "the consolidated overlay remains visible through the exact index");
+        const auto complete = std::filesystem::file_size(path);
+        success(db.consolidate());
+        require(std::filesystem::file_size(path) == complete,
+                "repeated dirty-group consolidation is a no-op");
+    }
+
+    const auto previous = take(paged::File::open(predecessor_path));
+    const auto current = take(paged::File::open(successor_path));
+    const auto before = take(detail::read_paged_catalog_metadata(*previous)).tables.front().table;
+    const auto after = take(detail::read_paged_catalog_metadata(*current)).tables.front().table;
+    require(after.consolidated_rows == rows + extra && after.data_revision() == before.data_revision() &&
+                after.revision > before.revision && after.schema == before.schema &&
+                after.primary_index == before.primary_index &&
+                after.row_id_high_water == before.row_id_high_water,
+            "incremental physical placement preserves exact logical authority and index paths");
+    auto old_epoch = take(previous->pin_root_epoch());
+    auto new_epoch = take(current->pin_root_epoch());
+    std::vector<paged::PageRef> old_blocks;
+    std::vector<paged::PageRef> new_blocks;
+    const auto make_reader = [](const paged::File& file, const paged::RootEpoch& epoch,
+                                std::vector<paged::PageRef>& blocks) {
+        return paged::SegmentPageReader{
+            [&file, &epoch, &blocks](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+                if (kind == paged::PageKind::column_block) {
+                    blocks.push_back(ref);
+                }
+                return file.read_snapshot_page(epoch, ref, kind, bytes);
+            }};
+    };
+    const auto old_read = make_reader(*previous, *old_epoch, old_blocks);
+    const auto new_read = make_reader(*current, *new_epoch, new_blocks);
+    const auto schema_cursor = take(detail::PagedTableCursor::open(new_epoch, "ledger", *current));
+    const auto& columns = schema_cursor.schema().columns;
+    auto old_segment = take(paged::ColumnSegmentReader::open(old_epoch->anchor(), before, columns, old_read));
+    auto new_segment = take(paged::ColumnSegmentReader::open(new_epoch->anchor(), after, columns, new_read));
+    require(old_segment.segment_id() == new_segment.segment_id(),
+            "the segment's stable identity is retained");
+    auto old_directory = take(paged::RowDirectoryCursor::open(old_epoch, before, old_read));
+    auto new_directory = take(paged::RowDirectoryCursor::open(new_epoch, after, new_read));
+    std::size_t count = 0;
+    std::size_t relocated = 0;
+    for (auto entry = take(old_directory.next()); entry; entry = take(old_directory.next())) {
+        auto placed = take(new_directory.next());
+        require(placed && placed->row_id == entry->row_id && placed->version == entry->version,
+                "every row retains its stable identity and exact version");
+        if (std::holds_alternative<paged::RowRecordLocation>(entry->location)) {
+            ++relocated;
+            require(placed->location ==
+                        paged::RowLocation{paged::SegmentRowLocation{new_segment.segment_id(), count}},
+                    "only record overlays become segment locators");
+        } else {
+            require(*placed == *entry, "unchanged segment locators retain every coordinate");
+        }
+        if (count == stride) {
+            const auto old_row = take(old_segment.row(*entry));
+            const auto new_row = take(new_segment.row(*placed));
+            require(old_row.values == new_row.values && !old_blocks.empty() && old_blocks == new_blocks,
+                    "a clean group's column pages retain their exact qualified addresses");
+        }
+        ++count;
+    }
+    require(!take(new_directory.next()) && count == rows + extra && relocated == extra + 1,
+            "the placement changes precisely the overlay and appended row locators");
+    success(old_segment.verify_storage());
+    success(new_segment.verify_storage());
+}
+
 /// Exercise the worker admission boundary without revalidating three large file catalogs.
 void checked_parallel_segment() {
     constexpr std::size_t width = 8;
@@ -1951,8 +2101,15 @@ void update_through_public_sql(const std::filesystem::path& directory) {
 
 } // namespace
 
-int main() try {
+int main(int argc, char** argv) try {
     const glifistore::test::ScratchDirectory scratch;
+    if (argc != 1) {
+        if (argc != 2 || std::string_view{argv[1]} != "--incremental-column-groups") {
+            throw std::runtime_error("unknown paged catalog writer test profile");
+        }
+        incremental_column_groups(scratch.path());
+        return EXIT_SUCCESS;
+    }
     publish_and_reopen(scratch.path());
     tail_intent_catalog_root(scratch.path());
     typed_coordinate_consolidation(scratch.path());

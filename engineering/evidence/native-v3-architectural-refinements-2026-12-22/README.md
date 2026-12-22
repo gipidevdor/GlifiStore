@@ -14,17 +14,24 @@ consentono la ricostruzione verificabile. Il [manifesto candidato](candidate-sou
 identifica `16a3ad757d4fa6e44a8495631c8d363f628a4f9fdf2c2cc4ef389b0fa3e1930c`.
 Il manifesto corrisponde anche al sorgente corrente al termine della campagna.
 
+## Archivio delle misure
+
+La campagna storica è archiviata integralmente nella [revisione Git immutabile](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-architectural-refinements-2026-12-22/README.md)
+`b8a1b470f6a4288131d9521fc84cdfb6b6864d5b`. I quattro file delle osservazioni finali e delle statistiche
+sono recuperabili da quel commit. I sorgenti dei probe, i comandi, le impronte
+originali, i rapporti e tutte le evidenze di correttezza rimangono in questo checkout.
+
 ## Rapporto e riproducibilità
 
-- [Rapporto completo](results.md), [statistiche CSV](paired-summary.csv),
-  [osservazioni grezze](paired-raw.jsonl.gz), [validatore](validator.log),
+- [Rapporto completo](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-architectural-refinements-2026-12-22/results.md), [statistiche CSV](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-architectural-refinements-2026-12-22/paired-summary.csv),
+  [osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-architectural-refinements-2026-12-22/paired-raw.jsonl.gz), [validatore](validator.log),
   [ambiente](environment.json), [comandi effettivi](commands.jsonl),
   [esito](outcome.json) e [monitor delle compilazioni concorrenti](contention-monitor.log).
 - [Patch sorgente completa da d973c77](candidate-source.patch.gz),
   [compilazione precedente](prior-compile-commands.json.gz) e
   [compilazione candidata](candidate-compile-commands.json.gz).
 - [Probe reclamation](reclamation_probe.cpp), [runner appaiato](reclamation_campaign.py),
-  [risultati grezzi](reclamation-raw.jsonl), [statistiche](reclamation-summary.csv),
+  [risultati grezzi](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-architectural-refinements-2026-12-22/reclamation-raw.jsonl), [statistiche](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-architectural-refinements-2026-12-22/reclamation-summary.csv),
   [comandi](reclamation-commands.jsonl) e [impronte](reclamation-probe-sha256.txt).
 
 Tutte le 355 osservazioni indipendenti in 25 profili hanno superato gli

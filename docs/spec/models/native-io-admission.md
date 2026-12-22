@@ -73,6 +73,11 @@ without re-listing the earlier slices. The availability fallback keeps the
 same byte stream and error mapping using ordinary positional slices. The
 fault observer sees the admitted logical vector as one write and can shorten
 its prefix through any descriptor.
+An explicitly enabled test-only exact-read observer sees only admitted
+read ranges, with before and complete-transfer events. Its default-disabled
+mode preserves existing mutation event counts. A returned read failure
+neither gives content-validation authority nor permits replay or repair.
+No observer code enters the ordinary native build.
 **NIO-4:** existing admitted transfer and file-sync requests keep their order,
 including macOS full sync without a weaker fallback. No persistence bytes change.
 **NIO-5:** no existing descriptor becomes an owner until its type has been

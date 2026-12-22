@@ -49,6 +49,13 @@ class PagedWorkingCatalog {
 
     [[nodiscard]] bool empty() const noexcept;
 
+    /// Under exclusive write authority, combine compatible exact-hit histories into one generation.
+    /// The caller verifies each member's observation admission; a disengaged result delegates them.
+    [[nodiscard]] static Result<std::optional<PreparedPagedWrite>>
+    plan_group(const storage::paged::File& file, const storage::paged::RootEpoch& latest,
+               std::span<const PagedWorkingCatalog* const> members, const PagedCatalogExtent* checked,
+               PagedCheckpointCache* cache);
+
     /// Settle conflicts, merged capacity, and physical staging against the exact current root.
     [[nodiscard]] Result<PreparedPagedWrite> plan_commit(const storage::paged::RootEpoch& latest,
                                                          const std::set<std::string, std::less<>>& observed,

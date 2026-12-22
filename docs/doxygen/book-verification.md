@@ -70,6 +70,12 @@ root, preserving independently acknowledged edits. Queries, misses and
 failed observations retain the conservative table guard.
 [Row-version validation model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-row-version-validation.md).
 
+Pure placement can advance a table's physical revision while preserving
+its logical SQL revision. A dependency on the logical contents can
+therefore survive that placement. Exact-hit row replacements additionally
+bind the current row locations and versions before planning any writes.
+[Logical revision model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-logical-table-revisions.md).
+
 The same example establishes a commutativity condition for the logical merge.
 If the two write sets are disjoint and each operation preserves every table
 observed by the other, composing the independent table replacements in either
@@ -79,6 +85,26 @@ conflicts therefore depend on the execution schedule. Dependency validation
 visits at most 256 distinct table names, with costs determined by the name
 comparisons and catalog lookups. Storage preparation for the replacements is
 a separate cost.
+
+The optional `enable_group_commit` profile captures overlapping commit
+calls on a bounded queue. Consider two exact-hit transactions that
+modify different existing immutable-key BIGINT rows in `accounts`.
+They can both prepare at generation 7, and, if the current owner and
+both dependency witnesses admit their disjoint union, become visible
+together at generation 8. A reader retaining generation 7 can still
+read the original balances. The queue order defines a serial history
+for the overlapping writers, with one durable publication common to
+both. One generation can thus represent multiple acknowledged commits.
+Each group has at most eight participants and 64 combined keys. The
+admission lock protects at most eight waiting and eight captured
+requests, and is released before acquiring ordinary writer authority.
+The leader may collect requests for up to 200 µs. Every caller retains
+its private context and receives its outcome before the borrowed
+request retires. Conflicting keys and incompatible shapes delegate to
+individual commit validation in captured order. A common armed I/O
+failure yields indeterminate outcomes for the admitted union. This
+bounded group profile preserves the single catalog and publication point.
+[Group commit model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-group-commit.md).
 
 Sources and obligations are in [the client contract](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/client-semantics-v1.md),
 [the concurrent-writer model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/concurrent-table-writers.md),
@@ -216,12 +242,16 @@ settles poison before returning. Subsequent reads that observe poison return
 
 For `F_count` transported frames of `B` bytes each, the overlap strategy
 preserves `O(F_count B)` transfer work and the synchronization boundaries
-of the underlying mode. The retained native campaigns used mirrored anchors and four
-armed full synchronization requests. The alternating-anchor candidate in
-[ADR 0075](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0075-v3-alternating-durable-anchors.md)
-has three armed requests per ordinary commit and retains the same
-nonintersection and publication guards. Its production-default qualification
-is separate from the retained campaigns.
+of the underlying mode. The ordinary alternating-anchor path has three
+armed full synchronization requests, compared with four in the mirrored
+protocol. The optional prepared COW intent requires the same three
+requests, with the full images written only to a checked fresh main-file
+tail. The optional group profile amortizes the synchronization boundary
+across the admitted members of one durable publication. In both profiles,
+the nonintersection and publication guards remain authoritative. See
+[ADR 0075](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0075-v3-alternating-durable-anchors.md),
+[ADR 0087](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0087-v3-cow-intent.md) and
+[ADR 0089](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0089-v3-bounded-group-commit.md).
 The additional synchronization cost is constant, comprising at most one gate
 release and reacquisition, with an optional checked read of the predecessor's
 page envelope. Page-reuse authorization, SQL visibility and durability
@@ -585,20 +615,24 @@ The two current accepted system campaigns are registered in
 [`engineering/benchmark-retention.json`](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/benchmark-retention.json).
 Both retained campaigns use native Release builds on an Apple M4 arm64
 system (Mac16,3), with ten logical processors, 16 GiB RAM and Apple Clang
-21.0.0, macOS build 26C91. Each accepted 355 independent observations across
-25 profiles, and its offline validator independently recalculated 3,386
-summary rows. The retained records identify the exact predecessor revision
-and candidate source manifest.
+21.0.0, macOS build 26C91. Each ordinary system campaign accepted 355
+observations across 25 profiles, with 3,386 summary rows independently
+recalculated. The group/COW campaign adds 575 dedicated observations for
+930 accepted timing observations in total. The six native protocol
+witnesses form a separate exact I/O check. The retained records identify
+the exact predecessor revision and candidate source manifest.
 
 | Campaign | Measured predecessor | Integrated candidate source manifest SHA-256 |
 | --- | --- | --- |
-| 22 December 2026, compact redo and source reuse | `d973c77872e37b33c91cf4a1df7c26ce1989d955` | `7e996cf1d037825ef6c1045fb31673bd5136d343c6686d86b61848047cee7e53` |
-| 22 December 2026, architectural refinements | `6067da5dc5d98fa567c17321aae67f415b98cbb9` | `16a3ad757d4fa6e44a8495631c8d363f628a4f9fdf2c2cc4ef389b0fa3e1930c` |
+| 22 December 2026, durable prefix and typed architecture | `b8a1b470f6a4288131d9521fc84cdfb6b6864d5b` | `cad0479de3be8c8f68fb798027a8ddf314024215370670ebfb8c35d2357d5cec` |
+| 22 December 2026, group commit, COW and incremental execution | `09592a75dd59c50775326f46dcb464c738d22ab7` | `da3cdf1ccfbd8d971d18f527feebce987d036712011324c390633d81e0cb7633` |
 
 [21 December report and reproduction record (immutable Git archive)](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-compact-overlap-2026-12-21/README.md) ·
 [Narrow-row report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md) ·
-[Alternating-placement report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-alternating-placement-2026-12-22/README.md) ·
-[Compact-redo and source-reuse report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md)
+[Alternating-placement report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-alternating-placement-2026-12-22/README.md) ·
+[Compact-redo and source-reuse report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md) ·
+[Durable-prefix report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-durable-prefix-2026-12-22/README.md) ·
+[Group/COW report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/README.md)
 
 ### Demonstration A. Separate read tails from write throughput
 
@@ -642,12 +676,36 @@ joint observation of throughput and latency exposes these changes. Fixed
 acknowledgment boundaries and the original client profiles are important to
 subsequent tail-latency and durable writer measurements.
 
+The latest dedicated group campaign stages 64 disjoint updates at two
+table scales, with one, two, four or eight participants. Each arm has
+five independent observations. Under eight participants, the optional
+group and COW modes change the following medians compared with the
+ordinary candidate, using complete operation and final checkpoint time.
+
+| Rows | Ordinary writer op/s | Group + COW writer op/s | External reference op/s | Physical generation delta, ordinary → group + COW |
+| ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 72.22 | 336.08 | 237.74 | 64 → 8 |
+| 100,000 | 39.92 | 69.50 | 245.79 | 64 → 8 |
+
+The generation witness establishes exactly eight acknowledged compatible
+updates per publication in the captured rounds. At 100,000 rows, commit
+submission P50 decreases from 50.013 to 11.749 ms, against 17.881 ms in
+the external reference arm. Process-attributed writes decrease from
+9,961,472 to 1,998,848 bytes, compared with 1,904,640 reference bytes.
+The complete throughput still includes the cold checked-catalog extent
+measurement. Preparation P95 remains about 818 ms in this shape, which
+motivates a separate incrementally maintained catalog and index proof.
+The reference arm accounts for waiting at its single-writer gate in
+submission and complete operation latency. The four participant counts,
+singleton overhead controls and independent post-reopen value checks
+are retained in the [group campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/group-cow-results.md).
+
 ### Demonstration B. Compact layout and reopen at scale
 
 The 22 December 1,000,000-row × 30-column profile separately measures file
 extent, peak process residency, complete commit and clean reopen.
 
-@image html book-verification-empirical.svg "Figure 5.3. Logical main-file extent medians, 22 December 2026 system campaign. Bar lengths are linear in MiB."
+@image html book-verification-empirical.svg "Figure 5.3. Historical logical main-file extent medians, 22 December 2026 narrow-row campaign. Bar lengths are linear in MiB."
 
 | 22 December, 1,000,000 × 30 | Delta previous → candidate | Consolidated previous → candidate | External reference |
 | --- | ---: | ---: | ---: |
@@ -709,7 +767,8 @@ paired ratio of 1.296 [1.003, 1.299]. These differences motivate independent
 operator-level investigations of execution and allocation costs.
 
 The preceding historical tables reproduce selected accepted observations.
-The latest architectural refinement separates SQL preparation from commit:
+The architectural refinement preceding the two currently retained campaigns
+separates SQL preparation from commit. In that experiment,
 at 100,000 rows, direct singleton UPDATE preparation reaches 76.875 µs
 in the delta arm from 43.673 ms, with total durable latency of 11.665 ms
 from 56.127 ms. The bounded 32-key range UPDATE reaches 0.624 ms for
@@ -719,6 +778,22 @@ the paired median wall ratio to 0.608 at 100,000 rows by reusing the checked
 live census. The complete profiles, resource measurements, residual bulk
 mutation gaps and uncertainty are in @ref performance and
 @ref performance_results.
+
+The latest dedicated compound JOIN campaign revisits the paged matching
+path at 20,000 rows per input. The ordered `USING` workload returns all
+37,646 matching pairs. Its P50 decreases from 337.455 to 29.400 ms in
+delta and from 337.702 to 30.542 ms in consolidated, compared with
+28.334 ms for the external reference. The paired speedups are 11.459×
+and 11.067×. The `NATURAL` workload returns 18,823 pairs, with candidate
+medians of 16.937 and 18.132 ms, compared with reference 20.886 ms.
+The `USING` peak RSS decreases from 24.141 to 23.375 MiB and from
+28.109 to 27.266 MiB (reference 21.094 MiB). The bounded right-key and
+ordinal arrays reuse existing operator memory credit and exact comparison
+accounting. Eligible direct BIGINT projections also reuse the compact
+sort payload. Small and ordinary JOIN shapes continue to have mixed
+results. The ordinary grouped JOIN at 100,000 rows remains slightly
+slower than its predecessor in both product layouts.
+[Compound JOIN campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/compound-results.md).
 
 ## 5.6 Verification as a layered argument {#book_verification_assurance}
 
@@ -757,16 +832,22 @@ measured source identities.
 
 | Verification profile | 22 December 2026 retained outcome |
 | --- | --- |
-| Native Release | 113/113 tests passed. |
-| Native ASan/UBSan | 113/113 tests passed. |
-| ThreadSanitizer | 35 concurrency inventory cases passed in two selections, with an additional repeated native-format fixture. |
-| Deterministic `durable_read_overlap` | Passed in 0.72 s under the recorded race profile. |
-| Native static analysis | All enabled targets passed with LLVM 23.1.7. |
+| Native Release | 125/125 final tests and installed consumer passed. |
+| Native ASan/UBSan | 125/125 final tests and installed consumer passed. |
+| ThreadSanitizer | All 45 distinct final inventory cases passed across two selections, with the shared native-format fixture repeated. |
+| Native static analysis | All enabled targets passed with LLVM 23.1.7, including final test-routing rechecks. |
+| Coverage | 125/125 tests, 49 separately measured executable reports and 142 profiles. |
+| Bounded fuzzing | 10,000 SQL and 1,009 ordinary paged-file executions passed. |
 | Protected native performance admission | Inconclusive, host build 26C91 differs from pinned 26B131. |
 | General paired system campaign | 355 accepted observations, 25 profiles and 3,386 summary rows independently recalculated. |
+| Dedicated group and durable bulk campaign | 240 group and 75 bulk timing observations accepted. |
+| Dedicated incremental consolidation campaign | 60 timing observations accepted. |
+| Dedicated compound JOIN campaign | 200 timing observations accepted. |
+| Native COW I/O witnesses | Six non-timed executions verify requested bytes, synchronization order and reopened cells. |
+| Total accepted timing observations | 930. |
 
 The exact logs are linked in the
-[retained compact-redo correctness and measurement record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md).
+[retained group/COW correctness and measurement record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/README.md).
 The test count pertains to the recorded configuration and source identity.
 The accepted system campaign and inconclusive protected admission concern
 separate experimental contracts.

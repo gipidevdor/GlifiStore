@@ -1281,6 +1281,136 @@ bool PagedWorkingCatalog::empty() const noexcept {
     return state_->changes.empty();
 }
 
+Result<std::optional<PreparedPagedWrite>>
+PagedWorkingCatalog::plan_group(const paged::File& file, const paged::RootEpoch& latest,
+                                std::span<const PagedWorkingCatalog* const> members,
+                                const PagedCatalogExtent* checked, PagedCheckpointCache* cache) try {
+    const auto& owner = file.published_epoch_for_writer();
+    if (owner.get() != &latest || members.size() < 2 || members.size() > kMaxGroupCommitParticipants) {
+        return std::nullopt;
+    }
+    std::string_view table_name;
+    std::size_t key_count = 0;
+    // These private maps are immutable while their callers await acknowledgement.
+    for (const auto* member : members) {
+        if (!member || &member->state_->file != &file || member->state_->changes.size() != 1 ||
+            !file.owns_epoch_owner(member->state_->epoch)) {
+            return std::nullopt;
+        }
+        const auto& [name, source] = *member->state_->changes.begin();
+        if ((!table_name.empty() && name != table_name) || !source->edits || !source->sparse_witness ||
+            source->edits->keys.empty() || source->edits->keys.size() > kMaxSparseUpdateBatch - key_count) {
+            return std::nullopt;
+        }
+        table_name = name;
+        key_count += source->edits->keys.size();
+    }
+    auto base = read_checkpoint(file, owner, checked, cache);
+    if (!base) {
+        return std::unexpected(std::move(base.error()));
+    }
+    const auto now = (*base)->find(table_name);
+    if (!now) {
+        return std::nullopt;
+    }
+    const auto& after = (*base)->metadata.tables[*now].table;
+    const auto count = (*base)->extent.tables[*now].rows;
+    const auto footprint = (*base)->footprint(*now);
+    const auto& first = *members.front()->state_->changes.begin()->second;
+    if (after.row_directory.is_null() || after.primary_index.is_null() || first.schema.columns.empty() ||
+        first.schema.columns.size() > kMaxPagedPrimaryPointColumns ||
+        !first.schema.primary_key_columns.empty() ||
+        !std::ranges::all_of(first.schema.columns, ColumnSegment::stores_dense_bigints)) {
+        return std::nullopt;
+    }
+    // Check compatibility and overlap before any optional revalidation reads.
+    std::array<std::int64_t, kMaxSparseUpdateBatch> keys{};
+    std::size_t placed = 0;
+    for (const auto* member : members) {
+        const auto& state = *member->state_;
+        const auto& source = *state.changes.begin()->second;
+        const auto old = state.base->find(table_name);
+        if (!old) {
+            return std::nullopt;
+        }
+        const auto& before = state.base->metadata.tables[*old].table;
+        const auto& edits = *source.edits;
+        const auto& witness = *source.sparse_witness;
+        if (source.created || source.retained_placement || source.layout_revision || source.sparse ||
+            &edits.file != &file || edits.epoch.get() != state.epoch.get() ||
+            witness.epoch().get() != state.epoch.get() || witness.predecessor() != before ||
+            !file.owns_epoch_owner(edits.epoch) || !file.owns_epoch_owner(witness.epoch()) ||
+            witness.rows() != edits.base_count || edits.base_count != count || source.size() != count ||
+            edits.base_high_water != before.row_id_high_water ||
+            source.row_id_high_water != before.row_id_high_water ||
+            before.row_id_high_water != after.row_id_high_water || before.table_id != after.table_id ||
+            before.schema_version != after.schema_version || before.schema != after.schema ||
+            before.requested_layout != after.requested_layout || source.storage != after.requested_layout ||
+            source.consolidated_rows != before.consolidated_rows ||
+            source.footprint.cells != footprint.cells || source.footprint.bytes != footprint.bytes ||
+            source.row_bytes != first.row_bytes ||
+            source.schema.columns.size() != first.schema.columns.size()) {
+            return std::nullopt;
+        }
+        for (const auto& [key, edit] : edits.keys) {
+            if (!edit.original || !edit.current || *edit.original != edit.current->id) {
+                return std::nullopt;
+            }
+            assert(placed < keys.size());
+            keys[placed++] = key;
+        }
+    }
+    assert(placed == key_count);
+    const auto selected_keys = std::span{keys}.first(key_count);
+    std::ranges::sort(selected_keys);
+    if (std::ranges::adjacent_find(selected_keys) != selected_keys.end()) {
+        return std::nullopt;
+    }
+    for (const auto* member : members) {
+        const auto& state = *member->state_;
+        const auto& source = *state.changes.begin()->second;
+        const auto& before = source.sparse_witness->predecessor();
+        if (before != after) {
+            auto valid =
+                exact_row_dependencies_match(file, *state.epoch, latest, source, before, after, count);
+            if (!valid) {
+                return std::unexpected(std::move(valid.error()));
+            }
+            if (!*valid) {
+                return std::nullopt;
+            }
+        }
+    }
+    auto candidate = std::make_unique<PrivateTable>(first.schema, after.requested_layout, false);
+    candidate->physical_segment = !after.segment_manifest.is_null();
+    candidate->row_id_high_water = after.row_id_high_water;
+    candidate->consolidated_rows = static_cast<std::size_t>(after.consolidated_rows);
+    candidate->row_bytes = first.row_bytes;
+    candidate->footprint = footprint;
+    candidate->edits.emplace(SparseWriteSet{file, owner, count, after.row_id_high_water, count, {}});
+    for (const auto* member : members) {
+        const auto& edits = member->state_->changes.begin()->second->edits->keys;
+        candidate->edits->keys.insert(edits.begin(), edits.end());
+    }
+    candidate->sparse_witness.emplace(PagedSparseWriteWitness{owner, after, count});
+    refresh_sparse_point(*candidate);
+    Changes tables;
+    tables.emplace(table_name, std::move(candidate));
+    if (auto admitted = admit_catalog(**base, tables); !admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+    PagedWorkingCatalog combined(std::make_unique<State>(file, owner, std::move(*base), std::move(tables)));
+    const std::set<std::string, std::less<>> observed;
+    auto plan = combined.plan_commit(latest, observed);
+    if (!plan) {
+        return std::unexpected(std::move(plan.error()));
+    }
+    return std::optional<PreparedPagedWrite>{std::move(*plan)};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
 Result<PreparedPagedWrite> PagedWorkingCatalog::plan_commit(
     const paged::RootEpoch& latest, const std::set<std::string, std::less<>>& observed,
     const PagedCatalogExtent* checked, PagedCheckpointCache* cache, bool allow_row_rebase) const try {

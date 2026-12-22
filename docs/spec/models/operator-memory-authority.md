@@ -53,8 +53,9 @@ no owned row capacity. A completed `QueryPages` owner can outlive the
 statement, so its independent resident/spill allowance and final output
 ownership remain outside this authority, as do the direct single-table
 executor, memory-backed execution, persistent storage, page-window memory,
-join pair coordinates, maps, sorts and DML staging. Database-wide admission
-for all of those owners remains proposed above.
+join pair coordinates, maps, final result sorts and DML staging. The bounded
+right JOIN key and ordinal allocations below now participate in the same
+claim. Database-wide admission for the other owners remains proposed above.
 
 | State and guard | Action | Outcome |
 | --- | --- | --- |
@@ -89,6 +90,51 @@ resident row retention of these relational operators across concurrently
 executing statements is bounded by the four MiB database pool, including
 simultaneous descriptor replacement. The bound does not establish a total
 process RSS limit or a progress guarantee for filesystem operations.
+
+## Bounded resident right JOIN scratch
+
+Once both input row owners are available and the ordinary right visit debit
+has succeeded, an independent file-backed equality JOIN can use part of its
+existing statement credit for the complete optional right permutation or a
+complete fixed-width BIGINT key cache. These owners retain native signed
+cells or unsigned encounter ordinals. The existing page-window route remains
+available if admission declines. This extension also applies to the single
+BIGINT key cache. A physical strategy owns either its exact resident allocation
+or its private paged representation for a given array throughout the stage.
+The ordinary resident vectors on their existing small and memory-backed paths
+remain governed by their original bounds.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Eligible existing paged array, known bounded count and lane width | Ensure the count is nonzero and the complete native extent fits the remaining statement credit before multiplication. Reserve the exact array payload before allocating it for overwrite. | A lease and owner, or a decline before traversal or logical debit changes. |
+| Allocation declines | Return the complete reservation. | The ordinary checked paged allocation or existing fallback proceeds; no newly resident bytes remain. |
+| Both keys and ordinals may coexist | Account for the ordinal reservation first and then the key reservation using the same authority. Each owner is independently admitted for the complete checked extent. | The two arrays and retained named/derived rows spend disjoint credit. Mixed resident/paged matching is permitted. |
+| Matching | Keep the exact key extent and initialized ordinal prefix. The selected storage lends each reached coordinate through the same comparison callbacks. | Original comparator and ordered SQL work. The resident source and the shared credit do not transfer to parallel workers. |
+| Completion or rejection | Retire the allocated array before the lease releases its bytes, including stack unwinding. | Full reusable credit on the same live statement authority. |
+
+For `R` right rows and `K` key lanes the optional ordinal reservation needs
+`R × sizeof(size_t)` bytes and the signed key reservation needs
+`R × K × sizeof(int64_t)` bytes. Both admission checks reject extent overflow
+and are constant-time before allocation. Allocate for overwrite and touch
+only rows whose original key read and ordinal inclusion succeed. Non-present
+keys create no admitted ordinal. The operator writes initialized cells before
+any read of the corresponding admitted ordinal. The byte cap includes every
+allocated element, even if NULL keys leave slots unused. The lease owns the
+exact allocation and retires it before releasing credit. An unsuccessful
+resident attempt adds at most one bounded attempted allocation and no source
+traversal. The existing page window count, temporary tuple scratch and output
+admission remain separate. Combined optional resident row, permutation and key
+payloads cannot exceed one MiB per statement or four MiB across the database.
+The strategy replaces the reached paging owner, so no additional page windows
+are allocated for the same resident array. Retain the checked underlying
+sort schedule and all logical limits for either representation.
+
+Verify exact admission at the byte boundary, refusal above it and with competing
+row/array reservations, a zero-credit claim, checked count overflow, and exact
+reuse on retirement. Include matched comparisons on the ordinary and paged
+permutations, nullable compound keys, skewed and empty operands, finite exact
+work-limit rejection and one larger spill case. Record both latency and peak
+resident memory on paired native measurements.
 
 ## Proposed database-wide extension
 

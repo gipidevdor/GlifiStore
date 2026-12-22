@@ -98,7 +98,8 @@ template <CommitImageWindow Window, typename Visit, typename Recover>
         limits.cache_frames > kMaxCacheFrames || limits.cache_pins == 0 ||
         limits.cache_pins > kMaxCachePins || limits.snapshot_epochs < 2 ||
         limits.snapshot_epochs > kMaxRootEpochs || limits.tail_intent_min_frames == 0 ||
-        limits.tail_intent_min_frames > kMaxWalFrames) {
+        limits.tail_intent_min_frames > kMaxWalFrames || limits.cow_commit_min_frames == 0 ||
+        limits.cow_commit_min_frames > kMaxWalFrames) {
         return page_error(ErrorCode::invalid_argument, "invalid paged file limits");
     }
     return {};
@@ -582,6 +583,32 @@ template <typename Visit>
     return roots;
 }
 
+/// A durable COW marker may repair only the slot opposite its independently preserved base.
+[[nodiscard]] Result<RootSet> checked_cow_base(const NativeFile& main, const Anchors& anchors,
+                                               const WalHeader& header) {
+    const auto slot = static_cast<std::size_t>(header.base.generation % 2);
+    if (!anchors[slot] || *anchors[slot] != header.base) {
+        return page_error(ErrorCode::corruption, "paged COW intent has no exact surviving base anchor");
+    }
+    const auto& peer = anchors[1 - slot];
+    const auto historical = peer && *peer != header.base && *peer != header.target;
+    if (historical && !possible_previous_anchor(header.base, *peer)) {
+        return page_error(ErrorCode::corruption, "paged COW intent and main anchors disagree");
+    }
+    auto roots = read_main_boundary(main, header.base);
+    if (!roots) {
+        return roots;
+    }
+    if ((historical && *peer != previous_anchor(header.base, *roots)) || roots->credit_count != 0 ||
+        uses_allocation_ledgers(*roots)) {
+        return page_error(ErrorCode::corruption, "paged COW intent differs from the base authority");
+    }
+    if (auto checked = verify_previous_root_page(main, header.base, *roots); !checked) {
+        return std::unexpected(std::move(checked.error()));
+    }
+    return roots;
+}
+
 struct TailDigest {
     std::uint32_t ordered_crc{};
     bool admissible_roles = true;
@@ -660,8 +687,9 @@ template <CommitImageRead Read, CommitImageWindow Window>
     return {};
 }
 
-/// A complete commit seal authorizes publication only after the actual durable tail passes its full digest.
-[[nodiscard]] Result<void> verify_intent_tail(const NativeFile& main, const WalHeader& header,
+/// Verify reached stored pages. Only the provisional COW profile admits an explicit false content proof.
+/// Transfer errors retain their own diagnostics, including an unexpected EOF after extent admission.
+[[nodiscard]] Result<bool> verify_intent_tail(const NativeFile& main, const WalHeader& header,
                                               std::uint32_t expected) {
     const auto prepared = encode_wal_header(header);
     if (!prepared) {
@@ -678,19 +706,25 @@ template <CommitImageRead Read, CommitImageWindow Window>
         }
         auto pages = std::span{scratch}.first(count);
         if (auto read = main.read(*offset, std::as_writable_bytes(pages)); !read) {
-            return read;
+            return std::unexpected(std::move(read.error()));
         }
         for (std::size_t index = 0; index < count; ++index) {
             if (auto checked = check_tail_image(header, first + index, pages[index], digest); !checked) {
-                return checked;
+                if (header.cow_intent()) {
+                    return false;
+                }
+                return std::unexpected(std::move(checked.error()));
             }
         }
         first += count;
     }
     if (digest != expected) {
+        if (header.cow_intent()) {
+            return false;
+        }
         return page_error(ErrorCode::corruption, "paged tail intent data differs from its sealed digest");
     }
-    return {};
+    return true;
 }
 
 /// Inspect ordered frame destinations and record reused and newly reserved addresses.
@@ -1313,7 +1347,7 @@ struct File::Impl {
         return install_anchors(anchor_bytes, first_slot, installation, retire);
     }
 
-    /// Install a large fresh tail with its separately synchronized commit seal.
+    /// Install a fresh tail through the checked metadata owner. Only the sealed mode adds two barriers.
     template <CommitImageRead Read, CommitImageWindow Window>
     [[nodiscard]] Result<void>
     install_tail_intent(const WalHeader& header, const WalHeaderImage& prepared_header,
@@ -1329,8 +1363,10 @@ struct File::Impl {
         if (auto written = wal.write(kWalHeaderBytes, prepared_footer); !written) {
             return written;
         }
-        if (auto padded = wal.resize(kTailIntentPreparedBytes); !padded) {
-            return padded;
+        if (!header.cow_intent()) {
+            if (auto padded = wal.resize(kTailIntentPreparedBytes); !padded) {
+                return padded;
+            }
         }
         if (auto synced = wal.sync(); !synced) {
             return synced;
@@ -1348,15 +1384,19 @@ struct File::Impl {
         if (!expected || *actual != *expected) {
             return page_error(ErrorCode::corruption, "paged tail intent home extent differs from its target");
         }
-        if (auto synced = main.sync(); !synced) {
-            return synced;
+        if (!header.cow_intent()) {
+            if (auto synced = main.sync(); !synced) {
+                return synced;
+            }
+            if (auto written = wal.write(kTailIntentPreparedBytes, seal); !written) {
+                return written;
+            }
+            if (auto synced = wal.sync(); !synced) {
+                return synced;
+            }
         }
-        if (auto written = wal.write(kTailIntentPreparedBytes, seal); !written) {
-            return written;
-        }
-        if (auto synced = wal.sync(); !synced) {
-            return synced;
-        }
+        // The provisional COW marker remains durable throughout the joint data/anchor barrier.
+        // Successful acknowledgement still requires synchronized sidecar retirement.
         return install_anchors(anchor_bytes, static_cast<std::size_t>(header.target.generation % 2),
                                header.target.mode);
     }
@@ -1511,7 +1551,7 @@ struct File::Impl {
             return checked;
         }
         if (auto checked = verify_intent_tail(main, header, *scan.intent_crc); !checked) {
-            return checked;
+            return std::unexpected(std::move(checked.error()));
         }
         const auto target_roots = read_main_boundary(main, header.target);
         if (!target_roots) {
@@ -1541,6 +1581,82 @@ struct File::Impl {
             return indeterminate(std::move(installed.error()));
         }
         adopt(header.target, *target_roots, {});
+        return {};
+    }
+
+    /// Reconcile a complete metadata marker. Only unacknowledged, fresh content may be rolled back.
+    [[nodiscard]] Result<void> recover_cow_intent(const Anchors& anchors, const WalScan& scan,
+                                                  std::uint64_t physical_bytes,
+                                                  const std::filesystem::path& path) {
+        if (!scan.header || !scan.header->cow_intent() || !scan.intent_crc ||
+            scan.state != WalState::cow_prepared) {
+            return page_error(ErrorCode::corruption, "paged COW intent recovery authority is missing");
+        }
+        const auto& header = *scan.header;
+        const auto base_extent = main_extent(header.base.high_water);
+        const auto target_extent = main_extent(header.target.high_water);
+        if (!base_extent || !target_extent || physical_bytes < *base_extent ||
+            physical_bytes > *target_extent) {
+            return page_error(ErrorCode::corruption, "paged main extent cannot match COW intent");
+        }
+        const auto base_roots = checked_cow_base(main, anchors, header);
+        if (!base_roots) {
+            return std::unexpected(base_roots.error());
+        }
+        bool complete = false;
+        if (physical_bytes == *target_extent) {
+            const auto checked = verify_intent_tail(main, header, *scan.intent_crc);
+            if (!checked) {
+                return std::unexpected(checked.error());
+            }
+            complete = *checked;
+        }
+        auto recovered = *base_roots;
+        if (complete) {
+            const auto target_roots = read_main_boundary(main, header.target);
+            if (!target_roots) {
+                return std::unexpected(target_roots.error());
+            }
+            if (target_roots->credit_count != 0 || uses_allocation_ledgers(*target_roots)) {
+                return page_error(ErrorCode::corruption, "paged COW intent changes allocation credits");
+            }
+            if (auto checked = verify_root_transition(header, *target_roots, {}, ErrorCode::corruption);
+                !checked) {
+                return checked;
+            }
+            recovered = *target_roots;
+        }
+        const auto& selected = complete ? header.target : header.base;
+        const auto anchor_bytes = encode_anchor(selected);
+        if (!anchor_bytes) {
+            return std::unexpected(anchor_bytes.error());
+        }
+
+        const auto target_slot = static_cast<std::size_t>(header.target.generation % 2);
+        const auto& peer = anchors[target_slot];
+        poisoned = true;
+        if (auto synced = bind_wal(wal, path, true); !synced) {
+            return indeterminate(std::move(synced.error()));
+        }
+        if (complete || !peer || *peer == header.target) {
+            // Never overwrite the preserved base slot, even while repairing a complete target.
+            if (auto written = main.write(target_slot * kPageBytes, *anchor_bytes); !written) {
+                return indeterminate(std::move(written.error()));
+            }
+        }
+        if (!complete && physical_bytes != *base_extent) {
+            if (auto truncated = main.resize(*base_extent); !truncated) {
+                return indeterminate(std::move(truncated.error()));
+            }
+        }
+        // The exact marker and untouched base still authorize any interrupted repair or truncation.
+        if (auto synced = main.sync(); !synced) {
+            return indeterminate(std::move(synced.error()));
+        }
+        if (auto retired = retire_wal(); !retired) {
+            return indeterminate(std::move(retired.error()));
+        }
+        adopt(selected, recovered, {});
         return {};
     }
 };
@@ -1687,6 +1803,12 @@ Result<std::unique_ptr<File>> File::open_impl(const std::filesystem::path& path,
         if (!scan) {
             return std::unexpected(scan.error());
         }
+        if (scan->state == WalState::cow_prepared) {
+            if (auto recovered = state.recover_cow_intent(*anchors, *scan, *extent, wal_path); !recovered) {
+                return std::unexpected(std::move(recovered.error()));
+            }
+            return result;
+        }
         if (scan->state == WalState::intent_prepared || scan->state == WalState::intent_sealed) {
             if (auto recovered = state.recover_tail_intent(*anchors, *scan, *extent, wal_path); !recovered) {
                 return std::unexpected(std::move(recovered.error()));
@@ -1734,7 +1856,7 @@ Result<std::unique_ptr<File>> File::open_impl(const std::filesystem::path& path,
         if (peer && *peer != previous_anchor(selected, *roots)) {
             return page_error(ErrorCode::corruption, "paged clean or incomplete WAL anchors disagree");
         }
-        if (scan->header && scan->header->tail_intent() &&
+        if (scan->header && scan->header->metadata_intent() &&
             (roots->credit_count != 0 || uses_allocation_ledgers(*roots))) {
             return page_error(ErrorCode::corruption,
                               "paged incomplete tail intent has unsupported allocation");
@@ -2267,15 +2389,20 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
         return std::unexpected(anchor_bytes.error());
     }
 
+    const auto cow_candidate =
+        state.limits.enable_cow_commit && image_count >= state.limits.cow_commit_min_frames;
+    const auto sealed_candidate =
+        state.limits.enable_tail_intent && image_count >= state.limits.tail_intent_min_frames;
     const auto intent_candidate =
-        state.limits.enable_tail_intent && image_count >= state.limits.tail_intent_min_frames &&
-        target.mode == AnchorMode::alternating && target.root.id == target.high_water &&
-        image_count == target.high_water - base.high_water && state.roots.credit_count == 0;
+        (cow_candidate || sealed_candidate) && target.mode == AnchorMode::alternating &&
+        target.root.id == target.high_water && image_count == target.high_water - base.high_water &&
+        state.roots.credit_count == 0;
+    const auto intent_mode = cow_candidate ? WalPublication::cow_intent : WalPublication::tail_intent;
     WalHeaderImage intent_header_bytes{};
     TailDigest intent_digest;
     if (intent_candidate) {
         auto prepared_header = header;
-        prepared_header.publication = WalPublication::tail_intent;
+        prepared_header.publication = intent_mode;
         const auto encoded = encode_wal_header(prepared_header);
         if (!encoded) {
             return std::unexpected(encoded.error());
@@ -2364,12 +2491,12 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
 
     // The original full-image quota, ordered images and RootSet transitions are already admitted.
     const auto reused = locations->reused();
-    const auto tail_intent = intent_candidate && intent_digest.admissible_roles && reused.empty() &&
-                             locations->reserved().empty() && locations->reclaimed().empty() &&
-                             target_roots->credit_count == 0;
+    const auto metadata_intent = intent_candidate && intent_digest.admissible_roles && reused.empty() &&
+                                 locations->reserved().empty() && locations->reclaimed().empty() &&
+                                 target_roots->credit_count == 0;
     WalFooterImage intent_footer{};
     TailCommitSealImage intent_seal{};
-    if (tail_intent) {
+    if (metadata_intent) {
         // This profile can truncate a provisional append only under the exact stable base authority.
         const auto expected_base_extent = main_extent(base.high_water);
         const auto actual_base_extent = state.main.size();
@@ -2390,14 +2517,17 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
         if (*checked_base != state.roots) {
             return page_error(ErrorCode::corruption, "paged tail intent base RootSet differs from its owner");
         }
-        header.publication = WalPublication::tail_intent;
+        header.publication = intent_mode;
         log_header = intent_header_bytes;
         const auto footer = encode_wal_footer({target.generation, image_count, intent_digest.ordered_crc});
         if (!footer) {
             return std::unexpected(footer.error());
         }
         intent_footer = *footer;
-        intent_seal = encode_tail_commit_seal(header, *log_header, intent_footer, intent_digest.ordered_crc);
+        if (header.tail_intent()) {
+            intent_seal =
+                encode_tail_commit_seal(header, *log_header, intent_footer, intent_digest.ordered_crc);
+        }
     } else {
         // Only the resident immutable owner may lend omitted zero suffixes as compact redo.
         prepare_compact_wal(header, *locations, live_images);
@@ -2409,12 +2539,12 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
     const auto stored_log_extent = *stored;
     const auto prefix_cap = std::min(state.limits.wal_bytes, kRetainedWalBytes);
     const auto retain =
-        !tail_intent && state.limits.retain_small_redo && target.mode == AnchorMode::alternating &&
+        !metadata_intent && state.limits.retain_small_redo && target.mode == AnchorMode::alternating &&
         *log_extent <= prefix_cap && retained_wal_extent(stored_log_extent) <= prefix_cap &&
         consumed.empty() && locations->reserved().empty() && locations->reclaimed().empty() &&
         (reused.empty() || (reused.size() == 1 && !retired.is_null() && reused.front() == retired.id));
     const auto retained_extent = retain ? retained_wal_extent(stored_log_extent) : std::uint64_t{0};
-    if (!tail_intent) {
+    if (!metadata_intent) {
         header.publication = retain ? WalPublication::retained : WalPublication::ordinary;
         if (header.compact_frame_bytes != 0 || retain) {
             log_header = encode_wal_header(header);
@@ -2466,7 +2596,7 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
     }
 
     const auto transport = [&]() -> Result<void> {
-        if (tail_intent) {
+        if (metadata_intent) {
             return state.install_tail_intent(header, *log_header, intent_footer, intent_seal,
                                              intent_digest.ordered_crc, *anchor_bytes, read, window,
                                              window_frames);

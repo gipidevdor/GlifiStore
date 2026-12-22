@@ -18,7 +18,7 @@
 
 namespace glifistore::vfs::detail::testing {
 
-enum class Operation { write, resize, sync, sync_parent };
+enum class Operation { write, resize, sync, sync_parent, read };
 enum class Boundary { before, after, partial };
 enum class Effect { proceed, fail_io, fail_no_space, write_prefix, fail_diagnostic_allocation };
 
@@ -39,6 +39,8 @@ struct Decision {
 struct Observer {
     void* context;
     Decision (*callback)(void*, const Event&) noexcept;
+    /// Existing mutation-only traces keep their original event population by default.
+    bool observe_reads = false;
 };
 
 inline thread_local Observer* current_observer = nullptr;
@@ -69,7 +71,7 @@ class ObserverScope {
 
 /// Guard callback dispatch against reentry and leave observation disabled outside its scope.
 [[nodiscard]] inline Decision observe(const Event& event) noexcept {
-    if (!current_observer) {
+    if (!current_observer || (event.operation == Operation::read && !current_observer->observe_reads)) {
         return {};
     }
     assert(!dispatching);

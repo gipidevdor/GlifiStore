@@ -195,6 +195,14 @@ prepares its publication owner before persistence and publishes the new file
 epoch after storage succeeds. A terminal outcome releases the transaction
 context. Other owners can keep its former generation alive.
 
+The optional `enable_group_commit` profile coalesces up to eight overlapping
+exact-hit transactions with disjoint immutable BIGINT keys, up to 64 edited
+rows in total. The leader validates every original row dependency against
+the current checked owner before staging their union. All admitted members
+share one durable publication and its outcome. Other histories keep the
+ordinary individual commit sequence.
+[Group commit model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-group-commit.md)
+
 @image html commit.svg "Memory and file commit paths with checked outcomes"
 
 [Open diagram as SVG](commit.svg)
@@ -218,7 +226,21 @@ transaction authority. When there are no eligible rows to consolidate, the
 operation completes without a write generation.
 [Retained row placement](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0076-v3-retained-row-placement.md)
 
+An admitted incremental BIGINT consolidation can rewrite up to eight
+dirty groups within the existing segment geometry while retaining every
+qualified clean group and row version. The logical revision remains stable;
+the new physical root preserves the older reader's pinned generation.
+[Incremental column groups](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-incremental-column-groups.md)
+
 ### V3 file preparation
+
+The optional `enable_cow_commit` mode admits a newly allocated contiguous
+tail and writes a 160-byte metadata intent instead of materializing its
+complete page images in the WAL. The intent binds both roots and the virtual
+ordered frame checksum. The pager synchronizes the marker, the main-file
+target and marker retirement in order. Checked recovery validates the
+target or restores its exact predecessor before exposing a root.
+[COW intent model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-cow-intent.md)
 
 The commit planner prepares a new V3 root and shares the durable pages of
 untouched tables. An eligible single-row UPDATE by unary BIGINT primary key

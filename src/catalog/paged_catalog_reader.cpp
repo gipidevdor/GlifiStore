@@ -2229,7 +2229,8 @@ struct PagedTableCursor::Impl {
 
     [[nodiscard]] Result<DenseBigintStep>
     advance_dense_bigints(std::span<std::int64_t> output, const DenseBigintRange* range,
-                          std::optional<paged::CheckedInlineBigintStream>* borrowed) {
+                          std::optional<paged::CheckedInlineBigintStream>* borrowed,
+                          paged::RowDirectoryEntry* entry, bool validate_only) {
         auto record = next_record();
         if (!record) {
             return std::unexpected(std::move(record.error()));
@@ -2238,6 +2239,18 @@ struct PagedTableCursor::Impl {
             return DenseBigintStep::end;
         }
         const auto& located = **record;
+        if (entry) {
+            *entry = located.entry;
+        }
+        if (validate_only) {
+            if (located.image) {
+                return corrupt("paged consolidation retained locator differs");
+            }
+            if (auto validated = segment->verify_dense_row_storage(located.entry); !validated) {
+                return std::unexpected(std::move(validated.error()));
+            }
+            return settle_dense_record(located, nullptr, output, DenseBigintStep::selected);
+        }
         if (borrowed && located.image) {
             if (const auto stream = paged::CheckedInlineBigintStream::bind_record(
                     located.image->bytes, output.size(), row_budget())) {
@@ -2874,6 +2887,15 @@ Result<bool> PagedTableCursor::next_dense_bigints(std::span<std::int64_t> output
     });
 }
 
+Result<std::optional<paged::RowDirectoryEntry>>
+PagedTableCursor::next_dense_consolidation(std::span<std::int64_t> output, bool materialize) {
+    paged::RowDirectoryEntry entry{};
+    return read_dense_bigints(output, nullptr, nullptr, &entry, !materialize)
+        .transform([&](DenseBigintStep step) -> std::optional<paged::RowDirectoryEntry> {
+            return step == DenseBigintStep::end ? std::nullopt : std::optional{entry};
+        });
+}
+
 Result<std::optional<PagedTableCursor::DenseBigintSource>>
 PagedTableCursor::next_dense_bigint_source(std::span<std::int64_t> output) {
     std::optional<paged::CheckedInlineBigintStream> stream;
@@ -3158,8 +3180,10 @@ std::optional<std::vector<Row>> PagedTableCursor::read_constructed_range(const D
 
 Result<PagedTableCursor::DenseBigintStep>
 PagedTableCursor::read_dense_bigints(std::span<std::int64_t> output, const DenseBigintRange* range,
-                                     std::optional<paged::CheckedInlineBigintStream>* borrowed) try {
+                                     std::optional<paged::CheckedInlineBigintStream>* borrowed,
+                                     paged::RowDirectoryEntry* entry, bool validate_only) try {
     assert(!range || !borrowed);
+    assert(!validate_only || (entry && !range && !borrowed));
     if (!impl_ || impl_->state == Impl::State::rejected) {
         return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
     }
@@ -3176,7 +3200,7 @@ PagedTableCursor::read_dense_bigints(std::span<std::int64_t> output, const Dense
     } else if (impl_->fresh()) {
         impl_->begin_range_observation(range);
     }
-    auto next = impl_->advance_dense_bigints(output, range, borrowed);
+    auto next = impl_->advance_dense_bigints(output, range, borrowed, entry, validate_only);
     if (!next) {
         impl_->finish(Impl::State::rejected);
     } else if (*next == DenseBigintStep::end) {

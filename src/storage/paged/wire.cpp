@@ -247,12 +247,13 @@ template <typename Checksum>
            header.frame_count <= header.target.high_water &&
            header.frame_count >= header.target.high_water - header.base.high_water &&
            valid_compact_geometry(header) &&
-           (header.publication == WalPublication::ordinary || header.retained() || header.tail_intent()) &&
+           (header.publication == WalPublication::ordinary || header.retained() ||
+            header.metadata_intent()) &&
            (!header.retained() ||
             (header.target.mode == AnchorMode::alternating &&
              header.frame_count <=
                  (kRetainedWalBytes - kWalHeaderBytes - kWalFooterBytes) / kWalFrameBytes)) &&
-           (!header.tail_intent() ||
+           (!header.metadata_intent() ||
             (header.target.mode == AnchorMode::alternating && header.compact_frame_bytes == 0 &&
              header.frame_count == header.target.high_water - header.base.high_water &&
              header.target.root.id == header.target.high_water));
@@ -305,11 +306,11 @@ Result<std::uint64_t> wal_stored_extent(const WalHeader& header) {
     if (!valid_compact_geometry(header)) {
         return page_error(ErrorCode::invalid_argument, "invalid compact paged WAL extent");
     }
-    if (header.tail_intent()) {
+    if (header.metadata_intent()) {
         if (!valid_wal_header(header)) {
             return page_error(ErrorCode::invalid_argument, "invalid paged tail intent extent");
         }
-        return kTailIntentSealedBytes;
+        return header.cow_intent() ? kTailIntentMetadataBytes : kTailIntentSealedBytes;
     }
     if (header.compact_frame_bytes == 0) {
         return wal_extent(header.frame_count);

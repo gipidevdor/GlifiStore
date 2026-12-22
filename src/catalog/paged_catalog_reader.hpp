@@ -328,6 +328,12 @@ class PagedTableCursor {
     /// Decode all columns of the next dense BIGINT row into checked, caller-owned scratch.
     [[nodiscard]] Result<bool> next_dense_bigints(std::span<std::int64_t> output);
 
+    /// Return the exact checked locator for private dense consolidation. A retained clean
+    /// segment row still validates every reached tile and charges its full ordinary extent.
+    /// On that route no output lane is exposed. Dirty rows supply their complete native cells.
+    [[nodiscard]] Result<std::optional<storage::paged::RowDirectoryEntry>>
+    next_dense_consolidation(std::span<std::int64_t> output, bool materialize);
+
     using DenseBigintSource =
         std::variant<storage::paged::CheckedInlineBigintStream, std::span<const std::int64_t>>;
     /// Borrow the checked complete inline stream, or decode a reached dense row into scratch.
@@ -422,7 +428,8 @@ class PagedTableCursor {
 
     [[nodiscard]] Result<DenseBigintStep>
     read_dense_bigints(std::span<std::int64_t> output, const DenseBigintRange* range,
-                       std::optional<storage::paged::CheckedInlineBigintStream>* borrowed = nullptr);
+                       std::optional<storage::paged::CheckedInlineBigintStream>* borrowed = nullptr,
+                       storage::paged::RowDirectoryEntry* entry = nullptr, bool validate_only = false);
 
     [[nodiscard]] static Result<PagedTableCursor>
     bind_source(std::shared_ptr<const storage::paged::RootEpoch> epoch, std::string_view table,

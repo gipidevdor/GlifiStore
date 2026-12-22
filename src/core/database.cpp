@@ -19,11 +19,13 @@
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
 #include "core/consolidation_test_hook.hpp"
+#include "core/group_commit_test_hook.hpp"
 #endif
 
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <concepts>
 #include <functional>
 #include <iterator>
@@ -267,7 +269,7 @@ struct PreparedPagedGeneration {
                                                   const detail::PagedCatalogCommitPlan& plan,
                                                   PagedWriteAccess& access);
 
-[[nodiscard]] Result<void> publish(std::unique_ptr<detail::TransactionState>& context) {
+[[nodiscard]] Result<void> publish_single(std::unique_ptr<detail::TransactionState>& context) {
     assert(context);
     auto& transaction = *context;
     // The local owner keeps the authority alive through the writer lock after context release.
@@ -391,6 +393,138 @@ struct PreparedPagedGeneration {
     database.current.publish(std::move(*prepared));
     context.reset();
     return {};
+}
+
+/// Admit only histories for which the existing narrower row dependency proof is complete.
+[[nodiscard]] bool may_group_commit(const detail::TransactionState& transaction) noexcept {
+    return transaction.database->enable_group_commit && transaction.paged_working &&
+           !transaction.paged_working->empty() && transaction.exact_hit_updates_only &&
+           transaction.observed_tables.size() == 1;
+}
+
+/// No file mutation occurs on a declined group. The existing writer owns the union's durable boundary.
+[[nodiscard]] Result<bool> try_publish_group(detail::DatabaseState& database,
+                                             std::span<detail::GroupCommitRequest* const> members) {
+    if (members.size() < 2) {
+        return false;
+    }
+    PagedWriteAccess access(database);
+    if (auto healthy = require_healthy_database(&database); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    std::array<const detail::PagedWorkingCatalog*, detail::kMaxGroupCommitParticipants> working{};
+    for (std::size_t index = 0; index < members.size(); ++index) {
+        const auto& context = members[index]->context;
+        assert(context && context->database.get() == &database && may_group_commit(*context));
+        working[index] = context->paged_working.get();
+    }
+    const auto& latest = database.file->published_epoch_for_writer();
+    const auto* extent = database.paged_catalog_extent ? &*database.paged_catalog_extent : nullptr;
+    auto plan = detail::PagedWorkingCatalog::plan_group(*database.file, *latest,
+                                                        std::span{working}.first(members.size()), extent,
+                                                        &database.paged_checkpoint);
+    if (!plan) {
+        return std::unexpected(std::move(plan.error()));
+    }
+    if (!*plan) {
+        return false;
+    }
+    if (auto committed = publish_paged_mutation(database, (**plan).plan, access); !committed) {
+        if (committed.error().code == ErrorCode::indeterminate) {
+            for (auto* member : members) {
+                member->context.reset();
+            }
+        }
+        return std::unexpected(std::move(committed.error()));
+    }
+    database.paged_catalog_extent.emplace(std::move((**plan).extent));
+    for (auto* member : members) {
+        member->context.reset();
+    }
+    return true;
+}
+
+/// Complete every captured borrowed request before releasing it to its owning caller.
+void settle_group(detail::DatabaseState& database, std::span<detail::GroupCommitRequest* const> members) {
+    auto group = [&]() -> Result<bool> {
+        try {
+            return try_publish_group(database, members);
+        } catch (const std::bad_alloc&) {
+            // Checked durable publication performs no allocation after the armed boundary.
+            return std::unexpected(Error{ErrorCode::limit, {}});
+        }
+    }();
+    if (group && *group) {
+        return;
+    }
+    if (!group && group.error().code != ErrorCode::limit && group.error().code != ErrorCode::busy &&
+        group.error().code != ErrorCode::unsupported && group.error().code != ErrorCode::conflict) {
+        for (auto* member : members) {
+            const auto& error = group.error();
+            auto outcome = detail::failure_with_optional_text(error.code, error.message);
+            outcome.error().offset = error.offset;
+            member->result = std::move(outcome);
+        }
+        return;
+    }
+    for (auto* member : members) {
+        // Bounded speculative admission declined before arm. Preserve each ordinary predecessor.
+        try {
+            member->result = publish_single(member->context);
+        } catch (const std::bad_alloc&) {
+            member->result = std::unexpected(Error{ErrorCode::limit, {}});
+        }
+    }
+}
+
+/// Borrow the caller's context only while that caller waits for the leader's acknowledgement.
+[[nodiscard]] Result<void> publish(std::unique_ptr<detail::TransactionState>& context) {
+    if (!may_group_commit(*context)) {
+        return publish_single(context);
+    }
+    const auto owner = context->database;
+    auto& database = *owner;
+    auto& queue = database.group_commits;
+    detail::GroupCommitRequest request{context};
+    std::unique_lock lock(queue.mutex);
+    if (queue.count == queue.waiting.size()) {
+        lock.unlock();
+        return publish_single(context);
+    }
+    queue.waiting[queue.count++] = &request;
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+    detail::group_commit_testing::observe_queued();
+#endif
+    queue.changed.notify_all();
+    while (!request.complete) {
+        queue.changed.wait(lock, [&] {
+            return request.complete || (!queue.active && queue.count != 0 && queue.waiting[0] == &request);
+        });
+        if (request.complete) {
+            break;
+        }
+        queue.active = true;
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+        lock.unlock();
+        detail::group_commit_testing::observe_collect();
+        lock.lock();
+#endif
+        queue.changed.wait_for(lock, std::chrono::microseconds{200},
+                               [&] { return queue.count == queue.waiting.size(); });
+        const auto batch = queue.waiting;
+        const auto members = std::span{batch}.first(queue.count);
+        queue.waiting.fill(nullptr);
+        queue.count = 0;
+        lock.unlock();
+        settle_group(database, members);
+        lock.lock();
+        for (auto* member : members) {
+            member->complete = true;
+        }
+        queue.active = false;
+        queue.changed.notify_all();
+    }
+    return std::move(request.result);
 }
 
 using WorkingCatalog = detail::TransactionState::WorkingCatalog;
@@ -1174,8 +1308,14 @@ template <typename Mutation>
                     return try_paged_create(*transaction, mutation, parameters);
                 } else if constexpr (std::same_as<Mutation, sql::Insert>) {
                     return try_paged_insert(*transaction, mutation, parameters);
-                } else if constexpr (std::same_as<Mutation, sql::Delete> ||
-                                     std::same_as<Mutation, sql::Update>) {
+                } else if constexpr (std::same_as<Mutation, sql::Update>) {
+                    if (transaction->database->enable_group_commit && mutation.where &&
+                        mutation.where->kind == sql::Expression::Kind::binary &&
+                        mutation.where->name == "=") {
+                        return std::nullopt;
+                    }
+                    return try_paged_mutation(*transaction, mutation, parameters);
+                } else if constexpr (std::same_as<Mutation, sql::Delete>) {
                     return try_paged_mutation(*transaction, mutation, parameters);
                 }
                 return std::nullopt;
@@ -1399,11 +1539,13 @@ detail::acquire_executor(detail::DatabaseState& database) {
     state->enable_parallel_consolidation_ranges = options.enable_parallel_consolidation_ranges;
     state->enable_parallel_writes = options.enable_parallel_writes;
     state->enable_paged_consolidation = options.enable_paged_consolidation;
+    state->enable_group_commit = options.enable_group_commit;
     state->parallel_thresholds = thresholds;
     if (path != ":memory:") {
         auto file = storage::paged::File::open_or_create_with_limits(
             path, {.retain_small_redo = options.retain_small_redo,
-                   .enable_tail_intent = options.enable_tail_intent});
+                   .enable_tail_intent = options.enable_tail_intent,
+                   .enable_cow_commit = options.enable_cow_commit});
         if (!file) {
             return std::unexpected(std::move(file.error()));
         }

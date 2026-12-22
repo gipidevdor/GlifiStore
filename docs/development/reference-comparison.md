@@ -277,6 +277,48 @@ after 1.868 s. These individual measurements do not establish a repeated
 latency distribution. All large-value result checks pass. The local
 protected gate remains inconclusive on macOS build 26C62.
 
+### COW intent, exact-hit group commit and incremental column groups, 22 December 2026
+
+The [new paired campaign](../../engineering/evidence/native-v3-group-cow-2026-12-22/README.md)
+compares local verified baseline `09592a75dd59c50775326f46dcb464c738d22ab7`
+with exact candidate manifest `da3cdf1ccfbd8d971d18f527feebce987d036712011324c390633d81e0cb7633`.
+The [complete report](../../engineering/evidence/native-v3-group-cow-2026-12-22/results.md)
+retains 355 ordinary system measurements and 575 dedicated observations.
+Ordinary 1M × 30 SQL load reaches 350,160 and 347,821 rows/s in delta and
+consolidated mode against 311,431. Ordinary commit/checkpoint takes 587.39
+and 582.16 ms against 108.59 ms. Warm point lookup reaches 2.333 and 2.208 µs
+against 22.500 µs. Peak RSS is 15.23 and 15.59 MiB against 11.88 MiB.
+Main extent remains 129.80 and 240.47 MiB against 89.72 MiB. The ordinary
+eight-reader throughput is 444,915 and 365,761 op/s against 357,139, while
+mixed writer service is 86.14 and 94.54 op/s against 323.37. The protected
+host qualification remains inconclusive on build 26C91.
+
+The metadata-only fresh-tail COW witness keeps the exact main write request
+extent and reduces requested WAL bytes from 187,231,848 to 160 in the separate
+1M × 30 bulk fixture. Timed commit/checkpoint in that fixture moves from
+656.149 to 577.346 ms versus 152.791 ms; total durable load moves from
+3.527 to 3.429 s versus 3.463 s. Ordinary candidate attributed commit writes
+move from 573.739 MB to 386.507 MB. This optional mode has its own recovery
+contract and admitted geometry.
+
+In the separate 10k eight-client exact-hit group fixture, 64 writes publish
+eight physical generations, with group+COW throughput 336.08 op/s after
+72.22 ordinary against 237.74. At 100k throughput improves from 39.92 to
+69.50 against 245.79; the submission P50 falls from 50.013 to 11.749 ms
+against 17.881 ms. Initial private writer checkpoint verification at 100k
+remains a significant cold cost. Attributed writes decline from 9.961 MB to
+1.999 MB against 1.905 MB in that fixture.
+
+The incremental-column campaign verifies every reopened value on 1M × 8
+and retains all existing record versions. With one updated group and 32
+bounded appended rows, the second consolidation takes 111.902 ms after
+304.425 ms; newly emitted pages decline from 4,280 to 18, attributed writes
+from 281.620 MB to 0.586 MB and peak RSS stays near 17.4 MiB. The compound
+JOIN campaign improves 20k × 20k USING to 29.400 and 30.542 ms against
+28.334 ms and NATURAL to 16.937 and 18.132 ms against 20.886 ms. The
+ordinary 100k three-table JOIN remains slower and higher-memory analytical
+profiles retain material gaps.
+
 ### Durable publication, row versions and typed relational execution, 22 December 2026
 
 The [new paired campaign](../../engineering/evidence/native-v3-durable-prefix-2026-12-22/README.md)
@@ -306,14 +348,14 @@ This observation is independent of the attributed process I/O and timing.
 
 ### Bound execution, sparse write sets and contiguous TEXT overflow, 22 December 2026
 
-The [paired native campaign](../../engineering/evidence/native-v3-architectural-refinements-2026-12-22/README.md)
+The [paired native campaign](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-architectural-refinements-2026-12-22/README.md)
 compares the prior manifest `7e996cf1d037825ef6c1045fb31673bd5136d343c6686d86b61848047cee7e53`
 with candidate manifest `16a3ad757d4fa6e44a8495631c8d363f628a4f9fdf2c2cc4ef389b0fa3e1930c`.
 The baseline revision is `6067da5dc5d98fa567c17321aae67f415b98cbb9`.
 The offline validator accepted 355 native Release observations across 25
 profiles and recalculated 3,386 statistics. Both arms use Apple M4 with
 16 GiB RAM and macOS 27.3.1 (26C91). The
-[complete report](../../engineering/evidence/native-v3-architectural-refinements-2026-12-22/results.md)
+[complete report](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-architectural-refinements-2026-12-22/results.md)
 retains the fixed workload boundaries, matched ratios, arm medians,
 observed spread and reproduction.
 

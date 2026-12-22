@@ -59,12 +59,35 @@ constexpr std::size_t kCatalogSchemaBytes = kMaxCatalogBytes + 4 * kMaxColumns;
     return paged::page_error(ErrorCode::limit, "paged catalog plan exceeds its extent allowance");
 }
 
+/// Select the earliest admitted fresh-tail publication threshold without altering ordinary fallback.
+[[nodiscard]] std::optional<std::uint64_t> fresh_root_threshold(const paged::Limits& limits) noexcept {
+    if (limits.enable_cow_commit && limits.enable_tail_intent) {
+        return std::min(limits.cow_commit_min_frames, limits.tail_intent_min_frames);
+    }
+    if (limits.enable_cow_commit) {
+        return limits.cow_commit_min_frames;
+    }
+    return limits.enable_tail_intent ? std::optional{limits.tail_intent_min_frames} : std::nullopt;
+}
+
 /// Prefer the first durable Reserve before using the specific retired-root witness.
-[[nodiscard]] std::optional<paged::PageRef> select_root_destination(const paged::File& file,
-                                                                    const paged::Anchor& base,
-                                                                    const paged::RootSet& roots) noexcept {
+[[nodiscard]] std::optional<paged::PageRef>
+select_root_destination(const paged::File& file, const paged::Anchor& base, const paged::RootSet& roots,
+                        std::size_t maximum_frames, std::size_t minimum_frames) noexcept {
     if (roots.credit_count != 0 && base.generation != std::numeric_limits<std::uint64_t>::max()) {
         return paged::PageRef{roots.credits.front(), base.generation + 1};
+    }
+    const auto limits = file.limits();
+    const auto threshold = fresh_root_threshold(limits);
+    constexpr auto framing_bytes = paged::kWalHeaderBytes + paged::kWalFooterBytes;
+    if (threshold && *threshold <= minimum_frames && roots.reusable.is_null() && roots.retirement.is_null() &&
+        limits.main_bytes >= paged::kDataOffset && limits.wal_bytes >= framing_bytes) {
+        const auto last_page = (limits.main_bytes - paged::kDataOffset) / paged::kPageBytes;
+        const auto frames = (limits.wal_bytes - framing_bytes) / paged::kWalFrameBytes;
+        if (last_page >= base.high_water && maximum_frames <= last_page - base.high_water &&
+            maximum_frames <= frames) {
+            return std::nullopt;
+        }
     }
     return file.reusable_root_destination();
 }
@@ -92,9 +115,7 @@ class CatalogWriter {
           base_mode_(base.mode), credits_(std::span{roots.credits}.first(roots.credit_count)),
           reusable_root_(credits_.empty() ? reusable_root : std::nullopt), base_high_water_(base.high_water),
           byte_limit_(limits.main_bytes), frame_limit_(frame_limit),
-          tail_intent_min_frames_(limits.enable_tail_intent ? std::optional{limits.tail_intent_min_frames}
-                                                            : std::nullopt),
-          high_water_(base.high_water) {}
+          fresh_root_min_frames_(fresh_root_threshold(limits)), high_water_(base.high_water) {}
 
     /// Translate a future frame ordinal through unused credits and contiguous tail.
     [[nodiscard]] Result<paged::PageRef> next(std::size_t preceding_pages = 0) const {
@@ -178,12 +199,13 @@ class CatalogWriter {
         roots.previous_root = base_root_;
         roots.previous_high_water = base_high_water_;
         roots.previous_mode = base_mode_;
-        // The large tail-intent protocol needs an entirely fresh physical tail.
+        // The fresh-tail publication modes need an entirely fresh physical tail.
         // Preserve the ordinary root reuse allowance through every earlier admission;
         // at the exact final frame count, prefer a fresh root only when it also fits.
-        const bool prefer_fresh_root = reusable_root_ && tail_intent_min_frames_ && credits_.empty() &&
-                                       emitted() < frame_limit_ &&
-                                       emitted() + 1 >= *tail_intent_min_frames_ && next().has_value();
+        const bool prefer_fresh_root = reusable_root_ && fresh_root_min_frames_ && credits_.empty() &&
+                                       roots.reusable.is_null() && roots.retirement.is_null() &&
+                                       emitted() < frame_limit_ && emitted() + 1 >= *fresh_root_min_frames_ &&
+                                       next().has_value();
         if (reusable_root_ && emitted() < frame_limit_ && !prefer_fresh_root) {
             const paged::Anchor anchor{generation, high_water_, identity, *reusable_root_,
                                        paged::AnchorMode::alternating};
@@ -266,7 +288,7 @@ class CatalogWriter {
     const std::uint64_t base_high_water_;
     const std::uint64_t byte_limit_;
     const std::uint64_t frame_limit_;
-    const std::optional<std::uint64_t> tail_intent_min_frames_;
+    const std::optional<std::uint64_t> fresh_root_min_frames_;
     std::uint64_t high_water_;
     std::size_t credit_cursor_ = 0;
     std::vector<paged::PageImage> images_;
@@ -1457,6 +1479,14 @@ struct ConsolidationChecksums {
     std::uint32_t cells;
 };
 
+/// A checked exact predecessor's dirty groups and their original row-record coordinates.
+struct IncrementalPlacement {
+    std::uint64_t segment;
+    std::vector<std::uint64_t> groups;
+    std::vector<paged::RowDirectoryEntry> overlays;
+    std::vector<std::uint32_t> checksums;
+};
+
 struct ConsolidationTable {
     std::string name;
     paged::TableDescriptor base;
@@ -1464,6 +1494,7 @@ struct ConsolidationTable {
     std::size_t rows;
     std::unique_ptr<vfs::detail::NativeFile> scratch;
     std::vector<ConsolidationChecksums> checksums;
+    std::optional<IncrementalPlacement> incremental{};
 
     [[nodiscard]] std::size_t group_size(std::size_t first) const noexcept {
         return std::min(paged::column_segment_group_rows(), rows - first);
@@ -1471,6 +1502,10 @@ struct ConsolidationTable {
 
     [[nodiscard]] std::size_t cell_offset(std::size_t first) const noexcept {
         return (rows + first * columns.size()) * kConsolidationCellBytes;
+    }
+
+    [[nodiscard]] std::size_t incremental_group_bytes() const noexcept {
+        return paged::column_segment_group_rows() * (columns.size() + 1) * kConsolidationCellBytes;
     }
 };
 
@@ -1481,6 +1516,116 @@ void encode_consolidation_word(std::span<std::byte> bytes, std::size_t ordinal, 
 [[nodiscard]] std::uint64_t read_consolidation_word(std::span<const std::byte> bytes, std::size_t ordinal) {
     return core::read_le<std::uint64_t>(
         bytes.subspan(ordinal * kConsolidationCellBytes).first<kConsolidationCellBytes>());
+}
+
+/// Discover dirty group coordinates without treating a speculative directory read as a value proof.
+/// Any decline returns to the complete checked staging path.
+[[nodiscard]] std::optional<IncrementalPlacement>
+inspect_incremental_placement(const paged::File& file, const std::shared_ptr<const paged::RootEpoch>& epoch,
+                              const paged::TableDescriptor& table, std::span<const Column> columns,
+                              std::size_t rows, std::size_t remaining_groups) {
+    const paged::SegmentPageReader read = [&](paged::PageRef ref, paged::PageKind kind,
+                                              std::span<std::byte> data) {
+        return file.read_snapshot_page(*epoch, ref, kind, data);
+    };
+    auto segment = paged::ColumnSegmentReader::open(epoch->anchor(), table, columns, read);
+    if (!segment) {
+        return std::nullopt;
+    }
+    constexpr auto height = paged::kMaxRowDirectoryHeight + 1U;
+    auto directory = paged::RowDirectoryCursor::open(epoch, table, read, {rows * height, rows});
+    if (!directory) {
+        return std::nullopt;
+    }
+    IncrementalPlacement plan{segment->segment_id(), {}, {}, {}};
+    const auto stride = paged::column_segment_group_rows();
+    for (std::size_t ordinal = 0; ordinal < rows; ++ordinal) {
+        const auto next = directory->next();
+        if (!next || !*next || (**next).row_id != ordinal + 1) {
+            return std::nullopt;
+        }
+        const auto& entry = **next;
+        if (const auto* location = std::get_if<paged::SegmentRowLocation>(&entry.location)) {
+            if (location->segment != plan.segment || location->ordinal != ordinal ||
+                ordinal >= segment->row_count()) {
+                return std::nullopt;
+            }
+            continue;
+        }
+        if (!std::holds_alternative<paged::RowRecordLocation>(entry.location)) {
+            return std::nullopt;
+        }
+        const auto first = ordinal / stride * stride;
+        if (plan.groups.empty() || plan.groups.back() != first) {
+            if (plan.groups.size() == remaining_groups) {
+                return std::nullopt;
+            }
+            plan.groups.push_back(first);
+        }
+        plan.overlays.push_back(entry);
+    }
+    const auto end = directory->next();
+    if (!end || *end) {
+        return std::nullopt;
+    }
+    if (!plan.groups.empty() && !segment->supports_group_rewrite(rows)) {
+        return std::nullopt;
+    }
+    return plan;
+}
+
+/// Stage only dirty groups and check every clean row's physical witness and complete raw tile.
+[[nodiscard]] Result<void> stage_incremental_consolidation(PagedTableCursor& cursor,
+                                                           ConsolidationTable& table) {
+    auto& plan = *table.incremental;
+    std::vector<std::byte> bytes(table.incremental_group_bytes());
+    std::array<std::int64_t, kMaxPagedConsolidationColumns> values;
+    const auto cells = std::span{values}.first(table.columns.size());
+    const auto stride = paged::column_segment_group_rows();
+    std::size_t group = 0;
+    std::size_t overlay = 0;
+    for (std::size_t first = 0; first < table.rows; first += stride) {
+        const auto count = table.group_size(first);
+        const bool dirty = group < plan.groups.size() && plan.groups[group] == first;
+        for (std::size_t lane = 0; lane < count; ++lane) {
+            auto next = cursor.next_dense_consolidation(cells, dirty);
+            if (!next) {
+                return std::unexpected(std::move(next.error()));
+            }
+            if (!*next || (**next).row_id != first + lane + 1) {
+                return paged::page_error(ErrorCode::corruption, "paged consolidation locator differs");
+            }
+            if (std::holds_alternative<paged::RowRecordLocation>((**next).location)) {
+                if (!dirty || overlay == plan.overlays.size() || plan.overlays[overlay] != **next) {
+                    return paged::page_error(ErrorCode::corruption, "paged consolidation overlay differs");
+                }
+                ++overlay;
+            }
+            if (dirty) {
+                encode_consolidation_word(bytes, lane, (**next).version);
+                for (std::size_t column = 0; column < cells.size(); ++column) {
+                    encode_consolidation_word(bytes, (column + 1) * count + lane,
+                                              std::bit_cast<std::uint64_t>(cells[column]));
+                }
+            }
+        }
+        if (dirty) {
+            const auto body = std::span{bytes}.first(count * (cells.size() + 1) * kConsolidationCellBytes);
+            if (auto saved = table.scratch->write(group * bytes.size(), body); !saved) {
+                return saved;
+            }
+            plan.checksums.push_back(storage::detail::storage_crc32c(body));
+            ++group;
+        }
+    }
+    const auto end = cursor.next_dense_consolidation(cells, false);
+    if (!end) {
+        return std::unexpected(end.error());
+    }
+    if (*end || overlay != plan.overlays.size() || group != plan.groups.size()) {
+        return paged::page_error(ErrorCode::corruption, "paged consolidation checked group count differs");
+    }
+    return {};
 }
 
 /// Transpose one RowId-ordered group while retaining a separate compact identity stream.
@@ -1567,7 +1712,6 @@ stage_checked_consolidation_rows(const paged::File& file,
             return std::unexpected(std::move(scratch.error()));
         }
         table.scratch = std::move(*scratch);
-        ConsolidationStage stage(table);
         auto cursor = PagedTableCursor::open(epoch, table.name, file,
                                              {.max_row_visits = table.rows,
                                               .schema_bytes = kCatalogSchemaBytes,
@@ -1578,6 +1722,13 @@ stage_checked_consolidation_rows(const paged::File& file,
         if (cursor->table_id() != table.base.table_id || cursor->row_id_high_water() != table.rows) {
             return paged::page_error(ErrorCode::corruption, "paged consolidation descriptor differs");
         }
+        if (table.incremental) {
+            if (auto staged = stage_incremental_consolidation(*cursor, table); !staged) {
+                return staged;
+            }
+            continue;
+        }
+        ConsolidationStage stage(table);
         const auto cells = std::span{values}.first(table.columns.size());
         for (;;) {
             auto next = cursor->next_dense_bigints(cells);
@@ -1687,6 +1838,86 @@ class ConsolidationSource {
     std::optional<std::size_t> identity_group_;
     std::optional<std::size_t> cell_group_;
 };
+
+/// Verify each retained dirty-group scratch extent before exposing any of its versions or cells.
+class IncrementalSource {
+  public:
+    explicit IncrementalSource(const ConsolidationTable& table)
+        : table_(table), bytes_(table.incremental_group_bytes()) {}
+
+    [[nodiscard]] Result<paged::SegmentRowWitness> witness(std::uint64_t ordinal) {
+        const auto first = ordinal / paged::column_segment_group_rows() * paged::column_segment_group_rows();
+        if (auto loaded = load(first); !loaded) {
+            return std::unexpected(loaded.error());
+        }
+        return paged::SegmentRowWitness{ordinal + 1, read_consolidation_word(bytes_, ordinal - first)};
+    }
+
+    [[nodiscard]] Result<void> read_cells(std::uint64_t ordinal, std::size_t column,
+                                          std::span<std::int64_t> output) {
+        const auto first = ordinal / paged::column_segment_group_rows() * paged::column_segment_group_rows();
+        if (auto loaded = load(first); !loaded) {
+            return loaded;
+        }
+        const auto count = table_.group_size(first);
+        if (column >= table_.columns.size() || output.size() > count - (ordinal - first)) {
+            return paged::page_error(ErrorCode::corruption, "paged consolidation dirty tile differs");
+        }
+        auto word = (column + 1) * count + ordinal - first;
+        for (auto& value : output) {
+            value = std::bit_cast<std::int64_t>(read_consolidation_word(bytes_, word++));
+        }
+        return {};
+    }
+
+    [[nodiscard]] Result<void> read_group(std::uint64_t first, std::span<std::int64_t> output) {
+        if (auto loaded = load(first); !loaded) {
+            return loaded;
+        }
+        const auto count = table_.group_size(first);
+        if (output.size() != count * table_.columns.size()) {
+            return paged::page_error(ErrorCode::corruption, "paged consolidation dirty group differs");
+        }
+        auto word = count;
+        for (auto& value : output) {
+            value = std::bit_cast<std::int64_t>(read_consolidation_word(bytes_, word++));
+        }
+        return {};
+    }
+
+  private:
+    [[nodiscard]] Result<void> load(std::uint64_t first) {
+        if (first_ == first) {
+            return {};
+        }
+        const auto& plan = *table_.incremental;
+        const auto position = std::ranges::lower_bound(plan.groups, first);
+        if (position == plan.groups.end() || *position != first) {
+            return paged::page_error(ErrorCode::corruption, "paged consolidation dirty coordinate differs");
+        }
+        const auto group = static_cast<std::size_t>(position - plan.groups.begin());
+        const auto words = table_.group_size(first) * (table_.columns.size() + 1);
+        const auto body = std::span{bytes_}.first(words * kConsolidationCellBytes);
+        if (auto loaded = table_.scratch->read(group * bytes_.size(), body); !loaded) {
+            return loaded;
+        }
+        if (group >= plan.checksums.size() ||
+            storage::detail::storage_crc32c(body) != plan.checksums[group]) {
+            return paged::page_error(ErrorCode::corruption, "paged consolidation dirty checksum differs");
+        }
+        first_ = first;
+        return {};
+    }
+
+    const ConsolidationTable& table_;
+    std::vector<std::byte> bytes_;
+    std::optional<std::uint64_t> first_;
+};
+
+[[nodiscard]] Result<paged::CatalogNameEntry>
+write_incremental_consolidation(CatalogWriter& writer, const ConsolidationTable& source,
+                                const paged::File& file, const paged::RootEpoch& epoch,
+                                concurrency::ParallelExecutor* workers);
 
 [[nodiscard]] Result<paged::CatalogNameEntry>
 write_staged_consolidation(CatalogWriter& writer, const ConsolidationTable& source,
@@ -1805,13 +2036,18 @@ prepare_paged_consolidation(const paged::File& file, std::shared_ptr<const paged
         reusable && std::ranges::none_of(metadata->tables, &PagedCatalogTableReference::compound_key);
     auto plan = std::make_unique<PagedConsolidationPlan::Impl>(&file, std::move(epoch));
     std::size_t scratch_bytes = 0;
+    std::size_t remaining_groups = paged::kMaxIncrementalColumnGroups;
     for (std::size_t index = 0; index < metadata->tables.size(); ++index) {
         const auto& reference = metadata->tables[index];
         const auto& table = reference.table;
         if (table.requested_layout == StorageMode::row) {
             continue;
         }
-        if (table.row_id_high_water <= table.consolidated_rows) {
+        const bool inspect_existing = checked_rows && !table.segment_manifest.is_null() &&
+                                      checked->tables[index].rows == table.row_id_high_water &&
+                                      table.row_id_high_water >= kMinPagedConsolidationRows &&
+                                      table.row_id_high_water <= kMaxRows;
+        if (!inspect_existing && table.row_id_high_water <= table.consolidated_rows) {
             if (table.consolidated_rows != 0 && table.segment_manifest.is_null()) {
                 auto cursor = PagedTableCursor::open(plan->epoch, reference.name, file);
                 if (!cursor) {
@@ -1837,14 +2073,28 @@ prepare_paged_consolidation(const paged::File& file, std::shared_ptr<const paged
         if (columns.size() > kMaxPagedConsolidationColumns ||
             !std::ranges::all_of(columns, ColumnSegment::stores_dense_bigints) ||
             column_prefix_rows(rows, columns) == 0 || (checked_rows && checked->tables[index].rows != rows)) {
+            if (table.row_id_high_water <= table.consolidated_rows && !table.segment_manifest.is_null()) {
+                continue;
+            }
             return std::nullopt;
         }
-        const auto bytes = rows * (columns.size() + 1) * kConsolidationCellBytes;
+        auto incremental = inspect_existing ? inspect_incremental_placement(file, plan->epoch, table, columns,
+                                                                            rows, remaining_groups)
+                                            : std::nullopt;
+        if (incremental && incremental->groups.empty()) {
+            continue;
+        }
+        const auto staged_rows =
+            incremental ? incremental->groups.size() * paged::column_segment_group_rows() : rows;
+        const auto bytes = staged_rows * (columns.size() + 1) * kConsolidationCellBytes;
         if (bytes > kPagedConsolidationScratchBytes - scratch_bytes) {
             return std::nullopt;
         }
         scratch_bytes += bytes;
-        plan->tables.push_back({reference.name, table, columns, rows, {}, {}});
+        if (incremental) {
+            remaining_groups -= incremental->groups.size();
+        }
+        plan->tables.push_back({reference.name, table, columns, rows, {}, {}, std::move(incremental)});
     }
     if (plan->tables.empty()) {
         return std::nullopt;
@@ -1939,7 +2189,10 @@ Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const paged::File
             names.push_back(retain_name(current));
             continue;
         }
-        const auto revised = write_staged_consolidation(writer, *selected, workers);
+        const auto revised =
+            selected->incremental
+                ? write_incremental_consolidation(writer, *selected, file, *prepared.impl_->epoch, workers)
+                : write_staged_consolidation(writer, *selected, workers);
         if (!revised) {
             return std::unexpected(revised.error());
         }
@@ -4062,7 +4315,8 @@ stage_checked_point_update(const paged::File& file, const paged::Anchor& base, c
     const auto directory_frames = static_cast<std::size_t>(existing.directory_pages) + 1;
     const auto catalog_frames = static_cast<std::size_t>(existing.name_pages) + 1;
     std::array<paged::PageRef, maximum> destinations;
-    const auto reusable_root = select_root_destination(file, base, roots);
+    const auto reusable_root = select_root_destination(
+        file, base, roots, directory_frames + catalog_frames + 2, directory_frames + catalog_frames + 2);
     const auto tail = reserve_sparse_tail(destinations, base, file.limits(),
                                           directory_frames + catalog_frames + 2, reusable_root.has_value());
     if (!tail) {
@@ -4128,6 +4382,8 @@ struct SparseDirectoryEdit {
     std::uint64_t previous_version;
     std::optional<paged::SegmentRowLocation> previous_segment;
     bool writes_record = true;
+    /// Pure placement replaces an exact live record locator with the same-version segment ordinal.
+    std::optional<paged::RowRecordLocation> previous_record{};
 };
 
 /// Copy the union of touched directory paths once, preserving all other edges and stable identities.
@@ -4142,6 +4398,11 @@ class SparseDirectoryRewrite {
 
     [[nodiscard]] Result<paged::PageRef> run(std::span<const SparseDirectoryEdit> edits) {
         if (edits.empty() || !std::ranges::all_of(edits, [](const auto& edit) {
+                if (edit.previous_record) {
+                    return !edit.writes_record && !edit.previous_segment && edit.previous_version != 0 &&
+                           edit.replacement.version == edit.previous_version &&
+                           std::holds_alternative<paged::SegmentRowLocation>(edit.replacement.location);
+                }
                 return edit.writes_record
                            ? std::holds_alternative<paged::RowRecordLocation>(edit.replacement.location)
                            : std::holds_alternative<paged::RowTombstone>(edit.replacement.location);
@@ -4231,7 +4492,8 @@ class SparseDirectoryRewrite {
                 const auto& edit = edits.front();
                 const auto* segment = std::get_if<paged::SegmentRowLocation>(&entry.location);
                 if (entry.version != edit.previous_version ||
-                    (edit.previous_segment ? !segment || *segment != *edit.previous_segment : !record)) {
+                    (edit.previous_segment ? !segment || *segment != *edit.previous_segment : !record) ||
+                    (edit.previous_record && (!record || *record != *edit.previous_record))) {
                     return paged::page_error(ErrorCode::corruption, "paged sparse row incarnation differs");
                 }
                 entry = edit.replacement;
@@ -4313,6 +4575,70 @@ class SparseDirectoryRewrite {
     std::vector<std::uint64_t> retained_records_;
     std::uint8_t root_height_{};
 };
+
+[[nodiscard]] Result<paged::CatalogNameEntry>
+write_incremental_consolidation(CatalogWriter& writer, const ConsolidationTable& source,
+                                const paged::File& file, const paged::RootEpoch& epoch,
+                                concurrency::ParallelExecutor* workers) {
+    const auto& plan = *source.incremental;
+    const PagedCatalogPageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
+                                              std::span<std::byte> bytes) {
+        return file.read_snapshot_page(epoch, ref, kind, bytes);
+    };
+    auto segment = paged::ColumnSegmentReader::open(epoch.anchor(), source.base, source.columns, reader);
+    if (!segment) {
+        return std::unexpected(segment.error());
+    }
+    if (segment->segment_id() != plan.segment || plan.groups.empty() || plan.overlays.empty() ||
+        plan.checksums.size() != plan.groups.size()) {
+        return paged::page_error(ErrorCode::corruption, "paged consolidation incremental plan differs");
+    }
+    const auto pages = segment->group_rewrite_page_count(source.rows, plan.groups);
+    if (!pages) {
+        return std::unexpected(pages.error());
+    }
+    if (auto extent = writer.next(static_cast<std::size_t>(*pages - 1)); !extent) {
+        return std::unexpected(extent.error());
+    }
+    IncrementalSource input(source);
+    const paged::BigintSegmentGroupSource group = [&](std::uint64_t ordinal, std::span<std::int64_t> cells) {
+        return input.read_group(ordinal, cells);
+    };
+    const auto parallel =
+        workers ? std::optional{paged::BigintSegmentWorkers{*workers, group}} : std::nullopt;
+    auto manifest = segment->rewrite_groups(
+        source.rows, plan.groups, [&](std::uint64_t ordinal) { return input.witness(ordinal); },
+        [&](std::uint64_t ordinal, std::uint32_t column, std::span<std::int64_t> cells,
+            std::span<std::uint64_t>) { return input.read_cells(ordinal, column, cells); },
+        [&](const paged::SegmentPageEncoder& encoder) { return writer.append(encoder); },
+        parallel ? &*parallel : nullptr);
+    if (!manifest) {
+        return std::unexpected(manifest.error());
+    }
+    std::vector<SparseDirectoryEdit> edits;
+    edits.reserve(plan.overlays.size());
+    for (const auto& old : plan.overlays) {
+        const auto* record = std::get_if<paged::RowRecordLocation>(&old.location);
+        if (!record || old.row_id == 0 || old.row_id > source.rows) {
+            return paged::page_error(ErrorCode::corruption, "paged consolidation overlay coordinate differs");
+        }
+        edits.push_back({{old.row_id, old.version, paged::SegmentRowLocation{plan.segment, old.row_id - 1}},
+                         old.version,
+                         std::nullopt,
+                         false,
+                         *record});
+    }
+    auto directory = SparseDirectoryRewrite(writer, epoch.anchor(), source.base, reader).run(edits);
+    if (!directory) {
+        return std::unexpected(directory.error());
+    }
+    auto descriptor = source.base;
+    descriptor.advance_layout_revision(writer.generation);
+    descriptor.segment_manifest = *manifest;
+    descriptor.row_directory = *directory;
+    descriptor.consolidated_rows = source.rows;
+    return write_descriptor(writer, source.name, descriptor);
+}
 
 /// The index has only the mappings changed by the checked original/current rows.
 struct SparsePrimaryEdit {
@@ -4809,7 +5135,7 @@ stage_checked_point_erase(const paged::File& file, const paged::Anchor& base, co
     constexpr auto maximum =
         paged::kMaxRowDirectoryEraseImages + paged::kMaxPrimaryIndexEraseImages + kSparseCatalogImages + 2;
     std::array<paged::PageRef, maximum> destinations;
-    const auto reusable_root = select_root_destination(file, base, roots);
+    const auto reusable_root = select_root_destination(file, base, roots, maximum, 5);
     auto tail = reserve_sparse_tail(destinations, base, file.limits(), 5, reusable_root.has_value());
     if (!tail) {
         return std::unexpected(std::move(tail.error()));
@@ -4981,7 +5307,7 @@ try_sparse_table_replacement(const paged::File& file, const paged::RootEpoch& la
         return std::nullopt;
     }
     std::array<paged::PageRef, kSparseAppendImages> destinations;
-    const auto reusable_root = select_root_destination(file, base, roots);
+    const auto reusable_root = select_root_destination(file, base, roots, kSparseAppendImages, 5);
     const auto tail = reserve_sparse_tail(destinations, base, file.limits(), kSparseAppendImages,
                                           reusable_root.has_value());
     if (!tail) {
@@ -5269,7 +5595,7 @@ Result<std::optional<PagedCatalogCommitPlan>> plan_catalog_primary_append(paged:
         return std::nullopt;
     }
     std::array<paged::PageRef, kSparseAppendImages> destinations;
-    const auto reusable_root = select_root_destination(file, *base, *roots);
+    const auto reusable_root = select_root_destination(file, *base, *roots, kSparseAppendImages, 5);
     const auto tail = reserve_sparse_tail(destinations, *base, file.limits(), kSparseAppendImages,
                                           reusable_root.has_value());
     if (!tail) {

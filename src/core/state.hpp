@@ -22,6 +22,7 @@
 #include <atomic>
 #include <bitset>
 #include <cassert>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -378,9 +379,22 @@ struct PagedReadLane {
     PagedScalarSelectCache scalar;
 };
 
+inline constexpr std::size_t kMaxGroupCommitParticipants = 8;
+struct GroupCommitRequest;
+
+/// The queue borrows synchronous commit requests until the leader marks completion under mutex.
+struct GroupCommitQueue {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::array<GroupCommitRequest*, kMaxGroupCommitParticipants> waiting{};
+    std::size_t count = 0;
+    bool active = false;
+};
+
 struct DatabaseState {
     // A durable writer retains this ownership even while a checked transfer opens the file gate.
     std::mutex writer_mutex;
+    GroupCommitQueue group_commits;
     std::shared_mutex commit_mutex;
     concurrency::ImmutablePublication<CatalogState> current;
     concurrency::ImmutablePublication<PagedSqlGeneration> paged_current;
@@ -405,6 +419,7 @@ struct DatabaseState {
     bool enable_parallel_consolidation_ranges = false;
     bool enable_parallel_writes = false;
     bool enable_paged_consolidation = false;
+    bool enable_group_commit = false;
     ParallelThresholds parallel_thresholds{};
     std::mutex executor_mutex;
     std::unique_ptr<concurrency::ParallelExecutor> executor;
@@ -448,6 +463,13 @@ struct TransactionState {
     std::set<std::string, std::less<>> written_tables;
     // Narrow V3 row-version validation is admitted only by successful exact-hit UPDATEs.
     bool exact_hit_updates_only = true;
+};
+
+/// The caller owns this request and its context until the synchronized commit result returns.
+struct GroupCommitRequest {
+    std::unique_ptr<TransactionState>& context;
+    Result<void> result{};
+    bool complete = false;
 };
 
 [[nodiscard]] std::vector<Row> materialize(const Table& table);

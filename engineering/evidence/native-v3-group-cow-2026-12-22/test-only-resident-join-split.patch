@@ -1,0 +1,195 @@
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -8291,8 +8291,8 @@
+     }
+ }
+ 
+-/// Compare one large compound stage under complete, partial and zero resident credit.
+-void paged_resident_join_arrays(const Scratch& scratch) {
++/// Compare a large compound stage in one independently repeated resident credit regime.
++void paged_resident_join_arrays(const Scratch& scratch, std::size_t bytes, bool exact_work) {
+     using namespace glifistore;
+     using namespace glifistore::detail;
+     using Key = std::array<std::int64_t, 2>;
+@@ -8357,7 +8357,6 @@
+     const auto nullable = "SELECT b.rid,a.k,a.q FROM (SELECT id,k,CASE WHEN id=0 THEN NULL ELSE q END AS q "
+                           "FROM credit_left) a LEFT JOIN credit_right b USING (k,q) "
+                           "ORDER BY a.k,b.rid FETCH FIRST 10 ROWS ONLY";
+-    const auto memory = take(Database::open(":memory:", {.max_workers = 1}));
+     const auto seed = [&](const Database& database) {
+         take(database.execute("CREATE TABLE credit_left (id BIGINT NOT NULL,k BIGINT NOT NULL,"
+                               "q BIGINT NOT NULL) STORAGE ROW"));
+@@ -8372,59 +8371,68 @@
+         seed_paged_operator_rows(database, "INSERT INTO credit_right VALUES ",
+                                  static_cast<std::int64_t>(count), append, 1'024);
+     };
+-    seed(memory);
+-    const auto expected = take(memory.query(query));
+-    const auto expected_window = take(memory.query(window));
+-    const auto expected_nullable = take(memory.query(nullable));
++    QueryResult expected;
++    QueryResult expected_window;
++    QueryResult expected_nullable;
++    if (!exact_work) {
++        const auto memory = take(Database::open(":memory:", {.max_workers = 1}));
++        seed(memory);
++        expected = take(memory.query(query));
++        expected_nullable = take(memory.query(nullable));
++        require(expected.rows.size() == count,
++                "complete output crosses the qualified compact sort threshold");
++        if (bytes == ResidentOperatorBudget::kStatementBytes) {
++            expected_window = take(memory.query(window));
++        }
++    }
+     const auto compare = [](const QueryResult& actual, const QueryResult& reference) {
+         require(actual.columns == reference.columns &&
+                     std::ranges::equal(actual.rows, reference.rows, {}, &Row::values, &Row::values),
+                 "admitted and spilled JOIN arrays preserve exact qualified sort order and cells");
+     };
+-    require(expected.rows.size() == count, "complete output crosses the qualified compact sort threshold");
+     const auto path = scratch.path() / "resident-join-arrays.gsdb";
+     {
+         const auto database = take(Database::open(path, {.max_workers = 1}));
+         seed(database);
+-        auto pages = take(database.query_pages(window));
+-        require(std::ranges::equal(pages.columns(), expected_window.columns),
+-                "compact join pages retain labels");
+-        std::size_t visited = 0;
+-        while (const auto batch = take(pages.next())) {
+-            for (const auto& row : *batch) {
+-                require(visited < expected_window.rows.size() &&
+-                            row.values == expected_window.rows[visited++].values,
+-                        "compact join pages retain the complete ordered slice");
++        if (!exact_work && bytes == ResidentOperatorBudget::kStatementBytes) {
++            auto pages = take(database.query_pages(window));
++            require(std::ranges::equal(pages.columns(), expected_window.columns),
++                    "compact join pages retain labels");
++            std::size_t visited = 0;
++            while (const auto batch = take(pages.next())) {
++                for (const auto& row : *batch) {
++                    require(visited < expected_window.rows.size() &&
++                                row.values == expected_window.rows[visited++].values,
++                            "compact join pages retain the complete ordered slice");
++                }
+             }
+-        }
+-        require(visited == expected_window.rows.size(), "compact join slice owns its admitted result");
++            require(visited == expected_window.rows.size(), "compact join slice owns its admitted result");
++        }
+     }
+     const auto file = take(storage::paged::File::open(path));
+     const auto epoch = take(file->pin_root_epoch());
+-    for (const auto bytes :
+-         std::array<std::size_t, 3>{0, 256 * 1024, ResidentOperatorBudget::kStatementBytes}) {
+-        ResidentOperatorPool pool(bytes);
+-        PagedJoinRangeCache ranges;
+-        PagedOrderedRangeCache ordered;
+-        PagedTableBindingCache bindings;
+-        const auto execute = [&](const std::string& statement) {
+-            const auto syntax = take(sql::parse(statement));
+-            auto result = run_paged_query(*file, epoch, std::get<sql::Select>(syntax), {}, ranges, ordered,
+-                                          bindings, pool);
+-            require(pool.available() == pool.capacity(),
+-                    "completion or rejection retires every array and row lease");
+-            return result;
+-        };
+-        compare(take(execute(query)), expected);
+-        compare(take(execute(nullable)), expected_nullable);
+-        if (bytes != 256 * 1024) {
+-            verify_exact_join_work(execute, suffix, debit, count);
+-        }
+-        const auto rejected = execute("SELECT 1 / 0" + std::string(suffix));
+-        require(!rejected && rejected.error().code == ErrorCode::invalid_argument &&
+-                    rejected.error().message == "invalid BIGINT division",
+-                "completed compound matching preserves the first projection failure at all credit levels");
+-    }
++    ResidentOperatorPool pool(bytes);
++    PagedJoinRangeCache ranges;
++    PagedOrderedRangeCache ordered;
++    PagedTableBindingCache bindings;
++    const auto execute = [&](const std::string& statement) {
++        const auto syntax = take(sql::parse(statement));
++        auto result =
++            run_paged_query(*file, epoch, std::get<sql::Select>(syntax), {}, ranges, ordered, bindings, pool);
++        require(pool.available() == pool.capacity(),
++                "completion or rejection retires every array and row lease");
++        return result;
++    };
++    if (exact_work) {
++        verify_exact_join_work(execute, suffix, debit, count);
++        return;
++    }
++    compare(take(execute(query)), expected);
++    compare(take(execute(nullable)), expected_nullable);
++    const auto rejected = execute("SELECT 1 / 0" + std::string(suffix));
++    require(!rejected && rejected.error().code == ErrorCode::invalid_argument &&
++                rejected.error().message == "invalid BIGINT division",
++            "completed compound matching preserves the first projection failure at all credit levels");
+ }
+ 
+ /// Verify that the total ON preview preserves eager expression debit and ordered duplicate pairs.
+@@ -9920,8 +9928,29 @@
+             Scratch scratch;
+             paged_resident_operator_pressure(scratch);
+             paged_compound_join_work(scratch);
+-            paged_resident_join_arrays(scratch);
+             std::cout << "paged compound JOIN key tests passed\n";
++            return 0;
++        }
++        if (argc == 3 && std::string_view{argv[1]} == "--paged-resident-join-arrays") {
++            struct FixtureMode {
++                std::string_view name;
++                std::size_t bytes;
++                bool exact_work;
++            };
++
++            constexpr auto statement_bytes = glifistore::detail::ResidentOperatorBudget::kStatementBytes;
++            constexpr std::array modes{
++                FixtureMode{"spill", 0, false},
++                FixtureMode{"partial", 256 * 1024, false},
++                FixtureMode{"resident", statement_bytes, false},
++                FixtureMode{"spill_work", 0, true},
++                FixtureMode{"resident_work", statement_bytes, true},
++            };
++            const auto mode = std::ranges::find(modes, std::string_view{argv[2]}, &FixtureMode::name);
++            require(mode != modes.end(), "unknown resident JOIN array test regime");
++            Scratch scratch;
++            paged_resident_join_arrays(scratch, mode->bytes, mode->exact_work);
++            std::cout << "paged resident JOIN array tests passed\n";
+             return 0;
+         }
+         if (argc == 2 && std::string_view{argv[1]} == "--paged-compound-on") {
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -248,6 +248,9 @@
+     add_test(NAME paged_filtered_sum COMMAND glifistore_engine_tests --paged-filtered-sum)
+     add_test(NAME paged_join_parity COMMAND glifistore_engine_tests --paged-join-parity)
+     add_test(NAME paged_compound_keys COMMAND glifistore_engine_tests --paged-compound-keys)
++    foreach(phase IN ITEMS spill partial resident spill_work resident_work)
++        add_test(NAME paged_resident_join_${phase} COMMAND glifistore_engine_tests --paged-resident-join-arrays ${phase})
++    endforeach()
+     add_test(NAME paged_compound_on COMMAND glifistore_engine_tests --paged-compound-on)
+     foreach(operator IN ITEMS join ranking group membership)
+         add_test(NAME paged_${operator}_coordinates COMMAND glifistore_engine_tests --paged-${operator})
+--- a/cmake/QualityChecks.cmake
++++ b/cmake/QualityChecks.cmake
+@@ -48,6 +48,8 @@
+     set_tests_properties(engine adaptive_execution concurrency publication parallel PROPERTIES LABELS "quick;concurrency")
+     set_tests_properties(paged_execution paged_filtered_sum paged_join_coordinates paged_ranking_coordinates
+         paged_group_coordinates paged_membership_coordinates paged_join_parity paged_compound_keys paged_compound_on
++        paged_resident_join_spill paged_resident_join_partial paged_resident_join_resident
++        paged_resident_join_spill_work paged_resident_join_resident_work
+         PROPERTIES LABELS "quick;concurrency;storage")
+     set_tests_properties(relational_integration PROPERTIES LABELS "quick;concurrency;integration")
+     set_tests_properties(property PROPERTIES LABELS "property")
+@@ -131,7 +133,9 @@
+     endforeach()
+     set_property(TEST adaptive_execution paged_execution paged_filtered_sum paged_join_coordinates
+         paged_ranking_coordinates paged_group_coordinates paged_membership_coordinates paged_join_parity
+-        paged_compound_keys paged_compound_on APPEND PROPERTY ENVIRONMENT
++        paged_compound_keys paged_compound_on paged_resident_join_spill paged_resident_join_partial
++        paged_resident_join_resident paged_resident_join_spill_work paged_resident_join_resident_work
++        APPEND PROPERTY ENVIRONMENT
+         "LLVM_PROFILE_FILE=${profile_root}/glifistore_engine_tests/%p-%m.profraw")
+     set_property(TEST concurrent_writer APPEND PROPERTY ENVIRONMENT
+         "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_tests/%p-%m.profraw")

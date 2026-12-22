@@ -163,6 +163,8 @@ permits bounded unchanged-key replacements only after all prior table observatio
 qualify. Checked absence and arbitrary predicate witnesses remain refinement obligations.
 The [logical table revision](v3-logical-table-revisions.md) encoding preserves logical
 revisions through checked pure placement changes, within the admitted owner contract.
+The [bounded group commit](v3-bounded-group-commit.md) refinement coalesces
+overlapping disjoint exact-hit transactions into one physical successor.
 
 Physical-only consolidation preserves logical row and table revisions and advances the
 layout and root generation. It validates the planned input identities/version witnesses
@@ -218,6 +220,7 @@ by [RootSet retirement](v3-root-set-retirement.md).
 | `RetiringWal`, acknowledge storage | The durable anchor pair selects the target by its admitted mode. Empty and synchronize WAL. | `Publishing`. |
 | Optional installed-redo refinement | A bounded checked consecutive WAL prefix is fully synchronized, and its newest target after-images and alternating parity anchor are fully installed and synchronized. Admit capacity before arm and defer installed-prefix retirement. Checkpoint requires successful retirement synchronization before later reuse. | `Publishing` followed by an installed prefix under the [retained redo model](v3-retained-redo-prefix.md). |
 | Optional sealed-tail refinement | Admit a checked large fresh tail. Synchronize its intent, install and synchronize the complete tail, synchronize the complete seal, then install and synchronize the parity anchor and retire the WAL. | `Publishing` under the [sealed tail intent model](v3-tail-intent.md). |
+| Optional COW intent refinement | Synchronize a checked metadata-only intent, write a wholly fresh admitted tail and successor anchor, synchronize main, then retire and synchronize WAL. | `Publishing` under [COW intent](v3-cow-intent.md). |
 | `Publishing`, publish | Transfer the prepared root without allocation or further file I/O. Publish with the existing immutable acquisition contract and release the writer's private ownership. | `Healthy(g+1)` and `ok()`. |
 | Any armed phase, returned failure | Retain disk bytes under the WAL contract, mark the owner indeterminate and terminate this writer. Operations observing poison return `indeterminate`. | `Indeterminate`; reopen is required for reconciliation. |
 | `Opening`, clean or admitted incomplete WAL | Require two checked healthy anchors, either equal or the exact related alternating pair. Validate the bound current `RootSet` and initial root metadata, and the mode-specific predecessor witness. Ignore or retire the admitted incomplete WAL only after those checks. | `Healthy(g)`, with descendant checks on demand. |

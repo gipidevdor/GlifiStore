@@ -17,7 +17,7 @@ class NativeFile;
 
 namespace glifistore::storage::paged {
 
-enum class WalState { empty, incomplete, complete, intent_prepared, intent_sealed };
+enum class WalState { empty, incomplete, complete, intent_prepared, intent_sealed, cow_prepared };
 
 inline constexpr std::size_t kLargeStagedCommitFrames = 32;
 

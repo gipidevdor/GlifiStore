@@ -8879,6 +8879,14 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
     const bool blocking = statement.distinct || !streaming;
     const bool page_rows = joined.rows || published_file || destination;
     SelectRows staged_rows{result.rows, blocking && page_rows, sort_keys, destination, direct};
+    if (joined.rows && ordinary_rows && !streaming && !sort_keys.empty() && !statement.distinct &&
+        !statement.where && !existence && *row_count > PagedSqlCells::kResidentEntries &&
+        std::ranges::all_of(projections, [&](const SelectProjection& projection) {
+            return !projection.expression &&
+                   ColumnSegment::stores_dense_bigints(table.columns[projection.column]);
+        })) {
+        staged_rows.prepare_compact_payload(*row_count, projections.size());
+    }
     if (statement.distinct && (!existence || offset != 0)) {
         staged_rows.retain_full_keys();
         const auto capacity = std::min(kMaxQueryRows, kMaxQueryCells / projections.size());
@@ -10918,13 +10926,20 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
         }
     }
     std::vector<std::size_t> sorted;
+    std::optional<ResidentOperatorArray<std::size_t>> sorted_resident;
     std::optional<PagedSqlCells> sorted_pages;
     if (!keys.empty() && first_count != 0) {
         consume_work(work, second_count);
         if (second.paged_join && second_count > PagedSqlCells::kResidentEntries &&
             (!cardinality || !admits_parallel_scan(query.scan_workers, first_count)) &&
             platform::has_qualified_comparison_work()) {
-            sorted_pages.emplace(checked_result(PagedSqlCells::open(second_count)));
+            assert(query.paged_join);
+            if (auto resident = ResidentOperatorArray<std::size_t>::try_open(
+                    query.paged_join->resident_budget(), second_count)) {
+                sorted_resident.emplace(std::move(*resident));
+            } else {
+                sorted_pages.emplace(checked_result(PagedSqlCells::open(second_count)));
+            }
         } else {
             sorted.reserve(second_count);
         }
@@ -11042,6 +11057,20 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
                 }
             }
         };
+        const auto enumerate_indexed = [&](const auto& load, const auto& store) {
+            std::size_t size = 0;
+            collect([&](std::size_t row) { store(size++, row); });
+            auto right_index = PagedOrdinalRange{size, load, store};
+            std::ranges::sort(right_index, before);
+            match_rows(right_index.begin(), right_index.end());
+        };
+        if (sorted_resident) {
+            const auto entries = sorted_resident->cells();
+            enumerate_indexed(
+                [&](std::size_t position) { return entries[position]; },
+                [&](std::size_t position, std::size_t ordinal) { entries[position] = ordinal; });
+            return;
+        }
         if (sorted_pages) {
             const auto store = [&](std::size_t position, std::size_t ordinal) {
                 static_assert(std::in_range<std::int64_t>(kMaxRows));
@@ -11050,8 +11079,6 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
                     throw ExecutionFailure{std::move(written.error())};
                 }
             };
-            std::size_t size = 0;
-            collect([&](std::size_t row) { store(size++, row); });
             const auto load = [&](std::size_t position) {
                 const auto ordinal = checked_result(sorted_pages->read(position));
                 if (ordinal < 0 || static_cast<std::uint64_t>(ordinal) >= second_count) {
@@ -11059,9 +11086,7 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
                 }
                 return static_cast<std::size_t>(ordinal);
             };
-            auto right_index = PagedOrdinalRange{size, load, store};
-            std::ranges::sort(right_index, before);
-            match_rows(right_index.begin(), right_index.end());
+            enumerate_indexed(load, store);
             return;
         }
         if (!keys.empty() && first_count != 0) {
@@ -11121,6 +11146,14 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
             return;
         }
         if (second.paged_join && second_count > PagedSqlCells::kResidentEntries) {
+            assert(query.paged_join);
+            if (auto resident = ResidentOperatorArray<std::int64_t>::try_open(
+                    query.paged_join->resident_budget(), second_count)) {
+                const auto right_keys = resident->cells();
+                enumerate_cached([&](std::size_t row, std::int64_t value) { right_keys[row] = value; },
+                                 [&](std::size_t row) { return right_keys[row]; }, false);
+                return;
+            }
             if (auto right_keys = PagedSqlCells::open(second_count)) {
                 enumerate_cached(
                     [&](std::size_t row, std::int64_t value) {
@@ -11158,50 +11191,67 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
             return stage.types[key.left] == Type::integer &&
                    stage.types[pair.left_width + key.right] == Type::integer;
         })) {
-        std::optional<PagedSqlCells> tuple_pages;
-        if (paged_tuples) {
-            if (auto opened = PagedSqlCells::open_dense(second_count * keys.size())) {
-                tuple_pages.emplace(std::move(*opened));
-            }
-        }
-        if (inline_tuples || tuple_pages) {
-            std::array<SignedJoinTuple, DeltaRows::kRowsPerBlock> native_tuples{};
-            const auto debit = [&] { consume_work(work, 1); };
-            const auto read_tuple = [&](const InputRows& input, std::size_t row, bool right_side) {
-                return read_signed_join_tuple(input, row, keys, right_side, debit);
-            };
+        const auto debit = [&] { consume_work(work, 1); };
+        const auto read_tuple = [&](const InputRows& input, std::size_t row, bool right_side) {
+            return read_signed_join_tuple(input, row, keys, right_side, debit);
+        };
+        const auto enumerate_tuples = [&](const auto& write_right, const auto& read_right) {
             const auto record_right = [&](std::size_t row) {
                 const auto tuple = read_tuple(second, row, true);
                 if (!tuple) {
                     return false;
                 }
-                if (tuple_pages) {
-                    if (auto written =
-                            tuple_pages->write_range(row * keys.size(), std::span{*tuple}.first(keys.size()));
-                        !written) {
-                        throw ExecutionFailure{std::move(written.error())};
-                    }
-                } else {
-                    native_tuples[row] = *tuple;
-                }
+                write_right(row, *tuple);
                 return true;
-            };
-            const auto read_right = [&](std::size_t row) {
-                if (!tuple_pages) {
-                    return native_tuples[row];
-                }
-                SignedJoinTuple tuple{};
-                if (auto loaded =
-                        tuple_pages->read_range(row * keys.size(), std::span{tuple}.first(keys.size()));
-                    !loaded) {
-                    throw ExecutionFailure{std::move(loaded.error())};
-                }
-                return tuple;
             };
             enumerate(
                 record_right, read_right, [&](std::size_t row) { return read_tuple(first, row, false); },
                 [&](const SignedJoinTuple& lhs, const SignedJoinTuple& rhs) {
                     return compare_signed_join_tuples(lhs, rhs, keys.size(), debit);
+                });
+        };
+        if (inline_tuples) {
+            std::array<SignedJoinTuple, DeltaRows::kRowsPerBlock> native_tuples{};
+            enumerate_tuples(
+                [&](std::size_t row, const SignedJoinTuple& tuple) { native_tuples[row] = tuple; },
+                [&](std::size_t row) { return native_tuples[row]; });
+            return;
+        }
+        assert(paged_tuples && query.paged_join);
+        const auto key_width = keys.size();
+        const auto extent = second_count * key_width;
+        if (auto resident =
+                ResidentOperatorArray<std::int64_t>::try_open(query.paged_join->resident_budget(), extent)) {
+            const auto cells = resident->cells();
+            enumerate_tuples(
+                [&](std::size_t row, const SignedJoinTuple& tuple) {
+                    std::ranges::copy(std::span{tuple}.first(key_width),
+                                      cells.subspan(row * key_width).begin());
+                },
+                [&](std::size_t row) {
+                    SignedJoinTuple tuple{};
+                    std::ranges::copy(cells.subspan(row * key_width, key_width), tuple.begin());
+                    return tuple;
+                });
+            return;
+        }
+        if (auto tuple_pages = PagedSqlCells::open_dense(extent)) {
+            enumerate_tuples(
+                [&](std::size_t row, const SignedJoinTuple& tuple) {
+                    if (auto written =
+                            tuple_pages->write_range(row * key_width, std::span{tuple}.first(key_width));
+                        !written) {
+                        throw ExecutionFailure{std::move(written.error())};
+                    }
+                },
+                [&](std::size_t row) {
+                    SignedJoinTuple tuple{};
+                    if (auto loaded =
+                            tuple_pages->read_range(row * key_width, std::span{tuple}.first(key_width));
+                        !loaded) {
+                        throw ExecutionFailure{std::move(loaded.error())};
+                    }
+                    return tuple;
                 });
             return;
         }

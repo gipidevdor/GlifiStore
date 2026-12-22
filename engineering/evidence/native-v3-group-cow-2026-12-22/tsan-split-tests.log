@@ -1,0 +1,29 @@
+Test project /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-build
+    Start 124: native_format
+1/9 Test #124: native_format .......................   Passed    4.08 sec
+    Start  20: paged_compound_keys
+    Start  48: paged_catalog_writer
+2/9 Test  #20: paged_compound_keys .................   Passed    5.16 sec
+    Start  21: paged_resident_join_spill
+3/9 Test  #48: paged_catalog_writer ................   Passed   40.24 sec
+    Start  22: paged_resident_join_partial
+4/9 Test  #21: paged_resident_join_spill ...........   Passed   35.17 sec
+    Start  23: paged_resident_join_resident
+5/9 Test  #23: paged_resident_join_resident ........   Passed   29.76 sec
+    Start  24: paged_resident_join_spill_work
+6/9 Test  #22: paged_resident_join_partial .........   Passed   31.93 sec
+    Start  25: paged_resident_join_resident_work
+7/9 Test  #25: paged_resident_join_resident_work ...   Passed    7.14 sec
+    Start  50: paged_incremental_column_groups
+8/9 Test  #24: paged_resident_join_spill_work ......   Passed   15.20 sec
+9/9 Test  #50: paged_incremental_column_groups .....   Passed   24.05 sec
+
+100% tests passed out of 9
+
+Label Time Summary:
+concurrency    = 188.65 sec*proc (8 tests)
+quick          = 192.73 sec*proc (9 tests)
+storage        = 188.65 sec*proc (8 tests)
+tooling        =   4.08 sec*proc (1 test)
+
+Total Test time (real) = 107.45 sec

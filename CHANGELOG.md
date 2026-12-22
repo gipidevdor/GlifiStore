@@ -8,6 +8,21 @@ acceptance evidence.
 
 ### Added
 
+- Opt-in V3 metadata COW intent for admitted fresh-tail commits. The
+  160-byte WAL marker binds both exact roots and the complete ordered
+  virtual image stream; acknowledgement follows main-file synchronization
+  and durable marker retirement. [COW intent](docs/adr/0087-v3-cow-intent.md)
+- Opt-in bounded group commit for compatible exact-hit BIGINT updates.
+  Up to eight callers with disjoint keys share one durable publication.
+  Incompatible histories follow the individual commit contract.
+  [Group commit](docs/adr/0089-v3-bounded-group-commit.md)
+- Incremental explicit consolidation of eligible dense BIGINT column
+  groups, retaining qualified unchanged pages and row versions.
+  [Incremental consolidation](docs/adr/0088-v3-incremental-column-groups.md)
+- Bounded resident key and ordinal arrays for eligible paged JOIN shapes,
+  with checked work accounting and paged fallback. The
+  [native campaign](engineering/evidence/native-v3-group-cow-2026-12-22/README.md)
+  records 930 accepted observations and separate native I/O witnesses.
 - V3 transactions stage general INSERT, UPDATE and DELETE through private pages.
   Reads see changes in the same transaction, and commit revalidates the
   affected tables before publishing one WAL plan. General consolidation

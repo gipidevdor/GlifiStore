@@ -58,6 +58,8 @@ admitted shape retain ordinary complete redo.
 
 V3 header byte 111 value 2 denotes the single fresh-tail intent.
 Values 0 and 1 retain ordinary and bounded retained redo respectively.
+Value 3 selects the distinct [metadata-only COW intent](v3-cow-intent.md)
+with its own joint home synchronization and provisional recovery authority.
 Compact framing and reserved bytes are zero for an intent. The 128-byte
 header binds B, T and F. An existing 32-byte footer encodes the generation,
 frame count and ordered CRC32C of the header followed by the **virtual

@@ -147,6 +147,9 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Independent v3 root-only open, checked page reads and append-only WAL | [V3 file foundation](models/v3-file-foundation.md), [deferred empty WAL sync](../adr/0071-v3-defer-empty-wal-sync.md), [alternating durable anchors](models/v3-alternating-durable-anchors.md), [compact resident redo](models/v3-compact-resident-wal.md); `src/storage/paged/` |
 | Bounded installed redo prefix and explicit checkpoint | [Retained redo](models/v3-retained-redo-prefix.md), [ADR 0081](../adr/0081-v3-retained-redo-prefix.md) |
 | Large fresh-tail publication with separate commit seal | [Tail intent](models/v3-tail-intent.md), [ADR 0084](../adr/0084-v3-tail-intent.md) |
+| Fresh-tail publication with a metadata-only COW intent | [COW intent](models/v3-cow-intent.md), [ADR 0087](../adr/0087-v3-cow-intent.md) |
+| Bounded dirty column group path copies | [Incremental column groups](models/v3-incremental-column-groups.md), [ADR 0088](../adr/0088-v3-incremental-column-groups.md) |
+| Bounded overlapping exact-hit group commit | [Group commit](models/v3-bounded-group-commit.md), [ADR 0089](../adr/0089-v3-bounded-group-commit.md) |
 | Proposed multigeneration WAL, grouped acknowledgement and checkpoint | [Multigeneration redo and checkpoint](models/v3-multigeneration-redo.md) [P] |
 | Bounded database-wide resident relational row ownership [I] | [Operator row credit and checked spill](models/operator-memory-authority.md) |
 | General logical accounting and remaining operator memory domains [P] | [Logical work](models/relational-logical-work.md), [operator memory authority](models/operator-memory-authority.md) |

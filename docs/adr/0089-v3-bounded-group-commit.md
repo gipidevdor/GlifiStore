@@ -1,0 +1,28 @@
+# ADR 0089 — Coalesce disjoint exact-hit transactions at durable publication
+
+## Status
+
+Accepted bounded optional refinement of V3, implemented in the public SQL
+commit route with locally verified native group, fault and allocation cases.
+The ordinary profile remains the default. Native equivalence, performance
+and durability qualification govern any later default change.
+
+## Decision
+
+Use the existing serialized writer and immutable root publication to
+coalesce a bounded group of overlapping, independently prepared, disjoint
+exact-hit fixed-width row replacements. The leader validates actual
+predecessor ownership and each row's dependency, copies the union of no
+more than 64 stable keys into one private catalog plan, and acknowledges all
+members only after one ordinary durable file commit. Any incompatible
+request set delegates to ordered independent commits. No intermediate
+physical generation is publicly visible between overlapping group members.
+The [operational model](../spec/models/v3-bounded-group-commit.md) specifies
+admission, timing, lifetime, outcomes, allocation bounds and recovery
+obligations. The ordinary non-grouped contract and formats remain in place.
+
+This limits the initial group profile to the existing exact-hit dependency
+proof. Broader transactional observations and arbitrary group composition
+require an independently qualified refinement. The mode amortizes complete
+path-copy and synchronization effort without relying on concurrent mutation
+of an owner or WAL-backed reads before installation.

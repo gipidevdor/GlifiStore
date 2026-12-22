@@ -1,0 +1,5 @@
+cd /Users/gpicchiarelli/Documents/GlifiStore
+scratch=/private/var/tmp/glifistore-cow-next.YoW7c0
+export CLANG_FORMAT="$PWD/.tools/venv/bin/clang-format"
+cmake --fresh --preset fuzz -G Ninja -B "$scratch/prior-build" -DCMAKE_CXX_COMPILER=/opt/homebrew/opt/llvm/bin/clang++ -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$scratch/prior-build" --parallel 2 --target glifistore_fuzz_checks

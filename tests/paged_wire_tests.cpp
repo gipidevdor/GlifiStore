@@ -286,7 +286,7 @@ void alternating_anchor_images() {
     require(!paged::matches_retained_wal_prefix(std::span{foreign_prefix}.first(89), base),
             "short retained header cannot name another identity");
     bad_compact = compact_wire;
-    bad_compact[111] = std::byte{3};
+    bad_compact[111] = std::byte{4};
     repair_crc(bad_compact, 104);
     error_is(paged::decode_wal_header(bad_compact), ErrorCode::corruption,
              "unknown retained discriminator rejects");
@@ -320,6 +320,22 @@ void alternating_anchor_images() {
     error_is(paged::encode_wal_header(
                  {base, fresh_target, fresh_count, compact_bytes, paged::WalPublication::tail_intent}),
              ErrorCode::invalid_argument, "tail intent cannot select compact framing");
+    const paged::WalHeader cow{base, fresh_target, fresh_count, 0, paged::WalPublication::cow_intent};
+    auto cow_wire = intent_wire;
+    cow_wire[111] = std::byte{3};
+    repair_crc(cow_wire, 104);
+    require(take(paged::encode_wal_header(cow)) == cow_wire &&
+                take(paged::decode_wal_header(cow_wire)) == cow &&
+                take(paged::wal_stored_extent(cow)) == paged::kWalHeaderBytes + paged::kWalFooterBytes,
+            "COW intent has its own discriminator and exact metadata-only extent");
+    error_is(paged::encode_wal_header({base, target, fresh_count, 0, paged::WalPublication::cow_intent}),
+             ErrorCode::invalid_argument, "COW intent cannot overwrite an old address");
+    error_is(
+        paged::encode_wal_header({base, fresh_target, fresh_count + 1, 0, paged::WalPublication::cow_intent}),
+        ErrorCode::invalid_argument, "COW intent requires complete fresh coverage");
+    error_is(paged::encode_wal_header(
+                 {base, fresh_target, fresh_count, compact_bytes, paged::WalPublication::cow_intent}),
+             ErrorCode::invalid_argument, "COW metadata cannot select compact frames");
     auto one_target = target;
     one_target.high_water = base.high_water;
     one_target.root.id = base.root.id;

@@ -233,6 +233,10 @@ struct DatabaseOptions {
     bool retain_small_redo = false;
     /// Use a sealed intent for admitted large fresh-tail durable commits.
     bool enable_tail_intent = false;
+    /// Admit metadata-only COW intent for fresh-tail durable commits.
+    bool enable_cow_commit = false;
+    /// Coalesce overlapping exact-hit point UPDATE commits with disjoint keys.
+    bool enable_group_commit = false;
 };
 
 /// @brief Move-only reader for a completed SQL statement result.

@@ -32,6 +32,10 @@ struct Limits {
     bool enable_tail_intent = false;
     /// Dispatch threshold of this internal owner (the wire has no minimum dispatch threshold).
     std::uint64_t tail_intent_min_frames = kTailIntentMinFrames;
+    /// Publish an admitted strictly fresh tail using only a checked provisional intent.
+    bool enable_cow_commit = false;
+    /// Internal dispatch threshold for the COW metadata intent (the wire admits any positive extent).
+    std::uint64_t cow_commit_min_frames = 1;
 };
 
 /// A serialized owner of append-only page images in a private, unlinked file.

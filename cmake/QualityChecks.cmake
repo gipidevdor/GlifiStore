@@ -48,6 +48,8 @@ if(BUILD_TESTING)
     set_tests_properties(engine adaptive_execution concurrency publication parallel PROPERTIES LABELS "quick;concurrency")
     set_tests_properties(paged_execution paged_filtered_sum paged_join_coordinates paged_ranking_coordinates
         paged_group_coordinates paged_membership_coordinates paged_join_parity paged_compound_keys paged_compound_on
+        paged_resident_join_spill paged_resident_join_partial paged_resident_join_resident
+        paged_resident_join_spill_work paged_resident_join_resident_work
         PROPERTIES LABELS "quick;concurrency;storage")
     set_tests_properties(relational_integration PROPERTIES LABELS "quick;concurrency;integration")
     set_tests_properties(property PROPERTIES LABELS "property")
@@ -131,12 +133,14 @@ if(GLIFISTORE_COVERAGE)
     endforeach()
     set_property(TEST adaptive_execution paged_execution paged_filtered_sum paged_join_coordinates
         paged_ranking_coordinates paged_group_coordinates paged_membership_coordinates paged_join_parity
-        paged_compound_keys paged_compound_on APPEND PROPERTY ENVIRONMENT
+        paged_compound_keys paged_compound_on paged_resident_join_spill paged_resident_join_partial
+        paged_resident_join_resident paged_resident_join_spill_work paged_resident_join_resident_work
+        APPEND PROPERTY ENVIRONMENT
         "LLVM_PROFILE_FILE=${profile_root}/glifistore_engine_tests/%p-%m.profraw")
     set_property(TEST concurrent_writer APPEND PROPERTY ENVIRONMENT
         "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_tests/%p-%m.profraw")
     if(TEST concurrent_writer_fault)
-        set_property(TEST concurrent_writer_fault consolidation_interleaving durable_read_overlap APPEND PROPERTY ENVIRONMENT
+        set_property(TEST concurrent_writer_fault consolidation_interleaving durable_read_overlap group_commit APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_fault_tests/%p-%m.profraw")
     endif()
     get_property(sql_logic_coverage_tests DIRECTORY PROPERTY TESTS)
@@ -152,6 +156,8 @@ if(GLIFISTORE_COVERAGE)
                 "LLVM_PROFILE_FILE=${profile_root}/glifistore_${suite}_tests/%p-%m.profraw")
         endif()
     endforeach()
+    set_property(TEST paged_incremental_column_groups APPEND PROPERTY ENVIRONMENT
+        "LLVM_PROFILE_FILE=${profile_root}/glifistore_paged_catalog_writer_tests/%p-%m.profraw")
     if(TEST macos_sync)
         set_property(TEST macos_sync APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_macos_sync_tests/%p-%m.profraw")

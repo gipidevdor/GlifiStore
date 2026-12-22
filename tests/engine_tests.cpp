@@ -3,6 +3,7 @@
 
 #include "allocation_failure.hpp"
 #include "catalog/paged_catalog_reader.hpp"
+#include "core/state.hpp"
 #include "execution/ordered_sort_work.hpp"
 #include "execution/paged_ordinal_range.hpp"
 #include "execution/paged_row_offsets.hpp"
@@ -32,6 +33,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <numeric>
 #include <optional>
 #include <source_location>
 #include <span>
@@ -7396,6 +7398,24 @@ void paged_ordinal_comparison_trace() {
             };
             auto resident_rows = paged_row_ordinal_range(extent, resident_load, resident_store);
             verify_sort(resident_rows, row_trace, expected_row, resident_load, resident_store);
+            ResidentOperatorBudget budget(extent * sizeof(std::size_t));
+            if (extent != 0) {
+                auto native_owner = ResidentOperatorArray<std::size_t>::try_open(budget, extent);
+                require(native_owner.has_value() && budget.available() == 0,
+                        "right permutation retains its exact shared resident allocation");
+                const auto entries = native_owner->cells();
+                const auto read = [&](std::size_t position) { return entries[position]; };
+                const auto write = [&](std::size_t position, std::size_t ordinal) {
+                    entries[position] = ordinal;
+                };
+                auto resident_index = PagedOrdinalRange{extent, read, write};
+                verify_sort(
+                    resident_index, native_trace, [&](std::size_t ordinal) { return native[ordinal]; }, read,
+                    write);
+                native_owner.reset();
+                require(budget.available() == budget.capacity(),
+                        "retire the complete resident permutation lease");
+            }
             for (const auto probe : std::array<std::size_t, 4>{0, 17, 30, extent}) {
                 std::vector<Pair> trace;
                 const auto hit = std::lower_bound(native.cbegin(), native.cend(), probe,
@@ -7477,6 +7497,41 @@ void paged_record_comparison_trace() {
         require(!admitted && budget.available() == ResidentOperatorBudget::kStatementBytes &&
                     row.values == single().values && rows.size() == 0,
                 "descriptor allocation failure releases private credit before ordinary spill");
+    }
+    {
+        constexpr std::size_t entries = 16;
+        constexpr std::size_t cell_bytes = sizeof(std::int64_t);
+        ResidentOperatorBudget budget(first_lease + entries * cell_bytes);
+        ResidentOperatorRows rows(&budget);
+        auto row = single();
+        require(rows.try_append(row), "resident key arrays compete with retained row credit");
+        require(!ResidentOperatorArray<std::int64_t>::try_open(budget, entries + 1) &&
+                    !ResidentOperatorArray<std::int64_t>::try_open(budget, 0) &&
+                    !ResidentOperatorArray<std::int64_t>::try_open(budget,
+                                                                   std::numeric_limits<std::size_t>::max()) &&
+                    budget.available() == entries * cell_bytes,
+                "array admission declines at one excess cell, zero or overflow without changing ownership");
+        const auto exhausted = [&] {
+            const glifistore::test::AllocationFailure cut;
+            return ResidentOperatorArray<std::int64_t>::try_open(budget, entries);
+        }();
+        require(!exhausted && budget.available() == entries * cell_bytes,
+                "optional array acquisition returns its reservation on allocation refusal");
+        auto keys = ResidentOperatorArray<std::int64_t>::try_open(budget, entries);
+        require(keys && budget.available() == 0 && !ResidentOperatorArray<std::size_t>::try_open(budget, 1),
+                "complete right key allocation competes with the next optional permutation");
+        keys->cells().front() = std::numeric_limits<std::int64_t>::min();
+        keys->cells().back() = std::numeric_limits<std::int64_t>::max();
+        require(keys->cells().front() == std::numeric_limits<std::int64_t>::min() &&
+                    keys->cells().back() == std::numeric_limits<std::int64_t>::max(),
+                "qualified array keeps complete signed key coordinates");
+        keys.reset();
+        rows.clear();
+        require(budget.available() == budget.capacity(),
+                "row and array retirement restore the full shared credit");
+        ResidentOperatorBudget zero(0);
+        require(!ResidentOperatorArray<std::size_t>::try_open(zero, 1),
+                "the zero-credit route preserves ordinary paged ownership");
     }
     {
         ResidentOperatorPool pool;
@@ -8140,7 +8195,8 @@ void paged_resident_operator_pressure(const Scratch& scratch) {
 }
 
 /// Settle a separately computed JOIN debit exactly to the ordinary statement work cap.
-void verify_exact_join_work(const glifistore::Database& database, std::string_view suffix, std::size_t debit,
+template <std::invocable<const std::string&> Query>
+void verify_exact_join_work(const Query& query, std::string_view suffix, std::size_t debit,
                             std::size_t matches) {
     using namespace glifistore;
     constexpr std::size_t budget = 10'000'000;
@@ -8158,10 +8214,10 @@ void verify_exact_join_work(const glifistore::Database& database, std::string_vi
     }
     auto expected = std::vector<Value>(counts, static_cast<std::int64_t>(matches));
     expected.resize(counts + literals, std::int64_t{0});
-    const auto result = take(database.query(sql + std::string(suffix)));
+    const auto result = take(query(sql + std::string(suffix)));
     require(result.rows.size() == 1 && result.rows.front().values == expected,
             "compound tuple matching preserves the reference comparison and exact work boundary");
-    const auto rejected = database.query(sql + ", 0" + std::string(suffix));
+    const auto rejected = query(sql + ", 0" + std::string(suffix));
     require(!rejected && rejected.error().code == ErrorCode::limit &&
                 rejected.error().message == "statement exceeds 10 million execution steps",
             "one additional compound query projection exceeds the exact reference charge");
@@ -8230,8 +8286,153 @@ void paged_compound_join_work(const Scratch& scratch) {
                                  static_cast<std::int64_t>(left_count), append, 1'024);
         seed_paged_operator_rows(*database, "INSERT INTO tuple_right VALUES ",
                                  static_cast<std::int64_t>(right_keys.size()), append);
-        verify_exact_join_work(*database, suffix, debit, matches);
+        verify_exact_join_work([&](const std::string& statement) { return database->query(statement); },
+                               suffix, debit, matches);
     }
+}
+
+/// Compare a large compound stage in one independently repeated resident credit regime.
+void paged_resident_join_arrays(const Scratch& scratch, std::size_t bytes, bool exact_work) {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    using Key = std::array<std::int64_t, 2>;
+    constexpr std::size_t groups = 64;
+    constexpr std::size_t budget = 10'000'000;
+    const auto key = [](std::size_t ordinal) -> Key {
+        const auto group = ordinal % groups;
+        return {group == 0   ? std::numeric_limits<std::int64_t>::min()
+                : group == 1 ? std::numeric_limits<std::int64_t>::max()
+                             : static_cast<std::int64_t>(group / 4) - 8,
+                static_cast<std::int64_t>(group % 4) - 2};
+    };
+    const auto reference_debit = [&](std::size_t rows) {
+        std::size_t debit = 2 * rows;
+        const auto compare = [&](const Key& lhs, const Key& rhs) {
+            for (std::size_t lane = 0; lane < lhs.size(); ++lane) {
+                ++debit;
+                if (lhs[lane] != rhs[lane]) {
+                    return lhs[lane] < rhs[lane] ? -1 : 1;
+                }
+            }
+            return 0;
+        };
+        std::vector<std::size_t> permutation(rows);
+        std::iota(permutation.begin(), permutation.end(), std::size_t{0});
+        std::ranges::sort(permutation, [&](std::size_t left, std::size_t right) {
+            const auto order = compare(key(left), key(right));
+            return order == 0 ? left < right : order < 0;
+        });
+        std::size_t matches = 0;
+        for (std::size_t group = 0; group < groups; ++group) {
+            debit += 2;
+            const auto probe = key(group);
+            const auto first = std::lower_bound(
+                permutation.cbegin(), permutation.cend(), probe,
+                [&](std::size_t ordinal, const Key& sought) { return compare(key(ordinal), sought) < 0; });
+            for (auto item = first; item != permutation.cend(); ++item) {
+                if (compare(key(*item), probe) != 0) {
+                    break;
+                }
+                ++matches;
+                debit += 6;
+            }
+        }
+        require(matches == rows, "each repeated right key has exactly one supplying left row");
+        return debit;
+    };
+    // Select a deterministic extent with a small remainder at the existing parser and work caps.
+    std::size_t count = PagedSqlCells::kResidentEntries + 256;
+    auto debit = reference_debit(count);
+    const auto fits_oracle = [&] {
+        return 2 * ((budget - debit) / (count + 1)) + (budget - debit) % (count + 1) + 1 <= 8'192;
+    };
+    for (std::size_t attempt = 0; !fits_oracle() && attempt < 32; ++attempt) {
+        ++count;
+        debit = reference_debit(count);
+    }
+    require(fits_oracle(), "large compound exact-work fixture fits the parser allowance");
+    constexpr auto suffix = " FROM credit_left a JOIN credit_right b USING (k,q)";
+    const auto query = "SELECT a.id,b.rid,a.k,a.q" + std::string(suffix) + " ORDER BY a.k DESC,a.q";
+    const auto window = query + " OFFSET 5 ROWS FETCH NEXT 5200 ROWS ONLY";
+    const auto nullable = "SELECT b.rid,a.k,a.q FROM (SELECT id,k,CASE WHEN id=0 THEN NULL ELSE q END AS q "
+                          "FROM credit_left) a LEFT JOIN credit_right b USING (k,q) "
+                          "ORDER BY a.k,b.rid FETCH FIRST 10 ROWS ONLY";
+    const auto seed = [&](const Database& database) {
+        take(database.execute("CREATE TABLE credit_left (id BIGINT NOT NULL,k BIGINT NOT NULL,"
+                              "q BIGINT NOT NULL) STORAGE ROW"));
+        take(database.execute("CREATE TABLE credit_right (rid BIGINT NOT NULL,k BIGINT NOT NULL,"
+                              "q BIGINT NOT NULL) STORAGE ROW"));
+        const auto append = [&](std::string& insert, std::int64_t row) {
+            const auto tuple = key(static_cast<std::size_t>(row));
+            insert += '(' + std::to_string(row) + ',' + std::to_string(tuple[0]) + ',' +
+                      std::to_string(tuple[1]) + ')';
+        };
+        seed_paged_operator_rows(database, "INSERT INTO credit_left VALUES ", groups, append);
+        seed_paged_operator_rows(database, "INSERT INTO credit_right VALUES ",
+                                 static_cast<std::int64_t>(count), append, 1'024);
+    };
+    QueryResult expected;
+    QueryResult expected_window;
+    QueryResult expected_nullable;
+    if (!exact_work) {
+        const auto memory = take(Database::open(":memory:", {.max_workers = 1}));
+        seed(memory);
+        expected = take(memory.query(query));
+        expected_nullable = take(memory.query(nullable));
+        require(expected.rows.size() == count,
+                "complete output crosses the qualified compact sort threshold");
+        if (bytes == ResidentOperatorBudget::kStatementBytes) {
+            expected_window = take(memory.query(window));
+        }
+    }
+    const auto compare = [](const QueryResult& actual, const QueryResult& reference) {
+        require(actual.columns == reference.columns &&
+                    std::ranges::equal(actual.rows, reference.rows, {}, &Row::values, &Row::values),
+                "admitted and spilled JOIN arrays preserve exact qualified sort order and cells");
+    };
+    const auto path = scratch.path() / "resident-join-arrays.gsdb";
+    {
+        const auto database = take(Database::open(path, {.max_workers = 1}));
+        seed(database);
+        if (!exact_work && bytes == ResidentOperatorBudget::kStatementBytes) {
+            auto pages = take(database.query_pages(window));
+            require(std::ranges::equal(pages.columns(), expected_window.columns),
+                    "compact join pages retain labels");
+            std::size_t visited = 0;
+            while (const auto batch = take(pages.next())) {
+                for (const auto& row : *batch) {
+                    require(visited < expected_window.rows.size() &&
+                                row.values == expected_window.rows[visited++].values,
+                            "compact join pages retain the complete ordered slice");
+                }
+            }
+            require(visited == expected_window.rows.size(), "compact join slice owns its admitted result");
+        }
+    }
+    const auto file = take(storage::paged::File::open(path));
+    const auto epoch = take(file->pin_root_epoch());
+    ResidentOperatorPool pool(bytes);
+    PagedJoinRangeCache ranges;
+    PagedOrderedRangeCache ordered;
+    PagedTableBindingCache bindings;
+    const auto execute = [&](const std::string& statement) {
+        const auto syntax = take(sql::parse(statement));
+        auto result =
+            run_paged_query(*file, epoch, std::get<sql::Select>(syntax), {}, ranges, ordered, bindings, pool);
+        require(pool.available() == pool.capacity(),
+                "completion or rejection retires every array and row lease");
+        return result;
+    };
+    if (exact_work) {
+        verify_exact_join_work(execute, suffix, debit, count);
+        return;
+    }
+    compare(take(execute(query)), expected);
+    compare(take(execute(nullable)), expected_nullable);
+    const auto rejected = execute("SELECT 1 / 0" + std::string(suffix));
+    require(!rejected && rejected.error().code == ErrorCode::invalid_argument &&
+                rejected.error().message == "invalid BIGINT division",
+            "completed compound matching preserves the first projection failure at all credit levels");
 }
 
 /// Verify that the total ON preview preserves eager expression debit and ordered duplicate pairs.
@@ -8270,7 +8471,8 @@ void paged_total_join_conjunction(const Scratch& scratch) {
             database->query("SELECT a.id,b.id" + std::string(from) + "a.k=b.k AND (a.q=b.q AND b.k=a.k)"));
         require(std::ranges::equal(typed.rows, associated.rows, {}, &Row::values, &Row::values),
                 "total eager conjunction planning admits both tree associations and reflected columns");
-        verify_exact_join_work(*database, suffix, debit, matches);
+        verify_exact_join_work([&](const std::string& statement) { return database->query(statement); },
+                               suffix, debit, matches);
 
         const auto skew = [](std::string& insert, std::int64_t row) {
             insert += '(' + std::to_string(-row - 1) + ", 0, 0)";
@@ -9727,6 +9929,28 @@ int main(int argc, char** argv) {
             paged_resident_operator_pressure(scratch);
             paged_compound_join_work(scratch);
             std::cout << "paged compound JOIN key tests passed\n";
+            return 0;
+        }
+        if (argc == 3 && std::string_view{argv[1]} == "--paged-resident-join-arrays") {
+            struct FixtureMode {
+                std::string_view name;
+                std::size_t bytes;
+                bool exact_work;
+            };
+
+            constexpr auto statement_bytes = glifistore::detail::ResidentOperatorBudget::kStatementBytes;
+            constexpr std::array modes{
+                FixtureMode{"spill", 0, false},
+                FixtureMode{"partial", 256 * 1024, false},
+                FixtureMode{"resident", statement_bytes, false},
+                FixtureMode{"spill_work", 0, true},
+                FixtureMode{"resident_work", statement_bytes, true},
+            };
+            const auto mode = std::ranges::find(modes, std::string_view{argv[2]}, &FixtureMode::name);
+            require(mode != modes.end(), "unknown resident JOIN array test regime");
+            Scratch scratch;
+            paged_resident_join_arrays(scratch, mode->bytes, mode->exact_work);
+            std::cout << "paged resident JOIN array tests passed\n";
             return 0;
         }
         if (argc == 2 && std::string_view{argv[1]} == "--paged-compound-on") {

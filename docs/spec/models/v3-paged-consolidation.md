@@ -104,6 +104,16 @@ latency and peak memory against the ordinary route before enabling a
 default. General column types, incremental multi-segment placement and
 background scheduling remain separate obligations.
 
+[ADR 0088](../../adr/0088-v3-incremental-column-groups.md) adds an incremental
+group rewrite inside this optional prepared mode. An existing segment with an
+exact checked dense BIGINT extent retains unchanged physical groups and
+qualified directory refs under its original segment identity. The bounded
+dirty-group path preserves row versions and index authority, verifies the
+reached clean tiles and writes only the dirty groups and edited locator
+paths. See the [incremental placement model](v3-incremental-column-groups.md)
+for its warm-owner, geometry, bounded group and fallback contracts. General
+multi-segment placement and adaptive scheduling remain separate obligations.
+
 ## Retained row-backed placement
 
 [ADR 0076](../../adr/0076-v3-retained-row-placement.md) refines the default

@@ -595,6 +595,160 @@ void check_tail_intent() {
               << " transitions\n";
 }
 
+enum class CowPhase : std::uint8_t {
+    idle,
+    partial_marker,
+    complete_marker,
+    synchronized_marker,
+    partial_tail,
+    complete_tail,
+    anchor_written,
+    home_synced,
+    retiring,
+    recovery_pending,
+    recovery_synced
+};
+
+enum class CowPeer : std::uint8_t { stable, target, torn };
+
+struct CowState {
+    std::uint8_t published = 1;
+    std::uint8_t home = 1;
+    std::uint8_t acknowledged = 1;
+    CowPhase phase = CowPhase::idle;
+    bool complete_tail = false;
+    CowPeer peer = CowPeer::stable;
+    auto operator<=>(const CowState&) const = default;
+};
+
+void verify_cow(const CowState& state) {
+    require(state.acknowledged <= state.published && state.published <= state.home &&
+                state.home <= kModeledRedoGeneration,
+            "COW intent regressed acknowledged data");
+    if (state.phase == CowPhase::idle) {
+        require(state.home == state.published, "retired COW intent must expose exact synchronized home");
+    } else if (state.home > state.published) {
+        require(state.complete_tail && state.peer == CowPeer::target,
+                "after the common main barrier, no partial tail or torn target remains");
+    }
+}
+
+/// A retired marker permits only the known synchronized home. Recovery never supplies a live acknowledgement.
+CowState finish_cow(CowState state, bool acknowledge = false) {
+    state.published = state.home;
+    if (acknowledge) {
+        state.acknowledged = state.home;
+    }
+    state.phase = CowPhase::idle;
+    state.complete_tail = false;
+    state.peer = CowPeer::stable;
+    return state;
+}
+
+std::vector<CowState> cow_successors(const CowState& state) {
+    std::vector<CowState> next;
+    auto candidate = state;
+    if (state.phase == CowPhase::idle) {
+        if (state.home < kModeledRedoGeneration) {
+            candidate.phase = CowPhase::partial_marker;
+            next.push_back(candidate);
+        }
+        return next;
+    }
+    if (state.phase == CowPhase::recovery_pending) {
+        // A recovery transfer may be interrupted before its common main synchronization.
+        next.push_back(state);
+        if (state.home == state.published && state.complete_tail) {
+            candidate.complete_tail = false;
+            next.push_back(candidate);
+        }
+        candidate = state;
+        candidate.phase = CowPhase::recovery_synced;
+        if (state.complete_tail) {
+            candidate.home = static_cast<std::uint8_t>(state.published + 1);
+            candidate.peer = CowPeer::target;
+        } else {
+            candidate.peer = CowPeer::stable;
+        }
+        next.push_back(candidate);
+        return next;
+    }
+    if (state.phase == CowPhase::recovery_synced) {
+        next.push_back(state); // A cut during marker retirement may leave the same checked outcome.
+        next.push_back(finish_cow(state));
+        return next;
+    }
+    if (state.phase <= CowPhase::complete_marker) {
+        next.push_back(finish_cow(state)); // Unsynchronized metadata cannot authorize any home transfer.
+    }
+    if (state.phase >= CowPhase::complete_marker) {
+        // Complete persisted metadata survives independently of unsynchronized data/anchor writes.
+        const auto synchronized = state.phase >= CowPhase::home_synced;
+        for (const auto full : {false, true}) {
+            if ((synchronized && !full) || (full && state.phase < CowPhase::complete_tail)) {
+                continue;
+            }
+            for (const auto peer : {CowPeer::stable, CowPeer::target, CowPeer::torn}) {
+                if ((synchronized && peer != CowPeer::target) ||
+                    (state.phase < CowPhase::anchor_written && peer != CowPeer::stable)) {
+                    continue;
+                }
+                auto recovered = state;
+                recovered.phase = CowPhase::recovery_pending;
+                recovered.complete_tail = full;
+                recovered.peer = peer;
+                next.push_back(recovered);
+            }
+        }
+    }
+    if (state.phase == CowPhase::retiring) {
+        next.push_back(finish_cow(state));
+        next.push_back(finish_cow(state, true));
+        return next;
+    }
+    candidate.phase = static_cast<CowPhase>(static_cast<std::uint8_t>(state.phase) + 1);
+    if (candidate.phase == CowPhase::home_synced) {
+        candidate.home = static_cast<std::uint8_t>(state.published + 1);
+        candidate.complete_tail = true;
+        candidate.peer = CowPeer::target;
+    }
+    next.push_back(candidate);
+    return next;
+}
+
+void check_cow_intent() {
+    std::set<CowState> visited{CowState{}};
+    std::vector<CowState> work{CowState{}};
+    std::size_t edges = 0;
+    bool premature_anchor_rollback = false;
+    bool torn_anchor_rollforward = false;
+    bool retired_ack = false;
+    for (std::size_t cursor = 0; cursor < work.size(); ++cursor) {
+        const auto state = work[cursor];
+        verify_cow(state);
+        for (const auto& successor : cow_successors(state)) {
+            require(successor.home >= state.home && successor.acknowledged >= state.acknowledged,
+                    "provisional COW recovery regressed synchronized or acknowledged data");
+            premature_anchor_rollback |= state.phase == CowPhase::recovery_pending && !state.complete_tail &&
+                                         state.peer == CowPeer::target &&
+                                         successor.phase == CowPhase::recovery_synced &&
+                                         successor.home == state.home;
+            torn_anchor_rollforward |= state.phase == CowPhase::recovery_pending && state.complete_tail &&
+                                       state.peer == CowPeer::torn &&
+                                       successor.phase == CowPhase::recovery_synced &&
+                                       successor.home > state.home;
+            retired_ack |= state.phase == CowPhase::retiring && successor.acknowledged > state.acknowledged;
+            ++edges;
+            if (visited.insert(successor).second) {
+                work.push_back(successor);
+            }
+        }
+    }
+    require(premature_anchor_rollback && torn_anchor_rollforward && retired_ack,
+            "COW intent exploration missed a required authority boundary");
+    std::cout << "V3 COW intent abstraction: " << visited.size() << " states, " << edges << " transitions\n";
+}
+
 } // namespace
 
 int main() {
@@ -602,6 +756,7 @@ int main() {
         check_protocol();
         check_retained_redo();
         check_tail_intent();
+        check_cow_intent();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "V3 abstract protocol: " << error.what() << '\n';

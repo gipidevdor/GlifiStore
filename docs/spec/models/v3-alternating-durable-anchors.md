@@ -111,7 +111,10 @@ pair specifically requires the sidecar used by the alternating authority.
 
 The [compact resident redo](v3-compact-resident-wal.md) mode can shorten
 the stored WAL while retaining each complete logical frame and the same
-anchor authority. Normal installation writes one fewer fixed 16 KiB anchor and requests one
+anchor authority. The [metadata-only COW intent](v3-cow-intent.md)
+uses the same exact anchor and predecessor geometry with its separate
+provisional fresh-tail recovery authority and mandatory retirement before
+acknowledgement. Normal installation writes one fewer fixed 16 KiB anchor and requests one
 fewer full main synchronization, from four to three full file syncs per
 commit. Recovery retains its ordinary dual-copy repair. Admission uses
 constant-size descriptors and the existing predecessor read; there is no

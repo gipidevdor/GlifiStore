@@ -1,0 +1,9 @@
+/private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/libglifistore_engine.a: OK
+/private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/libglifistore_storage.a: OK
+/private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/libglifistore_grammar.a: OK
+/private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/libglifistore_foundation.a: OK
+/private/var/tmp/glifistore-cow-next.YoW7c0/candidate-build/libglifistore_engine.a: OK
+/private/var/tmp/glifistore-cow-next.YoW7c0/candidate-build/libglifistore_storage.a: OK
+/private/var/tmp/glifistore-cow-next.YoW7c0/candidate-build/libglifistore_grammar.a: OK
+/private/var/tmp/glifistore-cow-next.YoW7c0/candidate-build/libglifistore_foundation.a: OK
+/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib: OK

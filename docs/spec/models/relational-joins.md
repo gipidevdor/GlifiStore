@@ -336,6 +336,41 @@ the fixed windows. Native comparison must include a below-threshold control,
 short repeated right tuples and a large selective compound relation, with
 identical input, result order, complete work outcome, latency and peak RSS.
 
+### Resident admission for a paged equality matcher
+
+The existing page-backed right permutation and signed key cache may each
+use a complete exact-sized native array acquired through the
+[statement resident authority](operator-memory-authority.md#bounded-resident-right-join-scratch).
+Admission is considered only for arrays which would otherwise use private
+pages. The ordinary right visit charge, key admission, comparison semantics,
+NULL policy and first-error order remain the same. Use the already reviewed
+qualified arithmetic ordinal sort carrier, whether its callbacks load and
+store a reached ordinal in a resident array or its checked scratch pages.
+When keys are cached, each reached signed component uses the same typed
+comparator and unit charge. Cache the original ordinal without compaction;
+only fully present right keys enter the permutation. Initial ordinal order,
+tie break, lower-bound midpoint sequence, right match walk and preserved
+left/right emission remain identical. Do not select the resident repeat-run
+optimization merely because a previously paged key carrier now resides in
+memory. It retains its original independent admission.
+
+| State | Guard and action | Outcome |
+| --- | --- | --- |
+| Admit permutation | At the existing qualified paged-allocation boundary, request exact bytes for the full input ordinal extent. | Empty resident ordinal owner or ordinary checked pages, both using the same sort carrier. |
+| Admit signed keys | At the existing single or compound page-cache boundary, request exact signed cell bytes for the checked original right ordinal and key width. | Empty resident key owner or ordinary page cache. Unsupported shapes still use the ordinary comparator. |
+| Collect, order and probe | Visit the same original operands, charge at their ordinary positions and access only initialized right ordinals. | Exact matching order, work, diagnostic prefix and result ownership. |
+| Retire | Release allocations and their shared statement credit after matching. | Same private stage outcome and no borrowed state or data retained across calls. |
+
+The comparison/sort class remains `O(KR log(R+1)+KL log(R+1)+KJ)` for `L`
+left rows, `R` right rows, `K` key components and `J` emitted pairs. Resident
+scratch is linear in admitted `R × K` or `R` under the exact shared byte cap;
+resident coordinate access needs constant work and key reads need at most
+`O(K)` copy work. Spilled arrays retain the existing bounded page windows and
+checked I/O. There is no preliminary key scan or replay. A rejected optional
+allocation adds constant admission work and at most one bounded attempted
+allocation per array. Check the same comparison trace and exact SQL boundary
+for the array and paged carrier, including admitted and denied credit.
+
 ### Total compound ON predicate planning
 
 An independent INNER JOIN can choose the indexed tuple algorithm for an

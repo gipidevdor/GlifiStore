@@ -134,6 +134,16 @@ digest. Recovery repairs anchors and retires the sidecar without rewriting
 the durable tail. Both ordinary redo and the optional large profile preserve
 the same ordinary acknowledged home-installation boundary.
 [Fresh-tail intent model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-tail-intent.md).
+The optional metadata-only COW intent admits a strictly fresh extension
+with a checked 160-byte WAL record. The complete virtual full-frame digest
+and original logical WAL quota still apply. It requests WAL, main and WAL
+full synchronization; the main barrier covers the complete fresh tail and
+new parity anchor. The exact independently checked base permits provisional
+rollback or complete target recovery while the marker survives. Retirement
+is required before acknowledgement. A bounded group of overlapping disjoint
+exact-hit updates may share the same target generation and durable publication.
+[COW intent model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-cow-intent.md).
+[Group commit model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-group-commit.md).
 The file gate can be released during a prepared fresh-tail transfer or the
 specifically admitted predecessor-RootSet reuse. The writer mutex and checked
 image ownership remain held. Readers of protected roots use independent
@@ -198,6 +208,7 @@ Both readers check row page ownership, slot geometry and overflow data.
 | Empty or admitted incomplete WAL | Require equal checked anchors or the exact adjacent alternating pair at its required parity with existing WAL. Check the stable extent and selected root, and match a reached complete incomplete-WAL header to the selected base. Retire only after those checks succeed. |
 | Prepared fresh-tail intent | Verify the exact stable base and provisional extent. Roll back only that unsealed fresh tail and synchronize the base before retiring the intent. |
 | Sealed fresh-tail intent | Verify the actual exact complete tail and digest with the base and target anchor/RootSet authority. Repair and synchronize the anchors and retire the WAL. |
+| Metadata-only COW intent | Verify the exact surviving base and provisional extent. A complete checked digest permits target parity-anchor repair; incomplete or invalid fresh content permits rollback of only the admitted provisional tail. Reached actual I/O failures or contradictions reject. Synchronize the settled main before retiring the marker. |
 | Anchor admission fails or redo is malformed | Preserve the rejected bytes and return a checked error. |
 | Earlier file envelope | Reject before opening or modifying its WAL. |
 

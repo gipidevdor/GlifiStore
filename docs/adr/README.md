@@ -79,6 +79,9 @@ work required to adopt the paged HTAP design in live SQL.
 - [0084 Large fresh-tail intent with a separately synchronized commit seal](0084-v3-tail-intent.md)
 - [0085 Typed coordinate column segments](0085-v3-typed-coordinate-column-segments.md)
 - [0086 Separate logical table and physical placement revisions](0086-v3-logical-table-revisions.md)
+- [0087 Fresh-tail COW intent](0087-v3-cow-intent.md)
+- [0088 Incremental consolidation of dirty column groups](0088-v3-incremental-column-groups.md)
+- [0089 Bounded group commit of exact-hit transactions](0089-v3-bounded-group-commit.md)
 
 The [decision archive](https://github.com/gipidevdor/GlifiStore/tree/8a004c20f530151a4fdf59fbe01f997856e1c95d/docs/adr)
 preserves the original records for retired components.

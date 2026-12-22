@@ -159,7 +159,7 @@ struct RootSet {
     [[nodiscard]] bool operator==(const RootSet&) const = default;
 };
 
-enum class WalPublication : std::uint8_t { ordinary = 0, retained = 1, tail_intent = 2 };
+enum class WalPublication : std::uint8_t { ordinary = 0, retained = 1, tail_intent = 2, cow_intent = 3 };
 
 struct WalHeader {
     Anchor base;
@@ -174,6 +174,14 @@ struct WalHeader {
 
     [[nodiscard]] bool tail_intent() const noexcept {
         return publication == WalPublication::tail_intent;
+    }
+
+    [[nodiscard]] bool cow_intent() const noexcept {
+        return publication == WalPublication::cow_intent;
+    }
+
+    [[nodiscard]] bool metadata_intent() const noexcept {
+        return tail_intent() || cow_intent();
     }
 
     [[nodiscard]] bool operator==(const WalHeader&) const = default;

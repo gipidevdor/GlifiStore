@@ -290,14 +290,18 @@ struct CarrierView {
     return result;
 }
 
+using SegmentRetainedReader =
+    std::function<Result<std::optional<PageRef>>(std::optional<std::size_t>, std::uint64_t, std::uint64_t)>;
+
 class SegmentWriter {
   public:
     SegmentWriter(Identity file_identity, const ColumnSegmentBinding& binding, SegmentShape extent,
                   std::span<const Column> columns, const SegmentWitnessReader& witness,
                   const ColumnSegmentBlockSource& source, const SegmentPageAppender& append,
-                  const BigintSegmentWorkers* workers) noexcept
+                  const BigintSegmentWorkers* workers,
+                  const SegmentRetainedReader* retained = nullptr) noexcept
         : identity_(file_identity), owner_(binding), shape_(extent), columns_(columns), witness_(witness),
-          source_(source), append_(append), workers_(workers) {}
+          source_(source), append_(append), workers_(workers), retained_(retained) {}
 
     [[nodiscard]] Result<PageRef> run() {
         auto root = directory(shape_.root_level, 0);
@@ -325,6 +329,16 @@ class SegmentWriter {
 
   private:
     [[nodiscard]] Result<PageRef> directory(std::size_t level, std::uint64_t first) {
+        if (retained_) {
+            const auto count = std::min(shape_.slots - first, child_slots(level + 1));
+            auto reused = (*retained_)(level, first, count);
+            if (!reused) {
+                return std::unexpected(std::move(reused.error()));
+            }
+            if (*reused) {
+                return **reused;
+            }
+        }
         std::array<PageRef, kRadix> buffer;
         const auto children = std::span{buffer}.first(shape_.children(level, first));
         auto slot = first;
@@ -357,6 +371,15 @@ class SegmentWriter {
     }
 
     [[nodiscard]] Result<PageRef> terminal(std::uint64_t slot) {
+        if (retained_) {
+            auto reused = (*retained_)(std::nullopt, slot, 1);
+            if (!reused) {
+                return std::unexpected(std::move(reused.error()));
+            }
+            if (*reused) {
+                return **reused;
+            }
+        }
         const auto stride = shape_.group_stride();
         const auto first = (slot / stride) * kGroupRows;
         const auto local = static_cast<std::size_t>(slot % stride);
@@ -622,6 +645,7 @@ class SegmentWriter {
     const ColumnSegmentBlockSource& source_;
     const SegmentPageAppender& append_;
     const BigintSegmentWorkers* workers_;
+    const SegmentRetainedReader* retained_;
     std::optional<PreparedGroup> prepared_;
     PreparedColumn scalar_;
     std::uint64_t scalar_slot_ = kUnreadOrdinal;
@@ -757,7 +781,12 @@ struct ColumnSegmentReader::Impl {
         return {};
     }
 
-    [[nodiscard]] Result<PageRef> terminal(std::uint64_t slot) {
+    /// Resolve a checked existing subtree or terminal through its exact directory coordinate.
+    [[nodiscard]] Result<PageRef> checked_reference(std::optional<std::size_t> target_level,
+                                                    std::uint64_t slot) {
+        if (slot >= shape.slots || (target_level && *target_level > shape.root_level)) {
+            return page_error(ErrorCode::invalid_argument, "paged segment retained coordinate differs");
+        }
         auto level = shape.root_level;
         auto ref = directory_root;
         std::uint64_t first = 0;
@@ -772,6 +801,12 @@ struct ColumnSegmentReader::Impl {
                     return std::unexpected(std::move(checked.error()));
                 }
             }
+            if (target_level == level) {
+                if (first != slot) {
+                    return page_error(ErrorCode::invalid_argument, "paged segment retained subtree differs");
+                }
+                return ref;
+            }
             const auto stride = child_slots(level);
             const auto child = (slot - first) / stride;
             ref = get_ref(bytes, kDirectoryPrefix + static_cast<std::size_t>(child) * kRefBytes);
@@ -781,6 +816,10 @@ struct ColumnSegmentReader::Impl {
             first += child * stride;
             --level;
         }
+    }
+
+    [[nodiscard]] Result<PageRef> terminal(std::uint64_t slot) {
+        return checked_reference(std::nullopt, slot);
     }
 
     [[nodiscard]] Result<void> load_witness(std::uint64_t first) {
@@ -1366,6 +1405,131 @@ std::uint64_t ColumnSegmentReader::row_count() const noexcept {
     return impl_ ? impl_->shape.rows : 0;
 }
 
+bool ColumnSegmentReader::supports_group_rewrite(std::uint64_t rows) const noexcept {
+    return impl_ && impl_->raw_dense_range && rows >= impl_->shape.rows &&
+           impl_->shape.witness_page_rows == preferred_witness_tiles(rows) * kTileRows &&
+           impl_->shape.packed_groups == supports_parallel_bigint_segment(rows, impl_->shape.columns);
+}
+
+namespace {
+
+/// A bounded sorted set covers every new or extended group, with identical old geometry.
+[[nodiscard]] Result<SegmentShape> rewrite_extent(const SegmentShape& base, std::uint64_t rows,
+                                                  std::span<const std::uint64_t> dirty) {
+    if (dirty.empty() || dirty.size() > kMaxIncrementalColumnGroups || !std::ranges::is_sorted(dirty) ||
+        std::ranges::adjacent_find(dirty) != dirty.end() ||
+        !std::ranges::all_of(dirty, [rows](auto first) { return first < rows && first % kGroupRows == 0; })) {
+        return page_error(ErrorCode::invalid_argument, "paged segment dirty groups differ");
+    }
+    if (rows > base.rows) {
+        const auto first_extended = base.rows / kGroupRows * kGroupRows;
+        const auto tail = std::ranges::lower_bound(dirty, first_extended);
+        if (static_cast<std::uint64_t>(dirty.end() - tail) !=
+            rounded_count(rows - first_extended, kGroupRows)) {
+            return page_error(ErrorCode::invalid_argument, "paged segment dirty groups omit extension");
+        }
+    }
+    return segment_shape(rows, base.columns, base.witness_page_rows / kTileRows, base.packed_groups,
+                         base.typed_coordinates);
+}
+
+[[nodiscard]] std::uint64_t dirty_group_slots(const SegmentShape& shape, std::uint64_t first) noexcept {
+    return shape.group_witnesses(first) + shape.columns;
+}
+
+} // namespace
+
+Result<std::uint64_t>
+ColumnSegmentReader::group_rewrite_page_count(std::uint64_t rows,
+                                              std::span<const std::uint64_t> dirty) const {
+    if (!supports_group_rewrite(rows)) {
+        return page_error(ErrorCode::unsupported, "paged segment rewrite geometry differs");
+    }
+    const auto shape = rewrite_extent(impl_->shape, rows, dirty);
+    if (!shape) {
+        return std::unexpected(shape.error());
+    }
+    std::uint64_t pages = 1;
+    for (const auto first : dirty) {
+        pages += dirty_group_slots(*shape, first);
+    }
+    // At each level, charge the union of complete affected directory coordinates once.
+    for (std::size_t level = 0; level <= shape->root_level; ++level) {
+        const auto width = child_slots(level + 1);
+        std::optional<std::uint64_t> previous;
+        for (const auto first : dirty) {
+            const auto first_slot = shape->group_slot(first);
+            const auto last_slot = first_slot + dirty_group_slots(*shape, first) - 1;
+            const auto begin = first_slot / width;
+            const auto end = last_slot / width;
+            const auto first_new = previous ? std::max(begin, *previous + 1) : begin;
+            if (first_new <= end) {
+                pages += end - first_new + 1;
+            }
+            previous = end;
+        }
+    }
+    return pages;
+}
+
+Result<PageRef> ColumnSegmentReader::rewrite_groups(std::uint64_t rows, std::span<const std::uint64_t> dirty,
+                                                    const SegmentWitnessReader& witness,
+                                                    const ColumnSegmentBlockSource& source,
+                                                    const SegmentPageAppender& append,
+                                                    const BigintSegmentWorkers* workers) try {
+    if (!supports_group_rewrite(rows) || !witness || !source || !append) {
+        return page_error(ErrorCode::invalid_argument, "paged segment rewrite owner differs");
+    }
+    const auto shape = rewrite_extent(impl_->shape, rows, dirty);
+    if (!shape) {
+        return std::unexpected(shape.error());
+    }
+    if (workers && (!workers->read || workers->executor.worker_count() < 2 || !shape->packed_groups)) {
+        workers = nullptr;
+    }
+    const auto stride = shape->group_stride();
+    const SegmentRetainedReader retained = [&](std::optional<std::size_t> level, std::uint64_t first,
+                                               std::uint64_t count) -> Result<std::optional<PageRef>> {
+        const auto begin = first / stride * kGroupRows;
+        const auto end = (first + count - 1) / stride * kGroupRows;
+        const auto changed = std::ranges::lower_bound(dirty, begin);
+        if (changed != dirty.end() && *changed <= end) {
+            return std::nullopt;
+        }
+        if (first >= impl_->shape.slots || count > impl_->shape.slots - first ||
+            (level && (*level > impl_->shape.root_level ||
+                       impl_->shape.children(*level, first) != shape->children(*level, first)))) {
+            return page_error(ErrorCode::corruption, "paged segment retained extent differs");
+        }
+        return impl_->checked_reference(level, first).transform([](PageRef ref) {
+            return std::optional{ref};
+        });
+    };
+    const SegmentWitnessReader checked_witness = [&](std::uint64_t ordinal) -> Result<SegmentRowWitness> {
+        auto row = witness(ordinal);
+        if (!row) {
+            return row;
+        }
+        if (row->row_id != ordinal + 1) {
+            return page_error(ErrorCode::corruption, "paged segment rewrite witness identity differs");
+        }
+        return row;
+    };
+    return SegmentWriter{impl_->anchor.identity,
+                         impl_->owner,
+                         *shape,
+                         impl_->columns,
+                         checked_witness,
+                         source,
+                         append,
+                         workers,
+                         &retained}
+        .run();
+} catch (const std::bad_alloc&) {
+
+    return page_error(ErrorCode::limit, "cannot prepare paged segment group rewrite");
+}
+
 Result<void> ColumnSegmentReader::verify_storage() try {
     if (!impl_) {
         return page_error(ErrorCode::closed, "paged column segment reader is closed");
@@ -1411,6 +1575,21 @@ Result<void> ColumnSegmentReader::verify_locator(const RowDirectoryEntry& entry)
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot inspect paged column segment locator");
+}
+
+Result<void> ColumnSegmentReader::verify_dense_row_storage(const RowDirectoryEntry& entry) try {
+    if (!impl_ || !impl_->raw_dense_range) {
+        return page_error(ErrorCode::invalid_argument, "paged dense segment verification schema differs");
+    }
+    const auto ordinal = impl_->checked_ordinal(entry);
+    if (!ordinal) {
+        return std::unexpected(ordinal.error());
+    }
+    const auto first = *ordinal / kTileRows * kTileRows;
+    return impl_->first_range_tile == first ? Result<void>{} : impl_->bind_range_tile(first);
+} catch (const std::bad_alloc&) {
+
+    return page_error(ErrorCode::limit, "cannot inspect paged dense segment row");
 }
 
 Result<std::optional<std::int64_t>> ColumnSegmentReader::value(const RowDirectoryEntry& entry,

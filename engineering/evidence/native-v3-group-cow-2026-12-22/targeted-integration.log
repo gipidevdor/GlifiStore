@@ -1,0 +1,39 @@
+Test project /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-build
+      Start 118: native_format
+ 1/10 Test #118: native_format ....................   Passed    4.13 sec
+      Start  20: paged_compound_keys
+      Start  22: paged_join_coordinates
+      Start  27: paged_wire
+ 2/10 Test  #27: paged_wire .......................   Passed    0.16 sec
+      Start  34: paged_protocol_model
+ 3/10 Test  #34: paged_protocol_model .............   Passed    0.14 sec
+      Start  40: paged_storage
+ 4/10 Test  #22: paged_join_coordinates ...........   Passed    0.85 sec
+      Start  43: paged_catalog_writer
+ 5/10 Test  #20: paged_compound_keys ..............   Passed    2.55 sec
+      Start  44: paged_catalog_writer_values
+ 6/10 Test  #44: paged_catalog_writer_values ......   Passed    1.13 sec
+      Start  56: paged_fault
+ 7/10 Test  #40: paged_storage ....................   Passed    3.70 sec
+      Start  63: group_commit
+ 8/10 Test  #63: group_commit .....................   Passed    1.28 sec
+ 9/10 Test  #43: paged_catalog_writer .............***Failed    4.43 sec
+paged clean or incomplete WAL anchors disagree
+
+10/10 Test  #56: paged_fault ......................   Passed    5.60 sec
+
+90% tests passed, 1 tests failed out of 10
+
+Label Time Summary:
+concurrency    =  12.81 sec*proc (5 tests)
+fault          =   6.87 sec*proc (2 tests)
+integration    =   1.28 sec*proc (1 test)
+quick          =  17.10 sec*proc (8 tests)
+storage        =  19.84 sec*proc (9 tests)
+tooling        =   4.13 sec*proc (1 test)
+
+Total Test time (real) =  13.43 sec
+
+The following tests FAILED:
+	 43 - paged_catalog_writer (Failed)                     concurrency quick storage
+Errors while running CTest

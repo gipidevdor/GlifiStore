@@ -112,7 +112,8 @@ using vfs::detail::NativeFile;
 [[nodiscard]] Result<WalScan> inspect_tail_intent(const NativeFile& wal, std::uint64_t observed,
                                                   const WalHeader& header,
                                                   const WalHeaderImage& header_bytes) {
-    if (observed > kTailIntentSealedBytes) {
+    const auto maximum = header.cow_intent() ? kTailIntentMetadataBytes : kTailIntentSealedBytes;
+    if (observed > maximum) {
         return page_error(ErrorCode::corruption, "trailing bytes after paged tail intent");
     }
     if (observed < kTailIntentMetadataBytes) {
@@ -128,6 +129,9 @@ using vfs::detail::NativeFile;
     }
     if (footer->generation != header.target.generation || footer->frame_count != header.frame_count) {
         return page_error(ErrorCode::corruption, "paged tail intent footer does not bind its target");
+    }
+    if (header.cow_intent()) {
+        return WalScan{WalState::cow_prepared, header, {}, {}, {}, footer->ordered_crc};
     }
     if (auto checked = check_wal_padding(wal, kTailIntentMetadataBytes, observed, kTailIntentPreparedBytes);
         !checked) {
@@ -210,7 +214,7 @@ using vfs::detail::NativeFile;
     if (*logical_end > remaining_logical || *main_end > file_quota) {
         return std::unexpected(Error{ErrorCode::limit, "paged WAL exceeds recovery extent quota"});
     }
-    if (header->tail_intent()) {
+    if (header->metadata_intent()) {
         if (start != 0) {
             return page_error(ErrorCode::corruption, "paged tail intent cannot follow another WAL record");
         }

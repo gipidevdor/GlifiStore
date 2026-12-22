@@ -93,3 +93,6 @@ engineering/evidence/native-v3-cross-paths-local-2026-12-12/diagnostic/summary.c
 engineering/evidence/native-v3-cross-paths-local-2026-12-12/join/signed-join-summary.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 engineering/evidence/native-v3-durable-page-execution-local-2026-12-12/analyze-initial.log -text whitespace=-blank-at-eol
 engineering/evidence/native-v3-paged-staging-local-2026-12-12/analyze-initial.log -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-group-cow-2026-12-22/cow-coverage-files.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+engineering/evidence/native-v3-group-cow-2026-12-22/cow-coverage-functions.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+engineering/evidence/native-v3-group-cow-2026-12-22/cow-coverage-uncovered-branches.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

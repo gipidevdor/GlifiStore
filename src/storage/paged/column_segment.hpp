@@ -19,6 +19,8 @@ class ParallelExecutor;
 
 namespace glifistore::storage::paged {
 
+inline constexpr std::size_t kMaxIncrementalColumnGroups = 8;
+
 struct ColumnSegmentBinding {
     std::uint64_t table;
     std::uint64_t schema_version;
@@ -110,9 +112,28 @@ class ColumnSegmentReader {
     [[nodiscard]] std::uint64_t segment_id() const noexcept;
     [[nodiscard]] std::uint64_t row_count() const noexcept;
 
+    /// Admit stable segment ownership with exactly the same group geometry.
+    [[nodiscard]] bool supports_group_rewrite(std::uint64_t rows) const noexcept;
+
+    /// Bound only changed terminals, their directory path union and the new manifest.
+    /// Dirty group starts are strictly increasing, including every appended/extended group.
+    [[nodiscard]] Result<std::uint64_t> group_rewrite_page_count(std::uint64_t rows,
+                                                                 std::span<const std::uint64_t> dirty) const;
+
+    /// Retain the checked immutable coordinates of unaffected groups. The consolidator
+    /// owns the exact logical proof and dirty rows, including their original versions.
+    [[nodiscard]] Result<PageRef> rewrite_groups(std::uint64_t rows, std::span<const std::uint64_t> dirty,
+                                                 const SegmentWitnessReader& witness,
+                                                 const ColumnSegmentBlockSource& source,
+                                                 const SegmentPageAppender& append,
+                                                 const BigintSegmentWorkers* workers = nullptr);
+
     /// Validate every directory and terminal page, including storage hidden by row overrides.
     [[nodiscard]] Result<void> verify_storage();
     [[nodiscard]] Result<void> verify_locator(const RowDirectoryEntry& entry);
+
+    /// Validate the complete reached dense BIGINT tile and witness without reconstructing the row.
+    [[nodiscard]] Result<void> verify_dense_row_storage(const RowDirectoryEntry& entry);
 
     /// Require the exact segment, ordinal, RowId and row version before reading a value.
     [[nodiscard]] Result<std::optional<std::int64_t>> value(const RowDirectoryEntry& entry,

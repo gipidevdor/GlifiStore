@@ -14,6 +14,12 @@ zero-based ordinal to the exact RowId and row version stored in the segment's
 witness. A replacement publishes a new descriptor, directory and manifest
 under one V3 target. An older reader retains its own descriptor and root.
 
+The opt-in [incremental dirty-group refinement](v3-incremental-column-groups.md)
+can retain the predecessor's segment identity and untouched qualified group
+refs with a new manifest and path-copied directories. Its dense nonnullable
+BIGINT scope and original witness versions preserve the existing locator and
+snapshot contracts. Ineligible geometry delegates to ordinary placement.
+
 The admitted schema consists entirely of nullable or nonnullable BIGINT
 columns. Each logical 256-row tile has a RowId/version witness and one
 canonical BIGINT block for each column. A physical column block page packs

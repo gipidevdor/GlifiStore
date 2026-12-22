@@ -188,7 +188,8 @@ The ordinary WAL is empty or holds one pending transaction. The optional
 retained-redo profile holds a bounded installed prefix, possibly followed
 by one incomplete successor. The optional large fresh-tail intent
 holds one prepared or separately sealed transaction with its full images
-at checked main-file destinations. A complete ordinary or retained redo
+at checked main-file destinations. The optional metadata-only COW intent
+holds one 160-byte checked provisional record. A complete ordinary or retained redo
 record has a 128-byte header, the ordered distinct frames, and a 32-byte footer.
 The logical complete byte length is `160 + frame_count * (24 + B)`.
 Ordinary mode stores this complete length. Compact resident mode stores
@@ -223,7 +224,7 @@ WAL arm. The admitted durable redo governs recovery after reopen.
 | 108 | 1 | Base anchor mode |
 | 109 | 1 | Target anchor mode |
 | 110 | 1 | WAL framing mode (0 full, 1 compact resident) |
-| 111 | 1 | Publication mode (0 ordinary redo, 1 retained prefix, 2 fresh-tail intent) |
+| 111 | 1 | Publication mode (0 ordinary redo, 1 retained prefix, 2 sealed fresh-tail intent, 3 metadata-only COW intent) |
 | 112 | 8 | Compact stored frame extent, zero in full mode |
 | 120 | 8 | Reserved zero |
 
@@ -324,6 +325,17 @@ for the already synchronized main tail. A malformed complete intent,
 an inappropriate publication or framing mode, or additional bytes reject.
 See [fresh-tail intent](models/v3-tail-intent.md).
 
+Publication mode 3 admits the same strictly fresh, alternating geometry,
+empty old and target Reserve credits, complete final RootSet and logical
+full-image quota. Its complete physical record is exactly the original
+128-byte header and 32-byte footer, with framing mode zero and checksum
+over the virtual canonical ordered frames. No padding, frame images, seal
+or trailing extension is admitted. The public dispatch is optional and
+admits any positive fresh extent. The marker is synchronized before any
+fresh main transfer; the target parity anchor and complete transferred
+images share one main synchronization. The marker must be retired and
+synchronized before acknowledgement. See [COW intent](models/v3-cow-intent.md).
+
 ## Publication and WAL classification
 
 The existing serialized commit authority prepares all after-images, allocation
@@ -331,6 +343,10 @@ evidence and target RootSet before arm. Large catalog plans retain a bounded
 resident prefix and stage their after-images in a private, unlinked file.
 Both owners use the same logical frame checks and allocation authority.
 The admitted physical publication mode selects its recovery protocol.
+The [bounded exact-hit group commit](models/v3-bounded-group-commit.md)
+may present the union of overlapping compatible row replacements as one
+private successor under the same writer. All members acknowledge after that
+single complete publication.
 [Private commit staging](models/v3-private-commit-staging.md)
 
 Validate target bounds, frames and resources before the native writes.
@@ -430,6 +446,7 @@ existing typed outcome for the stage.
 | Retained prefix | Validate the bounded canonical records, padding, exact consecutive base/target bindings and unchanged credit authority. The newest complete record and its exact predecessor bind the admitted current main boundaries. Replay the newest record using the ordinary checks, repair anchors and retire the entire sidecar. A short suffix is admitted only at the checked append boundary. |
 | Prepared fresh-tail intent | Require both original stable base anchors, the exact base boundary and empty allocation authority, and an observed main extent between the exact base and target lengths. An absent or canonical short commit seal has provisional-tail authority only. Truncate to the base extent, synchronize main, then retire and synchronize the intent. |
 | Sealed fresh-tail intent | Require the exact target extent, ordinary complete-record anchor binding, untouched actual base and predecessor, every fresh target page in exact qualified order, the complete sealed digest and exact target boundary. Verify all before mutation. Synchronize the checked intent and main data, repair and synchronize both target anchors, then retire the WAL. Missing or damaged sealed data rejects. |
+| Metadata-only COW intent | Verify the actual untouched base parity anchor, base RootSet and predecessor and bounded provisional extent. With exact complete ordered qualified fresh-tail digest, validate target boundary and repair its parity anchor. With incomplete or invalid provisional images, restore the authorized peer and truncate only the provisional extent; a reached positional I/O error or contradictory independent base rejects. Synchronize main before retiring and synchronizing the sole marker. Empty WAL continues to require the ordinary strict anchor pair. |
 
 Two destroyed anchors cannot be reconstructed from WAL alone. A stable
 pair with one damaged anchor and no complete WAL also fails admission in

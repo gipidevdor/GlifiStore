@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "allocation_failure.hpp"
 #include "catalog/paged_catalog_reader.hpp"
 #include "core/consolidation_test_hook.hpp"
+#include "core/group_commit_test_hook.hpp"
 #include "core/state.hpp"
 #include "execution/paged_table.hpp"
 #include "glifistore/core/codec.hpp"
@@ -22,6 +24,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <latch>
 #include <limits>
 #include <optional>
 #include <semaphore>
@@ -1543,6 +1546,267 @@ void run_durable_read_overlap(const glifistore::test::ScratchDirectory& scratch,
             "reopened publication retains the exact complete successor");
 }
 
+/// Hold the elected collector outside the queue lock until the requested members are registered.
+struct GroupRendezvous {
+    explicit GroupRendezvous(std::ptrdiff_t count) : registered(count) {}
+
+    std::latch registered;
+    std::binary_semaphore elected{0};
+    std::binary_semaphore resume{0};
+
+    static void queued(void* context) noexcept {
+        static_cast<GroupRendezvous*>(context)->registered.count_down();
+    }
+
+    static void collect(void* context) noexcept {
+        auto& gate = *static_cast<GroupRendezvous*>(context);
+        gate.elected.release();
+        gate.resume.acquire();
+    }
+};
+
+struct GroupIoProbe {
+    enum class Cut { none, wal_write, main_sync };
+    const std::filesystem::path& main;
+    Cut cut;
+    std::size_t main_syncs = 0;
+    std::size_t wal_syncs = 0;
+    std::uint64_t wal_write_bytes = 0;
+    bool fired = false;
+
+    static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+        auto& probe = *static_cast<GroupIoProbe*>(context);
+        if (event.boundary != fault::Boundary::before) {
+            return {};
+        }
+        const bool main = event.path == probe.main;
+        const bool wal = event.path.native().ends_with(".wal");
+        if (event.operation == fault::Operation::sync) {
+            probe.main_syncs += static_cast<std::size_t>(main);
+            probe.wal_syncs += static_cast<std::size_t>(wal);
+        }
+        if (wal && event.operation == fault::Operation::write) {
+            probe.wal_write_bytes += event.requested;
+        }
+        if (!probe.fired &&
+            ((probe.cut == Cut::wal_write && wal && event.operation == fault::Operation::write) ||
+             (probe.cut == Cut::main_sync && main && event.operation == fault::Operation::sync))) {
+            probe.fired = true;
+            return {fault::Effect::fail_io, 0};
+        }
+        return {};
+    }
+};
+
+/// The exact group fixture exercises capacity fallback, stale validation, and common armed outcomes.
+void bounded_group_commit(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace group = detail::group_commit_testing;
+    using Cut = GroupIoProbe::Cut;
+    constexpr std::string_view update = "UPDATE edits SET amount = amount + 1 WHERE id = ?";
+
+    struct Scenario {
+        std::string_view name;
+        Cut cut;
+        bool cow;
+    };
+
+    constexpr std::array cases{Scenario{"ordinary", Cut::none, false}, Scenario{"cow", Cut::none, true},
+                               Scenario{"wal-cut", Cut::wal_write, false},
+                               Scenario{"main-cut", Cut::main_sync, false}};
+    for (const auto& scenario : cases) {
+        const auto cut = scenario.cut;
+        current_case = "group publication " + std::string(scenario.name);
+        const auto path = scratch.path() / ("group-commit-" + std::string(scenario.name) + ".gsdb");
+        const auto capacity = cut == Cut::none ? detail::kMaxGroupCommitParticipants : std::size_t{2};
+        Rows original;
+        {
+            const auto db = take(Database::open(path, {.max_workers = 1}));
+            take(
+                db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+            for (std::size_t index = 0; index <= capacity; ++index) {
+                const auto key = static_cast<std::int64_t>(index + 1);
+                take(db.execute("INSERT INTO edits VALUES (?, ?)", key, key * 10));
+                original.push_back({Value{key}, Value{key * 10}});
+            }
+        }
+        const auto prior_generation = [&] {
+            auto file = take(storage::paged::File::open(path));
+            return take(file->anchor()).generation;
+        }();
+        auto target = original;
+        for (std::size_t index = 0; index < capacity; ++index) {
+            target[index][1] = Value{std::get<std::int64_t>(original[index][1]) + 1};
+        }
+        if (cut == Cut::none) {
+            target.back()[1] = Value{std::get<std::int64_t>(original.back()[1]) + 1};
+        }
+        {
+            const auto db = take(Database::open(
+                path, {.max_workers = 1, .enable_cow_commit = scenario.cow, .enable_group_commit = true}));
+            auto pinned = take(db.begin_transaction());
+            std::vector<Transaction> transactions;
+            transactions.reserve(capacity);
+            for (std::size_t index = 0; index < capacity; ++index) {
+                auto member = take(db.begin_transaction());
+                require(take(member.execute(update, static_cast<std::int64_t>(index + 1))).affected_rows == 1,
+                        "prepare one independent exact-hit row");
+                transactions.push_back(std::move(member));
+            }
+            GroupRendezvous rendezvous(static_cast<std::ptrdiff_t>(capacity));
+            GroupIoProbe probe{path, cut};
+            std::vector<Result<void>> results(capacity);
+            std::vector<std::jthread> workers;
+            workers.reserve(capacity);
+            workers.emplace_back([&] {
+                group::Observer event{&rendezvous, GroupRendezvous::queued, GroupRendezvous::collect};
+                group::ObserverScope group_scope(event);
+                fault::Observer io{&probe, GroupIoProbe::observe};
+                fault::ObserverScope io_scope(io);
+                results.front() = transactions.front().commit();
+            });
+            rendezvous.elected.acquire();
+            for (std::size_t index = 1; index < capacity; ++index) {
+                workers.emplace_back([&, index] {
+                    group::Observer event{&rendezvous, GroupRendezvous::queued, nullptr};
+                    group::ObserverScope group_scope(event);
+                    results[index] = transactions[index].commit();
+                });
+            }
+            rendezvous.registered.wait();
+            std::optional<Result<QueryResult>> extra;
+            if (cut == Cut::none) {
+                // The queue is full. An overlapping ninth caller uses the existing writer route;
+                // all eight captured members must then validate their stale disjoint rows.
+                extra.emplace(db.execute(update, static_cast<std::int64_t>(capacity + 1)));
+            }
+            rendezvous.resume.release();
+            workers.clear();
+            if (cut == Cut::none) {
+                require(extra && *extra && (**extra).affected_rows == 1,
+                        "a full queue delegates the ninth request to ordinary publication");
+                for (auto& result : results) {
+                    success(std::move(result));
+                }
+                require(probe.main_syncs == 1 && probe.wal_syncs == 2,
+                        "eight group members share one three-sync publication");
+                if (scenario.cow) {
+                    require(probe.wal_write_bytes == 160,
+                            "grouped fresh COW uses the exact metadata-only marker");
+                } else {
+                    require(probe.wal_write_bytes > 160, "ordinary grouped redo retains checked page images");
+                }
+                require(query_rows(db, "edits", "id, amount") == target &&
+                            query_rows(pinned, "edits", "id, amount") == original,
+                        "new readers see the complete union while the old snapshot remains intact");
+            } else {
+                require(probe.fired, "group reaches selected armed I/O boundary");
+                for (const auto& result : results) {
+                    require(!result && result.error().code == ErrorCode::indeterminate,
+                            "every armed group member returns indeterminate");
+                }
+                for (auto& member : transactions) {
+                    const auto closed = member.commit();
+                    require(!closed && closed.error().code == ErrorCode::closed,
+                            "indeterminate group releases every private transaction");
+                }
+            }
+            pinned.rollback();
+        }
+        {
+            const auto file = take(storage::paged::File::open(path));
+            const auto generation = take(file->anchor()).generation;
+            const auto expected = prior_generation + (cut == Cut::none ? 2 : cut == Cut::main_sync ? 1 : 0);
+            require(generation == expected,
+                    "the group changes exactly one physical generation or rolls back");
+        }
+        const auto reopened = take(Database::open(path));
+        require(query_rows(reopened, "edits", "id, amount") == (cut == Cut::wal_write ? original : target),
+                "recovery cannot expose a partial group");
+    }
+}
+
+/// Both independent contexts survive a definite allocation rejection during group planning.
+void group_prepare_allocation_failure(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace group = detail::group_commit_testing;
+    current_case = "group pre-arm allocation failure";
+    const auto path = scratch.path() / "group-allocation.gsdb";
+    const auto db = take(Database::open(path, {.max_workers = 1, .enable_group_commit = true}));
+    take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+    take(db.execute("INSERT INTO edits VALUES (1, 10), (2, 20)"));
+    auto first = take(db.begin_transaction());
+    auto second = take(db.begin_transaction());
+    take(first.execute("UPDATE edits SET amount = 11 WHERE id = 1"));
+    take(second.execute("UPDATE edits SET amount = 21 WHERE id = 2"));
+    GroupRendezvous rendezvous(2);
+    Result<void> first_result;
+    Result<void> second_result;
+    std::jthread leader([&] {
+        group::Observer event{&rendezvous, GroupRendezvous::queued, GroupRendezvous::collect};
+        group::ObserverScope scope(event);
+        glifistore::test::AllocationFailure fail;
+        first_result = first.commit();
+    });
+    rendezvous.elected.acquire();
+    std::jthread follower([&] {
+        group::Observer event{&rendezvous, GroupRendezvous::queued, nullptr};
+        group::ObserverScope scope(event);
+        second_result = second.commit();
+    });
+    rendezvous.registered.wait();
+    rendezvous.resume.release();
+    leader.join();
+    follower.join();
+    require(!first_result && first_result.error().code == ErrorCode::limit && !second_result &&
+                second_result.error().code == ErrorCode::limit,
+            "definite exhausted group and individual preparation leave both contexts active");
+    require(query_rows(db, "edits", "id, amount") == Rows{{Value{1}, Value{10}}, {Value{2}, Value{20}}},
+            "no successor is visible after a definite allocation failure");
+    success(first.commit());
+    success(second.commit());
+    require(query_rows(db, "edits", "id, amount") == Rows{{Value{1}, Value{11}}, {Value{2}, Value{21}}},
+            "the original private contexts can retry after pre-arm failure");
+}
+
+/// Overlapping writes to the same key retain the ordinary conflict and invocation order.
+void overlapping_group_keys(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace group = detail::group_commit_testing;
+    current_case = "group same-key fallback";
+    const auto path = scratch.path() / "group-conflict.gsdb";
+    const auto db = take(Database::open(path, {.max_workers = 1, .enable_group_commit = true}));
+    take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+    take(db.execute("INSERT INTO edits VALUES (1, 10)"));
+    auto first = take(db.begin_transaction());
+    auto second = take(db.begin_transaction());
+    take(first.execute("UPDATE edits SET amount = 11 WHERE id = 1"));
+    take(second.execute("UPDATE edits SET amount = 12 WHERE id = 1"));
+    GroupRendezvous rendezvous(2);
+    Result<void> first_result;
+    Result<void> second_result;
+    std::jthread leader([&] {
+        group::Observer event{&rendezvous, GroupRendezvous::queued, GroupRendezvous::collect};
+        group::ObserverScope scope(event);
+        first_result = first.commit();
+    });
+    rendezvous.elected.acquire();
+    std::jthread follower([&] {
+        group::Observer event{&rendezvous, GroupRendezvous::queued, nullptr};
+        group::ObserverScope scope(event);
+        second_result = second.commit();
+    });
+    rendezvous.registered.wait();
+    rendezvous.resume.release();
+    leader.join();
+    follower.join();
+    success(std::move(first_result));
+    require(!second_result && second_result.error().code == ErrorCode::conflict,
+            "the incompatible second member follows the ordinary predecessor conflict route");
+    require(query_rows(db, "edits", "id, amount") == Rows{{Value{1}, Value{11}}},
+            "only the first independent publication changes the overlapping row");
+}
+
 } // namespace
 
 /// Runs writer fault cuts or the explicit consolidation publication schedules.
@@ -1554,6 +1818,12 @@ int main(int argc, char** argv) {
             run_consolidation_interleaving(scratch, true);
             run_paged_consolidation_interleaving(scratch);
             run_retained_placement_fault(scratch);
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--group-commit") {
+            bounded_group_commit(scratch);
+            overlapping_group_keys(scratch);
+            group_prepare_allocation_failure(scratch);
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--durable-read-overlap") {
@@ -1569,7 +1839,9 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
-        require(argc == 1, "expected no arguments, --consolidation-interleaving or --durable-read-overlap");
+        require(
+            argc == 1,
+            "expected no arguments, --consolidation-interleaving, --durable-read-overlap or --group-commit");
         buffered_row_partial_write();
         const auto stale = run_scenario(scratch, "stale-disjoint", true);
         const auto unchanged = run_scenario(scratch, "unchanged-generation", false);
