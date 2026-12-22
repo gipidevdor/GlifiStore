@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "allocation_failure.hpp"
 #include "catalog/catalog_validation.hpp"
 #include "catalog/paged_catalog_identity.hpp"
 #include "catalog/paged_catalog_reader.hpp"
@@ -749,6 +750,39 @@ void verify_native_bigint_point_cache(const std::filesystem::path& path, bool co
     const auto original = take(ordinary.find_primary(key));
     require(original && original->values == expected, "the ordinary point reads all checked integer cells");
     const auto full_budget = requests;
+    detail::PagedTableBindingCache dense_cache;
+    constexpr PagedTableReadLimits dense_limits{.max_row_visits = 3, .row_bytes = 27};
+    const auto dense = [&](const auto& owner, PagedTableReadLimits limits) {
+        return take(PagedTableCursor::open(owner, "points", *file, limits, &dense_cache));
+    };
+    std::array<std::int64_t, 3> dense_scratch;
+    {
+        auto incomplete = dense(epoch, dense_limits);
+        require(!incomplete.reuse_or_observe_small_dense_source() &&
+                    take(incomplete.next_dense_bigint_source(dense_scratch)),
+                "an incomplete source capture cannot establish a reusable extent");
+    }
+    auto cold_source = dense(epoch, dense_limits);
+    require(!cold_source.reuse_or_observe_small_dense_source(),
+            "a fresh complete source must be checked first");
+    while (take(cold_source.next_dense_bigint_source(dense_scratch))) {
+    }
+    auto reused_source = dense(epoch, dense_limits);
+    const auto small = reused_source.reuse_or_observe_small_dense_source();
+    const std::array<std::int64_t, 9> dense_values{3, 9, 2, 7, 4, 8, 13, 1, 14};
+    const std::array<std::uint64_t, 3> dense_ids{1, 2, 3};
+    require(small && std::ranges::equal(small->cells, dense_values) &&
+                std::ranges::equal(small->row_ids, dense_ids) && !take(reused_source.next()),
+            "complete small source reuse retains exact native lanes and ended cursor state");
+    if (!consolidated) {
+        require(take(reused_source.find_staged_primary_identity(key)) == 2,
+                "the reused ended source preserves the ordinary staged primary lookup");
+    }
+    auto tight_source = dense(epoch, {.max_row_visits = 3, .row_bytes = 26});
+    require(!tight_source.reuse_or_observe_small_dense_source(),
+            "a tighter row allowance cannot reuse cells");
+    rejects(tight_source.next_dense_bigint_source(dense_scratch), ErrorCode::limit,
+            "a declined small source follows the checked ordinary byte rejection");
     detail::PagedTableBindingCache cache;
     const auto cached = [&](PagedTableReadLimits limits = {}) {
         return take(PagedTableCursor::open(epoch, "points", *file, limits, &cache));
@@ -858,6 +892,9 @@ void verify_native_bigint_point_cache(const std::filesystem::path& path, bool co
     const std::array<paged::PageImage, 1> images{take(paged::encode_root_set(next, roots))};
     success(file->commit(next, images));
     const auto successor = take(file->pin_root_epoch());
+    auto fresh_dense = dense(successor, dense_limits);
+    require(!fresh_dense.reuse_or_observe_small_dense_source(),
+            "an unchanged table in a new epoch still requires a new complete source proof");
     const Value evicted{std::int64_t{1}};
     const std::vector<Value> evicted_values{std::int64_t{13}, std::int64_t{1}, std::int64_t{14}};
     for (const auto& owner : {successor, epoch}) {
@@ -953,8 +990,16 @@ void observed_text_ranges(bool consolidated) {
     const auto directory =
         fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, table, entries));
     const paged::PrimaryIndexBinding index_binding{table, kSchemaVersion, SqlType::text, 0};
+    constexpr std::size_t leaf_size = 44;
+    std::vector<paged::PrimaryIndexChild> leaves;
+    for (std::size_t first = 0; first < count; first += leaf_size) {
+        const auto group = std::span{keys}.subspan(first, std::min(leaf_size, count - first));
+        const auto leaf =
+            fixture.add(paged::encode_primary_index_leaf(fixture.next(), kDatabase, index_binding, group));
+        leaves.push_back({group.front().key, leaf});
+    }
     const auto index =
-        fixture.add(paged::encode_primary_index_leaf(fixture.next(), kDatabase, index_binding, keys));
+        fixture.add(paged::encode_primary_index_branch(fixture.next(), kDatabase, index_binding, 1, leaves));
     const auto definition = schema(fixture, "text_order", columns, table);
     const auto descriptor = fixture.add(paged::encode_table_descriptor(fixture.next(), kDatabase,
                                                                        {table,
@@ -984,12 +1029,54 @@ void observed_text_ranges(bool consolidated) {
     const auto file = take(paged::File::create(path, kDatabase));
     success(file->commit(fixture.anchor, fixture.pages));
     const auto epoch = take(file->pin_root_epoch());
+    const paged::PrimaryIndexPageReader direct_read = [&](paged::PageRef ref, paged::PageKind kind,
+                                                          std::span<std::byte> bytes) {
+        return file->read_snapshot_page(*epoch, ref, kind, bytes);
+    };
+    const paged::PrimaryIndexNodeReader displaced = [&](paged::PageRef, paged::PageImage& scratch,
+                                                        const paged::PrimaryIndexPageReader& reader) {
+        return file->read_snapshot_primary_index(*epoch, leaves.front().page, index_binding, scratch, reader);
+    };
+    const auto wrong = paged::lookup_primary_index(index, kDatabase, index_binding,
+                                                   values.front().values.front(), direct_read, &displaced);
+    rejects(wrong, ErrorCode::corruption, "a typed opener cannot substitute a distinct checked node");
     detail::PagedTableBindingCache bindings;
     using Cursor = detail::PagedTableCursor;
     const Cursor::TextRange exact{"k1100", "k1110", true, false};
     const auto open = [&](detail::PagedTableReadLimits limits = {}) {
         return take(Cursor::open(epoch, "text_order", *file, limits, &bindings));
     };
+    // Alternate across all six leaves, exceeding the three retained non-root slots.
+    for (const auto ordinal : std::array<std::size_t, 9>{0, 44, 88, 132, 176, 220, 0, 132, 44}) {
+        const auto& key = values[ordinal].values.front();
+        auto cached = open();
+        const auto hit = take(cached.find_primary(key));
+        require(hit && hit->values == values[ordinal].values,
+                "an exact retained node traversal preserves checked values across node eviction");
+    }
+    const auto& edge_key = values[132].values.front();
+    std::uint64_t point_requests = 0;
+    const auto point_reader = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+        ++point_requests;
+        return file->read_snapshot_page(*epoch, ref, kind, bytes);
+    };
+    auto callback = take(Cursor::open(epoch, "text_order", point_reader));
+    const auto callback_hit = take(callback.find_primary(edge_key));
+    require(callback_hit && callback_hit->values == values[132].values && point_requests > 1,
+            "the original point-reader trace supplies the logical allowance");
+    auto exact_point = open({.max_page_reads = point_requests});
+    const auto exact_hit = take(exact_point.find_primary(edge_key));
+    require(exact_hit && exact_hit->values == values[132].values,
+            "an exact native point budget includes all retained index requests");
+    for (const auto limits : std::array{detail::PagedTableReadLimits{.max_page_reads = point_requests - 1},
+                                        detail::PagedTableReadLimits{.row_bytes = 1}}) {
+        auto ordinary = take(Cursor::open(epoch, "text_order", *file, limits));
+        auto retained = open(limits);
+        const auto a = ordinary.find_primary(edge_key);
+        const auto b = retained.find_primary(edge_key);
+        require(!a && !b && a.error().code == b.error().code && a.error().message == b.error().message,
+                "retained nodes keep the first ordinary page and row limit diagnostics");
+    }
     {
         auto cursor = open();
         require(!cursor.read_observed_text_range(0, exact),
@@ -1168,9 +1255,10 @@ void verify_text_primary_gaps() {
     success(file->commit(fixture.anchor, fixture.pages));
     const auto epoch = take(file->pin_root_epoch());
     detail::PagedTextPrimaryGaps gaps;
+    detail::PagedTableBindingCache bindings;
     std::optional<detail::PagedTextPrimaryGap> learned;
     const auto probe = [&](const Value& key, detail::PagedTableReadLimits limits = {}) {
-        return take(detail::PagedTableCursor::open(epoch, "text_gap", *file, limits))
+        return take(detail::PagedTableCursor::open(epoch, "text_gap", *file, limits, &bindings))
             .find_primary(key, gaps, learned);
     };
     require(!take(probe(first)) && learned, "a checked miss learns an open binary interval");
@@ -1180,6 +1268,9 @@ void verify_text_primary_gaps() {
     const auto row = take(probe(endpoint));
     require(row && row->values == std::vector<Value>{endpoint} && !learned,
             "an exact endpoint still returns the checked index row");
+    const auto binary = take(probe(Value{std::string{"a\0a", 3}}));
+    require(binary && binary->values == std::vector<Value>{Value{std::string{"a\0a", 3}}},
+            "a retained binary TEXT index view preserves the embedded-zero endpoint");
     const auto omitted = probe(outside);
     rejects(omitted, ErrorCode::corruption, "an omitted live row outside a gap is never skipped");
     require(omitted.error().message == "paged index omits a matching live row" && !learned,
@@ -1228,7 +1319,7 @@ void verify_text_primary_gaps() {
     success(other->commit(other_fixture.anchor, other_fixture.pages));
     const auto other_epoch = take(other->pin_root_epoch());
     require(other_epoch->anchor() == epoch->anchor(), "the two files share numeric anchor coordinates");
-    auto other_cursor = take(detail::PagedTableCursor::open(other_epoch, "text_gap", *other));
+    auto other_cursor = take(detail::PagedTableCursor::open(other_epoch, "text_gap", *other, {}, &bindings));
     rejects(std::move(other_cursor).find_primary(another, gaps, learned), ErrorCode::corruption,
             "another file with matching coordinates must detect its own omitted live row");
 }
@@ -1734,13 +1825,15 @@ void inline_text_cursor() {
     Fixture fixture;
     constexpr std::uint64_t table = 1;
     constexpr std::string_view name = "inline_text";
-    const std::array columns{Column{"left", SqlType::bigint, false, false},
-                             Column{"text", SqlType::text, false, false},
-                             Column{"right", SqlType::bigint, false, false}};
-    const std::vector<Value> outside{std::int64_t{11}, std::string{"z"}, std::int64_t{-11}};
-    const std::vector<Value> first{std::numeric_limits<std::int64_t>::min(), std::string{"a\0m", 3},
+    const std::array columns{
+        Column{"left", SqlType::bigint, false, false}, Column{"text", SqlType::text, false, false},
+        Column{"other", SqlType::text, false, false}, Column{"right", SqlType::bigint, false, false}};
+    const std::string repeated(96, 'r');
+    const std::vector<Value> outside{std::int64_t{11}, std::string{"z"}, std::string{"small"},
+                                     std::int64_t{-11}};
+    const std::vector<Value> first{std::numeric_limits<std::int64_t>::min(), std::string{"a\0m", 3}, repeated,
                                    std::numeric_limits<std::int64_t>::max()};
-    const std::vector<Value> last{std::int64_t{33}, std::string{"a\0a", 3}, std::int64_t{-33}};
+    const std::vector<Value> last{std::int64_t{33}, std::string{"a\0a", 3}, repeated, std::int64_t{-33}};
     const auto first_page = fixture.next();
     const auto excluded =
         take(paged::encode_row_values(outside, columns, first_page, {}, std::nullopt, kBytes));
@@ -1776,33 +1869,89 @@ void inline_text_cursor() {
         return key.starts_with(std::string_view{"a\0", 2});
     };
     const auto budget = take(paged::measure_row_value_stream(first, columns, kBytes)) +
-                        std::get<std::string>(first[1]).size();
+                        std::get<std::string>(first[1]).size() + repeated.size();
     auto cursor = take(detail::PagedTableCursor::open(epoch, name, fixture.reader(), {.row_bytes = budget}));
-    require(cursor.inline_text_column() == 1, "both BIGINT spans surround the admitted TEXT ordinal");
-    const auto skipped = take(cursor.next_inline_text(matches));
+    require(cursor.supports_inline_text(1) && cursor.supports_inline_text(2) &&
+                !cursor.supports_inline_text(0),
+            "both text lanes and surrounding BIGINT spans are admitted");
+    const auto skipped = take(cursor.next_inline_text(1, matches));
     require(skipped && !skipped->row && skipped->text_bytes == 1 && cursor.last_row_id() == 1,
             "an excluded row still settles its identity and exact TEXT work length");
-    const auto owning = take(cursor.next_inline_text(matches));
+    const auto owning = take(cursor.next_inline_text(1, matches));
     require(owning && owning->row && owning->text_bytes == 3 && cursor.last_row_id() == 2,
             "the first selected row is admitted at the exact stream and decoded TEXT budget");
-    const auto later = take(cursor.next_inline_text(matches));
+    const auto later = take(cursor.next_inline_text(1, matches));
     require(later && later->row && later->row->values == last && later->text_bytes == 3 &&
-                cursor.last_row_id() == 3 && !take(cursor.next_inline_text(matches)) &&
+                cursor.last_row_id() == 3 && !take(cursor.next_inline_text(1, matches)) &&
                 owning->row->values == first,
             "encounter order and owning cells survive replacement and release of the borrowed page");
 
     const detail::PagedTableReadLimits tight{.row_bytes = budget - 1};
     auto full = take(detail::PagedTableCursor::open(epoch, name, fixture.reader(), tight));
     auto filtered = take(detail::PagedTableCursor::open(epoch, name, fixture.reader(), tight));
-    require(take(full.next()).has_value() && take(filtered.next_inline_text(matches)).has_value(),
+    require(take(full.next()).has_value() && take(filtered.next_inline_text(1, matches)).has_value(),
             "both readers admit the shorter first record");
     const auto full_limit = full.next();
-    const auto inline_limit = filtered.next_inline_text(matches);
+    const auto inline_limit = filtered.next_inline_text(1, matches);
     rejects(full_limit, ErrorCode::limit, "the ordinary decoder charges the decoded TEXT bytes");
     rejects(inline_limit, ErrorCode::limit, "a tight byte budget rejects the same row");
     require(full_limit.error().message == inline_limit.error().message &&
                 full_limit.error().offset == inline_limit.error().offset,
             "budget fallback preserves the exact first diagnostic");
+
+    const detail::PagedTableCursor::TextMatcher other_matches = [&](std::string_view value) {
+        return value == repeated;
+    };
+    auto other = take(detail::PagedTableCursor::open(epoch, name, fixture.reader()));
+    const auto other_skipped = take(other.next_inline_text(2, other_matches));
+    const auto other_first = take(other.next_inline_text(2, other_matches));
+    const auto other_last = take(other.next_inline_text(2, other_matches));
+    require(other_skipped && !other_skipped->row && other_first && other_first->row &&
+                other_first->row->values == first && other_last && other_last->row &&
+                other_last->row->values == last && !take(other.next_inline_text(2, other_matches)),
+            "another predicate lane preserves both repeated matching payload owners");
+
+    std::size_t invocations = 0;
+    const detail::PagedTableCursor::TextMatcher rejecting = [&](std::string_view) -> Result<bool> {
+        ++invocations;
+        return std::unexpected(Error{ErrorCode::invalid_argument, "predicate"});
+    };
+    auto matcher_error = take(detail::PagedTableCursor::open(epoch, name, fixture.reader()));
+    const auto rejected_matcher = matcher_error.next_inline_text(1, rejecting);
+    require(!rejected_matcher && rejected_matcher.error().code == ErrorCode::invalid_argument &&
+                rejected_matcher.error().message == "predicate" && invocations == 1,
+            "a reached matcher rejection preserves its diagnostic after owning decode");
+    rejects(matcher_error.next_inline_text(1, matches), ErrorCode::closed,
+            "a rejected matcher cannot expose a later row");
+
+    auto ordinary_allocation = take(detail::PagedTableCursor::open(epoch, name, fixture.reader()));
+    auto borrowed_allocation = take(detail::PagedTableCursor::open(epoch, name, fixture.reader()));
+    auto borrowed_exclusion = take(detail::PagedTableCursor::open(epoch, name, fixture.reader()));
+    require(take(ordinary_allocation.next()) && take(borrowed_allocation.next_inline_text(1, matches)) &&
+                take(borrowed_exclusion.next_inline_text(1, matches)),
+            "warm the exact same row-page owner before cutting allocations");
+    const auto ordinary_exhausted = [&] {
+        const glifistore::test::AllocationFailure exhausted{
+            glifistore::test::AllocationLimits{.maximum_bytes = 64}};
+        return ordinary_allocation.next();
+    }();
+    const auto borrowed_exhausted = [&] {
+        const glifistore::test::AllocationFailure exhausted{
+            glifistore::test::AllocationLimits{.maximum_bytes = 64}};
+        return borrowed_allocation.next_inline_text(1, rejecting);
+    }();
+    const detail::PagedTableCursor::TextMatcher exclude = [](std::string_view) { return false; };
+    const auto borrowed_skipped = [&] {
+        const glifistore::test::AllocationFailure exhausted{
+            glifistore::test::AllocationLimits{.maximum_bytes = 64}};
+        return borrowed_exclusion.next_inline_text(1, exclude);
+    }();
+    require(
+        !ordinary_exhausted && !borrowed_exhausted && ordinary_exhausted.error().code == ErrorCode::limit &&
+            ordinary_exhausted.error().code == borrowed_exhausted.error().code &&
+            ordinary_exhausted.error().message == borrowed_exhausted.error().message && invocations == 2 &&
+            borrowed_skipped && *borrowed_skipped && !(*borrowed_skipped)->row,
+        "an owning allocation failure precedes a competing matcher error; exclusion needs no row allocation");
 
     auto damaged = excluded.record;
     damaged[damaged.size() - paged::kInlineBigintCellBytes] = std::byte{0};
@@ -1812,14 +1961,19 @@ void inline_text_cursor() {
     auto ordinary_damage = take(detail::PagedTableCursor::open(epoch, name, fixture.reader()));
     auto inline_damage = take(detail::PagedTableCursor::open(epoch, name, fixture.reader()));
     const auto full_error = ordinary_damage.next();
-    const auto inline_error = inline_damage.next_inline_text(matches);
+    const auto inline_error = inline_damage.next_inline_text(1, matches);
     rejects(full_error, ErrorCode::corruption, "the ordinary reader rejects the malformed trailing tag");
     rejects(inline_error, ErrorCode::corruption, "a nonmatching TEXT row still checks the trailing BIGINT");
     require(full_error.error().message == inline_error.error().message &&
                 full_error.error().offset == inline_error.error().offset,
             "borrowed admission preserves the reached malformed cell diagnostic");
-    rejects(inline_damage.next_inline_text(matches), ErrorCode::closed,
+    rejects(inline_damage.next_inline_text(1, matches), ErrorCode::closed,
             "a rejected TEXT row prevents later rows from escaping");
+    auto competing = take(detail::PagedTableCursor::open(epoch, name, fixture.reader()));
+    const auto rejected_record = competing.next_inline_text(1, rejecting);
+    require(!rejected_record && rejected_record.error().code == ErrorCode::corruption &&
+                rejected_record.error().message == full_error.error().message && invocations == 2,
+            "the complete row decoder rejects before invoking a competing SQL matcher error");
 }
 
 /// Fills full and short native column tiles and delta blocks through public reopen.
@@ -2630,6 +2784,40 @@ void external_names_and_key() {
             const auto hit = take(cursor.find_primary(values[0]));
             require(hit && hit->values == std::vector<Value>{values[0]} && !take(cursor.next()),
                     "a typed TEXT probe verifies and returns an overflow key exactly");
+
+            struct Scratch {
+                std::filesystem::path root;
+
+                ~Scratch() {
+                    std::error_code ignored;
+                    std::filesystem::remove_all(root, ignored);
+                }
+            } scratch{take(platform::create_private_scratch(std::filesystem::temp_directory_path()))};
+
+            const auto file = take(paged::File::create(scratch.root / "external-key.gsdb", kDatabase));
+            success(file->commit(fixture.anchor, fixture.pages));
+            const auto owner = take(file->pin_root_epoch());
+            detail::PagedTableBindingCache bindings;
+            std::uint64_t requests = 0;
+            const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+                ++requests;
+                return file->read_snapshot_page(*owner, ref, kind, bytes);
+            };
+            auto reference = take(detail::PagedTableCursor::open(owner, first_name, read));
+            const auto expected = take(reference.find_primary(values[0]));
+            require(expected && expected->values == hit->values && requests > 1,
+                    "the callback traces the full external-key and row witness reads");
+            for (std::size_t repeat = 0; repeat != 2; ++repeat) {
+                auto native = take(detail::PagedTableCursor::open(owner, first_name, *file,
+                                                                  {.max_page_reads = requests}, &bindings));
+                const auto actual = take(native.find_primary(values[0]));
+                require(actual && actual->values == expected->values,
+                        "external nodes retain their full native key validation across repeated hits");
+                auto limited = take(detail::PagedTableCursor::open(
+                    owner, first_name, *file, {.max_page_reads = requests - 1}, &bindings));
+                const auto rejection = limited.find_primary(values[0]);
+                rejects(rejection, ErrorCode::limit, "an external-key node cannot skip its page charges");
+            }
         }
     }
 }

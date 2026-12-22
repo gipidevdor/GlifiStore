@@ -3,6 +3,7 @@
 
 #include "storage/paged/primary_index.hpp"
 
+#include "storage/paged/primary_bigint_slots.hpp"
 #include "storage/paged/row_values.hpp"
 #include "storage/paged/wire_fields.hpp"
 #include "storage/scalar_codec.hpp"
@@ -213,27 +214,44 @@ std::strong_ordering real_order(double left, double right) noexcept {
 [[nodiscard]] std::strong_ordering compare_keys(SqlType type, std::span<const std::byte> left,
                                                 std::span<const std::byte> right) noexcept;
 
+/// Admit the same node coordinates and slot extent for both encoder strategies.
+template <bool Leaf>
+Result<std::size_t> admit_node(PageRef ref, Identity identity, PrimaryIndexBinding binding,
+                               std::size_t count) {
+    constexpr auto slot_bytes = Leaf ? kPrimaryIndexLeafSlotBytes : kPrimaryIndexBranchSlotBytes;
+    if (!valid_binding(binding) || ref.id == 0 || ref.id > kMaxPageId || ref.birth == 0 ||
+        identity == Identity{} || count < (Leaf ? 1U : 2U)) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index node"});
+    }
+    if (count > (kPagePayloadBytes - kPrimaryIndexHeaderBytes) / slot_bytes) {
+        return std::unexpected(Error{ErrorCode::limit, "paged primary index slot count exceeds page"});
+    }
+    return kPrimaryIndexHeaderBytes + count * slot_bytes;
+}
+
+void put_node_prefix(std::span<std::byte> body, PrimaryIndexBinding binding, std::uint8_t height,
+                     std::size_t count) noexcept {
+    put(body, 0, binding.table_id);
+    put(body, 8, binding.schema_version);
+    put(body, 16, static_cast<std::uint16_t>(count));
+    put(body, 18, height);
+    put(body, 19, type_tag(binding.key_type));
+}
+
 /// Validate typed entries and encode the packed key directory for the chosen level.
 template <typename Entry>
 Result<PageImage> encode_node(PageRef ref, Identity identity, PrimaryIndexBinding binding,
                               std::uint8_t height, std::span<const Entry> entries) {
     constexpr bool leaf = std::same_as<Entry, PrimaryIndexEntry>;
     constexpr auto slot_bytes = leaf ? kPrimaryIndexLeafSlotBytes : kPrimaryIndexBranchSlotBytes;
-    if (!valid_binding(binding) || ref.id == 0 || ref.id > kMaxPageId || ref.birth == 0 ||
-        identity == Identity{} || entries.size() < (leaf ? 1U : 2U)) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index node"});
-    }
-    if (entries.size() > (kPagePayloadBytes - kPrimaryIndexHeaderBytes) / slot_bytes) {
-        return std::unexpected(Error{ErrorCode::limit, "paged primary index slot count exceeds page"});
+    auto admitted = admit_node<leaf>(ref, identity, binding, entries.size());
+    if (!admitted) {
+        return std::unexpected(std::move(admitted.error()));
     }
 
     std::array<std::byte, kPagePayloadBytes> body;
-    put(body, 0, binding.table_id);
-    put(body, 8, binding.schema_version);
-    put(body, 16, static_cast<std::uint16_t>(entries.size()));
-    put(body, 18, height);
-    put(body, 19, type_tag(binding.key_type));
-    auto key_offset = kPrimaryIndexHeaderBytes + entries.size() * slot_bytes;
+    put_node_prefix(body, binding, height, entries.size());
+    auto key_offset = *admitted;
     std::span<const std::byte> previous;
     bool has_external{};
     for (std::size_t ordinal = 0; ordinal < entries.size(); ++ordinal) {
@@ -303,6 +321,67 @@ Result<PageImage> encode_node(PageRef ref, Identity identity, PrimaryIndexBindin
     }
     put(body, 20, has_external ? kExternalVersion : kInlineVersion);
     put(body, 22, has_external ? static_cast<std::uint16_t>(binding.key_column) : std::uint16_t{0});
+    return encode_page(PageKind::index, ref, identity, std::span(body).first(key_offset));
+}
+
+/// Encode already typed private path entries without constructing SQL values or borrowed wrappers.
+template <typename Entry>
+    requires(std::same_as<Entry, BigintPrimaryIndexEntry> || std::same_as<Entry, BigintPrimaryIndexChild>)
+Result<PageImage> encode_bigint_node(PageRef ref, Identity identity, PrimaryIndexBinding binding,
+                                     std::uint8_t height, std::span<const Entry> entries) {
+    constexpr bool leaf = std::same_as<Entry, BigintPrimaryIndexEntry>;
+    constexpr auto slot_bytes = leaf ? kPrimaryIndexLeafSlotBytes : kPrimaryIndexBranchSlotBytes;
+    constexpr auto key_bytes = sizeof(std::int64_t);
+    if (binding.key_type != SqlType::bigint) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index node"});
+    }
+    auto admitted = admit_node<leaf>(ref, identity, binding, entries.size());
+    if (!admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+
+    std::array<std::byte, kPagePayloadBytes> body;
+    put_node_prefix(body, binding, height, entries.size());
+    auto key_offset = *admitted;
+    std::int64_t previous{};
+    for (std::size_t ordinal = 0; ordinal < entries.size(); ++ordinal) {
+        const auto& entry = entries[ordinal];
+        const auto slot = kPrimaryIndexHeaderBytes + ordinal * slot_bytes;
+        std::int64_t key;
+        if constexpr (leaf) {
+            if (entry.row_id == 0) {
+                return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index row"});
+            }
+            put(body, slot + 4, entry.row_id);
+            key = entry.key;
+        } else {
+            if (!valid_child(ref, entry.ref)) {
+                return std::unexpected(
+                    Error{ErrorCode::invalid_argument, "invalid paged primary index child"});
+            }
+            put(body, slot + 4, entry.ref.id);
+            put(body, slot + 12, entry.ref.birth);
+            key = entry.minimum;
+        }
+        if (ordinal != 0 && key <= previous) {
+            if constexpr (leaf) {
+                if (key == previous) {
+                    return std::unexpected(Error{ErrorCode::constraint, "duplicate paged primary index key"});
+                }
+            }
+            return std::unexpected(Error{ErrorCode::invalid_argument, "unordered paged primary index node"});
+        }
+        if (key_bytes > body.size() - key_offset) {
+            return std::unexpected(Error{ErrorCode::limit, "paged primary index keys exceed page"});
+        }
+        put(body, slot, static_cast<std::uint16_t>(key_offset));
+        put(body, slot + 2, static_cast<std::uint16_t>(key_bytes));
+        put(body, key_offset, std::bit_cast<std::uint64_t>(key));
+        previous = key;
+        key_offset += key_bytes;
+    }
+    put(body, 20, kInlineVersion);
+    put(body, 22, std::uint16_t{0});
     return encode_page(PageKind::index, ref, identity, std::span(body).first(key_offset));
 }
 
@@ -656,7 +735,18 @@ Result<PrimaryIndexView> PrimaryIndexView::open(std::span<const std::byte> page,
         header->payload_size < kPrimaryIndexHeaderBytes) {
         return std::unexpected(Error{ErrorCode::corruption, "paged primary index envelope does not match"});
     }
-    const auto body = page.subspan(kPageHeaderBytes, header->payload_size);
+    return open_body(page.subspan(kPageHeaderBytes, header->payload_size), ref, identity, binding, reader);
+}
+
+Result<PrimaryIndexView> PrimaryIndexView::open_body(std::span<const std::byte> body, PageRef ref,
+                                                     Identity identity, PrimaryIndexBinding binding,
+                                                     const PrimaryIndexPageReader& reader) {
+    if (!valid_binding(binding)) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index binding"});
+    }
+    if (body.size() < kPrimaryIndexHeaderBytes) {
+        return std::unexpected(Error{ErrorCode::corruption, "paged primary index envelope does not match"});
+    }
     const auto count = get<std::uint16_t>(body, 16);
     const auto height = get<std::uint8_t>(body, 18);
     const auto version = get<std::uint16_t>(body, 20);
@@ -672,7 +762,11 @@ Result<PrimaryIndexView> PrimaryIndexView::open(std::span<const std::byte> page,
         count > (body.size() - kPrimaryIndexHeaderBytes) / slot_bytes) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged primary index header"});
     }
-    const PrimaryIndexView view{body, count, height, identity, binding, external_keys};
+    const PrimaryIndexView view{body, count, height, ref, identity, binding, external_keys};
+    if (binding.key_type == SqlType::bigint && !external_keys &&
+        detail::validate_primary_bigint_slots(body, count, height == 0, ref)) {
+        return view;
+    }
     auto key_offset = kPrimaryIndexHeaderBytes + count * slot_bytes;
     PrimaryIndexKeyView previous;
     bool found_external{};
@@ -688,7 +782,8 @@ Result<PrimaryIndexView> PrimaryIndexView::open(std::span<const std::byte> page,
         if ((row && *row == 0) || (child_ref && !valid_child(ref, *child_ref))) {
             return std::unexpected(Error{ErrorCode::corruption, "invalid paged primary index slot target"});
         }
-        const auto key = view.key(ordinal);
+        const auto key = length == kExternalSlot ? PrimaryIndexKeyView{{}, get_external(body, key_offset)}
+                                                 : PrimaryIndexKeyView{body.subspan(key_offset, length)};
         if (key.external) {
             if (!external_keys ||
                 !valid_external_slot(*key.external, binding.key_type, ref, row, child_ref)) {
@@ -734,6 +829,10 @@ std::size_t PrimaryIndexView::slot(std::size_t ordinal) const noexcept {
 
 /// Return an inline span or a qualified external key witness.
 PrimaryIndexKeyView PrimaryIndexView::key(std::size_t ordinal) const noexcept {
+    if (binding_.key_type == SqlType::bigint) {
+        const auto key_offset = slot(count_) + ordinal * sizeof(std::int64_t);
+        return {body_.subspan(key_offset, sizeof(std::int64_t))};
+    }
     const auto offset = slot(ordinal);
     const auto key_offset = get<std::uint16_t>(body_, offset);
     const auto length = get<std::uint16_t>(body_, offset + 2);
@@ -768,6 +867,25 @@ Result<std::optional<std::size_t>> PrimaryIndexView::locate(std::span<const std:
             Error{ErrorCode::invalid_argument, "invalid paged primary index encoded probe"});
     }
     const auto leaf = height_ == 0;
+    if (binding_.key_type == SqlType::bigint) {
+        // Every checked BIGINT node has exactly eight contiguous bytes per key.
+        // The fixed geometry avoids rereading slot offsets or dispatching a type
+        // comparison at each step of the search.
+        const auto key_offset = kPrimaryIndexHeaderBytes +
+                                count_ * (leaf ? kPrimaryIndexLeafSlotBytes : kPrimaryIndexBranchSlotBytes);
+        const auto value = std::bit_cast<std::int64_t>(get<std::uint64_t>(probe, 0));
+        const auto key_at = [&](std::size_t ordinal) {
+            return std::bit_cast<std::int64_t>(
+                get<std::uint64_t>(body_, key_offset + ordinal * sizeof(value)));
+        };
+        const auto boundary = partition_ordinal(count_, [&](std::size_t ordinal) {
+            return leaf ? key_at(ordinal) < value : key_at(ordinal) <= value;
+        });
+        if (!leaf) {
+            return boundary == 0 ? std::nullopt : std::optional{boundary - 1};
+        }
+        return boundary != count_ && key_at(boundary) == value ? std::optional{boundary} : std::nullopt;
+    }
     if (!external_keys_) {
         const auto boundary = partition_ordinal(count_, [&](std::size_t ordinal) {
             const auto order = compare_keys(binding_.key_type, key(ordinal).inline_bytes, probe);
@@ -843,10 +961,9 @@ Result<bool> matches_edge(const PrimaryIndexView& node, Identity identity, Prima
 } // namespace
 
 /// Follow checked branch links and heights, returning the exact leaf match if present.
-Result<std::optional<std::uint64_t>> primary_index_detail::lookup(PageRef root, Identity identity,
-                                                                  PrimaryIndexBinding binding,
-                                                                  const Value& key,
-                                                                  const PrimaryIndexPageReader& reader) {
+Result<std::optional<std::uint64_t>>
+primary_index_detail::lookup(PageRef root, Identity identity, PrimaryIndexBinding binding, const Value& key,
+                             const PrimaryIndexPageReader& reader, const PrimaryIndexNodeReader* open) {
     if (identity == Identity{} || !valid_binding(binding) || !reader || root.id > kMaxPageId ||
         (root.id == 0) != (root.birth == 0)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index lookup"});
@@ -860,49 +977,67 @@ Result<std::optional<std::uint64_t>> primary_index_detail::lookup(PageRef root, 
         return std::nullopt;
     }
 
-    PageImage scratch;
-    std::array<std::byte, kMaxInlinePrimaryKeyBytes> lower_storage;
-    std::array<std::byte, kMaxInlinePrimaryKeyBytes> upper_storage;
-    std::optional<PrimaryIndexKeyView> lower;
-    std::optional<PrimaryIndexKeyView> upper;
-    std::optional<std::uint8_t> expected_height;
-    auto current = root;
-    for (std::size_t depth = 0; depth <= kMaxPrimaryIndexHeight; ++depth) {
-        if (auto read = reader(current, PageKind::index, scratch); !read) {
-            return std::unexpected(std::move(read.error()));
-        }
-        const auto node = PrimaryIndexView::open(scratch, current, identity, binding, reader);
-        if (!node) {
-            return std::unexpected(node.error());
-        }
-        if (expected_height && node->height() != *expected_height) {
-            return std::unexpected(Error{ErrorCode::corruption, "paged primary index height does not match"});
-        }
-        if (auto matches = matches_edge(*node, identity, binding, lower, upper, reader); !matches) {
-            return std::unexpected(std::move(matches.error()));
-        } else if (!*matches) {
-            return std::unexpected(Error{ErrorCode::corruption, "paged primary index edge does not match"});
-        }
-        const auto position = node->locate(*probe, reader);
-        if (!position) {
-            return std::unexpected(position.error());
-        }
-        if (!*position) {
-            return std::nullopt;
-        }
-        const auto ordinal = **position;
-        if (node->height() == 0) {
-            return node->row_id(ordinal);
-        }
+    const auto walk = [&]<typename Open>(const Open& open_node) -> Result<std::optional<std::uint64_t>>
+        requires std::same_as<
+            std::invoke_result_t<const Open&, PageRef, PageImage&, const PrimaryIndexPageReader&>,
+            Result<PrimaryIndexView>>
+    {
+        PageImage scratch;
+        std::array<std::byte, kMaxInlinePrimaryKeyBytes> lower_storage;
+        std::array<std::byte, kMaxInlinePrimaryKeyBytes> upper_storage;
+        std::optional<PrimaryIndexKeyView> lower;
+        std::optional<PrimaryIndexKeyView> upper;
+        std::optional<std::uint8_t> expected_height;
+        auto current = root;
+        for (std::size_t depth = 0; depth <= kMaxPrimaryIndexHeight; ++depth) {
+            const auto node = open_node(current, scratch, reader);
+            if (!node) {
+                return std::unexpected(node.error());
+            }
+            if (!node->matches(current, identity, binding)) {
+                return page_error(ErrorCode::corruption, "paged primary index envelope does not match");
+            }
+            if (expected_height && node->height() != *expected_height) {
+                return std::unexpected(
+                    Error{ErrorCode::corruption, "paged primary index height does not match"});
+            }
+            if (auto matches = matches_edge(*node, identity, binding, lower, upper, reader); !matches) {
+                return std::unexpected(std::move(matches.error()));
+            } else if (!*matches) {
+                return std::unexpected(
+                    Error{ErrorCode::corruption, "paged primary index edge does not match"});
+            }
+            const auto position = node->locate(*probe, reader);
+            if (!position) {
+                return std::unexpected(position.error());
+            }
+            if (!*position) {
+                return std::nullopt;
+            }
+            const auto ordinal = **position;
+            if (node->height() == 0) {
+                return node->row_id(ordinal);
+            }
 
-        current = *node->child(ordinal);
-        lower = retain_key(node->key(ordinal), lower_storage);
-        if (ordinal + 1 < node->size()) {
-            upper = retain_key(node->key(ordinal + 1), upper_storage);
+            current = *node->child(ordinal);
+            lower = retain_key(node->key(ordinal), lower_storage);
+            if (ordinal + 1 < node->size()) {
+                upper = retain_key(node->key(ordinal + 1), upper_storage);
+            }
+            expected_height = static_cast<std::uint8_t>(node->height() - 1);
         }
-        expected_height = static_cast<std::uint8_t>(node->height() - 1);
+        return std::unexpected(Error{ErrorCode::corruption, "paged primary index height exceeded"});
+    };
+    if (open) {
+        return walk(*open);
     }
-    return std::unexpected(Error{ErrorCode::corruption, "paged primary index height exceeded"});
+    return walk([&](PageRef ref, PageImage& scratch,
+                    const PrimaryIndexPageReader& page_reader) -> Result<PrimaryIndexView> {
+        if (auto loaded = page_reader(ref, PageKind::index, scratch); !loaded) {
+            return std::unexpected(std::move(loaded.error()));
+        }
+        return PrimaryIndexView::open(scratch, ref, identity, binding, page_reader);
+    });
 }
 
 /// Encode sorted typed entries at leaf height with row references.
@@ -920,6 +1055,22 @@ Result<PageImage> encode_primary_index_branch(PageRef ref, Identity identity, Pr
             Error{ErrorCode::invalid_argument, "invalid paged primary index branch height"});
     }
     return encode_node(ref, identity, binding, height, children);
+}
+
+Result<PageImage> encode_bigint_primary_index_leaf(PageRef ref, Identity identity,
+                                                   PrimaryIndexBinding binding,
+                                                   std::span<const BigintPrimaryIndexEntry> entries) {
+    return encode_bigint_node(ref, identity, binding, 0, entries);
+}
+
+Result<PageImage> encode_bigint_primary_index_branch(PageRef ref, Identity identity,
+                                                     PrimaryIndexBinding binding, std::uint8_t height,
+                                                     std::span<const BigintPrimaryIndexChild> children) {
+    if (height == 0 || height > kMaxPrimaryIndexHeight) {
+        return std::unexpected(
+            Error{ErrorCode::invalid_argument, "invalid paged primary index branch height"});
+    }
+    return encode_bigint_node(ref, identity, binding, height, children);
 }
 
 } // namespace glifistore::storage::paged

@@ -767,9 +767,9 @@ struct StatementCache {
 }
 
 /// Admit one independent cache owner before acquiring shared access to the file authority.
-template <typename Read>
-    requires std::same_as<std::invoke_result_t<Read&, detail::PagedReadLane&>, Result<QueryResult>>
-[[nodiscard]] Result<QueryResult> with_paged_read(detail::DatabaseState& database, Read&& read) {
+template <typename T, typename Read>
+    requires std::same_as<std::invoke_result_t<Read&, detail::PagedReadLane&>, Result<T>>
+[[nodiscard]] Result<T> with_paged_read(detail::DatabaseState& database, Read&& read) {
     assert(database.paged_reads && database.max_workers != 0);
     const auto lanes = std::span{database.paged_reads.get(), database.max_workers};
     const auto execute = [&](detail::PagedReadLane& lane) {
@@ -796,7 +796,7 @@ template <typename Read>
                                                     const sql::Select& select,
                                                     std::span<const Value> parameters,
                                                     detail::QueryPageState* page_state) {
-    return with_paged_read(database, [&](detail::PagedReadLane& lane) -> Result<QueryResult> {
+    return with_paged_read<QueryResult>(database, [&](detail::PagedReadLane& lane) -> Result<QueryResult> {
         assert(database.file);
         if (auto healthy = require_healthy_database(&database); !healthy) {
             return std::unexpected(std::move(healthy.error()));
@@ -820,7 +820,7 @@ template <typename Read>
 read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storage::paged::RootEpoch> snapshot,
                    const sql::Select& select, std::span<const Value> parameters,
                    detail::QueryPageState* page_state, const detail::PagedSelectOverlay* overlay = nullptr) {
-    return with_paged_read(database, [&](detail::PagedReadLane& lane) -> Result<QueryResult> {
+    return with_paged_read<QueryResult>(database, [&](detail::PagedReadLane& lane) -> Result<QueryResult> {
         if (auto healthy = require_healthy_database(&database); !healthy) {
             return std::unexpected(std::move(healthy.error()));
         }
@@ -853,13 +853,14 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
     return read_catalog(database, **snapshot, select, parameters, true);
 }
 
-/// Acquire a private write owner under the retained root and held writer lock.
+/// Acquire a private write owner under the retained root and shared file access.
 [[nodiscard]] Result<void> prepare_paged_working(detail::TransactionState& transaction) {
     auto& database = *transaction.database;
     if (auto healthy = require_healthy_database(&database); !healthy) {
         return healthy;
     }
     if (!transaction.paged_working) {
+        const std::lock_guard checkpoint_lock(database.paged_checkpoint_mutex);
         const auto* extent = database.paged_catalog_extent ? &*database.paged_catalog_extent : nullptr;
         auto working = detail::PagedWorkingCatalog::open(*database.file, transaction.paged_snapshot, extent,
                                                          &database.paged_checkpoint);
@@ -962,7 +963,12 @@ current_paged_catalog_extent(detail::DatabaseState& database, const storage::pag
     if (auto admitted = detail::validate_select_parameters(parameters); !admitted) {
         return std::unexpected(std::move(admitted.error()));
     }
+    // The writer still owns the exact base and accounting proof. Input evaluation
+    // uses only the retained schema, arguments and private scratch; no active-file
+    // or reader-cache mutation occurs until exclusive access is reacquired.
+    access.gate().unlock();
     auto rows = detail::prepare_paged_insert(schema, found->rows, statement, parameters);
+    access.gate().lock();
     if (!rows) {
         return std::unexpected(std::move(rows.error()));
     }
@@ -1180,15 +1186,16 @@ template <typename Mutation>
     }
     const auto& table = std::visit([](const auto& ast) -> const std::string& { return ast.table; }, parsed);
     if (transaction->paged_snapshot) {
-        PagedWriteAccess access(*transaction->database);
-        if (auto ready = prepare_paged_working(*transaction); !ready) {
-            return std::unexpected(std::move(ready.error()));
-        }
-        if (auto observed = observe(transaction->observed_tables, table); !observed) {
-            return std::unexpected(std::move(observed.error()));
-        }
-        return transaction->paged_working->stage(parsed, parameters,
-                                                 transaction->database->paged_reads[0].scalar.bindings);
+        return with_paged_read<QueryResult>(
+            *transaction->database, [&](detail::PagedReadLane& lane) -> Result<QueryResult> {
+                if (auto ready = prepare_paged_working(*transaction); !ready) {
+                    return std::unexpected(std::move(ready.error()));
+                }
+                if (auto observed = observe(transaction->observed_tables, table); !observed) {
+                    return std::unexpected(std::move(observed.error()));
+                }
+                return transaction->paged_working->stage(parsed, parameters, lane.scalar.bindings);
+            });
     }
     const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
     if (auto observed = observe(transaction->observed_tables, table); !observed) {
@@ -1957,11 +1964,13 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
     }
     auto& context = *transaction->state_;
     if (context.paged_snapshot) {
-        PagedWriteAccess access(*state_);
-        if (auto ready = prepare_paged_working(context); !ready) {
-            return ready;
-        }
-        if (auto staged = context.paged_working->stage_consolidation(context.observed_tables); !staged) {
+        auto staged = with_paged_read<void>(*state_, [&](detail::PagedReadLane&) -> Result<void> {
+            if (auto ready = prepare_paged_working(context); !ready) {
+                return ready;
+            }
+            return context.paged_working->stage_consolidation(context.observed_tables);
+        });
+        if (!staged) {
             return staged;
         }
         if (context.paged_working->empty()) {

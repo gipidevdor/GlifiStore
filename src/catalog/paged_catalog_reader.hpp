@@ -241,6 +241,11 @@ class PagedTableCursor {
         std::uint64_t row_visits;
     };
 
+    struct SmallDenseSource {
+        std::span<const std::int64_t> cells;
+        std::span<const std::uint64_t> row_ids;
+    };
+
     struct TextSelection {
         std::optional<Row> row;
         std::size_t text_bytes;
@@ -263,7 +268,7 @@ class PagedTableCursor {
         Row values;
     };
 
-    using TextMatcher = std::function<bool(std::string_view)>;
+    using TextMatcher = std::function<Result<bool>(std::string_view)>;
 
     /// Resolve catalog and schema only. Directory and record pages remain unread.
     [[nodiscard]] static Result<PagedTableCursor> open(std::shared_ptr<const storage::paged::RootEpoch> epoch,
@@ -328,6 +333,10 @@ class PagedTableCursor {
     [[nodiscard]] Result<std::optional<DenseBigintSource>>
     next_dense_bigint_source(std::span<std::int64_t> output);
 
+    /// Reuse a complete small named source, or begin optional capture of the ordinary dense walk.
+    /// The returned immutable view borrows the binding owner until cursor destruction.
+    [[nodiscard]] std::optional<SmallDenseSource> reuse_or_observe_small_dense_source();
+
     /// Validate the reached row and return its checked key, even on exclusion.
     /// All other output lanes are usable only on selection.
     [[nodiscard]] Result<DenseBigintStep> next_dense_bigints(std::span<std::int64_t> output,
@@ -348,11 +357,12 @@ class PagedTableCursor {
     [[nodiscard]] std::optional<CheckedTextRange> read_observed_text_range(std::size_t column,
                                                                            const TextRange& range) const;
 
-    /// Identify the single TEXT column supported by the checked inline shape.
-    [[nodiscard]] std::optional<std::size_t> inline_text_column() const noexcept;
+    /// Identify an admitted TEXT ordinal of the checked inline shape.
+    [[nodiscard]] bool supports_inline_text(std::size_t column) const noexcept;
 
-    /// Advance one checked row. The pure matcher borrows only during its invocation.
-    [[nodiscard]] Result<std::optional<TextSelection>> next_inline_text(const TextMatcher& matches);
+    /// Advance one checked row. The matcher borrows its already admitted TEXT only during invocation.
+    [[nodiscard]] Result<std::optional<TextSelection>> next_inline_text(std::size_t column,
+                                                                        const TextMatcher& matches);
 
     /// Admit compact reads on a durable table with only BIGINT NOT NULL columns.
     [[nodiscard]] bool

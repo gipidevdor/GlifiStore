@@ -1201,6 +1201,11 @@ void cold_index_miss_checks_live_rows(const std::filesystem::path& path) {
            "missing indexed entry rejects when the directory proves its row is live");
     require(omitted.error().message == "paged index omits a matching live row",
             "absence verification identifies the reached directory and index inconsistency");
+    auto writer = take(db.begin_transaction());
+    reject(
+        writer.execute("INSERT INTO ledger VALUES (2, 99)"), ErrorCode::corruption,
+        "a cold sparse transaction must verify the corrupt original graph before accepting a false absence");
+    writer.rollback();
 }
 
 /// Compare packed column groups to their exact live input under serial and worker schedules.
@@ -1856,6 +1861,337 @@ void consolidated_point_allocation_cuts() {
     throw std::runtime_error("allocation sweep never reached the successful point update");
 }
 
+/// Exercise a bounded private key set across successful and failed statements and stable RowId transitions.
+void sparse_keyed_write_set(const std::filesystem::path& path) {
+    constexpr std::int64_t rows = 600;
+    constexpr auto values = "SELECT n FROM ledger WHERE id = ?";
+    const auto value_for = [&](auto& owner, std::int64_t key) {
+        return take(owner.query(values, std::array{Value{key}}));
+    };
+    const auto inspect = [&](std::uint64_t id) {
+        const auto file = take(paged::File::open(path));
+        const auto anchor = take(file->anchor());
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto table = metadata.tables.front().table;
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        auto entry =
+            take(paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, id, read));
+        return std::pair{table, std::move(entry)};
+    };
+    {
+        const auto db = take(Database::open(path));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE ledger (id BIGINT PRIMARY KEY, n BIGINT NOT NULL) STORAGE ROW"));
+        for (std::int64_t id = 1; id <= rows; ++id) {
+            take(seed.execute("INSERT INTO ledger VALUES (?, ?)", id, id * 10));
+        }
+        success(seed.commit());
+    }
+    const auto before_batch = inspect(2);
+    {
+        const auto db = take(Database::open(path));
+        const auto previous_size = std::filesystem::file_size(path);
+        auto pinned = take(db.begin_transaction());
+        auto edit = take(db.begin_transaction());
+        take(edit.execute("UPDATE ledger SET n = n + 1 WHERE id = 1"));
+        take(edit.execute("UPDATE ledger SET n = n + 2 WHERE id = 600"));
+        reject(edit.execute("UPDATE ledger SET n = 1 / 0 WHERE id = ?", std::int64_t{1}, std::int64_t{99}),
+               ErrorCode::invalid_argument, "a later assignment error preserves the previous sparse edits");
+        require(value_for(edit, 1).rows.front().values == std::vector<Value>{Value{11}} &&
+                    value_for(edit, 600).rows.front().values == std::vector<Value>{Value{6002}} &&
+                    value_for(pinned, 1).rows.front().values == std::vector<Value>{Value{10}},
+                "two distinct sparse replacements remain private and visible to the same writer");
+        success(edit.commit());
+        require(value_for(db, 600).rows.front().values == std::vector<Value>{Value{6002}} &&
+                    value_for(pinned, 600).rows.front().values == std::vector<Value>{Value{6000}} &&
+                    std::filesystem::file_size(path) - previous_size <= 10 * paged::kPageBytes,
+                "one bounded committed update batch retains the earlier snapshot");
+    }
+    const auto after_batch = inspect(2);
+    require(after_batch.first.primary_index == before_batch.first.primary_index &&
+                after_batch.second == before_batch.second,
+            "multipoint path copying preserves the entire primary root and untouched record incarnation");
+    const auto before_append = inspect(1);
+    {
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        auto edit = take(db.begin_transaction());
+        const auto before = std::filesystem::file_size(path);
+        require(take(edit.execute("INSERT INTO ledger VALUES (-5, 65)")).affected_rows == 1 &&
+                    value_for(edit, -5).rows.front().values == std::vector<Value>{Value{65}},
+                "a nonmonotone key has an exact private absence and new RowId");
+        success(edit.commit());
+        require(value_for(pinned, -5).rows.empty() &&
+                    std::filesystem::file_size(path) - before <= 12 * paged::kPageBytes,
+                "arbitrary-key singleton publication retains bounded directory and index paths");
+    }
+    const auto appended = inspect(1);
+    require(appended.first.row_id_high_water == rows + 1 && appended.second == before_append.second,
+            "a keyed insert shares the exact untouched row incarnation");
+    {
+        const auto db = take(Database::open(path));
+        auto erase = take(db.begin_transaction());
+        require(take(erase.execute("DELETE FROM ledger WHERE ? = id", std::int64_t{2})).affected_rows == 1 &&
+                    value_for(erase, 2).rows.empty(),
+                "direct keyed deletion removes the original live identity");
+        success(erase.commit());
+    }
+    const auto deleted = inspect(2);
+    require(deleted.first.row_id_high_water == rows + 1 &&
+                (!deleted.second || std::holds_alternative<paged::RowTombstone>(deleted.second->location)),
+            "erasure retains assigned identity high water");
+    const auto rank_free_before = inspect(600);
+    const auto rank_free_untouched = inspect(1);
+    {
+        const auto db = take(Database::open(path));
+        const auto before = std::filesystem::file_size(path);
+        auto pinned = take(db.begin_transaction());
+        auto edit = take(db.begin_transaction());
+        const auto invalid =
+            edit.execute("UPDATE ledger SET n = 1 / 0 WHERE id = ?", std::int64_t{600}, std::int64_t{99});
+        require(!invalid && invalid.error().message == "invalid BIGINT division",
+                "the gapped UPDATE preserves assignment failure before surplus parameter validation");
+        require(take(edit.execute("UPDATE ledger SET n = 1 / 0 WHERE id = 2")).affected_rows == 0 &&
+                    take(edit.execute("UPDATE ledger SET n = 1 / 0 WHERE id = NULL")).affected_rows == 0,
+                "gapped missing and NULL keys still skip fallible assignment evaluation");
+        require(take(edit.execute("UPDATE ledger SET n = -(n + ?) WHERE ? = id", std::int64_t{3},
+                                  std::int64_t{600}))
+                            .affected_rows == 1 &&
+                    value_for(edit, 600).rows.front().values == std::vector<Value>{Value{-6005}} &&
+                    value_for(pinned, 600).rows.front().values == std::vector<Value>{Value{6002}},
+                "rank-free fixed work updates the original typed row without changing its identity");
+        success(edit.commit());
+        require(value_for(db, 600).rows.front().values == std::vector<Value>{Value{-6005}} &&
+                    value_for(pinned, 600).rows.front().values == std::vector<Value>{Value{6002}} &&
+                    std::filesystem::file_size(path) - before <= 10 * paged::kPageBytes,
+                "a rank-free singleton copies bounded paths and retains the pinned source");
+    }
+    const auto rank_free_after = inspect(600);
+    require(rank_free_after.first.primary_index == rank_free_before.first.primary_index &&
+                rank_free_after.first.row_id_high_water == rank_free_before.first.row_id_high_water &&
+                rank_free_after.second && rank_free_before.second &&
+                rank_free_after.second->version != rank_free_before.second->version &&
+                inspect(1).second == rank_free_untouched.second,
+            "rank-free physical replacement preserves the index, identities and exact untouched record");
+    {
+        const auto db = take(Database::open(path));
+        auto older = take(db.begin_transaction());
+        auto edit = take(db.begin_transaction());
+        take(edit.execute("DELETE FROM ledger WHERE id = 3"));
+        take(edit.execute("INSERT INTO ledger VALUES (3, 300), (999, 909)"));
+        take(edit.execute("DELETE FROM ledger WHERE id = 999"));
+        const auto duplicate = edit.execute("INSERT INTO ledger VALUES (?, ?)", std::int64_t{7},
+                                            std::int64_t{70}, std::int64_t{0});
+        require(!duplicate && duplicate.error().code == ErrorCode::constraint &&
+                    duplicate.error().message == "duplicate PRIMARY KEY",
+                "verified uniqueness fails before final surplus parameter admission");
+        const auto input_error = edit.execute("INSERT INTO ledger VALUES (7, 1), (1000, 1 / 0)");
+        require(!input_error && input_error.error().message == "invalid BIGINT division",
+                "later incoming expressions settle before checking a duplicate key");
+        require(value_for(edit, 3).rows.front().values == std::vector<Value>{Value{300}} &&
+                    value_for(edit, 999).rows.empty() &&
+                    value_for(older, 3).rows.front().values == std::vector<Value>{Value{30}},
+                "deleted and reinserted keys, cancelled append and failed statements compose exactly");
+        success(edit.commit());
+    }
+    const auto replaced = inspect(3);
+    const auto reinserted = inspect(rows + 2);
+    require(
+        replaced.first.row_id_high_water == rows + 3 &&
+            (!replaced.second || std::holds_alternative<paged::RowTombstone>(replaced.second->location)) &&
+            reinserted.second && !std::holds_alternative<paged::RowTombstone>(reinserted.second->location) &&
+            !inspect(rows + 3).second,
+        "reinsert owns a new RowId and a cancelled insertion still advances high water");
+    {
+        const auto db = take(Database::open(path));
+        auto edit = take(db.begin_transaction());
+        take(edit.execute("DELETE FROM ledger WHERE id = -5"));
+        take(edit.execute("INSERT INTO ledger VALUES (-5, 66)"));
+        const auto current = value_for(edit, -5);
+        require(current.rows.front().values == std::vector<Value>{Value{66}},
+                "a gapped predecessor supports a private replacement of the key identity");
+        edit.rollback();
+        require(value_for(db, -5).rows.front().values == std::vector<Value>{Value{65}},
+                "rollback discards both sparse changes");
+        auto next = take(db.begin_transaction());
+        take(next.execute("INSERT INTO ledger VALUES (-6, 67)"));
+        success(next.commit());
+    }
+    require(inspect(rows + 4).second.has_value(), "rollback cannot consume the next committed RowId");
+    const auto db = take(Database::open(path));
+    require(value_for(db, 2).rows.empty() &&
+                value_for(db, 3).rows.front().values == std::vector<Value>{Value{300}} &&
+                value_for(db, 600).rows.front().values == std::vector<Value>{Value{-6005}} &&
+                value_for(db, -6).rows.front().values == std::vector<Value>{Value{67}},
+            "the exact private write-set outcome survives reopen");
+}
+
+/// Check bounded primary replacement in encounter order, with gaps and a private predecessor edit.
+void bounded_primary_range_update(const std::filesystem::path& path) {
+    constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
+    constexpr auto largest = std::numeric_limits<std::int64_t>::max();
+    constexpr auto query = "SELECT id, n, v FROM ledger";
+    constexpr auto swap = "UPDATE ledger SET n = v, v = n WHERE id >= ? AND id < ?";
+    const auto exact = [&](auto& owner, std::span<const Row> expected) {
+        const auto result = take(owner.query(query));
+        require(std::ranges::equal(result.rows, expected, {}, &Row::values, &Row::values),
+                "range UPDATE preserves all typed rows in their original encounter order");
+    };
+    const std::array<Row, 5> original{
+        Row{{Value{3}, Value{0}, Value{1}}},         Row{{Value{1}, Value{1}, Value{largest}}},
+        Row{{Value{2}, Value{2}, Value{20}}},        Row{{Value{largest}, Value{5}, Value{50}}},
+        Row{{Value{smallest}, Value{6}, Value{60}}},
+    };
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1}));
+        take(db.execute("CREATE TABLE ledger (id BIGINT PRIMARY KEY, n BIGINT NOT NULL, "
+                        "v BIGINT NOT NULL) STORAGE ROW"));
+        take(db.execute("INSERT INTO ledger VALUES (3,0,1),(10,9,90),(1,1,?), (2,2,20), (?,5,50), (?,6,60)",
+                        largest, largest, smallest));
+        take(db.execute("DELETE FROM ledger WHERE id = 10"));
+        exact(db, original);
+    }
+    const auto inspect_untouched = [&] {
+        const auto file = take(paged::File::open(path));
+        const auto anchor = take(file->anchor());
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto table = metadata.tables.front().table;
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        auto entry =
+            take(paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, 5, read));
+        require(table.row_id_high_water == 6 && table.consolidated_rows == 0 && entry.has_value(),
+                "the bounded range fixture has sparse RowIds and an untouched endpoint");
+        return std::pair{table.primary_index, *entry};
+    };
+    const auto untouched = inspect_untouched();
+    auto swapped = original;
+    for (std::size_t index = 0; index < 3; ++index) {
+        std::swap(swapped[index].values[1], swapped[index].values[2]);
+    }
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1}));
+        auto pinned = take(db.begin_transaction());
+        auto edit = take(db.begin_transaction());
+        take(edit.execute("UPDATE ledger SET v = v + 1 WHERE id = 2"));
+        const auto failure = edit.execute("UPDATE ledger SET n = 10 / n + v WHERE id >= ? AND id < ?",
+                                          std::int64_t{1}, std::int64_t{4}, std::int64_t{99});
+        require(!failure && failure.error().message == "invalid BIGINT division",
+                "the earlier RowId's division wins over key order overflow and surplus parameters");
+        auto private_original = original;
+        private_original[2].values[2] = Value{21};
+        exact(edit, private_original);
+        require(take(edit.execute(swap, std::int64_t{1}, std::int64_t{4})).affected_rows == 3,
+                "an admitted range updates each selected live key exactly once");
+        auto private_swapped = swapped;
+        private_swapped[2].values[1] = Value{21};
+        exact(edit, private_swapped);
+        exact(pinned, original);
+        edit.rollback();
+        exact(db, original);
+        auto committed = take(db.begin_transaction());
+        require(take(committed.execute(swap, std::int64_t{1}, std::int64_t{4})).affected_rows == 3,
+                "private publication selects the same bounded range on the current gapped source");
+        success(committed.commit());
+        exact(db, swapped);
+        exact(pinned, original);
+    }
+    require(inspect_untouched() == untouched,
+            "the committed range preserves the untouched record and exact primary index");
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1}));
+        auto edit = take(db.begin_transaction());
+        require(take(edit.execute("UPDATE ledger SET n = n + 1 WHERE id >= ? AND id <= ?", largest, largest))
+                            .affected_rows == 1 &&
+                    take(edit.execute("UPDATE ledger SET n = n + 1 WHERE id >= ? AND id <= ?", smallest,
+                                      smallest))
+                            .affected_rows == 1,
+                "both signed endpoint singletons retain their checked keys");
+        require(
+            take(edit.execute("UPDATE ledger SET n = 1 / 0 WHERE id > ? AND id <= ?", largest, largest))
+                        .affected_rows == 0 &&
+                take(edit.execute("UPDATE ledger SET n = 1 / 0 WHERE id >= ? AND id < ?", smallest, smallest))
+                        .affected_rows == 0,
+            "empty exclusive endpoints skip all fallible assignments");
+        const auto extra = edit.execute("UPDATE ledger SET n = 1 / 0 WHERE id > ? AND id <= ?", largest,
+                                        largest, std::int64_t{99});
+        require(!extra && extra.error().message == "SQL parameter count mismatch",
+                "empty admitted ranges still settle the original parameter count");
+        require(take(edit.execute("UPDATE ledger SET v = v WHERE id >= 1 AND id < 65")).affected_rows == 3,
+                "the maximum admitted span preserves sparse live matches");
+        require(take(edit.execute("UPDATE ledger SET v = v + ? WHERE id >= ? AND id < ?", std::int64_t{1},
+                                  std::int64_t{-100}, std::int64_t{100}))
+                        .affected_rows == 3,
+                "a span above the bounded key cap uses the ordinary range mutation");
+        swapped[3].values[1] = Value{6};
+        swapped[4].values[1] = Value{7};
+        swapped[0].values[2] = Value{1};
+        swapped[1].values[2] = Value{2};
+        swapped[2].values[2] = Value{3};
+        exact(edit, swapped);
+        success(edit.commit());
+        exact(db, swapped);
+        auto null_bound = take(db.begin_transaction());
+        require(take(null_bound.execute("UPDATE ledger SET n = 1 / 0 WHERE id >= NULL AND id < 4"))
+                        .affected_rows == 0,
+                "the ordinary NULL bound skips all fallible assignments");
+        null_bound.rollback();
+    }
+    const auto db = take(Database::open(path));
+    exact(db, swapped);
+}
+
+/// A consolidated segment with deleted RowIds needs the general uniqueness proof.
+void gapped_segment_duplicate_insert(const std::filesystem::path& path) {
+    {
+        const auto db = take(Database::open(path));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE ledger (id BIGINT PRIMARY KEY, n BIGINT NOT NULL) STORAGE COLUMN"));
+        for (std::int64_t id = 1; id <= 180; ++id) {
+            take(seed.execute("INSERT INTO ledger VALUES (?, ?)", id, id * 10));
+        }
+        success(seed.commit());
+        require(take(db.execute("DELETE FROM ledger WHERE id = 2")).affected_rows == 1,
+                "the base has a stable RowId gap");
+        success(db.consolidate());
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto anchor = take(file->anchor());
+        const auto table = take(detail::read_paged_catalog_metadata(*file)).tables.front().table;
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        const auto row =
+            take(paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, 3, read));
+        require(table.row_id_high_water == 180 && table.consolidated_rows == 179 &&
+                    !table.segment_manifest.is_null() && row &&
+                    std::get<paged::SegmentRowLocation>(row->location).ordinal == 1,
+                "the consolidated survivor has a segment ordinal distinct from its original RowId");
+    }
+    const auto db = take(Database::open(path));
+    auto edit = take(db.begin_transaction());
+    const auto duplicate = edit.execute("INSERT INTO ledger VALUES (3, 99)");
+    require(!duplicate && duplicate.error().code == ErrorCode::constraint &&
+                duplicate.error().message == "duplicate PRIMARY KEY",
+            "a valid gapped segment returns the ordinary duplicate-key constraint");
+    require(take(edit.query("SELECT n FROM ledger WHERE id = 3")).rows.front().values ==
+                std::vector<Value>{Value{30}},
+            "the rejected insertion preserves the original exact typed row");
+    auto pinned = take(db.begin_transaction());
+    require(take(edit.execute("UPDATE ledger SET n = n + 1 WHERE id = 3")).affected_rows == 1,
+            "the gapped physical segment delegates to the ordinary rank-aware update");
+    success(edit.commit());
+    require(take(db.query("SELECT n FROM ledger WHERE id = 3")).rows.front().values ==
+                    std::vector<Value>{Value{31}} &&
+                take(pinned.query("SELECT n FROM ledger WHERE id = 3")).rows.front().values ==
+                    std::vector<Value>{Value{30}},
+            "physical segment fallback retains the checked ordinal and immutable reader");
+}
+
 /// Exercise shared reader lanes, saturation, epoch changes and private transaction overlays.
 void concurrent_paged_readers(const std::filesystem::path& path, bool consolidated) {
     constexpr std::size_t clients = 6;
@@ -2108,6 +2444,9 @@ int main() try {
     consolidated_point_update(scratch.path() / "paged-consolidated-point.gsdb", true);
     private_dense_point_update(scratch.path() / "private-point-rows.gsdb", false);
     private_dense_point_update(scratch.path() / "private-point-columns.gsdb", true);
+    sparse_keyed_write_set(scratch.path() / "sparse-keyed-write-set.gsdb");
+    bounded_primary_range_update(scratch.path() / "bounded-primary-range.gsdb");
+    gapped_segment_duplicate_insert(scratch.path() / "gapped-segment-duplicate.gsdb");
     ordered_point_append(scratch.path() / "ordered-point-append.gsdb");
     paged_insert_keeps_sparse_rows(scratch.path() / "paged-insert-sparse.gsdb");
     paged_insert_keeps_consolidated_prefix(scratch.path() / "paged-insert-segment.gsdb");

@@ -22,15 +22,8 @@
 namespace glifistore::storage::paged {
 namespace {
 
-struct LeafRow {
-    std::int64_t key;
-    std::uint64_t row;
-};
-
-struct IndexChild {
-    std::int64_t minimum;
-    PageRef ref;
-};
+using LeafRow = BigintPrimaryIndexEntry;
+using IndexChild = BigintPrimaryIndexChild;
 
 struct BranchFrame {
     PageRef ref;
@@ -191,28 +184,13 @@ class ImageWriter {
 
     [[nodiscard]] Result<IndexChild> leaf(std::span<const LeafRow> rows) {
         const auto ref = next();
-        keys_.clear();
-        rows_.clear();
-        keys_.reserve(rows.size());
-        rows_.reserve(rows.size());
-        for (const auto& row : rows) {
-            keys_.emplace_back(row.key);
-            rows_.push_back({std::cref(keys_.back()), row.row});
-        }
-        return retain(encode_primary_index_leaf(ref, identity_, binding_, rows_), rows.front().key, ref);
+        return retain(encode_bigint_primary_index_leaf(ref, identity_, binding_, rows), rows.front().key,
+                      ref);
     }
 
     [[nodiscard]] Result<IndexChild> branch(std::uint8_t height, std::span<const IndexChild> children) {
         const auto ref = next();
-        keys_.clear();
-        children_.clear();
-        keys_.reserve(children.size());
-        children_.reserve(children.size());
-        for (const auto& child : children) {
-            keys_.emplace_back(child.minimum);
-            children_.push_back({std::cref(keys_.back()), child.ref});
-        }
-        return retain(encode_primary_index_branch(ref, identity_, binding_, height, children_),
+        return retain(encode_bigint_primary_index_branch(ref, identity_, binding_, height, children),
                       children.front().minimum, ref);
     }
 
@@ -234,9 +212,6 @@ class ImageWriter {
     Identity identity_;
     PrimaryIndexBinding binding_;
     std::span<const PageRef> destinations_;
-    std::vector<Value> keys_;
-    std::vector<PrimaryIndexEntry> rows_;
-    std::vector<PrimaryIndexChild> children_;
 };
 
 /// Emit one complete replacement or two contiguous halves of a full node.
@@ -595,7 +570,7 @@ Result<PrimaryIndexErasePlan> plan_bigint_primary_erase(const Anchor& base, Page
     }
     auto& rows = path->rows;
     const auto position = std::ranges::lower_bound(rows, key, {}, &LeafRow::key);
-    if (position == rows.end() || position->key != key || position->row != expected_row_id) {
+    if (position == rows.end() || position->key != key || position->row_id != expected_row_id) {
         return page_error(ErrorCode::conflict, "paged primary key mapping changed");
     }
     rows.erase(position);

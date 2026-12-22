@@ -63,7 +63,7 @@ if(BUILD_TESTING)
     add_custom_target(glifistore_quick_checks DEPENDS glifistore_darwin_scheduling_benchmark glifistore_quality_checks
         glifistore_sql_standard_baseline glifistore_assurance glifistore_v3_public_database_tests
         glifistore_benchmark_process_metrics_tests)
-    foreach(suite IN ITEMS foundation scalar sql column_block engine relational_integration catalog concurrency publication parallel vfs)
+    foreach(suite IN ITEMS foundation scalar sql column_block engine relational_integration catalog concurrency publication parallel sql_metamorphic vfs)
         add_dependencies(glifistore_quick_checks glifistore_${suite}_tests)
     endforeach()
     foreach(suite IN LISTS paged_test_suites paged_catalog_test_suites)
@@ -124,14 +124,14 @@ endif()
 
 if(GLIFISTORE_COVERAGE)
     set(profile_root "${PROJECT_BINARY_DIR}/verification/coverage/raw")
-    foreach(suite IN ITEMS foundation scalar sql column_block engine relational_integration catalog concurrency publication parallel property vfs v3_public_database)
+    foreach(suite IN ITEMS foundation scalar sql column_block engine relational_integration catalog concurrency publication parallel property sql_metamorphic vfs v3_public_database)
         set_property(TEST ${suite} APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_${suite}_tests/%p-%m.profraw")
     endforeach()
     set_property(TEST concurrent_writer APPEND PROPERTY ENVIRONMENT
         "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_tests/%p-%m.profraw")
     if(TEST concurrent_writer_fault)
-        set_property(TEST concurrent_writer_fault consolidation_interleaving APPEND PROPERTY ENVIRONMENT
+        set_property(TEST concurrent_writer_fault consolidation_interleaving durable_read_overlap APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_fault_tests/%p-%m.profraw")
     endif()
     get_property(sql_logic_coverage_tests DIRECTORY PROPERTY TESTS)

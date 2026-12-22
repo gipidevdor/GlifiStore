@@ -1,0 +1,19 @@
+Test project /private/var/tmp/glifistore-architecture.zOeNMd/candidate/build
+    Start 114: native_format
+1/4 Test #114: native_format ....................   Passed    3.79 sec
+    Start  17: paged_execution
+2/4 Test  #17: paged_execution ..................   Passed   53.55 sec
+    Start  20: paged_ranking_coordinates
+3/4 Test  #20: paged_ranking_coordinates ........   Passed   40.12 sec
+    Start  21: paged_group_coordinates
+4/4 Test  #21: paged_group_coordinates ..........   Passed   46.52 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+concurrency    = 140.18 sec*proc (3 tests)
+quick          = 143.98 sec*proc (4 tests)
+storage        = 140.18 sec*proc (3 tests)
+tooling        =   3.79 sec*proc (1 test)
+
+Total Test time (real) = 143.98 sec

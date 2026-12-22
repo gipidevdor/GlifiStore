@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
+#include <functional>
 #include <limits>
 #include <new>
 #include <span>
@@ -33,17 +35,25 @@ struct ResolvedRow {
 };
 
 /// Qualify a point-path reference before consulting the supplied allowance and reader.
+[[nodiscard]] Result<void> admit_point_page(const paged::Anchor& anchor, paged::PageRef ref,
+                                            std::size_t bytes, std::uint64_t& remaining) {
+    if (!paged::valid_content_ref(anchor, ref) || bytes != paged::kPageBytes) {
+        return paged::page_error(ErrorCode::corruption, "paged point reference escapes its checkpoint");
+    }
+    if (remaining == 0) {
+        return paged::page_error(ErrorCode::limit, "paged point read budget exhausted");
+    }
+    --remaining;
+    return {};
+}
+
 [[nodiscard]] auto read_checked_point_page(const paged::Anchor& anchor, const PagedCatalogPageReader& reader,
                                            std::uint64_t& remaining) {
     return [&anchor, &reader, &remaining](paged::PageRef ref, paged::PageKind kind,
                                           std::span<std::byte> output) -> Result<void> {
-        if (!paged::valid_content_ref(anchor, ref) || output.size() != paged::kPageBytes) {
-            return paged::page_error(ErrorCode::corruption, "paged point reference escapes its checkpoint");
+        if (auto admitted = admit_point_page(anchor, ref, output.size(), remaining); !admitted) {
+            return admitted;
         }
-        if (remaining == 0) {
-            return paged::page_error(ErrorCode::limit, "paged point read budget exhausted");
-        }
-        --remaining;
         return reader(ref, kind, output);
     };
 }
@@ -140,6 +150,9 @@ struct ResolvedRow {
                 return std::unexpected(overflow.error());
             }
             return paged::read_overflow_into(*overflow, 0, bytes, reader);
+        },
+        [&](paged::PageRef first, paged::OverflowOwner owner, std::span<std::byte> bytes) {
+            return paged::read_contiguous_overflow_into(first, anchor.identity, owner, bytes, reader);
         });
     if (!row) {
         return std::unexpected(std::move(row.error()));
@@ -152,9 +165,10 @@ struct ResolvedRow {
 read_indexed_record(const paged::Anchor& anchor, const paged::TableDescriptor& table,
                     const paged::SchemaDefinition& schema, paged::PrimaryIndexBinding binding,
                     const Value& key, const PagedCatalogPageReader& reader, std::size_t row_bytes,
-                    std::span<const std::byte> expected_record = {}) {
+                    std::span<const std::byte> expected_record = {},
+                    const paged::PrimaryIndexNodeReader* open_index = nullptr) {
     const auto found =
-        paged::lookup_primary_index(table.primary_index, anchor.identity, binding, key, reader);
+        paged::lookup_primary_index(table.primary_index, anchor.identity, binding, key, reader, open_index);
     if (!found) {
         return std::unexpected(found.error());
     }
@@ -254,7 +268,8 @@ read_paged_primary_row(const paged::Anchor& anchor, const paged::RootSet& roots,
 read_bound_paged_primary_row(const paged::Anchor& anchor, const paged::TableDescriptor& table,
                              const paged::SchemaDefinition& schema, std::size_t primary_column,
                              const Value& key, const PagedCatalogPageReader& reader, std::size_t row_bytes,
-                             std::uint64_t page_reads, PagedPrimaryLocation* location) try {
+                             std::uint64_t page_reads, PagedPrimaryLocation* location,
+                             const paged::PrimaryIndexNodeReader* open_index) try {
     if (!reader || !paged::valid_anchor(anchor) || primary_column >= schema.columns.size() ||
         !schema.columns[primary_column].primary_key) {
         return paged::page_error(ErrorCode::invalid_argument, "invalid bound paged primary column");
@@ -264,7 +279,18 @@ read_bound_paged_primary_row(const paged::Anchor& anchor, const paged::TableDesc
                                              schema.columns[primary_column].type,
                                              static_cast<std::uint32_t>(primary_column)};
     const PagedCatalogPageReader checked = read_checked_point_page(anchor, reader, page_reads);
-    auto row = read_indexed_record(anchor, table, schema, binding, key, checked, row_bytes);
+    const auto checked_open =
+        [&](paged::PageRef ref, paged::PageImage& scratch,
+            const paged::PrimaryIndexPageReader& overflow) -> Result<paged::PrimaryIndexView> {
+        assert(open_index);
+        if (auto admitted = admit_point_page(anchor, ref, scratch.size(), page_reads); !admitted) {
+            return std::unexpected(std::move(admitted.error()));
+        }
+        return (*open_index)(ref, scratch, overflow);
+    };
+    const paged::PrimaryIndexNodeReader checked_index = std::cref(checked_open);
+    auto row = read_indexed_record(anchor, table, schema, binding, key, checked, row_bytes, {},
+                                   open_index ? &checked_index : nullptr);
     if (!row) {
         return std::unexpected(std::move(row.error()));
     }

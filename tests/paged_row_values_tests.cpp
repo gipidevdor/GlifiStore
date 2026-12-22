@@ -389,7 +389,7 @@ void borrowed_inline_text() {
         columns[ordinal] = text;
         values[ordinal] = binary;
         const auto shape = paged::InlineTextRowShape::bind(columns);
-        require(shape && shape->column() == ordinal, "admit single nonnullable TEXT at its true ordinal");
+        require(shape && shape->supports(ordinal), "admit single nonnullable TEXT at its true ordinal");
         const auto stream_bytes =
             (width - 1) * paged::kInlineBigintCellBytes + text_header_bytes + binary.size();
         const auto budget = stream_bytes + binary.size();
@@ -399,14 +399,15 @@ void borrowed_inline_text() {
         unaligned.insert(unaligned.end(), encoded.record.begin(), encoded.record.end());
         const auto record = std::span{unaligned}.subspan(1);
         const auto text_tag = carrier_bytes + ordinal * paged::kInlineBigintCellBytes;
-        const auto borrowed = shape->read(record, budget);
+        const auto borrowed = shape->read(record, ordinal, budget);
         const auto owns = take(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, budget, {}));
         require(borrowed && borrowed->stream_bytes == stream_bytes && owns.values == values &&
                     borrowed->text == std::get<std::string>(owns.values[ordinal]) &&
                     static_cast<const void*>(borrowed->text.data()) ==
                         record.data() + text_tag + text_header_bytes,
                 "borrow exact binary TEXT from an unaligned carrier with no BIGINT payload copies");
-        require(!shape->read(record, budget - 1) && !shape->read(record.first(record.size() - 1), budget),
+        require(!shape->read(record, ordinal, budget - 1) &&
+                    !shape->read(record.first(record.size() - 1), ordinal, budget),
                 "decline a tight byte budget and a truncated record");
         rejects(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, budget - 1, {}),
                 ErrorCode::limit, "owning decoder charges stream bytes and the complete TEXT length");
@@ -415,15 +416,17 @@ void borrowed_inline_text() {
                                                  : text_tag + text_header_bytes + binary.size() +
                                                        (index - ordinal - 1) * paged::kInlineBigintCellBytes;
             const auto prior = std::exchange(record[offset], std::byte{0});
-            require(!shape->read(record, budget), "both fixed spans and the TEXT tag are checked");
+            require(!shape->read(record, ordinal, budget), "both fixed spans and the TEXT tag are checked");
             record[offset] = prior;
         }
         record[text_tag + 1] = std::byte{4};
-        require(!shape->read(record, budget), "an overstated TEXT length cannot borrow trailing cells");
+        require(!shape->read(record, ordinal, budget),
+                "an overstated TEXT length cannot borrow trailing cells");
         record[text_tag + 1] = std::byte{3};
         columns[ordinal].max_length = 2;
         const auto shorter = paged::InlineTextRowShape::bind(columns);
-        require(shorter && !shorter->read(record, budget), "declared TEXT limit is enforced independently");
+        require(shorter && !shorter->read(record, ordinal, budget),
+                "declared TEXT limit is enforced independently");
         columns[ordinal].nullable = true;
         require(!paged::InlineTextRowShape::bind(columns), "nullable TEXT uses owning decode");
     }
@@ -434,19 +437,18 @@ void borrowed_inline_text() {
         take(paged::encode_row_values(empty, single, kRowPage, {}, std::nullopt, text_header_bytes));
     const auto shape = paged::InlineTextRowShape::bind(single);
     require(shape.has_value(), "TEXT-only row is a checked shape");
-    const auto borrowed = shape->read(empty_record.record, text_header_bytes);
+    const auto borrowed = shape->read(empty_record.record, 0, text_header_bytes);
     require(borrowed && borrowed->text.empty() && borrowed->stream_bytes == text_header_bytes,
             "zero-length TEXT is distinct from a declined borrow");
     auto trailing = empty_record.record;
     trailing.push_back(std::byte{0});
-    require(!shape->read(trailing, text_header_bytes + 1), "trailing bytes require owning diagnostics");
+    require(!shape->read(trailing, 0, text_header_bytes + 1), "trailing bytes require owning diagnostics");
     trailing.pop_back();
     trailing[5] = std::byte{1};
-    require(!shape->read(trailing, text_header_bytes), "invalid carrier cannot lend a view");
+    require(!shape->read(trailing, 0, text_header_bytes), "invalid carrier cannot lend a view");
     require(!paged::InlineTextRowShape::bind(std::array{bigint}) &&
-                !paged::InlineTextRowShape::bind(std::array{text, text}) &&
                 !paged::InlineTextRowShape::bind(std::array{text, Column{"number", SqlType::bigint}}),
-            "missing or repeated TEXT and nullable BIGINT leave the ordinary decoder in charge");
+            "missing TEXT and nullable BIGINT leave the ordinary decoder in charge");
 
     const std::array unlimited{Column{"label", SqlType::text, false, false}};
     const std::array<Value, 1> large{std::string(paged::kInlineTextBytes + 1, 'x')};
@@ -454,7 +456,7 @@ void borrowed_inline_text() {
     const auto overflow =
         take(paged::encode_row_values(large, unlimited, kRowPage, refs, std::nullopt, 1024));
     const auto large_shape = paged::InlineTextRowShape::bind(unlimited);
-    require(large_shape && !large_shape->read(overflow.record, 2048),
+    require(large_shape && !large_shape->read(overflow.record, 0, 2048),
             "overflow TEXT leaves ownership and reads to the ordinary decoder");
 
     std::vector wide_columns(paged::kMaxInlineBigintRowColumns + 2, bigint);
@@ -467,8 +469,47 @@ void borrowed_inline_text() {
         wide_values, wide_columns, kRowPage, {}, paged::PageRef{8, 3}, paged::kMaxRowValueStreamBytes));
     const auto wide_shape = paged::InlineTextRowShape::bind(wide_columns);
     require(wide_shape && !external.external_stream.empty() &&
-                !wide_shape->read(external.record, paged::kMaxRowValueStreamBytes),
+                !wide_shape->read(external.record, 0, paged::kMaxRowValueStreamBytes),
             "a qualified inline shape can decline a whole-stream carrier");
+
+    const Column payload{"payload", SqlType::text, false, false, 16};
+    const std::array mixed_columns{bigint, text, bigint, payload, bigint};
+    const std::array<Value, 5> mixed_values{std::int64_t{-1}, binary, std::int64_t{2}, std::string{"wanted"},
+                                            std::int64_t{3}};
+    const auto mixed_shape = paged::InlineTextRowShape::bind(mixed_columns);
+    require(mixed_shape && mixed_shape->supports(1) && mixed_shape->supports(3) && !mixed_shape->supports(2),
+            "prebind both TEXT ordinals and every surrounding fixed span");
+    const auto mixed_stream = take(paged::measure_row_value_stream(mixed_values, mixed_columns, 256));
+    const auto mixed_budget = mixed_stream + binary.size() + std::get<std::string>(mixed_values[3]).size();
+    auto mixed = take(paged::encode_row_values(mixed_values, mixed_columns, kRowPage, {}, std::nullopt, 256));
+    const auto first_text = mixed_shape->read(mixed.record, 1, mixed_budget);
+    const auto second_text = mixed_shape->read(mixed.record, 3, mixed_budget);
+    require(first_text && first_text->text == binary && first_text->stream_bytes == mixed_stream &&
+                second_text && second_text->text == "wanted" && second_text->stream_bytes == mixed_stream &&
+                !mixed_shape->read(mixed.record, 2, mixed_budget) &&
+                !mixed_shape->read(mixed.record, 1, mixed_budget - 1) &&
+                !mixed_shape->read(mixed.record, 3, mixed_budget - 1),
+            "either predicate lane charges all decoded TEXT bytes and rejects a different type");
+    const auto first_tag = carrier_bytes + paged::kInlineBigintCellBytes;
+    const auto middle_tag = first_tag + text_header_bytes + binary.size();
+    const auto second_tag = middle_tag + paged::kInlineBigintCellBytes;
+    const auto last_tag = second_tag + text_header_bytes + std::get<std::string>(mixed_values[3]).size();
+    for (const auto offset : {first_tag, middle_tag, second_tag, last_tag}) {
+        const auto prior = std::exchange(mixed.record[offset], std::byte{0});
+        require(!mixed_shape->read(mixed.record, 1, mixed_budget) &&
+                    !mixed_shape->read(mixed.record, 3, mixed_budget),
+                "malformed nonpredicate fields decline the entire borrowed shape");
+        mixed.record[offset] = prior;
+    }
+    mixed.record[first_tag + 1] = std::byte{4};
+    require(!mixed_shape->read(mixed.record, 3, mixed_budget),
+            "a nonpredicate TEXT length cannot advance beyond its qualified boundary");
+
+    std::array<Column, paged::InlineTextRowShape::kMaxTextColumns + 1> many_texts;
+    many_texts.fill(payload);
+    require(paged::InlineTextRowShape::bind(std::span{many_texts}.first(many_texts.size() - 1)) &&
+                !paged::InlineTextRowShape::bind(many_texts),
+            "the bound TEXT field count is fixed independently of row width");
 }
 
 /// Checks that exact typed values preserve signed zero and embedded bytes.
@@ -643,6 +684,120 @@ void checked_temporal_row_modifiers() {
     }
 }
 
+/// Compare indexed and contiguous descriptors over the same independently encoded checked chunks.
+void contiguous_overflow_cells() {
+    constexpr paged::Identity identity{8, 2};
+    constexpr paged::PageRef row_page{50, 7};
+    constexpr paged::PageRef first{3, 7};
+    constexpr paged::PageRef index_ref{40, 7};
+    constexpr std::size_t length = 2 * paged::kOverflowChunkBytes + 17;
+    constexpr std::size_t stream_size = 9 + 25;
+    constexpr paged::OverflowOwner owner{kTable, kRow, 1, length};
+    const std::array columns{Column{"key", SqlType::bigint, true, false}, Column{"body", SqlType::text}};
+    std::string payload(length, 'x');
+    payload[32] = '\0';
+    payload.back() = 'z';
+    const std::array<Value, 2> values{std::int64_t{17}, payload};
+    const std::array references{paged::RowValueOverflow{1, first, paged::RowOverflowLayout::contiguous}};
+    const std::array indexed_references{paged::RowValueOverflow{1, index_ref}};
+    const auto contiguous =
+        take(paged::encode_row_values(values, columns, row_page, references, std::nullopt, stream_size));
+    const auto indexed = take(
+        paged::encode_row_values(values, columns, row_page, indexed_references, std::nullopt, stream_size));
+    const auto descriptor = std::span(contiguous.record).subspan(17);
+    require(contiguous.record.size() == indexed.record.size() && descriptor.front() == std::byte{14} &&
+                indexed.record[17] == std::byte{5} &&
+                glifistore::core::read_le<std::uint64_t>(descriptor.subspan(1).first<8>()) == length &&
+                glifistore::core::read_le<std::uint64_t>(descriptor.subspan(9).first<8>()) == first.id &&
+                glifistore::core::read_le<std::uint64_t>(descriptor.subspan(17).first<8>()) == first.birth,
+            "the exact new tag names a checked run using the ordinary descriptor width");
+    const auto bytes = std::as_bytes(std::span(payload));
+    constexpr std::array<paged::PageRef, 3> chunks{{first, {4, 7}, {5, 7}}};
+    std::array<paged::PageImage, chunks.size()> pages;
+    for (std::size_t ordinal = 0; ordinal < chunks.size(); ++ordinal) {
+        const auto offset = ordinal * paged::kOverflowChunkBytes;
+        pages[ordinal] = take(paged::encode_overflow_chunk(
+            chunks[ordinal], identity, owner, static_cast<std::uint32_t>(ordinal),
+            bytes.subspan(offset, std::min(paged::kOverflowChunkBytes, length - offset))));
+    }
+    const auto index_page = take(paged::encode_overflow_index(index_ref, identity, owner, chunks));
+    const auto run = take(paged::OverflowIndexView::contiguous(first, identity, owner));
+    require(run.size() == chunks.size() && run.chunk(0) == first && run.chunk(2) == chunks.back() &&
+                !run.chunk(3),
+            "run lookup admits exactly the consecutive ordinal domain");
+    rejects(paged::OverflowIndexView::contiguous({paged::kMaxPageId, first.birth}, identity, owner),
+            ErrorCode::invalid_argument, "a run cannot exceed the maximum physical address");
+
+    std::vector<paged::PageRef> reached;
+    const auto read = [&](paged::PageRef ref, paged::PageKind kind,
+                          std::span<std::byte> destination) -> Result<void> {
+        require(kind == paged::PageKind::overflow_chunk && ref.id >= first.id && ref.id <= chunks.back().id,
+                "the checked operator reaches only addressed chunk pages");
+        reached.push_back(ref);
+        std::ranges::copy(pages[ref.id - first.id], destination.begin());
+        return {};
+    };
+    const paged::RowValueOverflowReader read_run = [&](paged::PageRef ref, paged::OverflowOwner observed,
+                                                       std::span<std::byte> destination) {
+        require(ref == first && observed == owner, "contiguous owner reaches the exact row/column tuple");
+        return paged::read_contiguous_overflow_into(ref, identity, observed, destination, read);
+    };
+    const paged::RowValueOverflowReader read_index = [&](paged::PageRef ref, paged::OverflowOwner observed,
+                                                         std::span<std::byte> destination) {
+        require(ref == index_ref && observed == owner, "indexed owner retains the original index witness");
+        reached.push_back(ref);
+        return paged::read_overflow_into(
+            take(paged::OverflowIndexView::open(index_page, ref, identity, observed)), 0, destination, read);
+    };
+    constexpr auto budget = stream_size + length;
+    const auto decode = [&](std::span<const std::byte> record, std::size_t limit) {
+        return paged::decode_row_values(record, columns, row_page, kTable, kRow, limit, read_index, read_run);
+    };
+    require(std::ranges::equal(take(decode(indexed.record, budget)).values, values) && reached.size() == 4 &&
+                reached.front() == index_ref,
+            "the old codec still reaches a physical index followed by the exact chunks");
+    reached.clear();
+    require(std::ranges::equal(take(decode(contiguous.record, budget)).values, values) &&
+                std::ranges::equal(reached, chunks),
+            "the run returns the same owning binary value without an index read");
+    reached.clear();
+    rejects(decode(contiguous.record, budget - 1), ErrorCode::limit,
+            "the ordinary logical budget dominates I/O");
+    auto invalid = contiguous.record;
+    invalid[34] = std::byte{6};
+    rejects(decode(invalid, budget), ErrorCode::corruption,
+            "an earlier birth cannot designate a contiguous run");
+    invalid = contiguous.record;
+    invalid[26] = std::byte{49};
+    rejects(decode(invalid, budget), ErrorCode::corruption, "the run cannot cross its containing row page");
+    auto wrong_schema = columns;
+    wrong_schema[0].primary_key = false;
+    wrong_schema[1].primary_key = true;
+    wrong_schema[1].nullable = false;
+    rejects(paged::decode_row_values(contiguous.record, wrong_schema, row_page, kTable, kRow, budget,
+                                     read_index, read_run),
+            ErrorCode::corruption, "an indexed primary TEXT key cannot use the run tag");
+    require(reached.empty(), "every malformed descriptor rejects before any chunk I/O");
+    auto invalid_refs = references;
+    invalid_refs[0].ref.birth = first.birth - 1;
+    rejects(paged::encode_row_values(values, columns, row_page, invalid_refs, std::nullopt, stream_size),
+            ErrorCode::invalid_argument, "the encoder rejects an older chunk incarnation too");
+
+    auto wrong_owner = owner;
+    ++wrong_owner.row;
+    pages[1] = take(
+        paged::encode_overflow_chunk(chunks[1], identity, wrong_owner, 1,
+                                     bytes.subspan(paged::kOverflowChunkBytes, paged::kOverflowChunkBytes)));
+    const auto failed_run = decode(contiguous.record, budget);
+    require(!failed_run && failed_run.error().code == ErrorCode::corruption && reached.size() == 2,
+            "a wrong later owner rejects at its reached ordinal");
+    reached.clear();
+    const auto failed_index = decode(indexed.record, budget);
+    require(!failed_index && failed_index.error().code == failed_run.error().code &&
+                failed_index.error().message == failed_run.error().message && reached.size() == 3,
+            "indexed and run reads report the same first chunk failure and stop");
+}
+
 /// Checks caller supplies exact row and column overflow witnesses.
 void overflow_cells_and_stream() {
     constexpr paged::Identity identity{8, 2};
@@ -670,7 +825,7 @@ void overflow_cells_and_stream() {
     rejects(paged::encode_row_values(values, columns, kRowPage, references, text_index, stream.size()),
             ErrorCode::invalid_argument, "the stream and text indexes cannot alias");
     auto older = references;
-    older[0].index.birth = 1;
+    older[0].ref.birth = 1;
     require(paged::encode_row_values(values, columns, kRowPage, older, paged::PageRef{stream_index.id, 2},
                                      stream.size())
                 .has_value(),
@@ -794,6 +949,7 @@ int main() {
         temporal_decimal_and_overflow_tags();
         time_and_interval_cells();
         checked_temporal_row_modifiers();
+        contiguous_overflow_cells();
         overflow_cells_and_stream();
         external_stream_schema_bound();
     } catch (const std::exception& error) {

@@ -21,12 +21,33 @@ controllo breve finale ha verificato 40 osservazioni in otto profili
 con 986 statistiche ricalcolate. Il controllo isolato della codifica BIGINT stretta
 ha verificato 75 osservazioni, cinque profili e 840 righe statistiche
 ricalcolate. È un controllo preliminare con validazione conservata a
-parte. La matrice grezza conservata riguarda il candidato integrato.
+parte. La matrice grezza originale riguarda il candidato integrato ed è conservata nell'archivio immutabile.
 
 ## Rapporto e riproducibilità
 
-- [Rapporto completo](results.md), [statistiche CSV](paired-summary.csv),
-  [osservazioni grezze](paired-raw.jsonl.gz) e [validazione offline](validator.log).
+La campagna storica conserva i propri dati originali nel commit pubblico
+immutabile `07b0ef413875d81167f2eb060b1f56134d8b42a4`. Le copie dei due file di risultati, il rapporto
+e il manifesto di integrità coincidono byte per byte con quelli della
+revisione sorgente locale `d31846e04f5f00fac4b13ddeea11de848f3f4338`, mantenuta dal ramo
+`codex/benchmark-archive-v3-narrow-text-durability-20261222` e usata come base esatta della campagna successiva.
+Le copie dei risultati vengono rimosse dal checkout corrente. Il rapporto,
+i log di verifica, le impronte e i comandi rimangono nel checkout.
+Il [registro delle campagne](../../benchmark-retention.json) identifica
+le due campagne accettate più recenti. Il
+[manifesto originale](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/SHA256SUMS) riporta le impronte
+dei file originali.
+
+I comandi seguenti recuperano i dati e il manifesto originali in una directory temporanea.
+
+```sh
+archive_dir=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-narrow-text.XXXXXX")
+git show 07b0ef413875d81167f2eb060b1f56134d8b42a4:engineering/evidence/native-v3-narrow-text-durability-2026-12-22/paired-raw.jsonl.gz > "$archive_dir/paired-raw.jsonl.gz"
+git show 07b0ef413875d81167f2eb060b1f56134d8b42a4:engineering/evidence/native-v3-narrow-text-durability-2026-12-22/paired-summary.csv > "$archive_dir/paired-summary.csv"
+git show 07b0ef413875d81167f2eb060b1f56134d8b42a4:engineering/evidence/native-v3-narrow-text-durability-2026-12-22/SHA256SUMS > "$archive_dir/SHA256SUMS"
+```
+
+- [Rapporto completo](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/results.md), [statistiche CSV](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/paired-summary.csv),
+  [osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/paired-raw.jsonl.gz) e [validazione offline](validator.log).
 - [Ambiente e identità sorgenti/binari](environment.json),
   [comandi](commands.jsonl), [esito](outcome.json),
   [manifesto precedente](prior-source-sha256.txt) e

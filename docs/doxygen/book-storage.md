@@ -300,8 +300,13 @@ capture these effects.
 
 Inline TEXT accommodates up to 1,024 bytes, subject to any tighter
 declared VARCHAR bound. The SQL TEXT limit is 1 MiB per value.
-Larger encoded streams and out-of-line TEXT values use an overflow
-index comprising one validated leaf of chunk references. The owner is the exact tuple
+Larger encoded streams and out-of-line TEXT values ordinarily use an overflow
+index comprising one validated leaf of chunk references. An eligible inline
+record containing a large non-key TEXT cell can describe the contiguous
+chunk run directly using its exact first qualified reference and length.
+Each chunk remains independently checked. Whole-record overflow, external
+primary keys and fragmented allocation use the indexed representation.
+The owner is the exact tuple
 (table, row, column, logical byte extent). An external cell stream
 uses the reserved UINT32_MAX column witness. The chunk decoder
 verifies the actual ordinal and the expected length at that ordinal
@@ -309,7 +314,8 @@ before copying bytes.
 
 A chunk has a 40-byte role prefix, leaving 16,280 data bytes. For a
 nonempty value of length L, the logical chunk count is ceil(L / 16,280).
-A 1 MiB TEXT value requires 65 chunks plus its overflow index. A
+A 1 MiB TEXT value requires 65 chunks and, on the ordinary indexed path,
+one overflow index. A contiguous descriptor saves one 16 KiB index page. A
 range read accesses the chunks intersecting its requested byte interval.
 The reader checks the range and remaining output budget before deriving
 addresses or allocating memory.
@@ -334,6 +340,8 @@ See the [typed row model](https://github.com/gipidevdor/GlifiStore/blob/main/doc
 [narrow record](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-narrow-bigint-rows.md),
 [relative slot](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-compact-row-page-slots.md)
 and [overflow model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-overflow-leaf.md).
+The [contiguous TEXT model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-contiguous-overflow.md)
+specifies the new descriptor, range admission and graph ownership.
 
 ## 4.4 Column placement and analytical locality {#book_storage_columns}
 
@@ -456,8 +464,8 @@ guarded transition uses an exact retained catalog checkpoint and
 descriptor to change the consolidated prefix and table revision while
 sharing the previous row and index graph when the placement rule
 still selects rows. The implementation and empirical qualification of this refinement
-have their own evidence obligations. The two retained campaigns examined
-in Section 4.10 identify their respective candidate source manifests.
+have their own evidence obligations. The campaigns examined in Section
+4.10 identify their respective candidate source manifests.
 
 See the [durable BIGINT segment model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-durable-column-segments.md),
 [block codec model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/bigint-column-block.md),
@@ -526,7 +534,7 @@ or destruction of an unfinished transaction releases the private changes
 and pinned snapshot without issuing a compensating WAL transaction.
 
 A durable transaction retains the exact registered root and its admitted
-metadata checkpoint. It may keep a sparse private point replacement or
+metadata checkpoint. It may keep a bounded sparse private write set or
 stream changed tables through quota-bounded unlinked files. Each statement evaluates against the retained root or the transaction's
 previous accepted private owner. Successful evaluation installs the
 complete private view only after binding, value, key and quota checks
@@ -622,6 +630,7 @@ failure preserves the committed state.
 
 See the [client transaction contract](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/client-semantics-v1.md#snapshots-and-commits),
 [private paged SQL model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-private-paged-sql.md),
+[bounded keyed write set](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-sparse-transaction-write-set.md),
 [mutation transformation](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-paged-mutation-transform.md)
 and [publication model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-public-sql-publication.md).
 
@@ -633,12 +642,12 @@ The WAL represents at most one pending redo transaction. A complete wire
 stream comprises a 128-byte header binding the base and target anchors
 to one database identity, distinct frames ordered by physical address,
 and a 32-byte footer binding the target generation, frame count and
-ordered-stream checksum. Each frame contains a 24-byte prefix with
+ordered-stream checksum. Each logical frame contains a 24-byte prefix with
 its physical page ID, birth and checksum, followed by a complete
 16 KiB after-image. The checksum domains are distinct.
 Every target image's envelope matches its qualified destination.
 
-For F frames, the WAL length is
+For F frames, the ordinary WAL length and logical quota charge are
 
 ```text
 WAL_bytes(F) = 128 + F × (24 + 16384) + 32
@@ -652,8 +661,16 @@ generation and both file extents, before arming the WAL. The frame
 sequence includes every new tail ID, including any canonical Reserve
 credit. Existing addresses
 can be framed only with the checked allocator permission
-described in the next section. Current software writes the
-canonical complete frames.
+described in the next section. Small admitted alternating commits may use
+compact resident framing under ADR 0078. Each stored frame retains its
+24-byte prefix, complete 64-byte page header and declared payload. The
+logical full frame is reconstructed with its exact zero suffix. The
+physical WAL length is `160 + sum(24 + 64 + payload_size)` while the
+logical quota, complete frame checksum, ordered footer and full page
+installation retain their ordinary contract. The mode binds the exact
+stored extent in the checked header and restricts the selection to at
+most 32 frames with at least one page of savings. See the
+[compact resident model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-compact-resident-wal.md).
 
 ### Inductive invariant in the mirrored profile
 
@@ -884,6 +901,10 @@ chooses candidates from E ∖ L. If the reachability and participant
 guards hold, installing a canonical Reserve image at such a candidate
 preserves all live content. The checked base graph establishes absence
 independently of the candidate's existing bytes.
+Live maintenance can reuse its private, exact-owner selection proof at
+commit admission, after verifying the actual base anchor, complete RootSet,
+and reclaimed frame sequence. Raw submissions and recovery keep the
+independent graph check. See [ADR 0080](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0080-v3-reuse-live-reclamation-census.md).
 An independent replay proof verifies the same exclusion before applying
 a reclamation WAL. Successful maintenance publishes the logical catalog
 with additional allocator credits while preserving the committed
@@ -966,7 +987,7 @@ subject to explicit ceilings.
 | Indexed hit | Tree-node checks and typed comparison bytes, including external key reads, plus selected row | One index path traversal, directory traversal, reached value pages and bounded fence scratch. |
 | Complete table rewrite of R rows and C columns | At least Ω(RC + L) for full row data including L variable bytes | Bounded streaming owner, active row, private spool and key proof. An inversion can require sorted runs and merges. |
 | Copy-on-write point path | Reached tree and page checks plus O(FB) frame preparation and transfer for F changed path/record images | Bounded path and row scratch, immutable old page references, complete successor frames. |
-| Commit or admitted full redo | O(FB) byte work | Complete redo wire extent 160 + 16,408F, bounded ordinary or large staging windows and prepared image owner. |
+| Commit or admitted full redo | O(FB) byte work | Logical redo extent 160 + 16,408F, bounded ordinary or compact resident framing, large staging windows and prepared image owner. |
 | Explicit reclamation census | O(R + ceil(A/64) + C_r log(1 + C_r)) census work for R reached references, A initialized band addresses and C_r credits | Bounded census scratch and graph read budget. Typed graph traversal, checks and WAL are additional. |
 
 The persistent graph can grow across generations as readers and allocation
@@ -1024,9 +1045,10 @@ transition invariants directly, complementing throughput measurements.
 
 ### File geometry and checkpoint observations
 
-The two retained native campaigns used an Apple ARM64 host
-(Mac16,3, ten logical processors, 16 GiB RAM, macOS 27.3 26C62).
-They compare the immediate prior and candidate source at each
+The historical compact and narrow-row campaigns used an Apple ARM64 host
+(Mac16,3, ten logical processors, 16 GiB RAM, macOS build 26C62).
+The alternating-placement campaign used the same hardware on 26C91.
+Each compares the immediate prior and candidate source at its
 campaign boundary and include the external SQL reference engine.
 The following example reports medians of scale profiles with one million
 rows and 30 BIGINT columns. All sizes denote logical main-file extent.
@@ -1035,15 +1057,16 @@ rows and 30 BIGINT columns. All sizes denote logical main-file extent.
 | --- | ---: | ---: |
 | 21 December, compact records, witnesses, group carriers, directory and overlap | 354.984 → 193.188 | 743.922 → 323.125 |
 | 22 December, narrow records, deferred empty-WAL sync and read refinements | 193.188 → 143.344 | 323.125 → 273.281 |
+| 22 December, alternating anchors, retained placement and relative slots | 143.344 → 129.797 | 273.281 → 259.734 |
 
-The 22 December delta reduction is
+The narrow-row campaign delta reduction is
 `(193.188 − 143.344) / 193.188 ≈ 25.8%` and the consolidated
 reduction is approximately 15.4%. The observed whole-file reductions are consistent with denser record pages
 and include directory, index, retained-generation and segment storage. The campaigns
 combine several refinements. Isolating a codec's individual contribution
 requires a controlled experiment.
 
-In the 22 December profile, median commit-plus-checkpoint latency decreased
+In the narrow-row campaign profile, median commit-plus-checkpoint latency decreased
 from 651.212 to 603.991 ms for the delta layout and from 673.973 to
 611.823 ms for the consolidated layout. The corresponding paired
 candidate/prior median ratios were 0.928 and 0.890.
@@ -1061,12 +1084,17 @@ empty-WAL sync policy. The first subsequent write performs that synchronization 
 WAL. Measuring the combined cost requires a distinct end-to-end
 write-after-reopen experiment.
 
-See the [21 December accepted campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-overlap-2026-12-21/README.md)
-and the [22 December accepted campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md).
+See the [21 December accepted campaign (immutable Git archive)](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-compact-overlap-2026-12-21/README.md)
+and the [narrow-row accepted campaign](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md).
+In the alternating-placement campaign, the measured million-row commit
+and checkpoint reaches 576.305 and 583.470 ms from 608.797 and 618.505 ms.
+The reference measures 115.333 ms on the same host. Reopen reaches 0.381
+and 0.377 ms. The [final paired report](https://github.com/gipidevdor/GlifiStore/blob/2444dcb36d17d19d6eddf77a39c21f186ceea48d/engineering/evidence/native-v3-alternating-placement-2026-12-22/results.md)
+retains the independent oracles, resource telemetry and observed spread.
 
 ### Overflow reading, performance tradeoffs and rejected alternatives
 
-The 22 December campaign also measured 1 GiB of TEXT in 32
+The narrow-row campaign also measured 1 GiB of TEXT in 32
 partitions of 32 MiB (8,192 admitted values). Including reopening, the delta scan decreased from 1.250 s to 0.451 s.
 The external SQL reference took 0.450 s.
 The consolidated scan changed from 3.333 to 1.368 s.
@@ -1084,21 +1112,41 @@ from 49,384 to 12,520 bytes, with allocation of 53,248 bytes in both
 cases. The integrated performance evaluation
 was rejected. The recorded process-attributed writes and system CPU time increased,
 while improvements to mixed writer throughput and singleton commit
-latency were negligible. The accepted source retains complete-frame transfer. This experiment
+latency were negligible. That accepted source retained complete-frame transfer. The
+subsequent compact resident framing experiment shortens the stored stream
+and reconstructs complete logical frames at recovery. This experiment
 motivates the separate verification of requested byte counts, storage
 allocation, process counters and durable acknowledgment latency.
 
-See the [22 December report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/results.md)
+See the [22 December report](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/results.md)
 and [ADR 0073](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0073-v3-sparse-canonical-wal.md).
+
+In the alternating-placement campaign, the single paired 1 GiB TEXT control
+retains checked row-backed pages during logical consolidation. Consolidation
+changes from 8.013 to 0.661 s, main extent from 2,570 to 1,288.5 MiB and
+attributed writes from 9,755.875 to 4,885.125 MiB. The consolidated scan with
+reopen and verification reaches 0.411 s against 0.422 s for reference.
+The [final campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-alternating-placement-2026-12-22/README.md)
+retains the separate 32 MiB control and acknowledges the single-pair limit.
+
+The subsequent compact-redo and checked-source campaign keeps the
+million-row main-file extents at 129.797 and 259.734 MiB. Compact resident
+framing reduces attributed writes in the 1,000-row CRUD control from
+229.516 to 156.090 MiB and from 229.992 to 156.469 MiB. Both mixed layouts
+reduce attributed writes from 7.625 to 4.625 MiB. Median mixed writer
+service declines and write P95 rises; the retained report distinguishes
+those latency controls from reduced byte traffic. Large staged transfers
+retain their fixed frame geometry. The [compact-redo paired record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md)
+retains the independent reconstruction and native resource evidence.
 
 ### Assurance boundary
 
-The 22 December accepted campaign reports 113 passing Release
+The compact-redo and checked-source campaign reports 113 passing Release
 tests and the same number in ASan/UBSan, with all 35 entries
 of its ThreadSanitizer inventory exercised in two selections.
 Static analysis completed across the enabled targets with the
 documented LLVM 23.1.7 profile. The protected native performance gate is inconclusive because it
-requires macOS build 26B131 and the recorded host ran build 26C62.
+requires macOS build 26B131 and the recorded host ran build 26C91.
 
 The observed source manifests and paired data establish the
 recorded local campaign evidence. Exhaustive fault schedules, power-loss

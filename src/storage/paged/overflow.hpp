@@ -31,11 +31,26 @@ struct OverflowOwner {
     bool operator==(const OverflowOwner&) const = default;
 };
 
-/// A checked leaf index. The view borrows immutable bytes from the supplied paged image.
+/// A contiguous inline descriptor owns only complete qualified chunks preceding its row page.
+[[nodiscard]] constexpr bool valid_contiguous_overflow(PageRef first, PageRef row_page,
+                                                       std::uint64_t logical_bytes) noexcept {
+    if (logical_bytes == 0 || logical_bytes > kMaxOverflowBytes ||
+        !valid_ref(first, kMaxPageId, row_page.birth) || row_page.id == 0 || row_page.id > kMaxPageId ||
+        first.birth != row_page.birth || first.id >= row_page.id) {
+        return false;
+    }
+    const auto count = (logical_bytes - 1) / kOverflowChunkBytes + 1;
+    return count <= row_page.id - first.id;
+}
+
+/// A checked chunk sequence, borrowing an immutable index image or owning exact run coordinates.
 class OverflowIndexView {
   public:
     [[nodiscard]] static Result<OverflowIndexView> open(std::span<const std::byte> page, PageRef ref,
                                                         Identity identity, OverflowOwner owner);
+    /// Bind an already qualified contiguous descriptor with no physical index page.
+    [[nodiscard]] static Result<OverflowIndexView> contiguous(PageRef first, Identity identity,
+                                                              OverflowOwner owner);
 
     /// Expose the checked value coordinate shared by every chunk.
     [[nodiscard]] OverflowOwner owner() const noexcept {
@@ -67,15 +82,16 @@ class OverflowIndexView {
                                                                             OverflowOwner owner,
                                                                             std::uint32_t ordinal);
 
-    /// Keep the validated directory bytes borrowed and its ownership tuple by value.
+    /// Keep validated reference coordinates and their ownership tuple for synchronous reads.
     OverflowIndexView(std::span<const std::byte> body, OverflowOwner owner, Identity identity,
-                      std::size_t count) noexcept
-        : body_(body), owner_(owner), identity_(identity), count_(count) {}
+                      std::size_t count, PageRef first = {}) noexcept
+        : body_(body), owner_(owner), identity_(identity), count_(count), first_(first) {}
 
     std::span<const std::byte> body_;
     OverflowOwner owner_;
     Identity identity_;
     std::size_t count_;
+    PageRef first_;
 };
 
 [[nodiscard]] Result<PageImage> encode_overflow_index(PageRef ref, Identity identity, OverflowOwner owner,
@@ -142,6 +158,21 @@ template <typename Reader>
             }
             return decode_overflow_chunk(scratch, ref, index.identity(), index.owner(), ordinal);
         });
+}
+
+/// Resolve the exact checked run without an index-page transfer.
+template <typename Reader>
+    requires requires(Reader& reader, PageRef ref, PageKind kind, std::span<std::byte> output) {
+        { reader(ref, kind, output) } -> std::same_as<Result<void>>;
+    }
+[[nodiscard]] Result<void> read_contiguous_overflow_into(PageRef first, Identity identity,
+                                                         OverflowOwner owner, std::span<std::byte> output,
+                                                         Reader&& read_page) {
+    const auto run = OverflowIndexView::contiguous(first, identity, owner);
+    if (!run) {
+        return std::unexpected(run.error());
+    }
+    return read_overflow_into(*run, 0, output, std::forward<Reader>(read_page));
 }
 
 /// The callback retains an admitted immutable snapshot and fills one complete scratch page.

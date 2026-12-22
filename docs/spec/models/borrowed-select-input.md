@@ -49,6 +49,55 @@ across mixed input, paged point queries, aliases, grouping and pagination.
 Paired native measurements can isolate repeated direct projection lookup
 by holding the input geometry and returned cells fixed.
 
+### Execution-private bound scalar roots
+
+The ordinary binder checks every expression occurrence in its original
+position. When preparing a SELECT it may retain a bounded sequence of
+typed local column descriptors from those same successful visits. A
+descriptor records the exact syntax occurrence, resolved source ordinal,
+domain and nullability under the current prepared schema. The first eight
+descriptors fit in private inline storage; a larger optional capture can
+spill into a bounded vector. It adds no second name lookup. The parsed AST and its shared children remain immutable;
+its labels, syntax admissions and all parameter checks still use the
+original authority. Optional capture failure discards the lowering attempt
+without changing binding or its first diagnostic.
+
+| State and guard | Action | Observable outcome |
+| --- | --- | --- |
+| Existing complete binding succeeds | Normalize the private descriptors by syntax identity, requiring equal bindings for repeated occurrences. | One qualified local scalar descriptor array, or ordinary evaluation. |
+| Ungrouped, unranked local SELECT, computed projection or ordinary generic residual chosen at its scan boundary | Traverse its complete syntax, allowing only operations whose evaluator neither depends on original node identity nor captures another source. Clone only the paths containing bound local leaves. A private bound-column leaf carries its index into the typed descriptor array; literals and unchanged branches retain their existing owners. Specialized predicate paths do not acquire a lowered root. | Same expression structure and operand order, with direct ordinal reads. |
+| Unsupported syntax, optional allocation decline or lowering cap | Discard the private attempt and choose the ordinary root. | Original checked expression. |
+| Evaluate an admitted root | Charge the same node visit and nesting guard, then read the exact bound ordinal from the active input. Invoke the existing scalar evaluator with the same child order, NULL, comparison, numerical and fallible operation rules. | Identity of the ordinary typed value or first rejection. |
+
+The lowered roots and descriptors live only with their `PreparedSelect`;
+they never modify or survive independently of the parsed statement, current
+schema or parameter binding. The prepared source, input rows and private
+root remain live until each borrow finishes. The ordinary syntax continues
+to drive direct predicate/window specialization and projected column-lane
+discovery. When a paged column projection compacts its active schema,
+remap the descriptor ordinals through the same checked source-to-projected
+lane map as every direct projection before lending rows. Descriptor indices
+and original syntax remain stable. Identity-sensitive subqueries, ranking and JSON-path bindings,
+aggregate or correlated roots remain ordinary. Group table remapping cannot
+reinterpret a local bound ordinal because grouping is outside this lowering.
+Every reached evaluation still checks the same logical work prefix and
+operator diagnostic order, including short-circuit branches, skipped
+projection cells and result-size failures. Private optional allocations
+are neither SQL work debits nor new required rejection points.
+
+For at most 4,096 visited scalar nodes, the temporary descriptors, traversal
+and path clones have O(E) retained storage, plus at most 256 KiB of copied
+syntax text, and O(E log(E+1)) preparation work using the exact occurrence order
+index. The final leaf read uses O(1) checked ordinal addressing independent
+of schema width and name length. The owning AST and every nonlocal or
+unadmitted operation retain their existing bounds. The failed optional
+attempt adds only this bounded preparation before ordinary evaluation.
+Verify exact ordinary/native rows and error precedence on renamed, repeated
+and wide columns, NULL and binary TEXT, nested CASE/row predicates, zero
+FETCH, competing errors, paged output, distinct parameter bindings and
+immutable snapshot owners. Preserve first binding and work failures on a
+declined or exhausted preparation.
+
 ### Aggregate classification during binding
 
 Status [I] implemented refinement. During the existing ordered binding of

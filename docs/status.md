@@ -80,7 +80,10 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-V3-ARCHITECTURAL-REFINEMENTS-20261222** passed on macOS 27.3.1 (26C91) arm64, Apple M4, C++23, Apple Clang 21.0.0, local APFS; [record](../engineering/evidence/native-v3-architectural-refinements-2026-12-22/README.md).
 - **GFS-EVID-DOCUMENTATION-BOOK-20261222** passed on macOS 27.3.1 (26C91) arm64, Apple Clang 21.0.0, Doxygen 1.18.0, Graphviz 16.1.2; [record](../engineering/evidence/documentation-architecture-book-local-2026-12-22/README.md).
+- **GFS-EVID-NATIVE-V3-COMPACT-REDO-REUSE-20261222** passed on macOS 27.3.1 (26C91) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md).
+- **GFS-EVID-NATIVE-V3-ALTERNATING-PLACEMENT-20261222** passed on macOS 27.3.1 (26C91) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-alternating-placement-2026-12-22/README.md).
 - **GFS-EVID-NATIVE-V3-NARROW-TEXT-DURABILITY-20261222** passed on macOS 27.3 (26C62) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md).
 - **GFS-EVID-NATIVE-V3-COMPACT-OVERLAP-20261221** passed on macOS 27.3 (26C62) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-compact-overlap-2026-12-21/README.md).
 - **GFS-EVID-NATIVE-V3-CONCURRENT-DURABLE-20261220** passed on macOS 27.3 (26C62) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-concurrent-durable-2026-12-20/README.md).

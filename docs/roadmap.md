@@ -33,6 +33,29 @@ set of changes to the current root. Explicit maintenance can certify
 unreachable pages for reuse. Column codecs beyond BIGINT, a cost optimizer
 and AUTO policy remain open.
 
+## Architecture refinement sequence
+
+The next milestones preserve V3 and its single catalog and transaction
+authority. Each operator or persistence transition has its own refinement
+and native qualification boundary. The local implementations advance these
+milestones through bounded profiles; the final requirements remain open.
+
+| Milestone | Implemented refinement | Remaining dependency |
+| --- | --- | --- |
+| Incremental transactions | [Bounded keyed write set](spec/models/v3-sparse-transaction-write-set.md) and [concurrent private preparation](spec/models/v3-concurrent-private-preparation.md) | General typed row edits and batch insert/erase, logical versus layout revisions, key/range conflict validation and phantom protection |
+| Bound relational execution | [Local bound scalar roots](spec/models/borrowed-select-input.md#execution-private-bound-scalar-roots), typed paged projections and existing checked JOIN/aggregate strategies | Independent typed relational IR, [logical resource accounting](spec/models/relational-logical-work.md), cost selection, general batch operators and [shared memory/spill authority](spec/models/operator-memory-authority.md) |
+| Compact paged storage | [Contiguous TEXT overflow](spec/models/v3-contiguous-overflow.md), compact row records and directory entries | [Order-statistic directory](spec/models/v3-order-statistic-row-directory.md) and run encoding with checked split/merge, packed overflow tails, persistent reusable extents and generation-ordered retirement |
+| Durable concurrency | Immutable roots and checked read overlap with the existing serialized WAL | [Multigeneration redo proposal](spec/models/v3-multigeneration-redo.md), exact versioned page resolution, bounded group acknowledgement and checkpoint/retirement horizons; physical power-loss qualification |
+| Hybrid placement | Existing durable BIGINT segments, retained mixed-row placement and explicit consolidation | General typed segments, segment statistics and incremental dirty-range consolidation, then adaptive maintenance |
+| Verification | [Finite abstract protocol exploration](spec/models/v3-finite-protocol-verification.md), [SQL metamorphic checks](spec/models/sql-metamorphic-verification.md), exact oracles and native fault and race profiles | Broader executable refinement, crash-device qualification, bounded mixed HTAP interference and SQL conformance evidence |
+
+The grouped redo and allocator transitions must be modeled together because
+retained WAL versions participate in the safe reuse horizon. Record-granular
+conflicts require stable logical revisions and checked absence/range
+dependencies before a writer can merge additional same-table changes.
+Cost-based selection follows verified physical operators and statistics;
+estimates never grant authority to skip fallible SQL or page validation.
+
 ## Completed implementation steps
 
 | Phase | Implemented scope | Next dependency |
@@ -128,7 +151,7 @@ delta and for admitted point replacements.
 
 | Area | Paged coverage | Remaining work |
 | --- | --- | --- |
-| Durable SELECT | Checked input cursors, private result payloads and a forward-only public page reader. Large indexed row intermediates page their frame offsets. Eligible reads reuse exact-epoch bindings and validated window or count information. | Broader bounded execution coverage and end-to-end resource measurements by operator. |
+| Durable SELECT | Checked input cursors, private result payloads and a forward-only public page reader. Large indexed row intermediates page their frame offsets. Eligible reads reuse exact-epoch bindings and validated window or count information. Local scalar expressions can use private bound column ordinals and eligible row scans can fuse typed filter and projection. | Bound relational operators, a shared operator memory authority, broader bounded execution coverage and end-to-end resource measurements by operator. |
 | Durable autocommit SQL | Paged CREATE, INSERT, UPDATE and DELETE with canonical accounting, typed row staging and a streamed writer. Eligible point writes preserve their existing page-local publication. | More copy-on-write mutation profiles and a physical compound index. |
 | Explicit transactions | Retained V3 roots, paged private writes and read-your-writes, including relational sources. A single WAL publishes the checked changes. The paged result reader owns completed output. | Native limits for extensive private write sets and retained reader horizons. |
 | Storage maintenance | Explicit reclamation reuses unreachable V3 pages. [Streamed table replacement](spec/models/v3-streamed-table-replacement.md) provides paged consolidation with column groups for eligible BIGINT prefixes and checked retained row-backed placements. | Wider column encodings, placement policy and background maintenance. |

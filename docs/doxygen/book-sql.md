@@ -31,6 +31,14 @@ assigns each responsibility to a distinct stage of statement processing.
 
 [Open diagram as SVG](book-sql-pipeline.svg)
 
+For admitted local scalar SELECT expressions, successful binding now retains
+typed local column descriptors. The prepared executor can lower computed
+projections and ordinary residual predicates to private ordinal reads. The
+parsed statement remains immutable, and specialized access paths continue
+to use its original shape. The [bound scalar model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/borrowed-select-input.md#execution-private-bound-scalar-roots)
+defines the eligibility, ownership, work and first-failure bounds. A full
+relational plan graph and cost-based optimizer remain planned.
+
 ### Language provenance and recognition
 
 SQL:2023, with the selected published corrigenda, is the conformance target
@@ -736,18 +744,18 @@ identifies the executable source and exact functional outcomes.
 
 ### Reading native observations
 
-The accepted campaign
+The preceding accepted campaign
 `GFS-EVID-NATIVE-V3-NARROW-TEXT-DURABILITY-20261222` ran on Apple M4 arm64
 with macOS 27.3 and Apple Clang 21.0.0. Its candidate source manifest is
 `51e3268ae79d383585a694e017157423fc980a0d1f8ce437b350f2b143b03795`.
-The [campaign record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md)
+The [campaign record](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md)
 contains native Release and AddressSanitizer/UndefinedBehaviorSanitizer
 logs recording 113 passing tests each, a paired matrix of 355 independent
 observations across 25 profiles, validation output and reproduction commands.
 Its observations apply to the recorded source and environment.
 
 The table below reproduces median operation latencies from the
-[analytical and TEXT profiles](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/results.md).
+[analytical and TEXT profiles](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/results.md).
 The analytical profiles use 100,000 rows and three repetitions per operation.
 The TEXT interval profile uses 10,000 rows and twenty repetitions. Measurements
 refer to the durable delta layout and to three paired process observations
@@ -772,8 +780,22 @@ The full report records consolidation, cold reopen, matched outcomes, memory,
 process telemetry, paired ratios and their observed ranges. Those measurements
 are required to interpret kernel, cache, setup, I/O and peak-memory costs at
 their respective boundaries. The native performance invariants define the
-applicable qualification tolerances. This chapter uses the retained campaign
-as its empirical record.
+applicable qualification tolerances. The next paired campaign, on build 26C91, additionally verifies the terminal
+small-group JOIN topology proof and constructed operand range transfer. At
+100,000 rows, grouped JOIN reaches 25.639 and 27.417 ms from 30.363 and
+31.940 ms for delta and consolidated layouts versus 23.761 ms for the
+reference. The [final campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-alternating-placement-2026-12-22/README.md)
+retains the exact observations, oracle and resource boundaries.
+
+The subsequent checked-source campaign applies complete inline TEXT
+validation and typed index-node reuse under exact epoch ownership. In the
+10,000-row delta profile, an absent TEXT key takes 1.625 µs versus 4.604 µs
+for the reference. Nonindexed equality decreases from 2.826 to 0.951 ms
+and LIKE from 3.386 to 1.696 ms. The bounded small-source witness improves
+the 10,000-row three-relation JOIN from 73.146 to 56.729 µs in delta and
+140.146 to 86.355 µs in consolidated against 20.688 µs for reference.
+The [complete paired campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md)
+retains the measured residual gaps, resource counters and original first-error oracles.
 
 ## 3.6 Scope and next obligations {#book_sql_scope}
 

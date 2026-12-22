@@ -107,6 +107,7 @@ glifistore_native(glifistore_grammar)
 
 set(paged_storage_sources src/storage/paged/wire.cpp src/storage/paged/replay.cpp src/storage/paged/file.cpp
     src/platform/paged_file_open.cpp src/platform/inline_bigint_tags.cpp src/platform/relative_row_slots.cpp
+    src/platform/primary_bigint_slots.cpp
     src/storage/paged/allocation.cpp src/storage/paged/epochs.cpp src/storage/paged/rows.cpp
     src/storage/paged/row_cursor.cpp
     src/storage/paged/overflow.cpp src/storage/paged/table_descriptor.cpp
@@ -236,7 +237,7 @@ if(BUILD_TESTING)
             set_tests_properties(${kernel} PROPERTIES LABELS "experimental;metal" SKIP_RETURN_CODE 77)
         endforeach()
     endif()
-    foreach(suite IN ITEMS foundation scalar sql column_block engine relational_integration catalog concurrency publication parallel property vfs)
+    foreach(suite IN ITEMS foundation scalar sql column_block engine relational_integration catalog concurrency publication parallel property sql_metamorphic vfs)
         add_executable(glifistore_${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(glifistore_${suite}_tests PRIVATE glifistore_engine)
         glifistore_native(glifistore_${suite}_tests)
@@ -258,10 +259,12 @@ if(BUILD_TESTING)
     target_include_directories(glifistore_sql_tests PRIVATE "${GENERATED_INCLUDE}" "${PROJECT_SOURCE_DIR}/src")
     target_include_directories(glifistore_catalog_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_include_directories(glifistore_vfs_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_include_directories(glifistore_sql_metamorphic_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    set_tests_properties(sql_metamorphic PROPERTIES LABELS "quick;integration;sql_logic" TIMEOUT 90)
     foreach(suite IN ITEMS scalar column_block engine relational_integration parallel)
         target_include_directories(glifistore_${suite}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     endforeach()
-    set(paged_test_suites paged_wire paged_allocation paged_epoch paged_rows paged_row_cursor paged_overflow paged_table_descriptor
+    set(paged_test_suites paged_wire paged_allocation paged_epoch paged_rows paged_row_cursor paged_overflow paged_table_descriptor paged_protocol_model
         paged_catalog_tree paged_row_values paged_schema paged_primary_index paged_row_update)
     if(UNIX)
         list(APPEND paged_test_suites paged_storage)

@@ -46,7 +46,7 @@ namespace glifistore::detail {
 class PagedWorkingCatalog;
 struct PagedCatalogCheckpoint;
 
-/// One verified immutable transaction checkpoint under the owning commit mutex.
+/// One verified immutable transaction checkpoint under file and cache admission authority.
 struct PagedCheckpointCache {
     std::weak_ptr<const storage::paged::RootEpoch> epoch;
     std::shared_ptr<const PagedCatalogCheckpoint> value;
@@ -389,6 +389,9 @@ struct DatabaseState {
     std::unique_ptr<PagedReadLane[]> paged_reads;
     // Admission evidence is scoped to the file and exact anchor under commit_mutex.
     std::optional<PagedCatalogExtent> paged_catalog_extent;
+    // Shared private preparations serialize checkpoint-cache admission. Exclusive
+    // file access excludes them and also authorizes commit-side cache access.
+    std::mutex paged_checkpoint_mutex;
     PagedCheckpointCache paged_checkpoint;
     // Chosen once at open. The file pins roots and excludes metadata mutation from shared SELECT I/O.
     bool paged_sql = false;

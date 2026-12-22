@@ -408,9 +408,10 @@ class TableRecordReader {
   public:
     TableRecordReader(paged::Identity identity, const PagedCatalogPageReader& reader,
                       const RecordPageReader& record_reader,
-                      const paged::RowValueOverflowReader* native_overflow = nullptr) noexcept
+                      const paged::RowValueOverflowReader* native_overflow = nullptr,
+                      const paged::RowValueOverflowReader* native_contiguous = nullptr) noexcept
         : identity_(identity), read_(reader), read_record_page_(record_reader),
-          native_overflow_(native_overflow) {}
+          native_overflow_(native_overflow), native_contiguous_(native_contiguous) {}
 
     TableRecordReader(const TableRecordReader&) = delete;
     TableRecordReader& operator=(const TableRecordReader&) = delete;
@@ -424,11 +425,14 @@ class TableRecordReader {
   private:
     [[nodiscard]] Result<void> read_overflow(paged::PageRef index, paged::OverflowOwner owner,
                                              std::span<std::byte> bytes) const;
+    [[nodiscard]] Result<void> read_contiguous(paged::PageRef first, paged::OverflowOwner owner,
+                                               std::span<std::byte> bytes) const;
 
     paged::Identity identity_;
     const PagedCatalogPageReader& read_;
     const RecordPageReader& read_record_page_;
     const paged::RowValueOverflowReader* native_overflow_;
+    const paged::RowValueOverflowReader* native_contiguous_;
     paged::PageRef row_ref_;
     paged::PageImage row_image_;
     std::optional<paged::RowPageView> row_page_;
@@ -715,6 +719,9 @@ TableRecordReader::record(const paged::RowDirectoryEntry& entry, const paged::Ro
         image.bytes, columns, page, table, image.row_id, byte_budget,
         [this](paged::PageRef index, paged::OverflowOwner owner, std::span<std::byte> bytes) {
             return read_overflow(index, owner, bytes);
+        },
+        [this](paged::PageRef first, paged::OverflowOwner owner, std::span<std::byte> bytes) {
+            return read_contiguous(first, owner, bytes);
         });
 }
 
@@ -733,6 +740,14 @@ TableRecordReader::record(const paged::RowDirectoryEntry& entry, const paged::Ro
         return std::unexpected(view.error());
     }
     return paged::read_overflow_into(*view, 0, bytes, read_);
+}
+
+Result<void> TableRecordReader::read_contiguous(paged::PageRef first, paged::OverflowOwner owner,
+                                                std::span<std::byte> bytes) const {
+    if (native_contiguous_) {
+        return (*native_contiguous_)(first, owner, bytes);
+    }
+    return paged::read_contiguous_overflow_into(first, identity_, owner, bytes, read_);
 }
 
 /// Checks primary-node binding, height and separator fences.
@@ -1210,6 +1225,18 @@ struct PagedTableBindingCache::Entry {
         std::size_t row_budget;
     };
 
+    struct SmallDenseSource {
+        static constexpr std::size_t kMaxRows = 128;
+        static constexpr std::size_t kMaxColumns = 16;
+        std::vector<std::int64_t> cells;
+        std::vector<std::uint64_t> row_ids;
+        std::uint64_t page_reads{};
+        std::uint64_t visit_allowance{};
+        std::size_t row_budget{};
+        std::size_t resident_bytes{};
+        bool last_is_segment{};
+    };
+
     struct ObservedTextRange {
         static constexpr std::size_t kKeyBytes = 64;
 
@@ -1271,6 +1298,7 @@ struct PagedTableBindingCache::Entry {
     mutable std::size_t next_point{};
     mutable std::optional<ObservedRange> observed_range;
     mutable std::optional<ObservedTextRange> observed_text_range;
+    mutable std::optional<SmallDenseSource> small_dense_source;
 
     /// Two occupied slots necessarily represent distinct completed point hits.
     [[nodiscard]] bool has_distinct_points() const noexcept {
@@ -1309,6 +1337,13 @@ struct PagedTableBindingCache::PointPages {
         bool provisional{};
     };
 
+    struct IndexFrame {
+        paged::PageRef ref{};
+        std::unique_ptr<paged::PageImage> image;
+        std::optional<paged::PrimaryIndexView> node;
+        bool provisional{};
+    };
+
     void begin(const std::shared_ptr<const Entry>& binding,
                const std::shared_ptr<const paged::RootEpoch>& owner) noexcept {
         const auto width = binding->schema.columns.size();
@@ -1326,7 +1361,84 @@ struct PagedTableBindingCache::PointPages {
             frame.ref = {};
             frame.provisional = false;
         }
+        for (auto& frame : index_frames) {
+            frame.ref = {};
+            frame.node.reset();
+            frame.provisional = false;
+        }
     }
+
+    /// Borrow an exact checked inline index view from stable lane-owned storage.
+    [[nodiscard]] Result<paged::PrimaryIndexView>
+    read_index(const paged::File& file, const paged::RootEpoch& owner, paged::PageRef ref,
+               paged::PrimaryIndexBinding binding, paged::PageImage& scratch,
+               const paged::PrimaryIndexPageReader& reader) {
+        const auto all = std::span{index_frames};
+        const auto slots = ref == table.primary_index ? all.first(1) : all.subspan(1);
+        const auto matching = std::ranges::find_if(
+            slots, [&](const IndexFrame& frame) { return frame.ref == ref && frame.node; });
+        if (matching != slots.end()) {
+            const auto checked = *matching->node;
+            std::rotate(slots.begin(), matching, matching + 1);
+            return checked;
+        }
+        auto& frame = slots.back();
+        try {
+            if (!frame.image) {
+                frame.image = std::make_unique_for_overwrite<paged::PageImage>();
+            }
+        } catch (const std::bad_alloc&) {
+            return file.read_snapshot_primary_index(owner, ref, binding, scratch, reader);
+        }
+        frame.ref = {};
+        frame.node.reset();
+        frame.provisional = false;
+        auto checked = file.read_snapshot_primary_index(owner, ref, binding, *frame.image, reader);
+        if (checked && !checked->has_external_keys()) {
+            frame.ref = ref;
+            frame.node.emplace(*checked);
+            frame.provisional = true;
+            std::rotate(slots.begin(), slots.end() - 1, slots.end());
+        }
+        return checked;
+    }
+
+    /// Complete a bounded inline-node observation only after the encompassing read settles.
+    class IndexObservation {
+      public:
+        IndexObservation(PointPages* memo, const std::shared_ptr<const Entry>& binding,
+                         const std::shared_ptr<const paged::RootEpoch>& owner) noexcept
+            : memo_(memo) {
+            if (memo_) {
+                memo_->begin(binding, owner);
+            }
+        }
+
+        IndexObservation(const IndexObservation&) = delete;
+        IndexObservation& operator=(const IndexObservation&) = delete;
+
+        ~IndexObservation() {
+            if (memo_) {
+                for (auto& frame : memo_->index_frames) {
+                    if (frame.provisional) {
+                        if (!accepted_) {
+                            frame.ref = {};
+                            frame.node.reset();
+                        }
+                        frame.provisional = false;
+                    }
+                }
+            }
+        }
+
+        void accept() noexcept {
+            accepted_ = true;
+        }
+
+      private:
+        PointPages* memo_;
+        bool accepted_ = false;
+    };
 
     [[nodiscard]] Result<void> read(const paged::File& file, const paged::RootEpoch& owner,
                                     paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
@@ -1378,26 +1490,21 @@ struct PagedTableBindingCache::PointPages {
     [[nodiscard]] std::span<Frame> partition(paged::PageRef ref, paged::PageKind kind) noexcept {
         const auto slots = std::span{frames};
         switch (kind) {
-        case paged::PageKind::index:
-            if (ref == table.primary_index) {
-                return slots.first<1>();
-            }
-            break;
         case paged::PageKind::row_directory:
             if (ref == table.row_directory) {
-                return slots.subspan<1, 1>();
+                return slots.first<1>();
             }
             break;
         case paged::PageKind::segment_manifest:
             if (ref == table.segment_manifest) {
-                return slots.subspan<2, 1>();
+                return slots.subspan<1, 1>();
             }
             break;
         case paged::PageKind::column_directory:
-            return slots.subspan<3, 2>();
+            return slots.subspan<2, 2>();
         case paged::PageKind::column_block:
             if (columns <= 3) {
-                return slots.subspan<5, 3>();
+                return slots.subspan<4, 3>();
             }
             break;
         default:
@@ -1410,7 +1517,8 @@ struct PagedTableBindingCache::PointPages {
     std::weak_ptr<const paged::RootEpoch> epoch;
     paged::TableDescriptor table{};
     std::size_t columns{};
-    std::array<Frame, 8> frames{};
+    std::array<Frame, 7> frames{};
+    std::array<IndexFrame, 4> index_frames{};
 };
 
 struct PagedTableCursor::Impl {
@@ -1448,6 +1556,16 @@ struct PagedTableCursor::Impl {
           }),
           overflow_reader([this](paged::PageRef ref, paged::OverflowOwner owner, std::span<std::byte> bytes) {
               return read_native_overflow(ref, owner, bytes);
+          }),
+          contiguous_reader([this](paged::PageRef first, paged::OverflowOwner owner,
+                                   std::span<std::byte> bytes) -> Result<void> {
+              assert(file);
+              const auto run = paged::OverflowIndexView::contiguous(first, epoch->anchor().identity, owner);
+              if (!run) {
+                  return std::unexpected(run.error());
+              }
+              return file->read_snapshot_overflow_into(*epoch, *run, bytes, limits.max_page_reads,
+                                                       page_admission);
           }) {}
 
     [[nodiscard]] bool content_page(paged::PageRef ref) const noexcept {
@@ -1569,7 +1687,7 @@ struct PagedTableCursor::Impl {
             schema_extent += column.name.size();
         }
         projected_bigints = std::ranges::all_of(columns, ColumnSegment::stores_dense_bigints);
-        if (!projected_bigints && table.consolidated_rows == 0) {
+        if (!projected_bigints && table.segment_manifest.is_null()) {
             inline_text = paged::InlineTextRowShape::bind(columns);
         }
         binding_page_reads = initial_reads - limits.max_page_reads;
@@ -1625,6 +1743,7 @@ struct PagedTableCursor::Impl {
 
     [[nodiscard]] Result<void> rewind() {
         text_order_observation.reset();
+        small_dense_capture.reset();
         const paged::RowCursorLimits directory_limits{.max_row_visits = limits.max_row_visits};
         auto cursor = file ? paged::RowDirectoryCursor::open_native(epoch, table, *file, page_admission,
                                                                     directory_limits)
@@ -1708,7 +1827,8 @@ struct PagedTableCursor::Impl {
         }
         if (!records) {
             records = std::make_unique<TableRecordReader>(epoch->anchor().identity, checked_reader,
-                                                          record_reader, file ? &overflow_reader : nullptr);
+                                                          record_reader, file ? &overflow_reader : nullptr,
+                                                          file ? &contiguous_reader : nullptr);
         }
         auto image = records->record(**entry, *location);
         if (!image) {
@@ -1862,12 +1982,22 @@ struct PagedTableCursor::Impl {
         return {};
     }
 
-    [[nodiscard]] std::optional<paged::BorrowedInlineText>
-    read_inline_text(const LocatedRecord& record) const noexcept {
-        return record.image ? inline_text->read(record.image->bytes, row_budget()) : std::nullopt;
+    /// Decline optional borrowing before the ordinary owning decoder's capacity/error order changes.
+    [[nodiscard]] bool fits_inline_text(std::size_t bytes) const noexcept {
+        return rows < kMaxRows && schema().columns.size() <= kMaxCells - cells &&
+               bytes <= kMaxCatalogBytes - resident_bytes;
     }
 
-    [[nodiscard]] Result<std::optional<TextSelection>> advance_inline_text(const TextMatcher& matches) {
+    [[nodiscard]] std::optional<paged::BorrowedInlineText>
+    read_inline_text(const LocatedRecord& record, std::size_t column) const noexcept {
+        if (!record.image || !inline_text || (text_order_observation && primary_column != column)) {
+            return std::nullopt;
+        }
+        return inline_text->read(record.image->bytes, column, row_budget());
+    }
+
+    [[nodiscard]] Result<std::optional<TextSelection>> advance_inline_text(std::size_t column,
+                                                                           const TextMatcher& matches) {
         auto next = next_record();
         if (!next) {
             return std::unexpected(std::move(next.error()));
@@ -1876,27 +2006,42 @@ struct PagedTableCursor::Impl {
             return std::nullopt;
         }
         const auto& record = **next;
-        if (const auto text = read_inline_text(record)) {
+        if (const auto text = read_inline_text(record, column);
+            text && fits_inline_text(text->stream_bytes)) {
             const auto length = text->text.size();
-            if (matches(text->text)) {
-                return decode_record(record).transform(
-                    [length](Row&& row) { return std::optional{TextSelection{std::move(row), length}}; });
-            }
             if (auto admitted = admit_inline_text(record, text->stream_bytes); !admitted) {
                 return std::unexpected(std::move(admitted.error()));
             }
             if (text_order_observation) {
                 observe_text_key(record.entry.row_id, text->text);
             }
-            return TextSelection{std::nullopt, length};
+            auto matched = matches(text->text);
+            if (matched && !*matched) {
+                return TextSelection{std::nullopt, length};
+            }
+            // The checked inline carrier needs no further page reads. For a selected row or a
+            // matcher error, the ordinary owning decode retains its allocation failure ordering.
+            auto row =
+                records->decode(*record.image, record.page, table.table_id, schema().columns, row_budget());
+            if (!row) {
+                return std::unexpected(std::move(row.error()));
+            }
+            if (!matched) {
+                return std::unexpected(std::move(matched.error()));
+            }
+            return TextSelection{std::move(*row), length};
         }
         auto row = decode_record(record);
         if (!row) {
             return std::unexpected(std::move(row.error()));
         }
-        const auto& text = std::get<std::string>(row->values[inline_text->column()]);
+        const auto& text = std::get<std::string>(row->values[column]);
         const auto length = text.size();
-        if (!matches(text)) {
+        auto matched = matches(text);
+        if (!matched) {
+            return std::unexpected(std::move(matched.error()));
+        }
+        if (!*matched) {
             return TextSelection{std::nullopt, length};
         }
         return TextSelection{std::move(*row), length};
@@ -2206,10 +2351,11 @@ struct PagedTableCursor::Impl {
                 }
                 return order == 0;
             };
-            const bool can_borrow = inline_text && inline_text->column() == *primary_column;
+            const bool can_borrow = inline_text && inline_text->supports(*primary_column);
             return walk([&](const LocatedRecord& record) -> Result<bool> {
                 if (can_borrow) {
-                    if (const auto value = read_inline_text(record)) {
+                    if (const auto value = read_inline_text(record, *primary_column);
+                        value && fits_inline_text(value->stream_bytes)) {
                         if (auto admitted = admit_inline_text(record, value->stream_bytes); !admitted) {
                             return std::unexpected(std::move(admitted.error()));
                         }
@@ -2266,8 +2412,22 @@ struct PagedTableCursor::Impl {
         return std::nullopt;
     }
 
+    [[nodiscard]] PagedTableBindingCache::PointPages* index_memo(const Value& key) const noexcept {
+        if (!point_pages || !retained_binding || !file || !file->owns_epoch_owner(epoch)) {
+            return nullptr;
+        }
+        if (std::holds_alternative<std::string>(key)) {
+            return point_pages.get();
+        }
+        const auto* integer = std::get_if<std::int64_t>(&key);
+        return integer && projected_bigints && retained_binding->admits_point_memo(*integer)
+                   ? point_pages.get()
+                   : nullptr;
+    }
+
     /// Settle the ordinary binding charge before borrowing retained metadata from the file cursor.
-    [[nodiscard]] Result<std::optional<Row>> read_primary(std::size_t column, const Value& key) {
+    [[nodiscard]] Result<std::optional<Row>> read_primary(std::size_t column, const Value& key,
+                                                          PagedTableBindingCache::PointPages* memo) {
         if (!file) {
             return read_paged_primary_row(epoch->anchor(), epoch->roots(), schema().table_name, key,
                                           checked_reader,
@@ -2302,22 +2462,33 @@ struct PagedTableCursor::Impl {
         const auto available = limits.max_page_reads;
         PagedPrimaryLocation location;
         std::optional<PagedCatalogPageReader> memo_reader;
-        if (may_retain && point_pages && retained_binding->admits_point_memo(*integer) &&
-            file->owns_epoch_owner(epoch)) {
+        if (may_retain && memo) {
             try {
                 memo_reader.emplace(
                     [this](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
                         return memo_point_read(ref, kind, bytes);
                     });
-                point_pages->begin(retained_binding, epoch);
             } catch (const std::bad_alloc&) {
                 // Retain the ordinary reader when optional memo admission fails.
             }
         }
         const auto& point_reader = memo_reader ? *memo_reader : checked_reader;
+        const paged::PrimaryIndexBinding binding{table.table_id, table.schema_version,
+                                                 schema().columns[column].type,
+                                                 static_cast<std::uint32_t>(column)};
+        const auto open =
+            [&](paged::PageRef ref, paged::PageImage& scratch,
+                const paged::PrimaryIndexPageReader& reader) -> Result<paged::PrimaryIndexView> {
+            if (auto admitted = admit_read(ref, scratch.size()); !admitted) {
+                return std::unexpected(std::move(admitted.error()));
+            }
+            return memo ? memo->read_index(*file, *epoch, ref, binding, scratch, reader)
+                        : file->read_snapshot_primary_index(*epoch, ref, binding, scratch, reader);
+        };
+        const paged::PrimaryIndexNodeReader open_index = std::cref(open);
         auto row = read_bound_paged_primary_row(epoch->anchor(), table, schema(), column, key, point_reader,
                                                 row_budget(), std::numeric_limits<std::uint64_t>::max(),
-                                                may_retain ? &location : nullptr);
+                                                may_retain ? &location : nullptr, &open_index);
         if (memo_reader) {
             point_pages->complete(row && *row);
         }
@@ -2334,7 +2505,9 @@ struct PagedTableCursor::Impl {
     [[nodiscard]] Result<std::optional<Row>> find_primary(std::size_t column, const Value& key,
                                                           const PagedTextPrimaryGaps* gaps,
                                                           std::optional<PagedTextPrimaryGap>* learned) {
-        auto row = read_primary(column, key);
+        auto* memo = index_memo(key);
+        PagedTableBindingCache::PointPages::IndexObservation observation(memo, retained_binding, epoch);
+        auto row = read_primary(column, key, memo);
         if (!row) {
             return row;
         }
@@ -2350,6 +2523,7 @@ struct PagedTableCursor::Impl {
                 });
                 if (hit != gaps->gaps.end()) {
                     limits.max_page_reads -= (*hit)->directory_reads_;
+                    observation.accept();
                     return std::nullopt;
                 }
                 if (learned) {
@@ -2368,17 +2542,22 @@ struct PagedTableCursor::Impl {
                 candidate->row_bytes_ = row_budget();
                 learned->emplace(std::move(*candidate));
             }
+            observation.accept();
             return std::nullopt;
         }
         auto extent = measure_catalog_append(std::span<const Row>{&**row, 1}, resident_bytes);
         if (!extent) {
             return std::unexpected(std::move(extent.error()));
         }
+        observation.accept();
         return row;
     }
 
     void finish(State terminal) noexcept {
         text_order_observation.reset();
+        if (terminal == State::rejected) {
+            small_dense_capture.reset();
+        }
         directory.reset();
         state = terminal;
     }
@@ -2399,6 +2578,7 @@ struct PagedTableCursor::Impl {
     PagedCatalogPageReader checked_reader;
     RecordPageReader record_reader;
     paged::RowValueOverflowReader overflow_reader;
+    paged::RowValueOverflowReader contiguous_reader;
     std::unique_ptr<TableRecordReader> records;
     std::optional<paged::BigintSegmentReader> segment;
     std::optional<paged::RowDirectoryCursor> directory;
@@ -2415,6 +2595,7 @@ struct PagedTableCursor::Impl {
     std::optional<std::size_t> primary_column;
     std::optional<paged::InlineTextRowShape> inline_text;
     std::optional<PagedTableBindingCache::Entry::ObservedTextRange> text_order_observation;
+    std::optional<PagedTableBindingCache::Entry::SmallDenseSource> small_dense_capture;
     bool projected_bigints = false;
     bool projected_scan_completed = false;
     bool rewound = false;
@@ -2475,12 +2656,15 @@ Result<PagedTableCursor> PagedTableCursor::bind_source(std::shared_ptr<const pag
     if (may_retain && !witness) {
         impl->remember_binding(*bindings);
     }
-    if (impl->retained_binding && impl->projected_bigints && impl->primary_column &&
-        impl->schema().primary_key_columns.empty() &&
-        impl->schema().columns.size() <= PagedTableBindingCache::Entry::Point::kMaxColumns) {
+    const bool text_index =
+        impl->primary_column && impl->schema().columns[*impl->primary_column].type == SqlType::text;
+    const bool bigint_memo = impl->projected_bigints && impl->schema().columns.size() <=
+                                                            PagedTableBindingCache::Entry::Point::kMaxColumns;
+    if (impl->retained_binding && impl->primary_column && impl->schema().primary_key_columns.empty() &&
+        (text_index || bigint_memo)) {
         assert(bindings);
         try {
-            if (!bindings->point_pages_ && impl->retained_binding->has_distinct_points()) {
+            if (!bindings->point_pages_ && (text_index || impl->retained_binding->has_distinct_points())) {
                 bindings->point_pages_ = std::make_shared<PagedTableBindingCache::PointPages>();
             }
             impl->point_pages = bindings->point_pages_;
@@ -2562,6 +2746,18 @@ PagedTableCursor::probe_mutation_point(const paged::TableDescriptor& expected, c
     const auto available = limits.max_page_reads - impl_->binding_page_reads;
     PagedPrimaryLocation location;
     const auto slot = impl_->checked_bigint_point(key, available, limits.row_bytes);
+    auto* memo = impl_->index_memo(key);
+    PagedTableBindingCache::PointPages::IndexObservation observation(memo, impl_->retained_binding,
+                                                                     impl_->epoch);
+    const paged::PrimaryIndexBinding binding{impl_->table.table_id, impl_->table.schema_version,
+                                             impl_->schema().columns[*impl_->primary_column].type,
+                                             static_cast<std::uint32_t>(*impl_->primary_column)};
+    const auto open = [&](paged::PageRef ref, paged::PageImage& scratch,
+                          const paged::PrimaryIndexPageReader& reader) {
+        return memo ? memo->read_index(*impl_->file, epoch, ref, binding, scratch, reader)
+                    : impl_->file->read_snapshot_primary_index(epoch, ref, binding, scratch, reader);
+    };
+    const paged::PrimaryIndexNodeReader open_index = std::cref(open);
     auto row = [&]() -> Result<std::optional<Row>> {
         if (slot) {
             const auto& point = *impl_->retained_binding->points[*slot];
@@ -2570,7 +2766,7 @@ PagedTableCursor::probe_mutation_point(const paged::TableDescriptor& expected, c
         }
         return read_bound_paged_primary_row(epoch.anchor(), impl_->table, impl_->schema(),
                                             *impl_->primary_column, key, read, limits.row_bytes, available,
-                                            &location);
+                                            &location, &open_index);
     }();
     if (!row) {
         return std::unexpected(std::move(row.error()));
@@ -2585,6 +2781,7 @@ PagedTableCursor::probe_mutation_point(const paged::TableDescriptor& expected, c
     if (slot) {
         impl_->retained_binding->touch_point(*slot);
     }
+    observation.accept();
     return MutationPoint{location.row_id, std::move(**row)};
 } catch (const std::bad_alloc&) {
 
@@ -2651,12 +2848,92 @@ PagedTableCursor::next_dense_bigint_source(std::span<std::int64_t> output) {
         return std::unexpected(std::move(next.error()));
     }
     if (*next == DenseBigintStep::end) {
+        if (auto& capture = impl_->small_dense_capture) {
+            if (capture->row_ids.size() == impl_->rows && capture->cells.size() == impl_->cells &&
+                impl_->retained_binding && !impl_->retained_binding->small_dense_source &&
+                impl_->file->owns_epoch_owner(impl_->epoch)) {
+                capture->page_reads =
+                    impl_->initial_page_reads - impl_->binding_page_reads - impl_->limits.max_page_reads;
+                capture->visit_allowance = impl_->limits.max_row_visits;
+                capture->row_budget = impl_->row_budget();
+                capture->resident_bytes = impl_->resident_bytes;
+                capture->last_is_segment = impl_->last_row_is_segment;
+                impl_->retained_binding->small_dense_source.emplace(std::move(*capture));
+            }
+            capture.reset();
+        }
         return std::nullopt;
+    }
+    if (auto& capture = impl_->small_dense_capture) {
+        if (capture->row_ids.size() + 1 != impl_->rows ||
+            capture->row_ids.size() == capture->row_ids.capacity() ||
+            output.size() > capture->cells.capacity() - capture->cells.size()) {
+            capture.reset();
+        } else {
+            capture->row_ids.push_back(impl_->last_row_id);
+            for (std::size_t column = 0; column < output.size(); ++column) {
+                if (stream) {
+                    const auto cell = stream->at(column);
+                    if (!cell) {
+                        capture.reset();
+                        break;
+                    }
+                    capture->cells.push_back(*cell);
+                } else {
+                    capture->cells.push_back(output[column]);
+                }
+            }
+        }
     }
     if (stream) {
         return std::optional<DenseBigintSource>{*stream};
     }
     return std::optional<DenseBigintSource>{std::span<const std::int64_t>{output}};
+}
+
+std::optional<PagedTableCursor::SmallDenseSource>
+PagedTableCursor::reuse_or_observe_small_dense_source() try {
+    using Proof = PagedTableBindingCache::Entry::SmallDenseSource;
+    if (!impl_ || !impl_->retained_binding || !impl_->projected_bigints ||
+        impl_->retained_binding->table != impl_->table || impl_->table.row_id_high_water > Proof::kMaxRows ||
+        impl_->schema().columns.size() > Proof::kMaxColumns || impl_->text_order_observation) {
+        return std::nullopt;
+    }
+    const auto admission = terminal_count_admission();
+    if (!admission) {
+        return std::nullopt;
+    }
+    const auto width = impl_->schema().columns.size();
+    const auto& retained = impl_->retained_binding->small_dense_source;
+    if (retained) {
+        const auto count = retained->row_ids.size();
+        if (retained->page_reads > admission->page_reads ||
+            retained->visit_allowance > admission->row_visits || retained->row_budget > impl_->row_budget() ||
+            count > impl_->table.row_id_high_water || retained->cells.size() != count * width ||
+            impl_->schema_extent > kMaxCatalogBytes ||
+            retained->cells.size() * kCatalogBigintCellBytes > kMaxCatalogBytes - impl_->schema_extent ||
+            retained->resident_bytes !=
+                impl_->schema_extent + retained->cells.size() * kCatalogBigintCellBytes) {
+            return std::nullopt;
+        }
+        impl_->limits.max_page_reads -= retained->page_reads;
+        impl_->rows = count;
+        impl_->cells = retained->cells.size();
+        impl_->resident_bytes = retained->resident_bytes;
+        impl_->last_row_id = count == 0 ? 0 : retained->row_ids.back();
+        impl_->last_row_is_segment = retained->last_is_segment;
+        impl_->finish(Impl::State::ended);
+        return SmallDenseSource{retained->cells, retained->row_ids};
+    }
+    Proof capture;
+    const auto capacity = static_cast<std::size_t>(impl_->table.row_id_high_water);
+    capture.cells.reserve(capacity * width);
+    capture.row_ids.reserve(capacity);
+    impl_->small_dense_capture.emplace(std::move(capture));
+    return std::nullopt;
+} catch (const std::bad_alloc&) {
+
+    return std::nullopt;
 }
 
 Result<PagedTableCursor::DenseBigintStep>
@@ -2934,6 +3211,20 @@ PagedTableCursor::read_observed_text_range(std::size_t column, const TextRange& 
         }
         return impl_->file->read_snapshot_page(epoch, ref, kind, bytes);
     };
+    auto* memo = impl_->point_pages.get();
+    PagedTableBindingCache::PointPages::IndexObservation observation(memo, impl_->retained_binding,
+                                                                     impl_->epoch);
+    const paged::PrimaryIndexBinding index_binding{table.table_id, table.schema_version, SqlType::text,
+                                                   static_cast<std::uint32_t>(column)};
+    const auto open = [&](paged::PageRef ref, paged::PageImage& scratch,
+                          const paged::PrimaryIndexPageReader& reader) -> Result<paged::PrimaryIndexView> {
+        if (auto admitted = admit(ref, scratch.size()); !admitted) {
+            return std::unexpected(std::move(admitted.error()));
+        }
+        return memo ? memo->read_index(*impl_->file, epoch, ref, index_binding, scratch, reader)
+                    : impl_->file->read_snapshot_primary_index(epoch, ref, index_binding, scratch, reader);
+    };
+    const paged::PrimaryIndexNodeReader open_index = std::cref(open);
     const RecordPageReader record_page = [&](paged::PageRef ref,
                                              paged::PageImage& bytes) -> Result<paged::RowPageView> {
         if (auto admitted = admit(ref, bytes.size()); !admitted) {
@@ -2978,10 +3269,9 @@ PagedTableCursor::read_observed_text_range(std::size_t column, const TextRange& 
         if (endpoint >= proof.last.view()) {
             return proof.rows - static_cast<std::size_t>(!after_equal && endpoint == proof.last.view());
         }
-        const paged::PrimaryIndexBinding index_binding{table.table_id, table.schema_version, SqlType::text,
-                                                       static_cast<std::uint32_t>(column)};
-        const auto indexed = paged::lookup_primary_index(table.primary_index, epoch.anchor().identity,
-                                                         index_binding, Value{std::string{endpoint}}, read);
+        const auto indexed =
+            paged::lookup_primary_index(table.primary_index, epoch.anchor().identity, index_binding,
+                                        Value{std::string{endpoint}}, read, &open_index);
         if (!indexed) {
             return std::nullopt;
         }
@@ -3021,6 +3311,7 @@ PagedTableCursor::read_observed_text_range(std::size_t column, const TextRange& 
         return std::nullopt;
     }
     if (*end <= *begin) {
+        observation.accept();
         return result;
     }
     const auto count = *end - *begin;
@@ -3059,32 +3350,30 @@ PagedTableCursor::read_observed_text_range(std::size_t column, const TextRange& 
         bytes = *extent;
         result.rows.push_back(std::move(*row));
     }
+    observation.accept();
     return result;
 } catch (const std::bad_alloc&) {
 
     return std::nullopt;
 }
 
-std::optional<std::size_t> PagedTableCursor::inline_text_column() const noexcept {
-    if (!impl_ || !impl_->inline_text || impl_->projection) {
-        return std::nullopt;
-    }
-    return impl_->inline_text->column();
+bool PagedTableCursor::supports_inline_text(std::size_t column) const noexcept {
+    return impl_ && impl_->inline_text && !impl_->projection && impl_->inline_text->supports(column);
 }
 
 Result<std::optional<PagedTableCursor::TextSelection>>
-PagedTableCursor::next_inline_text(const TextMatcher& matches) try {
+PagedTableCursor::next_inline_text(std::size_t column, const TextMatcher& matches) try {
     if (!impl_ || impl_->state == Impl::State::rejected) {
         return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
     }
     if (impl_->state == Impl::State::ended) {
         return std::nullopt;
     }
-    if (!inline_text_column() || !matches) {
+    if (!supports_inline_text(column) || !matches) {
         return paged::page_error(ErrorCode::invalid_argument,
                                  "paged TEXT match requires a bound inline shape");
     }
-    auto next = impl_->advance_inline_text(matches);
+    auto next = impl_->advance_inline_text(column, matches);
     if (!next) {
         impl_->finish(Impl::State::rejected);
     } else if (!*next) {

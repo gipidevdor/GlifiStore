@@ -80,8 +80,10 @@ the new roots and advances the stable RowId counter in that same commit.
 ## Write and recovery outcomes
 
 An empty WAL has no pending transaction. A complete V3 WAL contains
-a 128-byte header, ordered 16,408-byte frames with complete 16 KiB
-after-images and a 32-byte footer. The header binds the base and target anchors
+a 128-byte header, ordered logical frames with complete 16 KiB
+after-images and a 32-byte footer. Ordinary framing stores 16,408 bytes
+per frame. Compact resident framing stores its exact prefix and used page
+bytes under the same complete logical checksum. The header binds the base and target anchors
 to the same database identity. Checksums cover the admitted records
 and frame ordering. They detect corruption and supply no authentication.
 
@@ -89,6 +91,12 @@ Before arming the WAL, the file owner checks page identities, positions,
 checksums and the successor root boundary. The commit plan owns the
 immutable after-images for the synchronous call. The file owner writes
 ordered frame prefixes alongside borrowed page images in bounded windows.
+Small admitted alternating commits can use compact resident WAL framing.
+The stored stream retains each complete page header and payload, removing
+only checked zero suffixes while retaining complete logical checksums,
+the same logical quota and ordered full after-images. Recovery reconstructs
+and verifies those bytes before installation.
+[Compact resident redo model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-compact-resident-wal.md).
 Large catalog plans stage their after-images in a quota-bounded unlinked
 file. Small commits retain their in-memory after-images. After the epoch and
 page-pin checks, a new RootSet can reuse the address of the predecessor of the

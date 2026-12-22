@@ -241,11 +241,11 @@ remains inconclusive on macOS build 26C62.
 
 ### Compact V3 and durable read overlap, 21 December 2026
 
-The [new paired native campaign](../../engineering/evidence/native-v3-compact-overlap-2026-12-21/README.md)
+The [new paired native campaign (immutable Git archive)](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-compact-overlap-2026-12-21/README.md)
 compares `30ca77d2ab483967a78c1526266ab0fe849c64bd` with the compact V3
 candidate. All 355 observations across 25 profiles passed their exact
 oracles; 3,386 statistical rows were independently recalculated. The
-[complete report](../../engineering/evidence/native-v3-compact-overlap-2026-12-21/results.md)
+[complete report (immutable Git archive)](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-compact-overlap-2026-12-21/results.md)
 retains the input coordinates, source and binary identities, matched
 statistics, resource counters, commands and observed spreads.
 
@@ -277,13 +277,187 @@ after 1.868 s. These individual measurements do not establish a repeated
 latency distribution. All large-value result checks pass. The local
 protected gate remains inconclusive on macOS build 26C62.
 
+### Bound execution, sparse write sets and contiguous TEXT overflow, 22 December 2026
+
+The [paired native campaign](../../engineering/evidence/native-v3-architectural-refinements-2026-12-22/README.md)
+compares the prior manifest `7e996cf1d037825ef6c1045fb31673bd5136d343c6686d86b61848047cee7e53`
+with candidate manifest `16a3ad757d4fa6e44a8495631c8d363f628a4f9fdf2c2cc4ef389b0fa3e1930c`.
+The baseline revision is `6067da5dc5d98fa567c17321aae67f415b98cbb9`.
+The offline validator accepted 355 native Release observations across 25
+profiles and recalculated 3,386 statistics. Both arms use Apple M4 with
+16 GiB RAM and macOS 27.3.1 (26C91). The
+[complete report](../../engineering/evidence/native-v3-architectural-refinements-2026-12-22/results.md)
+retains the fixed workload boundaries, matched ratios, arm medians,
+observed spread and reproduction.
+
+The [bounded private keyed write set](../spec/models/v3-sparse-transaction-write-set.md)
+keeps exact stable RowId edits against a verified owner. A fixed-work
+point or primary range UPDATE has the original ordered evaluation and
+logical work outcomes, including gapped RowIds. Up to 64 unchanged-key
+replacements share one physical directory path-copy batch. At 100,000
+rows the preparation median falls from 43.673–44.176 ms to 76.875–81.625 µs
+for single UPDATE, and from 60.321–61.442 ms to 623.750–629.708 µs for batch
+UPDATE. Its measurement includes checked SQL preparation in the explicit
+transaction. The following table separates this phase from complete
+durable mutation time.
+
+| Indicator, 100,000 rows and three attempts per process | V3 delta | V3 consolidated | External reference |
+| --- | ---: | ---: | ---: |
+| Single UPDATE execute P50 | 76.875 µs | 81.625 µs | 7.917 µs |
+| Single UPDATE total P50 | 11.665 ms | 12.258 ms | 11.931 ms |
+| Single INSERT total P50 | 11.599 ms | 11.327 ms | 12.002 ms |
+| Single DELETE total P50 | 10.938 ms | 10.912 ms | 11.965 ms |
+| Batch UPDATE execute P50 | 623.750 µs | 629.708 µs | 34.083 µs |
+| Batch UPDATE total P50 | 14.127 ms | 13.357 ms | 11.953 ms |
+| Batch INSERT total P50 | 101.088 ms | 100.034 ms | 11.919 ms |
+| Batch DELETE total P50 | 112.762 ms | 114.802 ms | 12.002 ms |
+| Process attributed writes | 167.719 MiB | 195.180 MiB | 0.477 MiB |
+| Process peak RSS | 25.672 MiB | 25.859 MiB | 23.594 MiB |
+
+Batch INSERT preparation improves to about 226 µs, while its ordinary
+full-replacement commit nearly doubles to about 100 ms. Its total
+regresses, and batch DELETE remains substantially slower than reference.
+At 1,000 rows batch UPDATE total also regresses, while the six single
+mutation P99 medians are below reference and process attributed writes
+decline by roughly 18%. At 10,000 rows all three single mutation total
+medians are below reference in both layouts.
+
+The [typed scalar binding](../spec/models/borrowed-select-input.md#execution-private-bound-scalar-roots),
+[fused row scan](../spec/models/v3-paged-ordered-and-aggregate-select.md#fused-native-row-filter-and-direct-projection)
+and [resident signed join runs](../spec/models/relational-joins.md#resident-signed-run-lookup)
+retain the original work and result ownership contracts. In the 10,000-row
+three-relation JOIN the total duration reaches 57.271 and 80.250 µs against
+20.562 µs for reference, with matched duration ratios 0.946 and 0.939.
+At 100,000 rows grouped JOIN is near reference, ordering and ranking are
+faster in both layouts, and analytical RSS remains around 37 MiB against
+26.516 MiB. Other analytical controls change little.
+
+[Contiguous overflow](../adr/0079-v3-contiguous-text-overflow.md) removes
+128 MiB of logical main-file extent from each 1 GiB partitioned TEXT
+layout. The measured scans with reopen and verification are 0.406 and
+0.397 s against 0.416 s for reference. This profile retains one observation
+per arm across 32 independent 32 MiB partitions; timing variations require
+additional pairs. At 10,000 inline TEXT rows, point misses are around
+1.6 µs against 4.5 µs for reference. Hits, range and predicates remain
+above reference.
+
+At one million rows and 30 columns, SQL loading reaches 347,592 and
+348,345 rows/s versus 312,870. Commit/checkpoint remains about 595 ms
+against 113.055 ms, and main extent remains 129.797 and 259.734 MiB versus
+89.723 MiB. Eight-reader throughput remains 447,699 and 360,503 op/s
+against 356,349. Mixed writer throughput including checkpoint remains
+88.01 and 84.34 op/s against 252.03. Complete durable batch publication,
+writer latency, mixed read tails, additional JOIN shapes and TEXT/initial
+scan costs remain priorities.
+
+### Compact redo, typed primary nodes and checked source reuse, 22 December 2026
+
+The [paired native campaign](../../engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md)
+compares the exact alternating-placement baseline at revision
+`d973c77872e37b33c91cf4a1df7c26ce1989d955`. The final candidate manifest is
+`7e996cf1d037825ef6c1045fb31673bd5136d343c6686d86b61848047cee7e53`.
+The offline validator accepted 355 native Release observations across 25
+profiles and recalculated 3,386 statistical rows. The [complete report](../../engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/results.md)
+retains matched ratios, arm medians, observed spread and reproduction.
+
+[Compact resident redo](../adr/0078-v3-compact-resident-wal.md) reduces the
+consecutive stored WAL extent for already admitted small resident plans,
+retaining the complete logical after-images, frame quota and ordinary
+synchronization and recovery authority. Mixed attributed writes decline
+from 7.625 to 4.625 MiB in both layouts, and the 1,000-row CRUD control
+falls from about 229.5 to 156.1 MiB. Mixed writer throughput including
+checkpoint declines to 84.02 and 82.76 op/s from 91.26 and 84.31, versus
+247.88 op/s for reference; mixed write P95 increases. All six single
+mutation P99 arm medians remain below reference, while their P50 remain
+above. Large staged plans retain full framing and the million-row
+commit/checkpoint remains about 5.2 times the reference duration.
+
+[Checked primary-index node reuse](../spec/models/v3-paged-table-read.md#checked-inline-primary-index-node-reuse)
+retains up to four fully checked inline nodes under a qualified binding
+and epoch with their original page requests. The leaf coordinate and
+direct typed encoder controls retain exact native scalar and byte oracles.
+Eight-reader throughput reaches 451,205 and 363,965 op/s versus 369,614
+op/s for reference, with matched ratios 1.402 and 1.314. Mixed read tails
+improve yet remain above reference. Read-only RSS grows about 4–5% between
+paired medians.
+
+The [borrowed multi-TEXT predicate](../spec/models/v3-row-values.md#invariants-and-refinement)
+checks the complete inline stream and its original decoded-byte allowance
+before lending the selected field. At 10,000 rows, point misses reach
+1.625 µs versus 4.604 µs for reference, ordered range about 41 µs versus
+18.104 µs, nonindexed equality 0.951 ms versus 0.502 ms and LIKE about
+1.695 ms versus 0.968 ms. The latter two improve approximately 3× and 2×
+from their immediate prior arm. Main extents are unchanged on the 1 GiB
+partitioned single pair; delta load reaches 4.681 s versus 6.789 s for
+reference, and consolidated reaches 8.370 s. The two scans with reopen
+and verification reach 0.441 and 0.418 s versus 0.389 s.
+
+[Complete bounded dense source reuse](../spec/models/v3-paged-joins.md#native-metadata-and-projected-row-ownership)
+retains exact cells, RowIds and original page debit under the same owner.
+The 10,000-row three-relation JOIN reaches 56.729 and 86.355 µs versus
+20.688 µs for reference, with matched duration ratios 0.777 and 0.598.
+Grouping changes little. At 100,000 rows delta analytical peak RSS rises
+from 28.375 to 37.016 MiB with retained spread and unresolved cause.
+The remaining priorities include durable writer latency, mixed tails,
+TEXT hit/range/predicates, general JOIN and initial reads/residency.
+The protected admission remains inconclusive on host build 26C91, which
+differs from the protected configuration 26B131.
+
+### Alternating commits, retained placement and relative row slots, 22 December 2026
+
+The [paired native campaign](../../engineering/evidence/native-v3-alternating-placement-2026-12-22/README.md)
+compares the exact narrow-row baseline at local archive revision
+`d31846e04f5f00fac4b13ddeea11de848f3f4338`. The final rerun on candidate
+manifest `94992fe0b7588f79dbf2e74657d648c0ed4060dcc0ef48d5aad50609e271bf34`
+completed 355 independent observations across 25 profiles; the validator
+recalculated 3,386 statistics. An earlier oracle-valid run's timing and
+resource observations were excluded when an independent workspace build
+overlapped measurement. The [complete report](https://github.com/gipidevdor/GlifiStore/blob/2444dcb36d17d19d6eddf77a39c21f186ceea48d/engineering/evidence/native-v3-alternating-placement-2026-12-22/results.md)
+retains the final paired observations and exact reproduction evidence.
+
+[Alternating anchor installation](../adr/0075-v3-alternating-durable-anchors.md)
+requires three ordinary full file synchronizations while retaining exact
+complete WAL recovery authority, predecessor binding and dual recovery
+repair. At 10,000 rows with seven readers and one writer, the writer rate
+including checkpoint reaches 85.91 and 81.28 op/s (matched improvements
+1.444× and 1.320×), versus 230.18 op/s for reference. Each complete single-mutation
+P99 at 1,000 rows is lower than reference. Its full-operation P50 remains above reference,
+and the attributed process writes and mixed read tails retain substantial gaps.
+
+[Relative row slots](../adr/0077-v3-compact-row-page-slots.md) reduce the
+million-row × 30-column main-file logical extent from 143.344 to 129.797
+MiB and 273.281 to 259.734 MiB, versus 89.723 MiB for reference. SQL load
+rates reach 356,133 and 358,620 rows/s against 310,771 rows/s; complete
+delta load reaches 294,781 rows/s against 299,843. The bounded NEON
+relative-coordinate control is 2.76–2.95× faster for 64–776 slots in
+isolated paired measurements with exact scalar oracles.
+
+[Retained row-backed placement](../adr/0076-v3-retained-row-placement.md)
+reduces the consolidated TEXT phase at 10,000 rows from 38.008 to
+11.383 ms. On the single paired 1 GiB partitioned TEXT control,
+consolidation decreases from 8.013 to 0.661 s, consolidated loading
+from 16.333 to 8.411 s and main extent from 2,570 to 1,288.5 MiB.
+Scan including reopen and verification reaches 0.444 and 0.411 s
+versus 0.422 s for reference. Peak RSS remains approximately 56.6–56.8 MiB
+versus 46.5 MiB; the single pair requires repetition to resolve differences.
+
+The [terminal grouped JOIN proof](../spec/models/v3-paged-joins.md#replay-only-changes-of-comparison-topology)
+reuses exact comparison topology and debit. Grouped JOIN at 100,000 rows
+reaches 25.639 and 27.417 ms from 30.363 and 31.939 ms, versus 23.761 ms
+for reference. At 10,000 rows grouping and three-relation JOIN retain
+larger gaps. The remaining optimization priorities include durable image
+traffic, mixed read tails, nonindexed TEXT predicates, multi-relation JOINs,
+initial reads and analytical residency. The protected admission remains
+inconclusive on the measured host build 26C91, which differs from the
+protected configuration 26B131.
+
 ### Narrow rows, TEXT execution and durable I/O, 22 December 2026
 
-The [new paired native campaign](../../engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md)
+The [new paired native campaign](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md)
 compares the exact compact-overlap native source at local archive revision
 `c10331cd26c2d4dcdd9d8b63ac368c1a7a302d6f`. All 355 observations
 across 25 profiles passed their exact workload oracles and the independent
-validator recalculated 3,386 statistical rows. The [complete report](../../engineering/evidence/native-v3-narrow-text-durability-2026-12-22/results.md)
+validator recalculated 3,386 statistical rows. The [complete report](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/results.md)
 retains source and binary identities, workloads, matched statistics,
 resource counters and observed spread.
 

@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+# ROOT is the shared source checkout, ITERATION a new private local directory,
+# EVIDENCE the retained campaign directory, and PRIOR_EVIDENCE the preceding
+# compact-redo campaign. Recreate the local measured predecessor from exact
+# accepted bytes and the recorded commit metadata before the paired run.
+git worktree add --detach "$ITERATION/prior" d973c77872e37b33c91cf4a1df7c26ce1989d955
+(cd "$ITERATION/prior" && gzip -dc "$PRIOR_EVIDENCE/candidate-source.patch.gz" | git apply --binary)
+(cd "$ITERATION/prior" && shasum -c "$PRIOR_EVIDENCE/candidate-source-sha256.txt")
+# Reconstruct the actual temporary prior commit in the disposable prior checkout.
+(cd "$ITERATION/prior" && git add -- CMakeLists.txt src tests)
+(cd "$ITERATION/prior" && git write-tree)
+# Expected tree: a1960b9de6cf4fe06b79c52b24ba1139d5af9633.
+(cd "$ITERATION/prior" && GIT_AUTHOR_NAME='GlifiStore qualification' GIT_AUTHOR_EMAIL='qualification@localhost' GIT_AUTHOR_DATE='1797966528 +0100' GIT_COMMITTER_NAME='GlifiStore qualification' GIT_COMMITTER_EMAIL='qualification@localhost' GIT_COMMITTER_DATE='1797966528 +0100' git commit-tree a1960b9de6cf4fe06b79c52b24ba1139d5af9633 -p d973c77872e37b33c91cf4a1df7c26ce1989d955 -m 'Reconstruct accepted native V3 source for paired qualification')
+# Expected commit: 6067da5dc5d98fa567c17321aae67f415b98cbb9; the raw metadata is retained.
+(cd "$ITERATION/prior" && git reset --mixed 6067da5dc5d98fa567c17321aae67f415b98cbb9)
+(cd "$ITERATION/prior" && git status --porcelain)
+git worktree add --detach "$ITERATION/candidate" d973c77872e37b33c91cf4a1df7c26ce1989d955
+(cd "$ITERATION/candidate" && gzip -dc "$EVIDENCE/candidate-source.patch.gz" | git apply --binary)
+# Select the reconstructed prior commit only in the disposable candidate checkout.
+(cd "$ITERATION/candidate" && git reset --soft 6067da5dc5d98fa567c17321aae67f415b98cbb9)
+(cd "$ITERATION/candidate" && shasum -c "$EVIDENCE/candidate-source-sha256.txt")
+# The full repository documentation/traceability snapshot supplies the corresponding
+# updated models, evidence and documentation fixtures for the integrated test suite.
+export CLANG_FORMAT="$ROOT/.tools/venv/bin/clang-format"
+(cd "$ITERATION/candidate" && scripts/dev.sh format && scripts/dev.sh format-check)
+# Configure each source with its respective BUILD location.
+cmake --preset release -G Ninja -B "$BUILD" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$PRIOR_BUILD" --parallel 5 --target glifistore_reference_scale glifistore_reference_workloads glifistore_reference_concurrency glifistore_reference_large
+cmake --build "$CANDIDATE_BUILD" --parallel 5 --target all glifistore_reference_scale
+"$CANDIDATE_BUILD/glifistore_assurance" "$CANDIDATE_SOURCE" --write-generated
+ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 3
+# Run from candidate with builds and worker jobs quiescent.
+python3 -B engineering/paired_system_campaign.py run --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" --candidate-build "$CANDIDATE_BUILD" --scratch /private/var/tmp --output "$ITERATION/paired-results" --mode full --large-mib 1024
+python3 -B engineering/paired_system_campaign.py verify "$ITERATION/paired-results" --prior-source "$PRIOR_SOURCE"
+python3 -B engineering/paired_system_report.py "$ITERATION/paired-results"
+# Compile the same pinned-formatted owned reclamation probe for each source and build.
+clang++ -O3 -DNDEBUG -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result -I "$SOURCE/src" -I "$SOURCE/include" -I "$SOURCE/benchmarks" "$EVIDENCE/reclamation_probe.cpp" "$BUILD/libglifistore_engine.a" "$BUILD/libglifistore_storage.a" "$BUILD/libglifistore_grammar.a" "$BUILD/libglifistore_foundation.a" -framework CoreFoundation -o "$PROBE"
+python3 -B "$EVIDENCE/reclamation_campaign.py" --prior "$PRIOR_PROBE" --candidate "$CANDIDATE_PROBE" --scratch /private/var/tmp --output "$ITERATION/reclamation-results"
+# After measurements, reuse the candidate build for sanitizer and race configurations.
+cmake --preset sanitizers -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target all glifistore_reference_scale
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 3
+cmake --preset analyze -G Ninja -B "$ITERATION/analysis" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$ITERATION/analysis" --parallel 3 --target glifistore_static_checks
+cmake --preset tsan -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target glifistore_race_checks
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$CANDIDATE_BUILD" -L concurrency --output-on-failure --no-tests=error -j 1
+# Protected native performance admission was inconclusive on build 26C91,
+# while the fixed contract requires macOS build 26B131.

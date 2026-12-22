@@ -323,6 +323,58 @@ endpoints, repeated absent and present keys, slot collisions, NULL and
 outer duplicates, exact comparison-budget rejection and the first output
 limit error against the ordinary matcher.
 
+### Resident signed run lookup
+
+The same single signed equality matcher can bind an inline right-key
+array for independent joins with at most 64 right rows, at least sixteen
+left rows and at least two left rows per right row on the qualified
+comparison implementation. This also admits short stages of a relational
+FROM tree. Right keys remain checked in encounter order and the original
+right ordinal sort remains charged, including every comparison and its
+ordinary exhaustion outcome.
+
+After an ordinary successful sort with resident signed right keys and a
+resident ordinal permutation, the common run matcher can construct a dense
+lookup witness. Both owners are immutable until the join stage finishes.
+The signed minimum and maximum determine the span through unsigned
+subtraction of their bit patterns in the monotone signed order. Admit at
+most 4096 slots, at most four slots per present right ordinal, and at least
+four left probes per slot. The first 64 slots fit inline. A larger table
+uses optional bounded storage; allocation decline leaves the existing
+matcher and its original work. No lookup slot borrows an operand cell.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Complete admitted ordinal sort | Inspect already checked resident signed endpoints. Admit the bounded span before allocating slots. | A checked dense coordinate system or the ordinary match route. |
+| Prepare private runs | For each integer in the span, observe the same qualified native lower bound through an uncharged comparator over the immutable sorted keys. Find the end of the equal run and record both ordinal coordinates and the observed lower-bound comparison count. Record empty endpoint runs for all keys strictly outside the span. | Exact witness for every possible signed probe, including absent keys, duplicates and extreme signed values. No source or scratch read, SQL debit, pair emission or delayed error. |
+| Reach a left probe | Charge its original visit and obtain the checked key. NULL skips lookup. Compare the signed key to the endpoints before deriving its dense unsigned offset. | Same accepted ordinal interval, or an ordinary lookup after declined preparation. |
+| Replay a run | Debit the original lower-bound comparisons, then one equality comparison immediately before each ordinary pair admission, and one trailing mismatch if the run ends before the permutation. | Original sequence of pair and NULL-extension admissions, work exhaustion and first SQL failure. |
+| Retire | Release the table with the sorted permutation. | No cache crosses a stage or snapshot boundary. |
+
+The native lower-bound count depends on the admitted signed probe and the
+unchanged permutation. Equal-key run endpoints are monotone in that
+permutation. For probes below the minimum, every less-than comparison is
+false, just as for the minimum; for probes above the maximum every
+comparison is true. These witnesses can settle the lower-bound debit in
+one operation since no other checked SQL action occurs during that search.
+Emission and the trailing mismatch remain separate checked steps. The
+operator uses the existing sparse recent-run witness on qualifying skewed
+inputs when the dense span declines. Other typed keys, unqualified
+comparison libraries, physical paged key vectors and parallel terminal
+counts retain their original routes. All key acquisition, sort, result
+and outer-preservation contracts remain authoritative.
+
+For L left rows, R right keys, M matching pairs and admitted span S <= 4R,
+the additional preparation takes O(S log(R+1)) resident comparisons and
+O(S) slots bounded independently of the table limit. Successful matching
+takes O(L+M) after the original O(R log(R+1)) sort. Acquisition remains
+O(L+R) key reads. The combined bound is O(R log(R+1)+L+M) plus the original
+output payload work and its storage. Sparse ranges and declined allocation
+have the ordinary logarithmic matching bound. No dense index is retained
+in the catalog or incrementally maintained. Verify dense and sparse keys,
+NULLs, duplicate order, gaps, signed endpoints, all outer modes, chained
+stages, row-bound and work/error precedence against ordinary execution.
+
 ### Parallel packed key cardinality
 
 The bound packed terminal COUNT qualifies when the independent join has

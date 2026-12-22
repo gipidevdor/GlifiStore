@@ -5,6 +5,7 @@
 
 #include "storage/paged/epochs.hpp"
 #include "storage/paged/overflow.hpp"
+#include "storage/paged/primary_index.hpp"
 #include "storage/paged/rows.hpp"
 #include "storage/paged/wire.hpp"
 
@@ -153,6 +154,10 @@ class File {
     [[nodiscard]] Result<RowDirectoryView> read_snapshot_row_directory(const RootEpoch& epoch, PageRef ref,
                                                                        std::uint64_t table,
                                                                        PageImage& scratch) const;
+    /// Validate the index envelope and node once. External keys use the caller's checked reader.
+    [[nodiscard]] Result<PrimaryIndexView>
+    read_snapshot_primary_index(const RootEpoch& epoch, PageRef ref, PrimaryIndexBinding binding,
+                                PageImage& scratch, const PrimaryIndexPageReader& reader) const;
     /// Validate the index envelope and owner once in caller-owned private scratch.
     [[nodiscard]] Result<OverflowIndexView> read_snapshot_overflow_index(const RootEpoch& epoch, PageRef ref,
                                                                          OverflowOwner owner,

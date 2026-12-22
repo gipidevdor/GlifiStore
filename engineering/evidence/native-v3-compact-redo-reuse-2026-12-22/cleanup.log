@@ -1,0 +1,9 @@
+Native task workspace allocated size before cleanup: 2894152 KiB.
+Task-control scratch allocated size before cleanup: 7296 KiB.
+Old narrow-row campaign removed 823296 allocated bytes after public archive byte verification.
+Volume before cleanup: /dev/disk3s5   482797652 181738164 276208540    40% 2683985 2762085400    0%   /System/Volumes/Data
+Removed empty duplicate generated directory pages 5.
+Removed unused empty publication lock after the local page build completed.
+Removed measured task workspace and scratch allocation: 2901448 KiB (2.767 GiB).
+Volume immediately after cleanup: /dev/disk3s5   482797652 178838324 279108380    40% 2672040 2791083800    0%   /System/Volumes/Data
+Retained accepted paired results, native probe sources and measurements, correctness and quality logs, local generated documentation, source archive refs and active dependencies. Removed the superseded isolated CRUD raw and statistical observations with the task scratch.

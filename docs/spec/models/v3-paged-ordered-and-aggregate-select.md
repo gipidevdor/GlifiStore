@@ -274,29 +274,73 @@ additional native scale controls cover larger sources and ordinary
 fallbacks. A disjoint interval continues to require no selected data read.
 [Paired native observations](../../../engineering/evidence/native-v3-contiguous-read-2026-12-19/README.md).
 
-An ordinary scalar TEXT range can use the same checked inline TEXT shape as
-negative primary lookup. Prepare the range from the ordinary bound residual
-and apply a pure binary comparison over the identified column, with the
-ordinary inclusive or exclusive endpoints. The comparison borrows only a
-checked record or a complete fallback row. Its results are private until the
-ordinary row, cell and byte admissions succeed. A selected inline row is
-materialized and admitted through the ordinary decoder on the same record.
-An excluded inline row settles the same charges without allocation, then
-returns its text length. A declined view uses the full decoder first.
+An ordinary scalar TEXT range or bound direct TEXT comparison/pattern
+predicate can use the same checked inline TEXT shape as negative primary
+lookup. Prepare the range or predicate from the ordinary bound residual.
+On a complete admitted nonnullable inline row, the cursor settles all row,
+cell and byte charges before lending the selected TEXT for the synchronous
+matcher. The range uses its existing pure binary comparison and inclusive
+or exclusive endpoints. Equality, inequality and bound LIKE/SIMILAR use
+the same text matcher as the owning residual, with the original root and
+leaf debit, constant pattern preparation, decoded subject validation and
+ordered comparison/matching debit. A matcher failure returns the same
+diagnostic after the ordinary materialization attempt on that row, which
+preserves the earlier owning row allocation failure if one occurs. A declined
+view uses the full decoder first. A successful exclusion needs no owning
+row; a selected row uses the same typed decoder and transfers the original
+owned values without a second catalog debit.
 
 Each successful step reports the length and either one owning selected row
-or an exclusion. The executor debits the original seven units and the
-combined two length charges before appending or making another read. The
-same comparison and charge apply to the owning residual. The current sort,
+or an exclusion. For the range the executor debits the original seven units
+and combined two length charges before appending or making another read.
+For a direct comparison or pattern predicate the debit is consumed by its
+ordinary bound matcher after reader admission and before the next row.
+The same matcher state and charge apply to the owning residual. Nullable
+and other declined schemas retain the ordinary SQL NULL and fallback laws.
+The current sort,
 slice, DISTINCT staging and early stop consume only the admitted rows. An
 error rejects the scan before visiting any later record. Grouping and
 ranking scans retain the ordinary ordinal-bearing path. All original page
 requests and fallback diagnostics remain in order. With R rows, C columns,
 L bytes examined by TEXT comparisons and M selected rows, the inline
-strategy requires O(RC + L) validation and comparison work plus O(MC)
-cell materialization and the checked matching payload bytes. Additional
+strategy requires O(RC + L) validation and matching work for direct binary
+comparisons, with L accounting for visited comparison bytes, plus O(MC)
+cell materialization and the checked matching payload bytes. Pattern matching
+retains its existing bounded per-subject validation, pattern and comparison
+costs including long/invalid input and the first SQL failure. Additional
 strategy state is constant and does not retain record views between steps.
 Actual allocation failure remains possible on paths that allocate.
+
+### Fused native row filter and direct projection
+
+An ordinary ungrouped, unranked, non-DISTINCT scalar statement can use
+the existing checked dense BIGINT row source when a bound local BIGINT
+predicate and every projection are direct ordinals. Admit a schema of
+nonnullable BIGINT columns within the inline width, an output width
+within that same fixed bound and a source large enough to reach the
+ordinary row block threshold. An already projected segment input, admitted
+direct indexed point/window, expression projection or unsupported source
+retains its existing strategy. The signed predicate selects its ordinary
+comparison law once, including known-NULL or presence outcomes.
+
+| State and guard | Action | Observable outcome |
+| --- | --- | --- |
+| Admitted next row | Use the complete checked dense row reader; borrow the checked inline stream or the same decoded native scratch. Settle the original source row, cell, page and byte allowances. | One reached native row or ordinary first storage failure. |
+| Reached checked row | Consume the exact predicate debit and read the selected predicate lane. Exclude a nonmatch without constructing an owning row or decoding its unused inline lanes. | Same selection and logical work as the owning evaluator. |
+| Match | In the streaming route settle OFFSET first. Admit the original output row/cell limits; its fixed nonnull width proves the byte limit before consuming the complete direct projection debit. Gather only the original projected ordinals into bounded native scratch and transfer through the existing `SelectRows` stage. | Same encounter sequence, duplicate projection lanes, owning output, spool failure or work rejection. Stop at the same reached FETCH boundary. |
+
+No later source row is read before the current predicate, projection and
+result-stage outcomes are settled. The typed carrier has no unchecked
+signed payload patterns and does not permit omitting a reached malformed
+tag or row-byte constraint. Its ordinary decoder controls declined
+carriers. The fused operator still uses the original result storage,
+sorting and slicing routes and publishes a completed page reader. For R
+reached rows, C source columns, M matches and W output columns, work is
+O(RC + MW), including all tag checks, with only bounded native scratch
+of at most two inline-width arrays. Retained output and spill bounds are
+unchanged. This is the row-ordered pipeline of the shared typed operators;
+multi-row vector admission requires a separate complete prefix/failure
+proof before reading ahead.
 
 ### Completed short TEXT primary-order observation
 

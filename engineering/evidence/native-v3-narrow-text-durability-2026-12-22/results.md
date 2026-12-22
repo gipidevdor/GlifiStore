@@ -3,7 +3,9 @@
 355 osservazioni indipendenti accettate in 25 profili completi.
 Revisione di base `c10331cd26c2d4dcdd9d8b63ac368c1a7a302d6f`. Manifesto candidato `51e3268ae79d383585a694e017157423fc980a0d1f8ce437b350f2b143b03795`.
 
-[Tabella CSV completa](paired-summary.csv) · [Dati grezzi](paired-raw.jsonl.gz) · [Ambiente e identità](environment.json) · [Comandi](commands.jsonl) · [Esito](outcome.json)
+[Tabella CSV completa](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/paired-summary.csv) · [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/paired-raw.jsonl.gz) · [Ambiente e identità](environment.json) · [Comandi](commands.jsonl) · [Esito](outcome.json)
+
+I risultati originali appartengono al commit pubblicato `07b0ef413875d81167f2eb060b1f56134d8b42a4` e coincidono con la revisione sorgente locale `d31846e04f5f00fac4b13ddeea11de848f3f4338`. Il [record della campagna](README.md) riporta i comandi `git show` per recuperare gli oggetti originali.
 
 Le osservazioni ruotano i cinque bracci sullo stesso host Apple nativo Release, con i medesimi input, confini e oracoli. I confronti sono mediane separate delle osservazioni indipendenti. C/P mostra la mediana dei rapporti candidato/precedente delle coppie, seguita dal minimo e massimo osservati. Per le latenze e le risorse un rapporto sotto 1 indica riduzione. Per il throughput un rapporto sopra 1 indica incremento. Le misure di CPU, energia e traffico I/O sono attribuite al processo. P95 e P99 descrivono le popolazioni di campioni ammesse. Le misure di recupero riguardano il processo, e la grande estensione riguarda partizioni distinte, con cache fisica gestita dal sistema operativo.
 

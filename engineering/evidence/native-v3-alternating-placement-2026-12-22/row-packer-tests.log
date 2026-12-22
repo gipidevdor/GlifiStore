@@ -1,0 +1,15 @@
+Test project /private/var/tmp/glifistore-commit-gap.XXGyGgYV/candidate-release
+    Start 112: native_format
+1/2 Test #112: native_format ....................   Passed    3.60 sec
+    Start  38: paged_catalog_writer
+2/2 Test  #38: paged_catalog_writer .............   Passed    1.89 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+concurrency    =   1.89 sec*proc (1 test)
+quick          =   5.48 sec*proc (2 tests)
+storage        =   1.89 sec*proc (1 test)
+tooling        =   3.60 sec*proc (1 test)
+
+Total Test time (real) =   5.49 sec

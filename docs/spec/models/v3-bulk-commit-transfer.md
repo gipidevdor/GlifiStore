@@ -12,6 +12,8 @@ installs the identical after-images at their admitted addresses. Frame
 identity, checksum inputs, zero padding and synchronization retain their
 ordering within the admitted publication mode. This transfer strategy
 composes with the [mirrored and alternating anchor protocol](v3-alternating-durable-anchors.md).
+The [compact resident redo](v3-compact-resident-wal.md) mode also preserves
+the complete logical sequence while reducing the consecutive stored length.
 The live caller lends immutable complete page images for the entire
 synchronous commit and serializes access to the locked file pair.
 

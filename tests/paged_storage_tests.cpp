@@ -245,19 +245,28 @@ TestImage root_set(TestIdentity identity, TestRoot root, std::uint64_t catalog, 
 }
 
 /// Encode an alternating RootSet with no content roots and an exact predecessor descriptor.
-TestImage alternating_root_set(TestIdentity identity, TestRoot root, TestRoot previous) {
-    std::array<std::byte, 104> body{};
+TestImage alternating_root_set(TestIdentity identity, TestRoot root, TestRoot previous,
+                               paged::PageRef catalog = {}, std::uint64_t reserve_id = 0) {
+    std::array<std::byte, 112> body{};
     store(body, 0, root.generation);
     store(body, 8, root.high_water);
+    store(body, 16, catalog.id);
+    store(body, 24, catalog.birth);
     store(body, 66, root.mode, 1);
-    if (previous.generation == 0) {
-        return page(identity, 1, root.root, root.generation, std::span{body}.first<72>());
+    auto extent = std::size_t{72};
+    if (reserve_id != 0) {
+        store(body, 64, 1, 2);
+        store(body, extent, reserve_id);
+        extent += 8;
     }
-    store(body, 72, previous.root);
-    store(body, 80, previous.generation);
-    store(body, 88, previous.high_water);
-    store(body, 96, previous.mode, 1);
-    return page(identity, 1, root.root, root.generation, body);
+    if (previous.generation == 0) {
+        return page(identity, 1, root.root, root.generation, std::span{body}.first(extent));
+    }
+    store(body, extent, previous.root);
+    store(body, extent + 8, previous.generation);
+    store(body, extent + 16, previous.high_water);
+    store(body, extent + 24, previous.mode, 1);
+    return page(identity, 1, root.root, root.generation, std::span{body}.first(extent + 32));
 }
 
 /// Builds a checkpoint from two identical root images followed by the supplied pages.
@@ -324,6 +333,32 @@ std::vector<std::byte> redo(TestIdentity identity, TestRoot base, TestRoot targe
     store(footer, 16, pages.size());
     seal_footer(bytes);
     return bytes;
+}
+
+/// Build compact bytes independently, sealing the footer over the complete reconstructed frames.
+std::vector<std::byte> compact_redo(TestIdentity identity, TestRoot base, TestRoot target,
+                                    std::span<const TestImage> pages) {
+    auto logical = redo(identity, base, target, pages);
+    std::size_t extent = 0;
+    for (const auto& image : pages) {
+        extent += kFramePrefixBytes + kPageHeaderBytes + static_cast<std::size_t>(load(image, 40, 4));
+    }
+    auto header = std::span{logical}.first(kWalHeaderBytes);
+    store(header, 110, 1, 1);
+    store(header, 112, extent);
+    store(header, 104, 0, 4);
+    store(header, 104, checksum(header), 4);
+    seal_footer(logical);
+    std::vector<std::byte> compact;
+    compact.reserve(kWalHeaderBytes + extent + kFooterBytes);
+    compact.append_range(header);
+    for (std::size_t index = 0; index < pages.size(); ++index) {
+        const auto size =
+            kFramePrefixBytes + kPageHeaderBytes + static_cast<std::size_t>(load(pages[index], 40, 4));
+        compact.append_range(std::span{logical}.subspan(kWalHeaderBytes + index * kFrameBytes, size));
+    }
+    compact.append_range(std::span{logical}.last(kFooterBytes));
+    return compact;
 }
 
 struct RecoveryFixture {
@@ -1700,6 +1735,152 @@ struct AlternatingFixture {
     }
 };
 
+struct CompactWalFixture {
+    TestIdentity identity{std::byte{0x82}, std::byte{0x16}};
+    TestRoot base{1, 1, 1};
+    TestRoot target{2, 4, 4, 1};
+    std::array<TestImage, 1> original{root_set(identity, base, 0, 0)};
+    std::array<TestImage, 3> added{
+        page(identity, 3, 2, 2, std::array{std::byte{0x54}, std::byte{0x37}}),
+        page(identity, 7, 3, 2,
+             [] {
+                 std::array<std::byte, kPageBytes - kPageHeaderBytes> payload{};
+                 payload.front() = std::byte{0x85};
+                 payload.back() = std::byte{0x63};
+                 return payload;
+             }()),
+        alternating_root_set(identity, target, base, {2, 2}),
+    };
+
+    [[nodiscard]] std::vector<std::byte> base_main() const {
+        return checkpoint(identity, base, original);
+    }
+
+    [[nodiscard]] std::vector<std::byte> target_main(bool recovered) const {
+        const std::array all{original.front(), added[0], added[1], added[2]};
+        return recovered ? checkpoint(identity, target, all)
+                         : alternating_checkpoint(identity, target, base, all);
+    }
+
+    [[nodiscard]] std::vector<std::byte> complete_wal() const {
+        return compact_redo(identity, base, target, added);
+    }
+};
+
+/// Verify compact and ordinary redo recover the same full main bytes; reject malformed geometry.
+void compact_wal_recovery(const Scratch& scratch) {
+    const CompactWalFixture fixture;
+    const auto path = scratch.path("compact-wal-recovery");
+    const auto log = wal_path(path);
+    const auto base = fixture.base_main();
+    const auto compact = fixture.complete_wal();
+    const auto ordinary = redo(fixture.identity, fixture.base, fixture.target, fixture.added);
+    require(compact.size() + kPageBytes <= ordinary.size(), "compact redo removes its exact zero suffixes");
+    write_file(path, base);
+    write_file(log, {});
+    auto file = take(paged::File::open(path));
+    success(file->commit(wire_anchor(fixture.identity, fixture.target), fixture.added));
+    file.reset();
+    expect_pair(path, fixture.target_main(false), {});
+    for (const auto* archive : {&compact, &ordinary}) {
+        write_file(path, base);
+        write_file(log, *archive);
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) == wire_anchor(fixture.identity, fixture.target),
+                "either complete redo mode recovers the exact target");
+        file.reset();
+        expect_pair(path, fixture.target_main(true), {});
+    }
+    for (const auto length : {std::size_t{79}, std::size_t{kWalHeaderBytes}, compact.size() - 1}) {
+        write_file(path, base);
+        write_file(log, std::span{compact}.first(length));
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) == wire_anchor(fixture.identity, fixture.base),
+                "incomplete compact redo cannot install a target");
+        file.reset();
+        expect_pair(path, base, {});
+    }
+    const auto reject = [&](const std::vector<std::byte>& malformed) {
+        write_file(path, base);
+        write_file(log, malformed);
+        const auto opened = paged::File::open(path);
+        require(!opened && opened.error().code == ErrorCode::corruption,
+                "malformed complete compact redo rejects before replay");
+        expect_pair(path, base, malformed);
+    };
+    auto malformed = compact;
+    store(malformed, kWalHeaderBytes + kFramePrefixBytes + 40, kPageBytes, 4);
+    reject(malformed);
+    malformed = compact;
+    malformed[kWalHeaderBytes + kFramePrefixBytes + kPageHeaderBytes] ^= std::byte{1};
+    reject(malformed);
+    malformed = compact;
+    malformed.insert(malformed.end() - static_cast<std::ptrdiff_t>(kFooterBytes), std::byte{});
+    store(malformed, 112, load(compact, 112) + 1);
+    store(malformed, 104, 0, 4);
+    store(malformed, 104, checksum(std::span{malformed}.first(kWalHeaderBytes)), 4);
+    reject(malformed);
+    write_file(path, base);
+    write_file(log, compact);
+    paged::Limits quota;
+    quota.wal_bytes = ordinary.size() - 1;
+    const auto limited = paged::File::open(path, quota);
+    require(!limited && limited.error().code == ErrorCode::limit,
+            "compact physical extent does not bypass the ordinary logical WAL quota");
+    expect_pair(path, base, compact);
+    write_file(log, {});
+    file = take(paged::File::open(path, quota));
+    const auto rejected = file->commit(wire_anchor(fixture.identity, fixture.target), fixture.added);
+    require(!rejected && rejected.error().code == ErrorCode::limit,
+            "compact writer preserves the ordinary pre-arm quota rejection");
+    file.reset();
+    expect_pair(path, base, {});
+}
+
+/// A compact complete redo may reuse only the exact alternating base's witnessed predecessor.
+void compact_wal_alternating_peer(const Scratch& scratch) {
+    const AlternatingFixture fixture;
+    const TestRoot target{3, 4, 1, 1};
+    const std::array frames{
+        alternating_root_set(fixture.identity, target, fixture.base, {3, 3}, 4),
+        page(fixture.identity, 3, 3, 3, std::array{std::byte{0x17}}),
+        page(fixture.identity, 2, 4, 3, {}),
+    };
+    const auto base = fixture.base_main();
+    const auto archive = compact_redo(fixture.identity, fixture.base, target, frames);
+    const std::array all{frames[0], fixture.migrated.front(), frames[1], frames[2]};
+    const auto expected = checkpoint(fixture.identity, target, all);
+    const auto path = scratch.path("compact-wal-alternating-peer");
+    const auto log = wal_path(path);
+    write_file(path, base);
+    write_file(log, std::span{archive}.first(archive.size() - 1));
+    auto file = take(paged::File::open(path));
+    require(take(file->anchor()) == fixture.descriptor(fixture.base),
+            "incomplete compact redo retains the exact alternating pair");
+    file.reset();
+    expect_pair(path, base, {});
+
+    auto damaged = base;
+    std::ranges::copy(std::span{frames.front()}.first<101>(), std::span{damaged}.subspan(kDataStart).begin());
+    write_file(path, damaged);
+    write_file(log, archive);
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == wire_anchor(fixture.identity, target),
+            "complete compact redo authorizes the exact torn predecessor replacement");
+    file.reset();
+    expect_pair(path, expected, {});
+
+    auto forged = base;
+    const TestRoot wrong{1, 2, 1};
+    std::ranges::copy(anchor(fixture.identity, wrong), std::span{forged}.subspan(kPageBytes).begin());
+    write_file(path, forged);
+    write_file(log, archive);
+    const auto rejected = paged::File::open(path);
+    require(!rejected && rejected.error().code == ErrorCode::corruption,
+            "complete compact redo rejects a stale peer differing from the exact predecessor witness");
+    expect_pair(path, forged, archive);
+}
+
 /// Check legacy migration, parity alternation, physical predecessor reuse and exact old owners.
 void alternating_anchor_protocol(const Scratch& scratch) {
     const AlternatingFixture fixture;
@@ -1856,12 +2037,77 @@ void recover_reclaimed_pages(const Scratch& scratch) {
     const auto protected_main = checkpoint(fixture.identity, catalog_base, original);
     const auto forged_wal = redo(fixture.identity, catalog_base, catalog_target, forged_frames);
     write_file(path, protected_main);
+    write_file(wal, {});
+    {
+        const auto file = take(paged::File::open(path));
+        const auto forged_live = file->commit(fixture.descriptor(catalog_target), forged_frames);
+        require(!forged_live && forged_live.error().code == ErrorCode::invalid_argument &&
+                    forged_live.error().message == "paged reclamation overlaps the committed content graph" &&
+                    take(file->anchor()) == fixture.descriptor(catalog_base),
+                "untrusted raw maintenance must independently reject a reached Reserve address");
+        expect_pair(path, protected_main, {});
+    }
+    write_file(path, protected_main);
     write_file(wal, forged_wal);
     const auto forged = paged::File::open(path);
     require(!forged && forged.error().code == ErrorCode::corruption &&
                 forged.error().message == "paged reclamation overlaps the committed content graph",
             "replay rejects a purported Reserve that would overwrite a reached catalog child");
     expect_pair(path, protected_main, forged_wal);
+}
+
+/// A checked live census selects exactly the same bytes as independently admitted raw maintenance.
+void live_reclamation_selection(const Scratch& scratch) {
+    const RetiredRootFixture fixture;
+    const auto path = scratch.path("census-selection");
+    const auto wal = wal_path(path);
+    const TestRoot base{1, 4, 4};
+    const TestRoot target{2, 5, 5};
+    const paged::PageRef catalog{2, 1};
+    const auto identity = fixture.descriptor(base).identity;
+    const std::array original{
+        page(fixture.identity, 7, 1, 1, {}),
+        take(glifistore::detail::encode_catalog_identity_root(catalog, identity, {1, {}})),
+        page(fixture.identity, 7, 3, 1, {}),
+        root_set(fixture.identity, base, catalog.id, catalog.birth),
+    };
+    const std::array<std::uint64_t, 2> absent{1, 3};
+    const std::array frames{
+        page(fixture.identity, 2, absent[0], target.generation, {}),
+        page(fixture.identity, 2, absent[1], target.generation, {}),
+        credit_root(fixture.identity, target, catalog, absent, {base.root, base.generation}),
+    };
+    const auto stable = checkpoint(fixture.identity, base, original);
+    const std::array installed{frames[0], original[1], frames[1], original[3], frames[2]};
+    const auto expected = checkpoint(fixture.identity, target, installed);
+    for (const auto raw : {false, true}) {
+        write_file(path, stable);
+        write_file(wal, {});
+        const auto file = take(paged::File::open(path));
+        if (raw) {
+            success(file->commit(fixture.descriptor(target), frames));
+        } else {
+            require(take(file->reclaim_pages()) == absent.size(),
+                    "the complete census selects precisely the absent addresses");
+        }
+        require(take(file->anchor()) == fixture.descriptor(target),
+                "both maintenance routes publish exactly the same target");
+        expect_pair(path, expected, {});
+    }
+
+    // The catalog boundary still admits an untrusted, well-enveloped but malformed typed page.
+    auto corrupt = original;
+    corrupt[1] = page(fixture.identity, 3, catalog.id, catalog.birth, {});
+    const auto damaged = checkpoint(fixture.identity, base, corrupt);
+    write_file(path, damaged);
+    write_file(wal, {});
+    const auto file = take(paged::File::open(path));
+    const auto rejected = file->reclaim_pages();
+    require(!rejected && rejected.error().code == ErrorCode::corruption &&
+                rejected.error().message == "paged catalog identity envelope does not match" &&
+                take(file->anchor()) == fixture.descriptor(base),
+            "a failed typed census admits no live selection or writes");
+    expect_pair(path, damaged, {});
 }
 
 /// Compare bitmap boundaries and interleaved scratch bands with known absent addresses.
@@ -2777,6 +3023,97 @@ void interrupted_alternating_commit(const Scratch& scratch) {
     expect_pair(path, fixture.target_main(false), {});
 }
 
+/// Observe exact compact stream prefixes, complete recovery and ordinary framing fallback.
+void interrupted_compact_wal(const Scratch& scratch) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const CompactWalFixture fixture;
+    const auto base = fixture.base_main();
+    const auto archive = fixture.complete_wal();
+    const auto target = wire_anchor(fixture.identity, fixture.target);
+    constexpr auto main_begin = kDataStart + kPageBytes;
+    const std::array<CutPoint, 6> cuts{{
+        {"compact-header-cut", true, write, before, 0, 1, 79, false},
+        {"compact-frame-cut", true, write, before, kWalHeaderBytes, 1,
+         kFramePrefixBytes + kPageHeaderBytes + 2 + 19, false},
+        {"compact-footer-cut", true, write, before, archive.size() - kFooterBytes, 1, 19, false},
+        {"compact-wal-sync", true, sync, before, 0, 1, 0, true},
+        {"compact-home-cut", false, write, before, main_begin, 1, kPageBytes + 29, true},
+        {"compact-anchor-cut", false, write, before, 0, 1, 51, true},
+    }};
+    for (const auto& cut : cuts) {
+        const auto path = scratch.path(cut.name);
+        const auto log = wal_path(path);
+        write_file(path, base);
+        write_file(log, {});
+        auto file = take(paged::File::open(path));
+        Injection injection{cut, cut.wal ? log : path};
+        injection.after_wal_arm = cut.wal;
+        fault::Observer observer{&injection, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto outcome = file->commit(target, fixture.added);
+            require(injection.fired && injection.wrote_prefix == (cut.prefix_bytes != 0) && !outcome &&
+                        outcome.error().code == ErrorCode::indeterminate,
+                    cut.name);
+        }
+        file.reset();
+        if (!cut.recovers_target) {
+            const auto prefix = std::span{archive}.first(cut.offset + cut.prefix_bytes);
+            require(read_file(path) == base && std::ranges::equal(read_file(log), prefix),
+                    "interrupted compact writer preserves the exact stored WAL prefix");
+        } else {
+            auto expected = base;
+            const auto successor = fixture.target_main(false);
+            if (!cut.wal && cut.offset == main_begin) {
+                expected.append_range(std::span{successor}.subspan(main_begin, cut.prefix_bytes));
+            } else if (!cut.wal) {
+                expected = successor;
+                std::ranges::copy(std::span{base}.subspan(cut.prefix_bytes, kPageBytes - cut.prefix_bytes),
+                                  expected.begin() + static_cast<std::ptrdiff_t>(cut.prefix_bytes));
+            }
+            expect_pair(path, expected, archive);
+        }
+        file = take(paged::File::open(path));
+        const auto selected = cut.recovers_target ? fixture.target : fixture.base;
+        require(take(file->anchor()) == wire_anchor(fixture.identity, selected),
+                "compact cut reconciles the exact expected generation");
+        file.reset();
+        expect_pair(path, cut.recovers_target ? fixture.target_main(true) : base, {});
+    }
+
+    for (const bool staged : {false, true}) {
+        auto frames = fixture.added;
+        if (!staged) {
+            // A second full page leaves less than a full page of saved bytes.
+            std::array<std::byte, kPageBytes - kPageHeaderBytes> payload{};
+            payload.back() = std::byte{1};
+            frames.front() = page(fixture.identity, 3, 2, 2, payload);
+        }
+        const auto path = scratch.path(staged ? "compact-staged-fallback" : "compact-dense-fallback");
+        const auto log = wal_path(path);
+        write_file(path, base);
+        write_file(log, {});
+        auto file = take(paged::File::open(path));
+        auto source = take(paged::StagedPageImages::create(frames.size()));
+        if (staged) {
+            success(source.append(frames));
+        }
+        const CutPoint cut{"compact-fallback-sync", true, sync, before, 0, 1, 0, true};
+        Injection injection{cut, log};
+        injection.after_wal_arm = true;
+        fault::Observer observer{&injection, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto outcome = staged ? file->commit(target, source) : file->commit(target, frames);
+            require(injection.fired && !outcome && outcome.error().code == ErrorCode::indeterminate,
+                    "ordinary fallback reaches the full WAL synchronization");
+        }
+        file.reset();
+        expect_pair(path, base, redo(fixture.identity, fixture.base, fixture.target, frames));
+    }
+}
+
 /// Cut inside multi-page live transfers and compare both durable states with independent bytes.
 void interrupted_live_windows(const Scratch& scratch, const RecoveryFixture& fixture) {
     using enum fault::Boundary;
@@ -3080,7 +3417,10 @@ int main() {
         recover_retired_root(scratch);
         alternating_anchor_protocol(scratch);
         alternating_anchor_recovery(scratch);
+        compact_wal_recovery(scratch);
+        compact_wal_alternating_peer(scratch);
         recover_reclaimed_pages(scratch);
+        live_reclamation_selection(scratch);
         reclamation_census_windows();
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         interrupted_native_create(fixture);
@@ -3088,6 +3428,7 @@ int main() {
         deferred_empty_wal_sync(scratch, fixture);
         interrupted_native_commit(scratch, fixture);
         interrupted_alternating_commit(scratch);
+        interrupted_compact_wal(scratch);
         interrupted_staged_commit(scratch, fixture);
         interrupted_large_staged_commit(scratch, fixture);
         interrupted_live_windows(scratch, fixture);

@@ -1,0 +1,13 @@
+Test project /private/var/tmp/glifistore-commit-gap.XXGyGgYV/candidate-release
+    Start 112: native_format
+1/2 Test #112: native_format ....................   Passed    3.49 sec
+    Start 107: documentation_policy
+2/2 Test #107: documentation_policy .............   Passed    1.91 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+quick      =   5.39 sec*proc (2 tests)
+tooling    =   5.39 sec*proc (2 tests)
+
+Total Test time (real) =   5.40 sec

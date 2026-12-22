@@ -19,8 +19,9 @@ A lane owns one scalar cache (including its binding, point, range, count,
 sum, grouping and TEXT gap entries) and one relational range cache. The
 first lane is also the writer's existing binding authority. Each lane has
 one mutex admitting a single caller and its binding-cache owner is neither
-copied nor moved. The file-owner mutex admits shared
-SELECT access and exclusive mutation access. The file, lane array, epoch
+copied nor moved. The file-owner mutex admits shared SELECT and
+[private preparation](v3-concurrent-private-preparation.md) access and
+exclusive active-file mutation access. The file, lane array, epoch
 registry and published generation remain owned by the same live database.
 
 | State and guard | Action | Result |
@@ -30,7 +31,7 @@ registry and published generation remain owned by the same live database.
 | Secondary lane under the shared lock | Copy only the first lane's writer-published construction metadata when its weak owner differs. Construction entries are fixed-size values, published only under exclusive file access. | Optional canonical extent belonging to this file and exact published epoch. No shared mutable binding entry, observation, point, window or relational result is copied or borrowed across lanes. |
 | Shared reader, checked retained epoch and caller-owned lane | Execute the ordinary scalar or relational SELECT. Use checked snapshot page, row and directory reads into cursor-private scratch and private result/spool owners. The native positional read never changes the file's seek position or its clean-page cache. Bindings and learned results stay in the held lane. The original owner/generation, resource, parameter and SQL checks still govern every reuse. | Owning result or ordinary first reached diagnostic. Transaction-private rows remain owned by the invoking thread-confined transaction. |
 | SELECT completion, rejection or unwind | Release shared file access after the cursor, private result preparation and borrowed binding state complete; release the lane last. | No shared cache modification by a retired invocation and no leaked admission on failure. |
-| Exclusive mutation, consolidation, commit, file health transition or reclamation | Acquire writer ownership, wait for admitted shared operations to leave the gate, then prepare or publish under exclusive ownership. A prepared [durable transport](v3-durable-read-overlap.md) can temporarily release only the file gate. The writer may access the first lane's binding cache only while holding the exclusive gate. | One unchanged transactional publication authority, ordinary epoch registration/reclamation and poison rules. |
+| Exclusive active-file mutation, commit, file health transition or reclamation | Acquire writer ownership, wait for admitted shared operations to leave the gate, then prepare or publish under exclusive ownership. A prepared [durable transport](v3-durable-read-overlap.md) can temporarily release only the file gate. The writer may access the first lane's binding cache only while holding the exclusive gate. | One unchanged transactional publication authority, ordinary epoch registration/reclamation and poison rules. |
 
 Lane acquisition and file ownership always follow the same order. No
 operator acquires another lane, upgrades shared ownership, or starts an
@@ -64,7 +65,7 @@ queue of internal work, polling or new worker. At most P SELECT operations
 can hold file access concurrently. Clients waiting for a lane retain no
 shared file access. Mutex scheduling and writer or reader fairness are
 properties of the native synchronization implementation; bounded admission
-work and P active readers establish neither FIFO service nor starvation
+work and P active readers or private preparations establish neither FIFO service nor starvation
 freedom. No lock-free assertion is made for SELECT, writer progress or the
 whole database operation. The existing publication handshake and epoch
 lifetime remain independently bounded.

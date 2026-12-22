@@ -12,7 +12,8 @@ An active durable transaction owns a retained epoch, its bounded table
 dependencies, and at most one acknowledged private row owner per changed
 table. A complete row owner consists of checked frames, stable live RowIds,
 logical layout coordinates, and an indexed ordinal directory. A sparse owner
-keeps a checked replacement over its pinned checkpoint. Unlinked scratch
+keeps bounded checked keyed edits over its pinned checkpoint, or a retained
+row placement for physical-only preparation. Unlinked scratch
 has no authority over the database file. Old values read from the retained
 epoch have the same schema and ordering as normal V3 cursor input.
 
@@ -28,7 +29,8 @@ epoch have the same schema and ordering as normal V3 cursor input.
 ## Checked checkpoint reuse
 
 Each database may retain one immutable transaction checkpoint under the
-same commit mutex as its other native source witnesses. The checkpoint
+file gate and the checkpoint-cache admission described by
+[concurrent private preparation](v3-concurrent-private-preparation.md). The checkpoint
 owns the complete admitted catalog metadata and its accounting extent.
 It associates them with the exact file-issued epoch through a weak owner
 reference and holds no additional snapshot pin. Private transactions
@@ -140,25 +142,16 @@ this extension and requests the ordinary complete uniqueness proof. The
 position and validity of the acknowledged prefix remain under the existing
 append checkpoint contract.
 
-## Sparse first UPDATE on a dense RowId domain
+## Bounded keyed mutations and checked point ownership
 
-The transaction can acknowledge a first change to an existing table as a
-retained checkpoint plus one replacement. Admission requires unary non-null
-BIGINT primary equality, fixed-width non-null BIGINT rows of at most 32
-columns, and no assignment to the key. The checked table must be row-backed
-or have a fully consolidated physical BIGINT prefix. The exact catalog
-proof belongs to the retained file and anchor. It establishes row geometry,
-typed values and key coverage, including a complete mapping between index
-keys and live RowIds. When live count equals RowId high water, the checked
-strictly increasing positive identities establish `ordinal = RowId - 1`.
-Other shapes keep the complete candidate evaluator.
-
-| State and guard | Action | Outcome |
-| --- | --- | --- |
-| Checked retained source, eligible UPDATE | Bind parameters, predicate and assignments through the ordinary evaluator. Seek the unary key under the same retained owner. A NULL argument or well-formed absent key selects no rows. | One bound miss or one checked old row and ordinal. |
-| Hit in the dense domain | Debit the skipped predicates through the match, read all RHS values from the original row, coerce in assignment order, then debit the remaining predicates. Finish the parameter-count check. | A private owning replacement of unchanged width, extent and primary key, or the ordinary ordered rejection. |
-| Acknowledged sparse source | Keep the prior epoch alive. The target ordinal can be returned directly. A request for another ordinal builds a bounded ordinary indexed row owner in encounter order and substitutes the same replacement; install the cache only after the complete successful transfer. | One consistent query or write source. A failed transfer leaves the prior replacement available. |
-| Commit or rollback | Use the ordinary dependency and capacity admission. A sole compatible replacement may copy its checked ancestor paths. The general writer can demand the complete row owner and validate its key permutation. Rollback releases the replacement and any derived cache. | The existing WAL outcome and snapshot authority are unchanged. |
+The [bounded keyed write set](v3-sparse-transaction-write-set.md) defines
+admission and settlement for supported insertions, updates and deletions,
+including exact dense ranks, admitted rank-independent update evaluation
+and checked directory path copying. The private owner retains net edits and
+can stream its merged view into the ordinary paged row owner whenever
+an unadmitted mutation or general traversal needs it. Unsupported shapes
+retain the existing bounded complete transformation. The retained physical
+placement owner still follows the separate consolidation contract.
 
 The sparse probe can borrow the descriptor and schema already bound by the
 statement's native cursor. The cursor and private checkpoint retain the same
@@ -178,7 +171,7 @@ the dense RowId minus one. Its index read stays independent of the ordinary
 cursor's traversal state. The logical work and row-byte budgets remain
 separate. Skipping the already checked metadata saves one traversal of the
 name and schema paths and one schema decode, without increasing retained
-space or changing the ordinary route. The file owner serializes the whole
+space or changing the ordinary route. The shared file gate and private lane admission protect the whole
 statement. Independent low-level or compatibility calls still use their
 ordinary point-reader admission.
 
@@ -190,8 +183,8 @@ epoch owner, schema allowance and table name. The cursor debits the
 previously measured metadata requests, checks current file health and
 borrows the immutable schema through a retained binding owner. An absent
 entry performs ordinary binding and can remember its checked metadata.
-The same four-entry cache bounds retained schemas for reads and initial
-UPDATEs. A request using an older pinned epoch may only use its own entry.
+Each four-entry lane cache bounds retained schemas for reads and initial
+mutations. A request using an older pinned epoch may only use its own entry.
 Private table overrides keep their own metadata. A rejected statement
 discards its private candidate while the independent immutable binding can
 remain available to the matching epoch.
@@ -207,10 +200,11 @@ order remain unchanged. Other keys and tighter allowances use the original
 point probe. Pinned predecessors retain their own binding and cannot
 borrow a successor's witness.
 
-With `N` checked rows of width `C`, staging a sparse replacement reads the
-checked index and row paths and allocates `O(C)` payload, plus ordinary
-binding state. Its logical predicate charge remains `3N`, separate from
-physical reads. A later general traversal adds the complete bounded row
+With `N` checked rows of width `C`, staging a singleton sparse replacement
+reads the checked index and row paths and allocates `O(C)` payload, plus
+ordinary binding state. Its equality predicate charge remains `3N`,
+separate from physical reads. The keyed write-set model bounds multi-edit
+preparation and copying. A later general traversal adds the complete bounded row
 stream in `O(NC)` work and scratch plus the ordinary key proof if required
 by the writer. Preparation failure cannot publish an owner or partially
 modify a previous statement. Deferred device read failures in rows outside

@@ -906,8 +906,13 @@ directory and a custom library directory, launched from an overridden prefix.
 
 ## Proposed frontend/planner refinements [P]
 
-The current architecture has no independent bound IR, logical/physical plan graph,
-cost optimizer, join planner or general vector/parallel SQL execution pipeline.
+The current architecture has a [private bound scalar lowering](borrowed-select-input.md)
+for admitted local SELECT expressions. An independent fully bound relational IR,
+logical/physical plan graph, cost optimizer, join planner and general
+vector/parallel SQL execution pipeline remain open.
+The [logical relational accounting proposal](relational-logical-work.md)
+defines the additional contract boundary needed to decouple observable
+work from the physical operator's comparison and scheduling strategy.
 Future implementation must first specify its own modes, failure boundary, data
 invariants and source-to-model refinement obligations. The proposed pipeline is:
 

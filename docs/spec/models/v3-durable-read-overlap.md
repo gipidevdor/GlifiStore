@@ -12,12 +12,13 @@ recovery outcomes remain those of the ordinary V3 commit.
 ## Authority and guarded transitions
 
 The database owns a writer mutex and the shared/exclusive file-metadata gate.
-Every durable mutation, preparation against the file, consolidation and
-reclamation takes writer ownership before exclusive gate ownership. The
+Every active-file mutation, physical commit planning and reclamation takes
+writer ownership before exclusive gate ownership. The
 writer releases the writer mutex only after it has completed its operation
 and any publication or rejection. Read calls admit one of the existing
-bounded SELECT lanes then enter shared gate ownership. They do not acquire
-the writer mutex. The first lane's binding cache remains exclusive to its
+bounded SELECT lanes then enter shared gate ownership. Transaction-private
+mutation and layout preparation use the same [lane admission](v3-concurrent-private-preparation.md).
+They do not acquire the writer mutex. The first lane's binding cache remains exclusive to its
 admitted reader or a writer holding the exclusive gate. No writer accesses
 reader cache entries during released gate ownership.
 

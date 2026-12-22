@@ -92,10 +92,70 @@ bitmap, one 16 KiB transfer page and constant per-band counters, apart
 from the existing typed graph walk. Empty bands need no append window.
 Neither the census buffers nor its unlinked file survive preparation.
 
-Live admission and replay prove nonintersection independently
-against the bounded ordered old-address set, with at most 256 reclaimed
-addresses or 255 when the target also rotates the preceding RootSet.
-The proof never reads a purported dead page to establish its absence.
+Live admission and replay prove nonintersection against the bounded
+ordered old-address set, with at most 256 reclaimed addresses or 255
+when the target also rotates the preceding RootSet. The proof never
+reads a purported dead page to establish its absence. Live maintenance
+may reuse the exact selection proof described below. An ordinary raw
+commit or replay independently traverses the graph.
+
+## Reuse of the live census
+
+[ADR 0080](../../adr/0080-v3-reuse-live-reclamation-census.md) refines
+the successful live maintenance route. The native file owner holds the
+exclusive main and WAL handles and the caller retains serialized mutation
+authority for the whole operation. Take the exact checked base anchor and
+RootSet as immutable local values. Inspect every graph edge and select
+the lowest absent addresses from that same base census. A successful
+selection forms a private synchronous proof carrying the native owner,
+complete base descriptor and RootSet, and the exact sorted selected ID
+prefix. No other API can supply this proof. It names no persisted data
+and outlives neither its local candidate sequence nor its file owner.
+
+| State and guard | Action | Observable outcome |
+| --- | --- | --- |
+| Healthy owner, complete successful inspection and selection | Bind the exact owner, base anchor, base RootSet and nonempty selected sequence. | A private proof of absence for precisely those IDs. A graph or census error returns in the original order, without forming a proof. |
+| Private proof, immutable images encode the successor | Run ordinary commit descriptor, quotas, frame locations, consumed credit and retained Reserve checks, read the target boundary, and recheck the participant horizon. | The original checked transition or pre-arm error. |
+| Reclamation admission, exact proof owner, anchor, RootSet and reclaimed frame IDs match | Verify the ordinary maintenance-only frame and target credit geometry. Discharge graph nonintersection by the successful private selection. | The same valid physical maintenance transition with no second graph read. |
+| Proof absent or any comparison declines | Perform the existing shape and independent graph nonintersection verification. | Original success, first error or rejection. |
+| Arm and install | Use the ordinary durable commit authority with the read gate retained. | Unchanged WAL, main and acknowledgement semantics. The proof cannot be reused after commit returns. |
+| Complete WAL on reopen | Validate the actual base graph and exact reclaimed frames independently. | A checked recovery transition or ordinary corruption/I/O rejection. |
+
+The census's checked read order and deferred scratch-error precedence are
+preserved. The selected ID prefix can only be obtained after every graph
+edge has been successfully verified and private census transfers have
+passed their existing checks. The immutable committed graph cannot
+change under an admitted exclusive owner before arm. A successful proof
+has no authority to accept a different target credit or frame set, an
+earlier generation, a different RootSet or another native owner. External
+writes violating exclusive file ownership are outside that contract.
+The optimization eliminates a redundant physical read of immutable
+bytes, including an I/O failure that could occur solely during that
+unperformed read. The initial reached read still propagates its actual
+failure and no further admission or writes occur. Recovery retains an
+independent physical traversal in every case.
+
+For `R` reached graph references, one live maintenance transition formerly
+read and checked `2R` graph pages after successful candidate selection.
+It now reads and checks `R` with a matched proof. The candidate prefix and
+RootSet comparison add at most `O(C)` comparisons and bounded local
+metadata for `C <= kRootCreditLimit`, with no additional scratch I/O.
+Other boundary, Reserve, WAL and main operations and their quotas still
+apply. A declined proof or raw commit retains the existing extra graph
+walk. Overall worst-case computation remains linear in the reached graph
+and initialized census bands, and sparse or fragmented input uses the
+existing bounded address bands and output limit. The current live census
+contributes at most 4,194,304 graph reads, with an independent ordinary
+proof having the same cap.
+
+Compare identical successful live and raw maintenance publication bytes,
+reached malformed catalog content, a forged reachable Reserve transition
+under raw commit and complete replay, retained participants and the
+existing after-arm synchronization/partial-write failure matrix. Qualify
+latency and residency on the same live graph, selected address sequence,
+native build and durability settings in the actual preceding revision
+and candidate. Separate graph work from durable transport and reclaim
+only an identical number of addresses.
 
 Witnesses must cover a live older reader, released reader, shared content,
 old catalog and row/index/overflow addresses, segment overlays, quota

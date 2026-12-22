@@ -85,6 +85,41 @@ class PagedRetainedPlacement {
     std::size_t rows_;
 };
 
+/// Exact predecessor evidence retained only by the checked sparse transaction owner.
+class PagedSparseWriteWitness {
+  public:
+    [[nodiscard]] const std::shared_ptr<const storage::paged::RootEpoch>& epoch() const noexcept {
+        return epoch_;
+    }
+
+    [[nodiscard]] const storage::paged::TableDescriptor& predecessor() const noexcept {
+        return predecessor_;
+    }
+
+    [[nodiscard]] std::size_t rows() const noexcept {
+        return rows_;
+    }
+
+  private:
+    friend class PagedWorkingCatalog;
+
+    PagedSparseWriteWitness(std::shared_ptr<const storage::paged::RootEpoch> epoch,
+                            storage::paged::TableDescriptor predecessor, std::size_t rows) noexcept
+        : epoch_(std::move(epoch)), predecessor_(predecessor), rows_(rows) {}
+
+    std::shared_ptr<const storage::paged::RootEpoch> epoch_;
+    storage::paged::TableDescriptor predecessor_;
+    std::size_t rows_;
+};
+
+inline constexpr std::size_t kMaxSparseUpdateBatch = 64;
+
+struct PagedSparseUpdatedRow {
+    std::int64_t key;
+    std::uint64_t row_id;
+    std::reference_wrapper<const Row> replacement;
+};
+
 /// Use the same physical placement rule as the ordinary complete replacement.
 [[nodiscard]] bool retains_row_placement(const storage::paged::TableDescriptor& predecessor,
                                          std::size_t live_rows, std::span<const Column> columns);
@@ -107,6 +142,10 @@ struct PagedTableWrite {
     const PagedTableBuffer* private_rows = nullptr;
     /// An admitted placement-only source has neither a row nor a key callback.
     const PagedRetainedPlacement* retained_placement = nullptr;
+    /// Direct sparse preparation and exact predecessor/row-count authority.
+    const PagedSparseWriteWitness* sparse_witness = nullptr;
+    /// Ordered unchanged-key replacements owned by the exact private write set.
+    std::span<const PagedSparseUpdatedRow> sparse_updates{};
 
     [[nodiscard]] Result<PagedWriteRow> read_row(std::size_t ordinal) const {
         return private_rows ? private_rows->read(ordinal) : read(ordinal);

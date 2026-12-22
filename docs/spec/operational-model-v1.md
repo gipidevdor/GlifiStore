@@ -116,7 +116,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Conditional expressions, scalar membership and text matching | [CASE](models/sql-case.md), [IN lists](models/sql-in-list.md), [LIKE](models/sql-like.md); `src/parser/parser.cpp`, `src/execution/executor.cpp` |
 | Joined and derived SELECT sources and read dependencies | [Joined tables](models/relational-joins.md), [query blocks](models/sql-subqueries.md), [transaction observations](models/concurrent-table-writers.md). Authorities are `src/parser/parser.cpp`, `src/core/database.cpp`, `src/execution/executor.cpp` |
 | Named V3 JOIN sources and intermediate rows | [Paged named JOIN execution](models/v3-paged-joins.md). Authorities are `src/core/database.cpp`, `src/execution/executor.cpp` and `src/execution/paged_row_spool.cpp` |
-| Concurrent V3 SELECT authority and cache ownership | [Concurrent V3 SELECT](models/v3-concurrent-select.md). Authorities are `src/core/database.cpp`, `src/core/state.hpp` and `src/catalog/paged_catalog_reader.hpp` |
+| Concurrent V3 SELECT and private preparation authority | [Concurrent V3 SELECT](models/v3-concurrent-select.md), [concurrent private preparation](models/v3-concurrent-private-preparation.md). Authorities are `src/core/database.cpp`, `src/core/state.hpp` and `src/catalog/paged_catalog_reader.hpp` |
 | Concurrent immutable-root reads during durable transfer | [Durable V3 read overlap](models/v3-durable-read-overlap.md). Authorities are `src/core/database.cpp`, `src/core/state.hpp` and `src/storage/paged/file.cpp` |
 | Lateral SELECT scopes and dependent evaluation | [LATERAL derived SELECT](models/sql-lateral.md). Authorities are `src/parser/parser.cpp`, `src/execution/executor.cpp`, `src/execution/packed_bigint_match.hpp` and `src/platform/packed_bigint_match.cpp` |
 | Inline ranking over filtered rows and groups | [Ranking windows](models/sql-ranking-windows.md), [paged dense primary ranges](models/v3-paged-ranking-range.md). Implemented in `src/execution/executor.cpp` |
@@ -135,24 +135,28 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Parallel engine experiment | [Parallel engine benchmark](models/parallel-engine-benchmark.md); `benchmarks/parallel_engine.cpp` |
 | Native SQL latency and process peak RSS | [RSS benchmark](models/select-rss-benchmark.md); `benchmarks/select_rss.cpp` |
 | Public V3 catalog, WAL and recovery | [SQL file authority](models/v3-public-sql-publication.md); `src/core/database.cpp`, `src/storage/paged/file.cpp` |
-| Private V3 writes, cross-table publication and restore | [Private paged SQL](models/v3-private-paged-sql.md), [paged mutation](models/v3-paged-mutation-transform.md), [streamed table replacement](models/v3-streamed-table-replacement.md), [append checkpoint](models/v3-private-append-checkpoint.md) |
+| Private V3 writes, cross-table publication and restore | [Private paged SQL](models/v3-private-paged-sql.md), [bounded keyed write set](models/v3-sparse-transaction-write-set.md), [paged mutation](models/v3-paged-mutation-transform.md), [streamed table replacement](models/v3-streamed-table-replacement.md), [append checkpoint](models/v3-private-append-checkpoint.md) |
 | In-memory primary-key lookup and ordinal ownership | [Memory primary-key lookup](models/memory-primary-key-lookup.md) · `src/core/memory_primary_key.cpp`, `src/catalog/catalog_validation.cpp` |
 | In-memory SQL point UPDATE binding, work and preparation | [Memory point UPDATE](models/memory-point-update.md) · `src/execution/executor.cpp` |
 | In-memory primary-key reads and filtered counts | [Memory point SELECT](models/memory-point-select.md) · `src/execution/executor.cpp` |
 | In-memory point staging, extent rebase and publication | [Memory point transactions](models/memory-point-update-transactions.md) · [ADR 0033](../adr/0033-memory-primary-key-update.md) · `src/core/database.cpp` |
-| Independent v3 root-only open, checked page reads and append-only WAL | [V3 file foundation](models/v3-file-foundation.md), [deferred empty WAL sync](../adr/0071-v3-defer-empty-wal-sync.md), [alternating durable anchors](models/v3-alternating-durable-anchors.md); `src/storage/paged/` |
+| Independent v3 root-only open, checked page reads and append-only WAL | [V3 file foundation](models/v3-file-foundation.md), [deferred empty WAL sync](../adr/0071-v3-defer-empty-wal-sync.md), [alternating durable anchors](models/v3-alternating-durable-anchors.md), [compact resident redo](models/v3-compact-resident-wal.md); `src/storage/paged/` |
+| Proposed multigeneration WAL, grouped acknowledgement and checkpoint | [Multigeneration redo and checkpoint](models/v3-multigeneration-redo.md) [P] |
+| Proposed relational accounting and cross-operator memory ownership | [Logical work](models/relational-logical-work.md), [operator memory authority](models/operator-memory-authority.md) [P] |
 | V3 clean-page pins and immutable root epochs | [Page cache](models/v3-page-cache.md), [root epochs](models/v3-root-epochs.md) |
 | V3 allocation leaves and private allocation and reclamation planning | [Allocation leaves](models/v3-allocation-leaves.md) |
 | V3 table descriptors, catalog names, schemas and ordered keys | [Table descriptors](models/v3-table-descriptor.md), [name tree](models/v3-catalog-name-tree.md), [schemas](models/v3-schema-stream.md), [primary index](models/v3_primary_index.md) |
-| V3 typed rows and overflow reads | [Row roles](models/v3-row-pages.md), [compact row slots](models/v3-compact-row-page-slots.md), [compact row directory](models/v3-compact-row-directory.md), [typed values](models/v3-row-values.md), [compact BIGINT rows](models/v3-compact-bigint-rows.md), [narrow BIGINT rows](models/v3-narrow-bigint-rows.md), [overflow](models/v3-overflow-leaf.md) |
+| V3 typed rows and overflow reads | [Row roles](models/v3-row-pages.md), [compact row slots](models/v3-compact-row-page-slots.md), [compact row directory](models/v3-compact-row-directory.md), [typed values](models/v3-row-values.md), [compact BIGINT rows](models/v3-compact-bigint-rows.md), [narrow BIGINT rows](models/v3-narrow-bigint-rows.md), [overflow](models/v3-overflow-leaf.md), [contiguous TEXT overflow](models/v3-contiguous-overflow.md) |
 | V3 file admission, native table creation and indexed row reads | [V3 catalog admission](models/v3-live-catalog-preparation.md), [Catalog reader](models/v3-catalog-reader.md), [Catalog identity](models/v3-catalog-identity.md) |
 | Durable reserved page credits | [Credit transitions and redo](models/v3-durable-reserved-credits.md) |
 | Bounded preparation of large V3 commits | [Private commit staging](models/v3-private-commit-staging.md) |
 | Predecessor RootSet reclamation and redo | [RootSet retirement](models/v3-root-set-retirement.md) |
 | Checked maintenance reclamation and redo | [Page reclamation](models/v3-page-reclamation.md) |
+| Bounded abstract protocol exploration and SQL metamorphic checks | [Finite commit and reclamation model](models/v3-finite-protocol-verification.md), [SQL metamorphic verification](models/sql-metamorphic-verification.md) |
 | Private checked row replacement and directory path copying | [Row replacement](models/v3-row-update.md) |
 | Private checked keyed insert with directory and index splits | [Directory append](models/v3-row-directory-append.md), [BIGINT index insertion](models/v3-primary-index-insert.md), [catalog publication plan](models/paged-catalog-row-revision.md#one-primary-key-insertion-i) |
 | Private checked keyed erasure and lazy locator traversal | [Primary erasure](models/v3-primary-row-erasure.md), [row directory cursor](models/v3-row-cursor.md) |
+| Proposed exact live ordinal lookup over paged row directories | [Order-statistic row directory](models/v3-order-statistic-row-directory.md) [P] |
 | Bounded nullable BIGINT compression | [Column blocks](models/bigint-column-block.md); `src/storage/column/` |
 | Arena and PMR allocation | [Storage/foundation](models/storage-foundation.md); `src/memory/arena.cpp` |
 | Checked arithmetic, LE codec and CRC32C | [Storage/foundation](models/storage-foundation.md); `include/glifistore/core/codec.hpp` |

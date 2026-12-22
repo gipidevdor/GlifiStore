@@ -21,7 +21,7 @@ digraph FilePair {
     <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="10" COLOR="#a16207">
       <TR><TD BGCOLOR="#fef3c7" ALIGN="LEFT"><B>database.gsdb.wal</B> · pending redo</TD></TR>
       <TR><TD BGCOLOR="#fffbeb" ALIGN="LEFT">Header · 128 bytes<BR ALIGN="LEFT"/>Same file identity, base and target descriptors</TD></TR>
-      <TR><TD BGCOLOR="#f8fafc" ALIGN="LEFT" PORT="frames">F ordered frames · 16,408 bytes each<BR ALIGN="LEFT"/>Page reference, CRC and full 16 KiB after-image</TD></TR>
+      <TR><TD BGCOLOR="#f8fafc" ALIGN="LEFT" PORT="frames">F ordered logical frames · 16,408 bytes each<BR ALIGN="LEFT"/>Ordinary or lossless compact stored after-images</TD></TR>
       <TR><TD BGCOLOR="#fffbeb" ALIGN="LEFT">Commit footer · 32 bytes<BR ALIGN="LEFT"/>Target generation, frame count and ordered frame CRC</TD></TR>
     </TABLE>
   >];

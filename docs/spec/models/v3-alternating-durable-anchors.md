@@ -14,7 +14,9 @@ Define the anchor tuple `A = (g, H, I, root, mode)`. Mode zero denotes the
 ordinary mirrored installation; mode one denotes alternating installation.
 The anchor encodes mode at byte 68 (after its existing CRC). The remaining
 reserved suffix stays zero. The WAL header encodes the exact base and target
-modes at bytes 108 and 109, with bytes 110 onward zero. Both modes are
+modes at bytes 108 and 109. The ordinary frame mode retains bytes 110
+onward as zero; the [compact resident mode](v3-compact-resident-wal.md)
+uses the explicit framing coordinate and stored extent. All modes are
 covered by the existing CRCs. The canonical generation-zero anchor retains
 mode zero, no physical RootSet and zero extent.
 
@@ -61,7 +63,7 @@ admission does not infer a current root from an older descriptor alone.
 | State and guard | Action | Outcome |
 | --- | --- | --- |
 | Healthy mirrored or alternating base; private successor | Complete existing checks on extent, frame locations, role/credit/reclamation authority, target boundary and live epochs. Verify the alternate predecessor equals the complete exact base. Settle any existing deferred empty-sidecar synchronization. | Prepared or definite rejection without changing the paired files. |
-| Prepared | Arm the transaction, truncate the WAL, emit its complete existing fixed frames and footer, and synchronize. | Checked complete durable redo or armed indeterminate result. |
+| Prepared | Arm the transaction, truncate the WAL, emit its exact ordered logical frames under the admitted framing mode and footer, and synchronize. | Checked complete durable redo or armed indeterminate result. |
 | Durable redo, alternating successor | Install all after-images in order. Write the target anchor to slot `s(g+1)` and synchronize main. A checked base was present in the other slot before the write, either as the other equal anchor or the higher alternating anchor at `s(g)`. | Durable target anchor and after-images, with an independently preserved exact base anchor. |
 | Durable redo, mirrored successor | Apply the existing two-anchor write and sync sequence. | Both target anchors durable. |
 | Durable target | Truncate and synchronize the WAL. | Retired WAL and durable target; atomically adopt the in-memory publication under the existing gate. |
@@ -107,7 +109,9 @@ pair specifically requires the sidecar used by the alternating authority.
   the original exact redo, incomplete or malformed decisions. Missing
   exact bindings and conflicting valid alternate descriptors reject.
 
-Normal installation writes one fewer fixed 16 KiB anchor and requests one
+The [compact resident redo](v3-compact-resident-wal.md) mode can shorten
+the stored WAL while retaining each complete logical frame and the same
+anchor authority. Normal installation writes one fewer fixed 16 KiB anchor and requests one
 fewer full main synchronization, from four to three full file syncs per
 commit. Recovery retains its ordinary dual-copy repair. Admission uses
 constant-size descriptors and the existing predecessor read; there is no

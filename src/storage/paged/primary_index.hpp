@@ -45,6 +45,17 @@ struct PrimaryIndexChild {
     std::optional<PrimaryIndexOverflow> overflow{};
 };
 
+/// Already typed planner coordinates, with no SQL value or overflow owner to reconstruct.
+struct BigintPrimaryIndexEntry {
+    std::int64_t key;
+    std::uint64_t row_id;
+};
+
+struct BigintPrimaryIndexChild {
+    std::int64_t minimum;
+    PageRef ref;
+};
+
 struct PrimaryIndexExternalKey {
     std::uint32_t logical_size;
     PrimaryIndexOverflow owner;
@@ -93,6 +104,13 @@ class PrimaryIndexView {
         return external_keys_;
     }
 
+    /// Bind an immutable lent view to the exact requested node and schema.
+    [[nodiscard]] bool matches(PageRef ref, Identity identity, PrimaryIndexBinding binding) const noexcept {
+        return ref_ == ref && identity_ == identity && binding_.table_id == binding.table_id &&
+               binding_.schema_version == binding.schema_version && binding_.key_type == binding.key_type &&
+               binding_.key_column == binding.key_column;
+    }
+
     /// An ordinal must be less than size().
     [[nodiscard]] PrimaryIndexKeyView key(std::size_t ordinal) const noexcept;
     [[nodiscard]] std::optional<std::uint64_t> row_id(std::size_t ordinal) const noexcept;
@@ -103,10 +121,17 @@ class PrimaryIndexView {
                                                             const PrimaryIndexPageReader& reader = {}) const;
 
   private:
+    friend class File;
+
+    /// Validate the body of a page whose exact envelope the caller has checked.
+    [[nodiscard]] static Result<PrimaryIndexView> open_body(std::span<const std::byte> body, PageRef ref,
+                                                            Identity identity, PrimaryIndexBinding binding,
+                                                            const PrimaryIndexPageReader& reader);
+
     /// Keep the verified node payload borrowed and retain its binding by value.
-    PrimaryIndexView(std::span<const std::byte> body, std::size_t count, std::uint8_t height,
+    PrimaryIndexView(std::span<const std::byte> body, std::size_t count, std::uint8_t height, PageRef ref,
                      Identity identity, PrimaryIndexBinding binding, bool external_keys) noexcept
-        : body_(body), count_(count), height_(height), identity_(identity), binding_(binding),
+        : body_(body), count_(count), height_(height), ref_(ref), identity_(identity), binding_(binding),
           external_keys_(external_keys) {}
 
     [[nodiscard]] std::size_t slot(std::size_t ordinal) const noexcept;
@@ -114,10 +139,16 @@ class PrimaryIndexView {
     std::span<const std::byte> body_;
     std::size_t count_;
     std::uint8_t height_;
+    PageRef ref_;
     Identity identity_;
     PrimaryIndexBinding binding_;
     bool external_keys_;
 };
+
+/// A checked node view borrows the caller's scratch or an immutable retained frame
+/// until the next node open. External-key validation uses the ordinary reader.
+using PrimaryIndexNodeReader =
+    std::function<Result<PrimaryIndexView>(PageRef, PageImage&, const PrimaryIndexPageReader&)>;
 
 [[nodiscard]] Result<PageImage> encode_primary_index_leaf(PageRef ref, Identity identity,
                                                           PrimaryIndexBinding binding,
@@ -126,11 +157,19 @@ class PrimaryIndexView {
                                                             PrimaryIndexBinding binding, std::uint8_t height,
                                                             std::span<const PrimaryIndexChild> children);
 
+[[nodiscard]] Result<PageImage>
+encode_bigint_primary_index_leaf(PageRef ref, Identity identity, PrimaryIndexBinding binding,
+                                 std::span<const BigintPrimaryIndexEntry> entries);
+[[nodiscard]] Result<PageImage>
+encode_bigint_primary_index_branch(PageRef ref, Identity identity, PrimaryIndexBinding binding,
+                                   std::uint8_t height, std::span<const BigintPrimaryIndexChild> children);
+
 namespace primary_index_detail {
 
 [[nodiscard]] Result<std::optional<std::uint64_t>> lookup(PageRef root, Identity identity,
                                                           PrimaryIndexBinding binding, const Value& key,
-                                                          const PrimaryIndexPageReader& reader);
+                                                          const PrimaryIndexPageReader& reader,
+                                                          const PrimaryIndexNodeReader* open = nullptr);
 
 } // namespace primary_index_detail
 
@@ -138,8 +177,8 @@ namespace primary_index_detail {
 template <RowPageReader Reader>
 [[nodiscard]] Result<std::optional<std::uint64_t>>
 lookup_primary_index(PageRef root, Identity identity, PrimaryIndexBinding binding, const Value& key,
-                     Reader&& read_page) {
-    return primary_index_detail::lookup(root, identity, binding, key, std::ref(read_page));
+                     Reader&& read_page, const PrimaryIndexNodeReader* open = nullptr) {
+    return primary_index_detail::lookup(root, identity, binding, key, std::ref(read_page), open);
 }
 
 } // namespace glifistore::storage::paged

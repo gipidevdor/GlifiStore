@@ -395,6 +395,36 @@ The ordinary decoder can allocate its result for a non-inline record.
 The selected rows and any failed speculative prefix keep their original
 bounds; no proof of an unrequested consolidated lane is inferred.
 
+A small named dense source can reuse the complete checked row sequence
+through the same native binding entry. Admit an exact registered fresh
+owner with at most 128 possible RowIds and 16 NOT NULL BIGINT lanes,
+without rewinding, projection or transaction-private replacement. Reserve
+the bounded optional capture before walking the ordinary source; record
+all checked native cells and original live RowIds in encounter order,
+including the last locator placement. Publish only after the ordinary
+cursor reaches its checked end. Retain the actual directory and data page
+debit, original visit and decode allowances and complete catalog extent.
+An allocation decline, incomplete capture or reached source failure cannot
+publish a witness.
+
+A later fresh named materialization may reuse the completed entry only
+under the identical retained file/epoch and descriptor, healthy owner,
+schema and sufficient original allowances. Settle the exact retained page,
+row, cell and resident extent and transition the cursor to its ordinary
+ended state before lending the immutable native cells and live identities.
+The statement retains the entry through its cursor while transferring
+those cells to the existing private JOIN stage in encounter order. The
+ended cursor and same remaining page allowance preserve any later staged
+primary lookup. No SQL work charge, comparison, output or match path
+changes. An incompatible owner or allowance stays fresh and walks the
+ordinary source; no input beyond the original admitted sequence is lent.
+Capture and transfer require O(RC) work for R live rows and C lanes, and
+the entry retains at most 128×16 signed cells and 128 RowIds (17 KiB of
+payload capacity) within the existing four-entry, per-lane binding cache.
+Reuse avoids the earlier checked page reads; failed capture adds at most
+that fixed bounded storage and traversal. Each new epoch has a separate
+binding and proof.
+
 An unmerged source with a unary signed primary key can witness the
 ordinary monotone range strategy. While reading checked rows, compare live
 keys strictly in encounter order and abandon the witness at the first

@@ -61,8 +61,12 @@ overflow TEXT (`u64` byte count, `u64` ID, `u64` birth).
 [ADR 0034](../../adr/0034-sql-temporal-decimal-types.md) defines tags 6, 7 and 8
 for DATE, TIMESTAMP and DECIMAL. [ADR 0035](../../adr/0035-sql-time-and-interval-encodings.md)
 defines tags 9 through 13 for fixed-width clock, zoned and interval values.
-Canonical inline text has at most 1,024 bytes. Longer text supplies a checked overflow index
-reference with its zero-based column ordinal and exact logical byte count.
+[ADR 0079](../../adr/0079-v3-contiguous-text-overflow.md) defines tag 14 for
+an admitted contiguous run of overflow TEXT chunks with the same descriptor
+width. Canonical inline text has at most 1,024 bytes. Longer text supplies a
+checked overflow index or an admitted [contiguous chunk run](v3-contiguous-overflow.md)
+with its zero-based column ordinal and exact logical byte count. The run is
+restricted to an inline stream and a non-unary-primary-key TEXT column.
 The text value limit is 1 MiB and the column may impose a tighter limit. The
 stream admits at most 10,000 cells. Its worst case fits one overflow leaf's
 capacity since each cell contributes at most 1,029 bytes.
@@ -86,24 +90,29 @@ budget rejection keeps its existing priority over the schema-width check.
 ## Invariants and refinement
 
 The borrowed inline TEXT strategy binds a checked schema once. It admits
-exactly one nonnullable TEXT ordinal and otherwise nonnullable BIGINT
-columns. A bound shape owns only ordinals, fixed byte extents and the
-admitted TEXT length limit. A shape wider than the smallest inline encoding
-declines. The reader borrows the same checked record witness as ordinary
-decode. It accepts only the inline carrier with the exact prefix, split
-fixed spans, tags, TEXT length, byte budget and exact end. Record stream
-bytes plus TEXT bytes must fit the decoder budget. On success it lends the
-TEXT bytes only within the record's lifetime and reports the charged catalog
-extent. Every BIGINT bit pattern is a value and needs no unboxing for this
-strategy. Inline TEXT has the same tag, length and bytes in both extent
-calculations. Embedded zeros remain in the binary comparison.
+one through eight nonnullable TEXT ordinals and otherwise nonnullable
+BIGINT columns. A bound shape owns the ordered TEXT ordinals, inline
+length limits and byte extents of the intervening fixed BIGINT spans.
+A shape whose minimum encoding exceeds the inline extent declines.
+The reader borrows the same checked record witness as ordinary decode.
+It accepts only the inline carrier with the exact prefix, every fixed
+span and tag, every TEXT tag, declared length limit and exact end.
+Record stream bytes plus **all** reached TEXT extent lengths must fit the
+ordinary decoder budget, including TEXT fields outside the selected
+predicate lane. On success it lends only the selected ordinal's TEXT
+bytes within the record's lifetime and reports the charged catalog extent.
+Every BIGINT bit pattern is a value and needs no unboxing for this strategy.
+Inline TEXT has the same tag, length and bytes in both extent calculations.
+Embedded zeros and other uninterpreted bytes remain in the binary value;
+UTF-8 validation belongs to the reached SQL predicate, not the record codec.
 
 A declined shape, carrier or validation returns no view and permits ordinary
 owning decode on the same record as the only source of a diagnostic. In
 particular, a malformed field, overflow value and tightened byte budget
 follow ordinary precedence and resolution. A checked record requires
 O(C) tag work over C columns, independent of the number of skipped BIGINT
-payload bytes. The view and bound shape take constant auxiliary space.
+payload bytes. The view and bound shape take constant auxiliary space,
+bounded by eight TEXT fields irrespective of schema width.
 The failed check plus fallback stays linear in C and the visited payload
 bytes. Admission and the borrowed attempt add no page requests.
 

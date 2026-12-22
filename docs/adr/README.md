@@ -70,6 +70,9 @@ work required to adopt the paged HTAP design in live SQL.
 - [0075 Alternate durable V3 anchor installations](0075-v3-alternating-durable-anchors.md)
 - [0076 Retain row-backed physical ownership during consolidation](0076-v3-retained-row-placement.md)
 - [0077 Compact row-page slots with relative RowIds](0077-v3-compact-row-page-slots.md)
+- [0078 Compact resident V3 redo framing](0078-v3-compact-resident-wal.md)
+- [0079 Contiguous TEXT overflow descriptors](0079-v3-contiguous-text-overflow.md)
+- [0080 Reuse the live reclamation census](0080-v3-reuse-live-reclamation-census.md)
 
 The [decision archive](https://github.com/gipidevdor/GlifiStore/tree/8a004c20f530151a4fdf59fbe01f997856e1c95d/docs/adr)
 preserves the original records for retired components.

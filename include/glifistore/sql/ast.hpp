@@ -34,32 +34,33 @@ struct WindowOrdering {
 struct Expression {
     /// Identifies the operation and the interpretation of the node's fields.
     enum class Kind {
-        literal,          ///< A decoded SQL literal in literal.
-        column,           ///< A column identifier and optional relation qualifier.
-        parameter,        ///< A positional marker indexed by parameter_index.
-        binary,           ///< An operator name with left and right children.
-        unary,            ///< An operator name with one operand.
-        call,             ///< An aggregate name with one argument.
-        star,             ///< Projection wildcard or aggregate star, optionally relation-qualified in SELECT.
-        cast_decimal,     ///< One operand and a DECIMAL precision and scale.
-        round_decimal,    ///< One operand followed by an optional scale expression.
-        at_time_zone,     ///< One operand and a named time zone in name.
-        between,          ///< Value, lower bound and upper bound in source order.
-        in_list,          ///< Tested value followed by the nonempty list of candidates.
-        truth_test,       ///< Operand tested against the Boolean or UNKNOWN in literal.
-        searched_case,    ///< Predicate/result pairs followed by the ELSE value or SQL NULL.
-        simple_case,      ///< Operand, key/result pairs and the ELSE value or SQL NULL.
-        like,             ///< Subject, pattern and optional ESCAPE expression.
-        row_value,        ///< Predicate operand with at least two components in source order.
-        overlaps,         ///< Two row values, each containing exactly two period operands.
-        ranking_window,   ///< Ranking function with partition columns followed by order columns.
-        subquery,         ///< Nested scalar SELECT, EXISTS, IN or NOT IN, distinguished by name.
-        fulltext_match,   ///< Document and query for whole-term membership.
-        array_any,        ///< An existential comparison over enumerated array elements.
-        array_all,        ///< A universal comparison over enumerated array elements.
-        json_test,        ///< TEXT syntax and optional root type, with negation in literal.
-        json_exists,      ///< TEXT document and a strict literal SQL/JSON path in name.
-        correlated_column ///< Private execution node with a LATERAL capture index in parameter_index.
+        literal,        ///< A decoded SQL literal in literal.
+        column,         ///< A column identifier and optional relation qualifier.
+        parameter,      ///< A positional marker indexed by parameter_index.
+        binary,         ///< An operator name with left and right children.
+        unary,          ///< An operator name with one operand.
+        call,           ///< An aggregate name with one argument.
+        star,           ///< Projection wildcard or aggregate star, optionally relation-qualified in SELECT.
+        cast_decimal,   ///< One operand and a DECIMAL precision and scale.
+        round_decimal,  ///< One operand followed by an optional scale expression.
+        at_time_zone,   ///< One operand and a named time zone in name.
+        between,        ///< Value, lower bound and upper bound in source order.
+        in_list,        ///< Tested value followed by the nonempty list of candidates.
+        truth_test,     ///< Operand tested against the Boolean or UNKNOWN in literal.
+        searched_case,  ///< Predicate/result pairs followed by the ELSE value or SQL NULL.
+        simple_case,    ///< Operand, key/result pairs and the ELSE value or SQL NULL.
+        like,           ///< Subject, pattern and optional ESCAPE expression.
+        row_value,      ///< Predicate operand with at least two components in source order.
+        overlaps,       ///< Two row values, each containing exactly two period operands.
+        ranking_window, ///< Ranking function with partition columns followed by order columns.
+        subquery,       ///< Nested scalar SELECT, EXISTS, IN or NOT IN, distinguished by name.
+        fulltext_match, ///< Document and query for whole-term membership.
+        array_any,      ///< An existential comparison over enumerated array elements.
+        array_all,      ///< A universal comparison over enumerated array elements.
+        json_test,      ///< TEXT syntax and optional root type, with negation in literal.
+        json_exists,    ///< TEXT document and a strict literal SQL/JSON path in name.
+        correlated_column, ///< Private execution node with a LATERAL capture index in parameter_index.
+        bound_column       ///< Private scalar execution leaf indexing the prepared typed column descriptors.
     };
     Kind kind = Kind::literal;       ///< Node operation.
     Value literal;                   ///< Literal value or truth-test target, including SQL NULL.

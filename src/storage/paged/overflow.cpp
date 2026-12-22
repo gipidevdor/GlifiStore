@@ -191,12 +191,24 @@ Result<OverflowIndexView> OverflowIndexView::open_body(std::span<const std::byte
     return OverflowIndexView{body, owner, identity, count};
 }
 
+Result<OverflowIndexView> OverflowIndexView::contiguous(PageRef first, Identity identity,
+                                                        OverflowOwner owner) {
+    if (!valid_owner(first, identity, owner) || owner.logical_bytes > kMaxOverflowBytes) {
+        return page_error(ErrorCode::invalid_argument, "invalid expected paged contiguous overflow owner");
+    }
+    const auto count = chunk_count(owner);
+    if (count - 1 > kMaxPageId - first.id) {
+        return page_error(ErrorCode::invalid_argument, "invalid paged contiguous overflow extent");
+    }
+    return OverflowIndexView{{}, owner, identity, count, first};
+}
+
 /// Return the qualified chunk location only for an admitted ordinal.
 std::optional<PageRef> OverflowIndexView::chunk(std::size_t ordinal) const noexcept {
     if (ordinal >= count_) {
         return std::nullopt;
     }
-    return get_ref(body_, ordinal);
+    return first_.is_null() ? get_ref(body_, ordinal) : PageRef{first_.id + ordinal, first_.birth};
 }
 
 /// Verify page ownership and exact ordinal geometry before borrowing the fragment.

@@ -254,6 +254,55 @@ void alternating_anchor_images() {
     require(take(paged::encode_wal_header({base, target, 4})) == expected_wal &&
                 take(paged::decode_wal_header(expected_wal)) == paged::WalHeader{base, target, 4},
             "subsequent alternating archives retain their exact base mode");
+    auto compact_wire = expected_wal;
+    constexpr std::uint64_t compact_bytes = 24'000;
+    const paged::WalHeader compact{base, target, 4, compact_bytes};
+    compact_wire[110] = std::byte{1};
+    rewrite(compact_wire, 112, compact_bytes);
+    repair_crc(compact_wire, 104);
+    require(take(paged::encode_wal_header(compact)) == compact_wire &&
+                take(paged::decode_wal_header(compact_wire)) == compact &&
+                take(paged::wal_stored_extent(compact)) == compact_bytes + 160 &&
+                take(paged::wal_extent(compact.frame_count)) == 4 * paged::kWalFrameBytes + 160,
+            "compact archive distinguishes the exact stored extent from full logical quota");
+    auto bad_compact = compact_wire;
+    bad_compact[110] = std::byte{0};
+    repair_crc(bad_compact, 104);
+    error_is(paged::decode_wal_header(bad_compact), ErrorCode::corruption,
+             "compact extent cannot be carried by the ordinary mode");
+    bad_compact = compact_wire;
+    bad_compact[111] = std::byte{1};
+    repair_crc(bad_compact, 104);
+    error_is(paged::decode_wal_header(bad_compact), ErrorCode::corruption,
+             "compact reserved bytes remain canonical");
+    bad_compact = compact_wire;
+    rewrite(bad_compact, 112, static_cast<std::uint64_t>(4 * paged::kWalFrameBytes));
+    repair_crc(bad_compact, 104);
+    error_is(paged::decode_wal_header(bad_compact), ErrorCode::corruption,
+             "compact extent must satisfy the admitted saving");
+    error_is(paged::encode_wal_header({kBase, kTarget, 4, compact_bytes}), ErrorCode::invalid_argument,
+             "compact framing requires an alternating target");
+    auto one_target = target;
+    one_target.high_water = base.high_water;
+    one_target.root.id = base.root.id;
+    require(paged::encode_wal_header({base, one_target, 1}).has_value(), "ordinary one-frame redo is valid");
+    error_is(paged::encode_wal_header({base, one_target, 1, paged::kCompactWalFrameHeaderBytes}),
+             ErrorCode::invalid_argument, "one-frame redo cannot select the compact mode");
+    auto large_target = target;
+    large_target.high_water = std::max<std::uint64_t>(target.high_water, 33);
+    require(paged::encode_wal_header({base, large_target, 33}).has_value(),
+            "ordinary 33-frame redo is valid");
+    error_is(paged::encode_wal_header({base, large_target, 33, 33 * paged::kCompactWalFrameHeaderBytes}),
+             ErrorCode::invalid_argument, "compact redo cannot exceed its bounded offset table");
+    std::array<std::byte, paged::kPageHeaderBytes> page_header{};
+    require(paged::compact_wal_frame_extent(page_header) == paged::kCompactWalFrameHeaderBytes,
+            "zero payload has the exact compact prefix extent");
+    rewrite(page_header, 40, static_cast<std::uint32_t>(paged::kPagePayloadBytes));
+    require(paged::compact_wal_frame_extent(page_header) == paged::kWalFrameBytes,
+            "full payload retains the complete frame extent");
+    rewrite(page_header, 40, static_cast<std::uint32_t>(paged::kPagePayloadBytes + 1));
+    require(!paged::compact_wal_frame_extent(page_header),
+            "out-of-page payload length rejects before reading");
     expected_wal[109] = std::byte{0};
     repair_crc(expected_wal, 104);
     error_is(paged::decode_wal_header(expected_wal), ErrorCode::corruption,

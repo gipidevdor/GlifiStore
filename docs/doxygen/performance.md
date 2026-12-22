@@ -12,6 +12,751 @@ models and the interpretation of retained measurements in English, see
 @ref book_verification. The complete campaign report reproduces the retained
 source tables and their original terminology.
 
+## Bound execution, sparse write sets and contiguous TEXT overflow, 22 December 2026 {#performance_architectural_refinements}
+
+The native paired iteration starts from manifest
+`7e996cf1d037825ef6c1045fb31673bd5136d343c6686d86b61848047cee7e53`
+at exact baseline revision `6067da5dc5d98fa567c17321aae67f415b98cbb9`.
+The candidate manifest SHA-256 is
+`16a3ad757d4fa6e44a8495631c8d363f628a4f9fdf2c2cc4ef389b0fa3e1930c`.
+All **355 independent native Release observations across 25 profiles** passed
+exact oracles. The offline validator recalculated 3,386 statistics. Both
+arms use Apple M4 with 16 GiB RAM and macOS 27.3.1 (26C91). The
+[retained campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-architectural-refinements-2026-12-22/README.md)
+and @ref performance_results "complete paired system report" contain the
+observations, matched ratios, spread, telemetry and reproduction commands.
+
+The [bounded transaction write set](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-sparse-transaction-write-set.md)
+retains up to 256 net key edits per table against the exact registered
+immutable epoch, for admitted unary BIGINT primary keys and fixed
+non-null BIGINT rows of at most 32 columns. It uses checked key probes,
+stable RowIds and the ordinary bound expressions. Point UPDATE can
+settle fixed-width logical work despite RowId gaps. An admitted range
+of up to 64 keys proves that the complete predicate and assignment work
+fits, then evaluates the selected rows in their original encounter order.
+For up to 64 unchanged-key replacements, the physical writer rewrites
+the union of touched directory paths once, preserving the primary index,
+untouched coordinates, row placement and snapshot ownership. Multipoint
+insertion and erasure retain the complete paged replacement fallback.
+The range preparation applies to the explicit private transaction path.
+
+[Execution-private bound scalar roots](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/borrowed-select-input.md#execution-private-bound-scalar-roots)
+resolve direct column ordinals and types during the ordinary binder. The
+optional lowered expression owner admits at most 4,096 occurrences and a
+bounded copied syntax extent. Its generic residual evaluator uses those
+checked ordinals while retaining original syntax for the established typed
+operator selection. The
+[fused native row filter and projection](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-paged-ordered-and-aggregate-select.md#fused-native-row-filter-and-direct-projection)
+borrows fully checked BIGINT streams and only materializes admitted selected
+lanes after OFFSET and work checks. The
+[resident signed join run lookup](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/relational-joins.md#resident-signed-run-lookup)
+retains up to 4,096 direct slots within a checked key span. It replays the
+actual qualified lower-bound debit and original per-pair checks. Right
+ordinal sorting remains charged, with `O(R log(R+1)+L+M)` physical key and
+match work for admitted dense spans and the ordinary route for other domains.
+
+The [contiguous TEXT overflow mode](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0079-v3-contiguous-text-overflow.md)
+admits a checked run of adjacent immutable chunks with an explicit row-value
+format tag and exact owner, extent and per-page verification. It avoids
+separate overflow lookup pages in the admitted layout. The existing indexed
+representation accepts other shapes. Independent private preparations now
+share the bounded [reader-lane admission](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-concurrent-private-preparation.md)
+while final destination selection and publication remain serialized.
+
+Tables show arm medians and the matched median candidate/prior (C/P) and
+reference/candidate (R/C) ratios in the original metric direction. A lower
+latency or storage value and a higher throughput value are favorable. The
+median of matched ratios can differ from a ratio of the two arm medians.
+The CRUD execute measurements cover private statement preparation; the
+complete mutation includes durable commit and checkpoint.
+
+### Durable mutations, 1,000 rows and 100 attempts
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Single UPDATE total P50 (ms) | 12.710 → 11.439 | 12.686 → 11.480 | 11.046 | 0.885× / 0.901× | 0.986× / 0.981× |
+| Single UPDATE execute P50 (ms) | 1.346 → 0.068 | 1.284 → 0.066 | 0.016 | 0.050× / 0.052× | 0.255× / 0.249× |
+| Single UPDATE commit/checkpoint P50 (ms) | 11.382 → 11.372 | 10.995 → 11.407 | 11.024 | 0.995× / 1.010× | 0.994× / 0.989× |
+| Single INSERT total P50 (ms) | 12.726 → 11.600 | 12.861 → 10.812 | 10.947 | 0.897× / 0.840× | 0.944× / 1.017× |
+| Single DELETE total P50 (ms) | 12.836 → 11.874 | 12.911 → 11.738 | 10.935 | 0.866× / 0.905× | 0.921× / 0.932× |
+| Batch UPDATE total P50 (ms) | 13.661 → 14.439 | 13.737 → 14.582 | 10.984 | 1.057× / 1.061× | 0.765× / 0.753× |
+| Batch UPDATE execute P50 (ms) | 1.539 → 0.899 | 1.547 → 1.521 | 0.032 | 0.588× / 0.913× | 0.036× / 0.021× |
+| Batch UPDATE commit/checkpoint P50 (ms) | 12.063 → 12.972 | 12.214 → 13.644 | 10.941 | 1.097× / 1.121× | 0.844× / 0.805× |
+| Batch INSERT total P50 (ms) | 13.864 → 14.092 | 12.991 → 14.893 | 10.958 | 1.074× / 1.146× | 0.778× / 0.784× |
+| Batch DELETE total P50 (ms) | 13.829 → 13.770 | 13.793 → 13.745 | 10.901 | 0.996× / 0.999× | 0.792× / 0.793× |
+| Attributed process writes (MiB) | 156.078 → 127.984 | 156.469 → 128.168 | 11.734 | 0.820× / 0.819× | 0.092× / 0.092× |
+| Process peak RSS (MiB) | 9.562 → 9.875 | 10.000 → 10.078 | 7.125 | 1.034× / 1.006× | 0.722× / 0.707× |
+| Single UPDATE total P99 (ms) | 15.017 → 13.123 | 14.697 → 14.777 | 15.000 | 0.874× / 1.024× | 1.143× / 1.015× |
+| Single INSERT total P99 (ms) | 14.737 → 12.762 | 15.547 → 12.839 | 15.883 | 0.854× / 0.865× | 1.245× / 1.166× |
+| Single DELETE total P99 (ms) | 14.840 → 13.010 | 15.821 → 13.712 | 16.255 | 0.877× / 0.865× | 1.249× / 1.178× |
+
+At 1,000 rows the median single UPDATE execute phase drops from 1.346 and
+1.284 ms to 68 and 66 µs. Its total durable operation reaches 11.439 and
+11.480 ms versus 11.046 ms for reference. Single INSERT and DELETE totals
+also improve, and all six single-mutation P99 arm medians are below the
+reference. Attributed writes decline by matched ratios 0.820 and 0.819.
+Batch UPDATE total increases by 5.7% and 6.1% between matched ratios,
+while batch INSERT also regresses. The faster preparation phase has a
+smaller end-to-end effect when durable commit dominates.
+
+### Durable mutations, 10,000 rows and 20 attempts
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Single UPDATE total P50 (ms) | 16.612 → 11.110 | 16.604 → 10.320 | 11.947 | 0.669× / 0.629× | 1.075× / 1.106× |
+| Single UPDATE execute P50 (ms) | 5.011 → 0.046 | 4.948 → 0.046 | 0.021 | 0.009× / 0.009× | 0.450× / 0.458× |
+| Single UPDATE commit/checkpoint P50 (ms) | 11.688 → 11.065 | 11.610 → 10.274 | 11.924 | 0.947× / 0.889× | 1.078× / 1.109× |
+| Single INSERT total P50 (ms) | 15.414 → 11.363 | 15.888 → 11.405 | 11.964 | 0.735× / 0.717× | 1.050× / 1.049× |
+| Single DELETE total P50 (ms) | 16.837 → 10.966 | 16.881 → 11.046 | 11.959 | 0.651× / 0.654× | 1.087× / 1.083× |
+| Batch UPDATE total P50 (ms) | 22.484 → 13.337 | 22.063 → 12.791 | 11.976 | 0.607× / 0.582× | 0.847× / 0.893× |
+| Batch UPDATE execute P50 (ms) | 6.740 → 0.700 | 6.714 → 0.696 | 0.034 | 0.104× / 0.104× | 0.048× / 0.051× |
+| Batch UPDATE commit/checkpoint P50 (ms) | 15.681 → 12.635 | 15.218 → 12.110 | 11.942 | 0.829× / 0.799× | 0.891× / 0.936× |
+| Batch INSERT total P50 (ms) | 19.861 → 22.128 | 19.489 → 22.435 | 11.940 | 1.114× / 1.130× | 0.540× / 0.530× |
+| Batch DELETE total P50 (ms) | 22.423 → 22.463 | 22.346 → 22.408 | 11.950 | 1.002× / 1.001× | 0.512× / 0.533× |
+| Attributed process writes (MiB) | 173.621 → 103.062 | 177.535 → 105.164 | 3.465 | 0.594× / 0.592× | 0.034× / 0.033× |
+| Process peak RSS (MiB) | 11.375 → 12.203 | 13.312 → 13.016 | 8.641 | 1.073× / 0.975× | 0.707× / 0.664× |
+
+At 10,000 rows all three single-mutation total medians are below reference
+in both layouts. The batch UPDATE executes in about 0.7 ms and total time
+falls to 13.337 and 12.791 ms, still above the reference's 11.976 ms.
+Batch INSERT and DELETE remain slower, and attributed writes are around
+30 times reference despite the approximately 41% matched reduction.
+
+### Durable mutations, 100,000 rows and 3 attempts
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Single UPDATE total P50 (ms) | 56.127 → 11.665 | 55.188 → 12.258 | 11.931 | 0.208× / 0.222× | 1.018× / 0.969× |
+| Single UPDATE execute P50 (ms) | 43.673 → 0.077 | 44.176 → 0.082 | 0.008 | 0.002× / 0.002× | 0.101× / 0.091× |
+| Single UPDATE commit/checkpoint P50 (ms) | 12.237 → 11.603 | 11.988 → 12.185 | 11.924 | 0.948× / 1.013× | 1.023× / 0.974× |
+| Single INSERT total P50 (ms) | 44.960 → 11.599 | 45.472 → 11.327 | 12.002 | 0.260× / 0.251× | 1.031× / 1.068× |
+| Single DELETE total P50 (ms) | 57.026 → 10.938 | 55.682 → 10.912 | 11.965 | 0.192× / 0.196× | 1.094× / 1.089× |
+| Batch UPDATE total P50 (ms) | 108.772 → 14.127 | 109.882 → 13.357 | 11.953 | 0.126× / 0.116× | 0.843× / 0.892× |
+| Batch UPDATE execute P50 (ms) | 60.321 → 0.624 | 61.442 → 0.630 | 0.034 | 0.010× / 0.010× | 0.055× / 0.055× |
+| Batch UPDATE commit/checkpoint P50 (ms) | 49.111 → 13.465 | 49.574 → 12.727 | 11.903 | 0.267× / 0.252× | 0.882× / 0.933× |
+| Batch INSERT total P50 (ms) | 82.897 → 101.088 | 83.031 → 100.034 | 11.919 | 1.218× / 1.191× | 0.109× / 0.110× |
+| Batch DELETE total P50 (ms) | 111.105 → 112.762 | 111.240 → 114.802 | 12.002 | 1.019× / 1.032× | 0.106× / 0.105× |
+| Attributed process writes (MiB) | 291.883 → 167.719 | 344.914 → 195.180 | 0.477 | 0.575× / 0.566× | 0.003× / 0.002× |
+| Process peak RSS (MiB) | 25.531 → 25.672 | 25.812 → 25.859 | 23.594 | 1.006× / 1.004× | 0.919× / 0.912× |
+
+The largest measured CRUD gain is at 100,000 rows. Private single UPDATE
+falls from 43.673 and 44.176 ms to 76.875 and 81.625 µs. Single INSERT
+falls from 32.714 and 32.907 ms to 47.375 and 40.875 µs. Single DELETE
+falls from 43.798 and 44.019 ms to 27.541 and 27.916 µs. The total single
+mutations reach roughly 11–12 ms, close to reference. Batch UPDATE execute
+falls from 60.321 and 61.442 ms to 623.750 and 629.708 µs, while its total
+median falls to 14.127 and 13.357 ms versus 11.953 ms for reference.
+
+The batch INSERT prepare phase also falls from 33.372 and 33.325 ms to
+225.958 and 225.708 µs. Its full-replacement commit/checkpoint increases
+from 49.642 and 49.523 ms to 100.856 and 99.806 ms, producing a total
+regression. Batch DELETE still requires about 113–115 ms total versus
+12.002 ms for reference. These operations remain substantial targets for
+incremental physical publication. The 100,000-row profile has three
+mutation attempts per process; its reported medians and outer observations
+do not establish P99 tails.
+
+### Durable scale and reopen, 1,000,000 rows × 30 columns
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQL loading (rows/s) | 348,583 → 347,592 | 350,400 → 348,345 | 312,870 | 1.002× / 0.994× | 0.896× / 0.898× |
+| Commit and checkpoint (ms) | 589.246 → 594.551 | 584.143 → 596.105 | 113.055 | 1.006× / 1.057× | 0.195× / 0.190× |
+| Complete prescribed load (rows/s) | 289,184 → 288,637 | 207,721 → 206,354 | 302,181 | 1.003× / 0.989× | 1.044× / 1.464× |
+| Consolidation (ms) | — | 1,403.463 → 1,378.941 | — | — / 0.982× | — / — |
+| Main-file logical extent (MiB) | 129.797 → 129.797 | 259.734 → 259.734 | 89.723 | 1.000× / 1.000× | 0.691× / 0.345× |
+| Attributed writes per logical byte | 2.941 → 2.941 | 5.883 → 5.883 | 0.881 | 1.000× / 1.000× | 0.300× / 0.150× |
+| Process peak RSS (MiB) | 14.750 → 14.984 | 15.375 → 15.547 | 11.891 | 1.013× / 1.012× | 0.794× / 0.760× |
+| Reopen (µs) | 366.750 → 362.708 | 379.500 → 383.167 | 978.666 | 0.899× / 0.969× | 2.683× / 2.519× |
+| First filtered SUM (ms) | 83.744 → 83.793 | 76.539 → 75.463 | 59.863 | 1.004× / 0.983× | 0.718× / 0.797× |
+| First point lookup (µs) | 79.292 → 80.500 | 156.291 → 149.000 | 86.583 | 1.015× / 0.953× | 1.051× / 0.581× |
+| Repeated point lookup P50 (µs) | 2.666 → 2.209 | 4.417 → 2.209 | 20.500 | 0.862× / 0.509× | 9.280× / 9.345× |
+| Repeated COUNT P50 (µs) | 1.125 → 1.167 | 1.125 → 1.000 | 23,596.042 | 1.037× / 0.889× | 20,219.402× / 23,596.042× |
+
+SQL load throughput remains roughly 11% above reference. The complete
+prescribed load is slower in both layouts, and commit/checkpoint remains
+about 5.3 times the reference duration. Main extent and attributed bytes
+per logical payload byte remain identical to prior. Warm points improve,
+particularly the consolidated control, while the first filtered SUM,
+first consolidated point and process residency remain above reference.
+The warm COUNT operates on a checked published-owner witness and has a
+separate first-read boundary.
+
+### Concurrent read-only service, eight clients
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Read-only throughput (op/s) | 446,979 → 447,699 | 361,268 → 360,503 | 356,349 | 1.007× / 0.985× | 0.793× / 1.001× |
+| Read-only P50 (µs) | 18.000 → 18.250 | 24.812 → 24.750 | 15.542 | 1.014× / 0.997× | 0.852× / 0.629× |
+| Read-only P99 (µs) | 58.250 → 56.583 | 91.958 → 94.292 | 84.750 | 0.971× / 1.007× | 1.571× / 1.000× |
+| Process peak RSS (MiB) | 10.875 → 11.047 | 12.984 → 13.125 | 8.250 | 1.017× / 1.008× | 0.748× / 0.629× |
+
+At eight clients the delta arm retains its throughput advantage of around
+26% over reference, and the consolidated arm is near parity. Matched
+throughput ratios against prior are 1.007 and 0.985. Both P50 arm medians
+remain above reference; delta P99 remains lower and consolidated P99 is
+higher between the arm medians. Process RSS rises slightly in both
+layouts and remains above reference. The profile uses 10,000 rows and
+256 attempts per client.
+
+### Concurrent mixed service, seven readers and one writer
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Writer throughput including checkpoint (op/s) | 84.77 → 88.01 | 86.85 → 84.34 | 252.03 | 1.003× / 0.964× | 2.864× / 3.011× |
+| Mixed read P50 (µs) | 21.230 → 20.167 | 28.792 → 27.167 | 10.250 | 0.993× / 0.927× | 0.455× / 0.347× |
+| Mixed read P99 (µs) | 362.084 → 377.666 | 500.791 → 459.708 | 158.958 | 1.006× / 0.939× | 0.421× / 0.338× |
+| Mixed write P95 (ms) | 12.942 → 12.029 | 12.955 → 12.913 | 4.054 | 0.998× / 1.000× | 0.337× / 0.314× |
+| Attributed process writes (MiB) | 4.625 → 4.625 | 4.625 → 4.625 | 0.441 | 1.000× / 1.000× | 0.095× / 0.095× |
+| Process peak RSS (MiB) | 10.625 → 10.781 | 12.562 → 12.516 | 7.812 | 1.016× / 1.006× | 0.720× / 0.619× |
+
+The mixed profile uses 10,000 rows and 32 attempts per participant.
+Attributed writes are unchanged from prior at 4.625 MiB in both layouts,
+versus 0.441 MiB for reference. Writer throughput is near the prior
+paired ratios and reaches 88.01 and 84.34 op/s, around one third of the
+reference rate. Mixed read completion P99 remains above reference and
+improves in the consolidated arm. Native acknowledgement includes full
+main installation and WAL retirement; the reference rate includes its
+final checkpoint. Commit latency and concurrent write service remain
+separate optimization boundaries.
+
+### Analytical controls, 10,000 rows
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full materialized scan (ms) | 0.932 → 0.940 | 1.174 → 1.165 | 1.066 | 1.002× / 0.986× | 1.133× / 0.921× |
+| Complete nonindexed ordering (ms) | 2.676 → 2.699 | 2.899 → 2.861 | 2.420 | 1.007× / 0.987× | 0.897× / 0.857× |
+| Grouped JOIN (ms) | 3.076 → 3.068 | 3.275 → 3.292 | 1.875 | 0.996× / 1.005× | 0.612× / 0.574× |
+| Bounded three-relation JOIN (µs) | 59.771 → 57.271 | 85.479 → 80.250 | 20.562 | 0.946× / 0.939× | 0.361× / 0.260× |
+| ROW_NUMBER, 128 rows (µs) | 82.209 → 82.812 | 110.000 → 109.729 | 94.938 | 1.003× / 0.989× | 1.143× / 0.879× |
+| Process peak RSS (MiB) | 11.281 → 11.453 | 13.062 → 13.297 | 9.344 | 1.021× / 1.018× | 0.810× / 0.703× |
+
+The bounded three-relation JOIN improves by matched duration ratios 0.946
+and 0.939, yet remains about 2.8 and 3.9 times the reference arm medians.
+Grouped JOIN, ordering and other inspected analytical controls change
+little. The broader binder and operator work should be judged against
+these measured controls as well as future expressions using its new
+admitted shapes.
+
+### Analytical controls, 100,000 rows
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full materialized scan (ms) | 10.386 → 10.312 | 13.003 → 12.891 | 10.734 | 0.993× / 0.989× | 1.028× / 0.822× |
+| Complete nonindexed ordering (ms) | 22.831 → 22.973 | 25.288 → 25.029 | 33.914 | 1.006× / 0.985× | 1.474× / 1.353× |
+| Grouped JOIN (ms) | 24.646 → 24.548 | 26.587 → 26.462 | 23.520 | 0.996× / 0.995× | 0.962× / 0.889× |
+| Bounded three-relation JOIN (µs) | 92.250 → 93.375 | 124.583 → 117.458 | 49.709 | 1.012× / 0.965× | 0.507× / 0.361× |
+| ROW_NUMBER, 128 rows (µs) | 97.792 → 91.875 | 119.917 → 119.541 | 125.000 | 0.959× / 1.001× | 1.362× / 1.046× |
+| Process peak RSS (MiB) | 36.938 → 37.219 | 37.297 → 37.500 | 26.516 | 1.006× / 1.004× | 0.713× / 0.707× |
+
+At 100,000 rows the full delta scan and both complete ordering and ranking
+arm medians are below reference. Grouped JOIN is close to parity.
+Three-relation JOIN remains about 1.9 and 2.4 times the reference arm
+medians, with only a modest consolidated improvement from prior.
+Analytical process RSS remains about 37 MiB compared with 26.516 MiB for
+reference, with the current arms close to prior.
+
+### TEXT access, 10,000 rows and twenty attempts
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Consolidation (ms) | — | 12.449 → 12.405 | — | — / 0.996× | — / — |
+| Main-file logical extent (MiB) | 4.500 → 4.500 | 6.953 → 6.953 | 1.926 | 1.000× / 1.000× | 0.428× / 0.277× |
+| Point hit P50 (µs) | 24.229 → 24.104 | 23.875 → 24.479 | 7.333 | 0.985× / 1.025× | 0.299× / 0.298× |
+| Point miss P50 (µs) | 1.667 → 1.645 | 1.542 → 1.583 | 4.500 | 1.013× / 1.041× | 2.735× / 2.867× |
+| Ordered range P50 (µs) | 43.562 → 41.084 | 41.312 → 41.229 | 17.520 | 0.950× / 0.997× | 0.417× / 0.425× |
+| Nonindexed equality P50 (ms) | 0.957 → 0.936 | 0.948 → 0.935 | 0.514 | 0.978× / 0.983× | 0.547× / 0.550× |
+| Nonindexed LIKE P50 (ms) | 1.716 → 1.732 | 1.712 → 1.727 | 0.967 | 1.009× / 1.009× | 0.557× / 0.563× |
+| UPDATE commit/checkpoint P50 (ms) | 13.338 → 13.331 | 13.406 → 13.351 | 11.975 | 1.008× / 0.993× | 0.898× / 0.900× |
+| Attributed process writes (MiB) | 38.570 → 38.570 | 43.480 → 43.480 | 0.547 | 1.000× / 1.000× | 0.014× / 0.013× |
+| Process peak RSS (MiB) | 18.031 → 18.328 | 18.250 → 18.500 | 12.797 | 1.016× / 1.014× | 0.699× / 0.692× |
+
+Primary misses remain around 1.6 µs against 4.5 µs for reference. Primary
+hits, ordered range, nonindexed equality and LIKE remain approximately
+3.3×, 2.3×, 1.8× and 1.8× the reference duration. These small inline
+TEXT shapes retain the checked ordinary overflow controls; their main
+file extents are unchanged. Attributed writes and RSS remain above
+reference.
+
+### Partitioned payloads, 1,024 MiB
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Load all partitions (s) | 8.482 → 4.377 | 5.211 → 5.138 | 6.113 | 0.516× / 0.986× | 1.396× / 1.190× |
+| Consolidation (s) | — | 0.393 → 0.381 | — | — / 0.969× | — / — |
+| Main-file logical extent (MiB) | 1,287.000 → 1,159.000 | 1,288.500 → 1,160.500 | 1,028.250 | 0.901× / 0.901× | 0.887× / 0.886× |
+| Scan with reopen and verification (s) | 0.428 → 0.406 | 0.429 → 0.397 | 0.416 | 0.949× / 0.926× | 1.025× / 1.048× |
+| Cumulative reopen (s) | 0.009 → 0.009 | 0.009 → 0.009 | 0.016 | 0.983× / 0.971× | 1.797× / 1.811× |
+| Inner scan (s) | 0.330 → 0.308 | 0.332 → 0.301 | 0.305 | 0.933× / 0.906× | 0.989× / 1.014× |
+| Attributed process writes (MiB) | 4,869.988 → 4,493.750 | 4,880.625 → 4,496.375 | 2,084.250 | 0.923× / 0.921× | 0.464× / 0.464× |
+| Process CPU (s) | 3.649 → 3.506 | 3.755 → 3.374 | 5.810 | 0.961× / 0.898× | 1.657× / 1.722× |
+| Process energy (J) | 2.863 → 2.737 | 2.895 → 2.718 | 7.301 | 0.956× / 0.939× | 2.668× / 2.687× |
+| Process peak RSS (MiB) | 57.391 → 56.156 | 56.172 → 57.047 | 45.766 | 0.978× / 1.016× | 0.815× / 0.802× |
+
+This profile uses 32 independent 32 MiB partitions and one observation per
+arm. The contiguous overflow layout removes 128 MiB of main-file extent
+in each layout, about 9.9%, with remaining extents around 13% above
+reference. Attributed writes decline by 7.7% and 7.9% from prior. The
+measured total scans with reopen and verification are 0.406 and 0.397 s
+versus 0.416 s for reference. The consolidated inner scan is also below
+reference, while delta is close to parity. Both load arms are below the
+6.113 s reference for this observation, with unequal prior arm durations.
+Peak RSS remains around 56–57 MiB versus 45.766 MiB. The single pairs
+establish exact verified extents and these observed timings; repeat the
+pairs to assess timing variability.
+
+### Process-exit recovery, 10,000 rows
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parent elapsed (ms) | 1.951 → 1.928 | 2.212 → 2.159 | 10.724 | 0.988× / 0.983× | 5.552× / 4.973× |
+| Reopen (µs) | 265.125 → 263.625 | 267.958 → 274.209 | 553.416 | 0.985× / 1.022× | 2.099× / 1.992× |
+| Main-file logical extent (MiB) | 1.031 → 1.031 | 2.219 → 2.219 | 0.121 | 1.000× / 1.000× | 0.117× / 0.055× |
+| Process peak RSS (MiB) | 8.172 → 8.266 | 8.359 → 8.438 | 8.188 | 1.011× / 1.009× | 0.991× / 0.972× |
+
+The process-exit recovery oracle verifies the committed value and absent
+uncommitted sentinel after reopening. Parent elapsed medians are around
+1.9–2.2 ms versus 10.724 ms for reference. The profile preserves each
+engine's stated WAL and checkpoint boundary.
+
+### Explicit reclamation, identical warm database images
+
+The separate native probe compares five matched pairs at each scale. Each
+arm receives a byte-identical copy of a prior-created ROW table with 30
+BIGINT columns and enough dead overflow addresses to admit 255 credits.
+The measured interval includes reclamation and durable publication; setup,
+copying, reopen and the complete row/byte oracle are outside that interval.
+All 20 observations certify exactly 255 new credits and produce identical
+main bytes and an empty WAL. The input and result extents are unchanged.
+
+| Live rows | Wall prior → candidate | CPU prior → candidate | RSS prior → candidate | Paired wall C/P |
+| ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 29.135 → 25.538 ms | 10.683 → 7.033 ms | 10.188 → 10.156 MiB | 0.858× [0.804, 0.882] |
+| 100,000 | 96.331 → 58.937 ms | 76.985 → 40.726 ms | 10.172 → 10.156 MiB | 0.608× [0.586, 0.622] |
+
+The 100,000-row paired median CPU ratio is 0.528. The measured process
+write traffic is 8,413,184 bytes in both arms. The copied warm fixtures
+attribute zero disk-read bytes. The optimization reuses the successful
+live census under exact owner, generation and selected address authority;
+raw submission and recovery require independent graph checks. The
+[probe data and commands](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-architectural-refinements-2026-12-22/README.md)
+record the bounds and all samples. Persistent incremental retirement and
+an allocator free-extent tree remain separate future transitions.
+
+The integrated Release and ASan/UBSan profiles each pass 115 tests.
+ThreadSanitizer passes all 35 distinct concurrency-profile tests. Static
+analysis completes across all enabled native targets and the revised
+metamorphic oracle passes separately with ThreadSanitizer and Debug. The
+protected performance qualification remains inconclusive on macOS build
+26C91 because the fixed host contract identifies build 26B131. These
+observations establish software behavior at their measured boundaries.
+The multigeneration WAL, grouped acknowledgement, record-granular conflicts,
+general typed segments and full relational optimizer remain open.
+
+## Compact redo, typed primary nodes and checked source reuse, 22 December 2026 {#performance_compact_redo_reuse}
+
+The native paired iteration starts from manifest
+`94992fe0b7588f79dbf2e74657d648c0ed4060dcc0ef48d5aad50609e271bf34`
+at exact baseline revision `d973c77872e37b33c91cf4a1df7c26ce1989d955`.
+All **355 independent native Release observations across 25 profiles** passed
+their exact oracles. The offline validator recalculated 3,386 statistics.
+Candidate manifest SHA-256
+`7e996cf1d037825ef6c1045fb31673bd5136d343c6686d86b61848047cee7e53`.
+The [historical paired system report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/results.md)
+retains each profile, matched ratio, observed spread and telemetry. Both arms use Apple
+M4 and macOS 27.3.1 (26C91). The host monitor observed no competing native
+compiler or build processes during the final run.
+
+The compact resident redo mode omits the verified zero suffix of each
+of two to 32 ordered frames when an alternating target saves at least one
+16 KiB page. The consecutive stored stream retains the full logical frame
+quota, complete after-images, original frame checksums and synchronization
+boundaries. Recovery reconstructs and checks the full logical frames before
+applying the existing exact recovery authority. Unsupported or unprofitable
+plans retain full framing.
+
+A native checked primary-index descent verifies an envelope once. Its
+bounded lane memo retains up to four fully checked inline nodes under the
+exact binding and epoch; every reached logical request, edge, row and absence
+check retains its original admission. The BIGINT leaf coordinate validator
+uses native NEON for complete admitted groups, and the typed insertion
+planner emits byte-identical nodes directly from its checked spans. The
+separate leaf/branch encoder and slot validation controls retain their exact
+oracles and paired kernel timings.
+
+The scalar TEXT reader admits up to eight NOT NULL TEXT fields and otherwise
+NOT NULL BIGINT with full inline row validation and original decoded-byte,
+catalog and work quotas. It borrows the selected predicate field after
+complete admission and materializes successful matches or reached matcher
+errors through the ordinary decoder. A completed small dense named source
+(up to 128 possible RowIds and 16 BIGINT lanes) can reuse its checked values
+and identities under the same retained binding. It settles the original
+page debit and ended cursor state before copying into the ordinary JOIN
+stage. NULL, owner, allowance and unsupported shapes retain ordinary paths.
+
+Tables show arm medians and matched median candidate/prior (C/P) and
+reference/candidate (R/C) ratios in the original metric direction. Lower
+latency and storage, and higher throughput, are favorable.
+
+### Durable scale and reopen, 1,000,000 rows × 30 columns
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQL loading | 355,083 rows/s → 348,013 rows/s | 357,354 rows/s → 348,679 rows/s | 312,363 rows/s | 0.984× / 0.976× | 0.895× / 0.891× |
+| Commit and checkpoint | 586.487 ms → 603.752 ms | 586.723 ms → 598.985 ms | 114.562 ms | 1.029× / 1.021× | 0.190× / 0.192× |
+| Complete prescribed load | 293,253 rows/s → 287,587 rows/s | 207,493 rows/s → 204,314 rows/s | 301,685 rows/s | 1.000× / 0.985× | 1.044× / 1.467× |
+| Consolidation | — | 1,426.635 ms → 1,423.020 ms | — | — / 0.995× | — / — |
+| Main-file logical extent | 129.797 MiB → 129.797 MiB | 259.734 MiB → 259.734 MiB | 89.723 MiB | 1.000× / 1.000× | 0.691× / 0.345× |
+| Attributed writes per logical byte | 2.941 → 2.941 | 5.883 → 5.883 | 0.881 | 1.000× / 1.000× | 0.300× / 0.150× |
+| Process peak RSS | 14.734 MiB → 14.734 MiB | 15.219 MiB → 15.281 MiB | 11.875 MiB | 1.000× / 1.004× | 0.806× / 0.777× |
+| Reopen | 0.384 ms → 0.371 ms | 0.390 ms → 0.400 ms | 1.012 ms | 0.959× / 0.968× | 2.819× / 2.418× |
+| First filtered SUM | 82.345 ms → 85.149 ms | 73.105 ms → 76.446 ms | 60.392 ms | 1.013× / 1.053× | 0.713× / 0.790× |
+| First point lookup | 93.166 µs → 78.125 µs | 163.625 µs → 144.375 µs | 90.833 µs | 0.856× / 0.880× | 1.173× / 0.629× |
+| Repeated point lookup P50 | 2.250 µs → 2.291 µs | 2.292 µs → 2.667 µs | 19.875 µs | 1.000× / 1.065× | 8.639× / 7.593× |
+| Repeated COUNT P50 | 1.417 µs → 1.000 µs | 1.000 µs → 1.041 µs | 23,697.750 µs | 0.706× / 1.067× | 23,600.959× / 22,764.409× |
+
+Large staged plans retain their normal WAL framing. Main extent and
+attributed writes per logical byte remain identical at this scale. SQL
+loading remains 11.4% and 11.6% above reference, with modest decreases from
+prior. Commit/checkpoint increases by matched ratios 1.029 and 1.021 and
+remains about 5.2 times the reference duration. First point lookup improves,
+including a delta median below reference. First filtered SUM increases in
+both layouts; the consolidated repeated point also has a higher median.
+
+### TEXT access, 10,000 rows and twenty attempts
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Consolidation | — | 11.386 ms → 11.461 ms | — | — / 0.995× | — / — |
+| Main-file logical extent | 4.500 MiB → 4.500 MiB | 6.953 MiB → 6.953 MiB | 1.926 MiB | 1.000× / 1.000× | 0.428× / 0.277× |
+| Point hit P50 | 31.250 µs → 24.771 µs | 31.645 µs → 24.959 µs | 7.479 µs | 0.810× / 0.791× | 0.302× / 0.298× |
+| Point miss P50 | 12.959 µs → 1.625 µs | 13.041 µs → 1.625 µs | 4.604 µs | 0.125× / 0.126× | 2.834× / 2.834× |
+| Ordered range P50 | 67.584 µs → 40.979 µs | 66.916 µs → 41.271 µs | 18.104 µs | 0.606× / 0.618× | 0.442× / 0.436× |
+| Nonindexed equality P50 | 2.826 ms → 0.951 ms | 2.831 ms → 0.951 ms | 0.502 ms | 0.337× / 0.336× | 0.528× / 0.527× |
+| Nonindexed LIKE P50 | 3.386 ms → 1.696 ms | 3.388 ms → 1.694 ms | 0.968 ms | 0.502× / 0.503× | 0.570× / 0.572× |
+| UPDATE commit and checkpoint P50 | 12.007 ms → 11.696 ms | 12.469 ms → 12.398 ms | 11.986 ms | 0.974× / 0.992× | 1.025× / 0.967× |
+| Process attributed writes | 40.469 MiB → 38.570 MiB | 45.285 MiB → 43.480 MiB | 0.547 MiB | 0.953× / 0.960× | 0.014× / 0.013× |
+| Process peak RSS | 17.859 MiB → 18.031 MiB | 18.156 MiB → 18.250 MiB | 12.812 MiB | 1.010× / 1.003× | 0.711× / 0.698× |
+
+The new borrowed multi-TEXT predicate reduces nonindexed equality to 0.951
+ms in both layouts from about 2.83 ms, a matched improvement of nearly 3×.
+LIKE approximately halves. A retained primary miss reaches 1.625 µs against
+4.604 µs for reference, while ordered range falls to around 41 µs. The point
+hit, range, equality and LIKE remain about 3.3×, 2.3×, 1.9× and 1.75× the
+reference duration respectively. TEXT peak RSS remains higher than reference.
+
+### Partitioned payloads, 1,024 MiB
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Load all partitions | 4.818 s → 4.681 s | 8.126 s → 8.370 s | 6.789 s | 0.971× / 1.030× | 1.450× / 0.811× |
+| Consolidation | — | 0.634 s → 0.632 s | — | — / 0.996× | — / — |
+| Main-file logical extent | 1,287.000 MiB → 1,287.000 MiB | 1,288.500 MiB → 1,288.500 MiB | 1,028.250 MiB | 1.000× / 1.000× | 0.799× / 0.798× |
+| Scan with reopen and verification | 0.434 s → 0.441 s | 0.402 s → 0.418 s | 0.389 s | 1.018× / 1.040× | 0.881× / 0.932× |
+| Cumulative reopen | 0.009 s → 0.009 s | 0.009 s → 0.009 s | 0.017 s | 1.007× / 1.043× | 1.805× / 1.869× |
+| Inner scan | 0.337 s → 0.343 s | 0.312 s → 0.325 s | 0.289 s | 1.019× / 1.040× | 0.841× / 0.890× |
+| Attributed process writes | 4,880.500 MiB → 4,878.000 MiB | 4,885.125 MiB → 4,880.625 MiB | 2,080.734 MiB | 0.999× / 0.999× | 0.427× / 0.426× |
+| Process CPU | 3.862 s → 3.762 s | 3.774 s → 3.737 s | 5.822 s | 0.974× / 0.990× | 1.547× / 1.558× |
+| Process energy | 2.919 J → 2.898 J | 2.914 J → 2.894 J | 7.291 J | 0.993× / 0.993× | 2.515× / 2.519× |
+| Process peak RSS | 56.328 MiB → 56.203 MiB | 56.641 MiB → 56.188 MiB | 46.438 MiB | 0.998× / 0.992× | 0.826× / 0.826× |
+
+This profile uses 32 independent 32 MiB partitions and one observation per
+arm. Main extents are identical; delta load reaches 4.681 s versus 6.789 s
+for reference, and consolidated load increases by 3.0% from its prior arm.
+Scan with reopen/verification reaches 0.441 and 0.418 s versus 0.389 s,
+with matched ratios 1.018 and 1.040. CPU and attributed energy remain below
+reference; candidate RSS remains around 56.2 MiB versus 46.438 MiB.
+Repeat the single pairs to resolve the small timing differences.
+
+### Concurrent read-only service, eight clients
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Read-only throughput, eight clients | 321,497 op/s → 451,205 op/s | 273,986 op/s → 363,965 op/s | 369,614 op/s | 1.402× / 1.314× | 0.820× / 1.016× |
+| Read-only P50 | 32.605 µs → 18.250 µs | 39.209 µs → 24.625 µs | 15.125 µs | 0.560× / 0.628× | 0.821× / 0.618× |
+| Read-only P99 | 67.666 µs → 59.125 µs | 102.458 µs → 86.000 µs | 84.833 µs | 0.844× / 0.850× | 1.435× / 1.003× |
+| Read-only peak RSS | 10.453 MiB → 10.891 MiB | 12.484 MiB → 13.047 MiB | 8.203 MiB | 1.045× / 1.042× | 0.753× / 0.629× |
+
+At eight clients the matched throughput gains are 1.402× and 1.314×.
+Delta reaches 122% of reference throughput, consolidated 98.5%. Delta
+completion P99 is below reference and consolidated is near parity between
+arm medians. Peak RSS increases by around 4.2–4.5% between paired medians
+and remains above reference. The profile uses 10,000 rows and 256 attempts
+per client.
+
+### Concurrent mixed service, seven readers and one writer
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Writer throughput including checkpoint | 91.26 op/s → 84.02 op/s | 84.31 op/s → 82.76 op/s | 247.88 op/s | 0.961× / 0.956× | 2.950× / 3.093× |
+| Mixed read P50 | 38.751 µs → 22.125 µs | 44.459 µs → 25.916 µs | 11.000 µs | 0.562× / 0.583× | 0.497× / 0.439× |
+| Mixed read P99 | 591.833 µs → 471.292 µs | 643.500 µs → 444.500 µs | 141.958 µs | 0.821× / 0.702× | 0.251× / 0.305× |
+| Mixed write P95 | 12.936 ms → 14.243 ms | 13.085 ms → 14.841 ms | 4.444 ms | 1.084× / 1.153× | 0.312× / 0.288× |
+| Mixed attributed process writes | 7.625 MiB → 4.625 MiB | 7.625 MiB → 4.625 MiB | 0.441 MiB | 0.607× / 0.607× | 0.095× / 0.095× |
+| Mixed process peak RSS | 10.562 MiB → 10.609 MiB | 13.078 MiB → 12.500 MiB | 7.781 MiB | 1.004× / 0.965× | 0.731× / 0.620× |
+
+The mixed profile uses seven readers, one writer and 32 attempts per
+participant. Attributed process writes decline from 7.625 to 4.625 MiB in
+both layouts (matched ratio 0.607). Read completion P50 and P99 improve,
+while writer rate including checkpoint declines with matched ratios 0.961
+and 0.956 and write P95 increases by matched ratios 1.084 and 1.153.
+Writer rates are still 34% and 33% of reference. Native acknowledgement
+includes full main installation and WAL retirement; the reference rate
+includes its final checkpoint.
+
+### Single mutations, 1,000 rows and one hundred attempts
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Durable single UPDATE P50 | 12.745 ms → 13.302 ms | 12.688 ms → 12.735 ms | 11.140 ms | 1.044× / 1.004× | 0.882× / 0.879× |
+| Durable single UPDATE P99 | 17.307 ms → 15.329 ms | 15.259 ms → 16.672 ms | 16.844 ms | 0.886× / 1.004× | 1.103× / 1.078× |
+| Durable single INSERT P99 | 15.600 ms → 15.681 ms | 15.577 ms → 15.643 ms | 16.952 ms | 1.001× / 1.004× | 1.086× / 1.082× |
+| Durable single DELETE P99 | 15.694 ms → 16.902 ms | 15.807 ms → 15.912 ms | 17.858 ms | 1.003× / 1.002× | 1.118× / 1.182× |
+| Process attributed writes | 229.516 MiB → 156.090 MiB | 229.992 MiB → 156.469 MiB | 11.734 MiB | 0.680× / 0.680× | 0.075× / 0.075× |
+| Process peak RSS | 9.500 MiB → 9.578 MiB | 9.953 MiB → 10.016 MiB | 7.125 MiB | 1.007× / 1.008× | 0.744× / 0.711× |
+
+Attributed writes decline by 32% to 156.090 and 156.469 MiB, still about
+13.3 times the reference. All six single-mutation P99 arm medians remain
+below the reference, with a higher median for consolidated UPDATE and
+delta DELETE relative to the prior arm. UPDATE P50 is higher than prior
+in both layouts and remains above reference. The remaining INSERT and
+DELETE P50 are also above reference.
+
+### Analytical controls, 100,000 rows
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full materialized scan | 9.649 ms → 10.599 ms | 13.310 ms → 12.985 ms | 10.889 ms | 1.098× / 0.976× | 1.027× / 0.839× |
+| Complete nonindexed ordering | 22.630 ms → 22.884 ms | 25.485 ms → 24.956 ms | 33.873 ms | 1.007× / 0.987× | 1.480× / 1.357× |
+| Grouped JOIN | 24.909 ms → 25.777 ms | 27.654 ms → 27.771 ms | 23.783 ms | 1.034× / 1.005× | 0.928× / 0.858× |
+| Bounded three-relation JOIN | 105.792 µs → 101.583 µs | 195.500 µs → 123.334 µs | 45.458 µs | 0.872× / 0.631× | 0.436× / 0.369× |
+| ROW_NUMBER, 128 rows | 95.416 µs → 95.167 µs | 122.625 µs → 121.333 µs | 126.083 µs | 0.997× / 0.989× | 1.306× / 1.043× |
+| Process peak RSS | 28.375 MiB → 37.016 MiB | 37.188 MiB → 37.297 MiB | 26.531 MiB | 1.301× / 1.004× | 0.717× / 0.711× |
+
+The bounded three-relation JOIN improves by matched factors 0.872 and
+0.631; grouped JOIN has slightly higher arm medians. Delta full scan
+increases by a matched ratio of 1.098 yet stays close to reference; both
+large ordering and ranking controls have lower arm medians than reference.
+Delta analytical peak RSS rises from 28.375 to 37.016 MiB (matched ratio
+1.301, observed range 1.006–1.305). The prior arm observations were
+36.844, 28.375 and 28.375 MiB; candidate 37.047, 37.016 and 36.922 MiB.
+The bounded memo capacity is much smaller than the observed change;
+its cause requires isolation. Consolidated RSS remains around 37.3 MiB.
+
+### Analytical controls, 10,000 rows
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full materialized scan | 0.961 ms → 0.939 ms | 1.188 ms → 1.166 ms | 1.043 ms | 0.987× / 0.979× | 1.115× / 0.901× |
+| Complete nonindexed ordering | 2.694 ms → 2.646 ms | 2.831 ms → 2.881 ms | 2.435 ms | 0.983× / 1.011× | 0.924× / 0.840× |
+| Grouped JOIN | 3.153 ms → 3.133 ms | 3.342 ms → 3.337 ms | 1.856 ms | 0.993× / 0.994× | 0.592× / 0.556× |
+| Bounded three-relation JOIN | 73.146 µs → 56.729 µs | 140.146 µs → 86.355 µs | 20.688 µs | 0.777× / 0.598× | 0.361× / 0.241× |
+| ROW_NUMBER, 128 rows | 82.750 µs → 80.875 µs | 106.604 µs → 109.188 µs | 96.584 µs | 0.977× / 1.005× | 1.188× / 0.885× |
+| Process peak RSS | 11.344 MiB → 11.312 MiB | 13.203 MiB → 13.094 MiB | 9.359 MiB | 0.993× / 0.991× | 0.828× / 0.715× |
+
+The three-relation JOIN reaches 56.729 and 86.355 µs from 73.146 and
+140.146 µs, with matched ratios 0.777 and 0.598. It remains about 2.74×
+and 4.17× the reference duration. Grouped JOIN changes little and remains
+1.69–1.80× reference. The smaller ordering and consolidated ranking
+controls remain above reference. The full report retains every small,
+cold, fallback and recurrent query control.
+
+## Alternating commits, retained placement and relative row slots, 22 December 2026 {#performance_alternating_placement}
+
+The native paired iteration starts from manifest
+`51e3268ae79d383585a694e017157423fc980a0d1f8ce437b350f2b143b03795`
+at the locally retained revision `d31846e04f5f00fac4b13ddeea11de848f3f4338`.
+All **355 independent native Release observations across 25 profiles** passed
+their exact oracles. The offline validator recalculated 3,386 summary rows.
+Candidate manifest SHA-256
+`94992fe0b7588f79dbf2e74657d648c0ed4060dcc0ef48d5aad50609e271bf34`.
+The [retained alternating-placement report](https://github.com/gipidevdor/GlifiStore/blob/2444dcb36d17d19d6eddf77a39c21f186ceea48d/engineering/evidence/native-v3-alternating-placement-2026-12-22/results.md)
+retains each profile, matched ratio, observed spread and telemetry. Both arms use Apple
+M4 and macOS 27.3.1 (26C91); the historical sections retain the absolute
+measurements of their respective campaigns. The first complete run passed
+its oracles, but its timing observations were rejected when an independent
+workspace build overlapped the measurement. The final rerun uses the same
+production source with the updated documentation-policy fixture. Its host
+monitor observed no competing native build/compiler processes.
+
+The alternating anchor protocol keeps an exact base anchor independently
+while installing the successor from the complete synchronized WAL. Ordinary
+installation requires three full file synchronization requests and one fewer
+16 KiB anchor write. The predecessor descriptor includes exact extent and
+mode; stable divergent pairs require the corresponding predecessor and sidecar.
+Complete recovery retains dual anchor repair. A row-backed table requesting
+COLUMN or HYBRID can consolidate by publishing a checked new descriptor only
+when the same physical placement remains admitted under its exact epoch.
+Its qualified data edges and logical row versions are retained.
+
+Relative row slots reduce the directory entry from 20 to six bytes using a
+checked 16-bit delta RowId, offset and length and an eight-byte base identity
+per page.
+Record version equals checked page birth; sparse identities retain the
+ordinary geometry. The native NEON predicate validates complete eight-slot
+byte groups, with the exact scalar initial slot and tail. The isolated
+seven-pair native kernel control yields 2.76–2.95× acceleration for 64–776
+slots, with independent malformed and extent oracles. This is a kernel-only
+measurement. The terminal grouped JOIN replays changes of the qualified
+comparison topology to settle its exact grouping debit from bounded repeat
+counts; rejected proofs retain original encounter-ordered grouping. An
+admitted constructed operand transfers its projection directly after checked
+range and result admission.
+
+Tables show arm medians and matched median candidate/prior (C/P) and
+reference/candidate (R/C) ratios in the original metric direction. Lower
+latency and storage, and higher throughput, are favorable.
+
+### Durable scale and reopen, 1,000,000 rows × 30 columns
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQL loading | 352,226 rows/s → 356,133 rows/s | 354,517 rows/s → 358,620 rows/s | 310,771 rows/s | 1.011× / 1.011× | 0.872× / 0.868× |
+| Commit and checkpoint | 608.797 ms → 576.305 ms | 618.505 ms → 583.470 ms | 115.333 ms | 0.921× / 0.934× | 0.196× / 0.198× |
+| Complete prescribed load | 289,102 rows/s → 294,781 rows/s | 205,627 rows/s → 208,591 rows/s | 299,843 rows/s | 1.016× / 1.022× | 1.019× / 1.437× |
+| Consolidation | — | 1,420.212 ms → 1,377.661 ms | — | — / 0.965× | — / — |
+| Main-file logical extent | 143.344 MiB → 129.797 MiB | 273.281 MiB → 259.734 MiB | 89.723 MiB | 0.905× / 0.950× | 0.691× / 0.345× |
+| Attributed writes per logical byte | 3.121 → 2.941 | 6.063 → 5.883 | 0.881 | 0.942× / 0.970× | 0.300× / 0.150× |
+| Process peak RSS | 14.578 MiB → 14.703 MiB | 15.078 MiB → 15.250 MiB | 11.844 MiB | 1.008× / 1.011× | 0.806× / 0.775× |
+| Reopen | 0.377 ms → 0.381 ms | 0.391 ms → 0.377 ms | 1.036 ms | 1.001× / 0.962× | 2.647× / 2.763× |
+| First filtered SUM | 88.929 ms → 84.822 ms | 71.337 ms → 76.538 ms | 59.669 ms | 0.960× / 1.073× | 0.707× / 0.780× |
+| First point lookup | 91.958 µs → 94.000 µs | 160.375 µs → 164.208 µs | 84.291 µs | 1.002× / 1.031× | 0.902× / 0.516× |
+| Repeated point lookup P50 | 2.500 µs → 2.750 µs | 2.625 µs → 2.292 µs | 20.000 µs | 1.100× / 0.873× | 7.386× / 8.472× |
+| Repeated COUNT P50 | 1.291 µs → 1.292 µs | 1.375 µs → 1.417 µs | 23,615.208 µs | 1.001× / 0.895× | 16,185.886× / 17,394.642× |
+
+The main-file extent falls by 9.5% in delta and 5.0% in consolidated, while
+attributed writes per logical byte also decline. SQL loading exceeds the
+reference by 14.6% and 15.4%; complete delta loading reaches 98.3% of the
+reference rate. Bulk commit/checkpoint remains about five times its duration.
+Reopen remains approximately 2.7 times faster than reference. Consolidated
+first filtered SUM, warm delta point and process peak RSS have higher arm
+medians and warrant regression controls.
+
+### TEXT access, 10,000 rows and twenty attempts
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Consolidation | — | 38.008 ms → 11.383 ms | — | — / 0.285× | — / — |
+| Main-file logical extent | 4.641 MiB → 4.500 MiB | 9.828 MiB → 6.953 MiB | 1.926 MiB | 0.970× / 0.707× | 0.428× / 0.277× |
+| Point hit P50 | 31.709 µs → 31.459 µs | 31.250 µs → 31.417 µs | 7.354 µs | 0.986× / 1.002× | 0.232× / 0.235× |
+| Point miss P50 | 13.125 µs → 13.104 µs | 12.958 µs → 13.083 µs | 4.583 µs | 1.005× / 1.014× | 0.353× / 0.351× |
+| Ordered range P50 | 70.605 µs → 67.333 µs | 70.542 µs → 67.084 µs | 17.605 µs | 0.953× / 0.950× | 0.261× / 0.261× |
+| Nonindexed equality P50 | 2.976 ms → 2.871 ms | 2.945 ms → 2.831 ms | 0.510 ms | 0.965× / 0.960× | 0.178× / 0.181× |
+| Nonindexed LIKE P50 | 3.545 ms → 3.453 ms | 3.565 ms → 3.406 ms | 0.970 ms | 0.982× / 0.969× | 0.281× / 0.285× |
+| UPDATE commit and checkpoint P50 | 17.285 ms → 11.421 ms | 16.398 ms → 12.567 ms | 11.977 ms | 0.705× / 0.772× | 1.050× / 0.953× |
+| Process attributed writes | 40.781 MiB → 40.469 MiB | 45.883 MiB → 45.285 MiB | 0.547 MiB | 0.992× / 0.987× | 0.014× / 0.012× |
+| Process peak RSS | 18.234 MiB → 17.922 MiB | 18.344 MiB → 18.047 MiB | 12.688 MiB | 0.981× / 0.984× | 0.706× / 0.706× |
+
+The checked retained row placement reduces consolidation from 38.008 to
+11.383 ms (matched ratio 0.285) and consolidated file extent from 9.828 to
+6.953 MiB. UPDATE commit/checkpoint medians are 11.421 and 12.567 ms versus
+11.977 ms for reference. Nonindexed equality and LIKE remain about 5.6 and
+3.5 times the reference duration; ordered range remains about 3.8 times.
+
+### Partitioned payloads, 1,024 MiB
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Load all partitions | 4.992 s → 4.826 s | 16.333 s → 8.411 s | 7.353 s | 0.967× / 0.515× | 1.523× / 0.874× |
+| Consolidation | — | 8.013 s → 0.661 s | — | — / 0.082× | — / — |
+| Main-file logical extent | 1,287.000 MiB → 1,287.000 MiB | 2,570.000 MiB → 1,288.500 MiB | 1,028.250 MiB | 1.000× / 0.501× | 0.799× / 0.798× |
+| Scan with reopen and verification | 0.446 s → 0.444 s | 0.429 s → 0.411 s | 0.422 s | 0.995× / 0.958× | 0.952× / 1.027× |
+| Cumulative reopen | 0.009 s → 0.009 s | 0.009 s → 0.009 s | 0.016 s | 0.991× / 0.950× | 1.673× / 1.785× |
+| Inner scan | 0.348 s → 0.346 s | 0.334 s → 0.318 s | 0.311 s | 0.993× / 0.953× | 0.899× / 0.977× |
+| Attributed process writes | 4,881.500 MiB → 4,864.988 MiB | 9,755.875 MiB → 4,885.125 MiB | 2,082.078 MiB | 0.997× / 0.501× | 0.428× / 0.426× |
+| Process CPU | 3.865 s → 3.862 s | 7.522 s → 3.662 s | 5.780 s | 0.999× / 0.487× | 1.497× / 1.578× |
+| Process energy | 2.922 J → 2.923 J | 5.651 J → 2.881 J | 7.222 J | 1.000× / 0.510× | 2.470× / 2.507× |
+| Process peak RSS | 56.531 MiB → 56.781 MiB | 56.219 MiB → 56.641 MiB | 46.531 MiB | 1.004× / 1.008× | 0.819× / 0.822× |
+
+This profile uses 32 independent 32 MiB partitions and one paired observation
+per arm. Consolidated consolidation falls from 8.013 to 0.661 s (12.1×),
+file extent and attributed writes nearly halve, and full loading falls from
+16.333 to 8.411 s while reference takes 7.353 s. Delta loading takes 4.826 s.
+Both scan-with-reopen/verification medians reach near parity with reference
+(0.444 and 0.411 s versus 0.422 s). Consolidated CPU and attributed energy
+approximately halve; peak RSS remains around 56.6–56.8 MiB versus 46.5 MiB.
+These single paired observations require repeated measurements to resolve
+small timing and residency differences.
+
+### Concurrent read-only service, eight clients
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Read-only throughput, eight clients | 316,828 op/s → 319,942 op/s | 276,635 op/s → 273,067 op/s | 357,012 op/s | 1.000× / 1.003× | 1.129× / 1.311× |
+| Read-only P99 | 68.583 µs → 70.959 µs | 101.625 µs → 95.791 µs | 83.750 µs | 1.028× / 0.994× | 1.160× / 0.874× |
+| Read-only peak RSS | 10.375 MiB → 10.469 MiB | 12.453 MiB → 12.516 MiB | 8.203 MiB | 1.008× / 1.005× | 0.784× / 0.656× |
+
+At eight read-only clients delta throughput reaches 90% of the reference
+and consolidated 76%; the delta completion P99 is lower than reference.
+Peak RSS remains higher than reference. These profiles use 10,000 rows
+and 256 attempts per client.
+
+### Concurrent mixed service, seven readers and one writer
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Writer throughput including checkpoint | 57.51 op/s → 85.91 op/s | 61.59 op/s → 81.28 op/s | 230.18 op/s | 1.444× / 1.320× | 2.508× / 2.832× |
+| Mixed read P50 | 39.750 µs → 38.584 µs | 44.833 µs → 38.729 µs | 11.542 µs | 0.971× / 0.875× | 0.299× / 0.287× |
+| Mixed read P99 | 544.333 µs → 586.292 µs | 676.834 µs → 643.125 µs | 125.083 µs | 0.979× / 0.967× | 0.275× / 0.194× |
+| Mixed write P95 | 19.020 ms → 13.280 ms | 19.100 ms → 15.029 ms | 7.614 ms | 0.699× / 0.765× | 0.542× / 0.476× |
+| Mixed process peak RSS | 10.391 MiB → 10.516 MiB | 12.281 MiB → 12.344 MiB | 7.766 MiB | 1.008× / 1.006× | 0.741× / 0.632× |
+
+The mixed profile uses 10,000 rows and 32 attempts per participant, with
+seven readers and one writer. Writer throughput including the final
+checkpoint improves by matched factors of 1.444 and 1.320, reaching 37% and
+35% of the reference rate. Delta read P99 has a higher arm median despite
+matched median C/P of 0.979; consolidated reaches 643.125 µs. Both remain
+well above reference. Native acknowledgement includes full main installation
+and WAL retirement; the reference rate includes its final checkpoint.
+
+### Single mutations, 1,000 rows and one hundred attempts
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Durable single UPDATE P99 | 20.141 ms → 15.771 ms | 20.144 ms → 15.267 ms | 18.007 ms | 0.718× / 0.787× | 1.106× / 1.053× |
+| Durable single INSERT P99 | 24.648 ms → 15.537 ms | 20.503 ms → 15.687 ms | 16.961 ms | 0.625× / 0.765× | 1.085× / 1.075× |
+| Durable single DELETE P99 | 19.849 ms → 15.729 ms | 19.872 ms → 15.787 ms | 19.922 ms | 0.798× / 0.791× | 1.267× / 1.248× |
+| Process attributed writes | 248.301 MiB → 229.484 MiB | 248.809 MiB → 229.992 MiB | 11.734 MiB | 0.924× / 0.924× | 0.051× / 0.051× |
+
+All six measured single mutation P99 medians are below the reference.
+The complete single UPDATE, INSERT and DELETE P50 remain above reference,
+with UPDATE at 12.440 and 12.762 ms versus 11.004 ms. Attributed process
+writes still exceed the reference by about 19.6 times.
+
+### Analytical controls, 100,000 rows
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full materialized scan | 10.980 ms → 10.667 ms | 13.170 ms → 12.141 ms | 10.910 ms | 0.971× / 0.924× | 0.998× / 0.899× |
+| Complete nonindexed ordering | 23.146 ms → 23.032 ms | 25.428 ms → 24.797 ms | 34.263 ms | 0.994× / 0.974× | 1.488× / 1.380× |
+| Grouped JOIN | 30.363 ms → 25.639 ms | 31.939 ms → 27.417 ms | 23.761 ms | 0.844× / 0.858× | 0.929× / 0.867× |
+| Bounded three-relation JOIN | 123.333 µs → 108.417 µs | 206.292 µs → 189.750 µs | 46.709 µs | 0.898× / 0.920× | 0.438× / 0.239× |
+| ROW_NUMBER, 128 rows | 92.916 µs → 93.708 µs | 126.833 µs → 124.875 µs | 123.541 µs | 1.031× / 0.985× | 1.333× / 1.021× |
+| Process peak RSS | 36.828 MiB → 36.797 MiB | 37.250 MiB → 28.797 MiB | 26.547 MiB | 0.999× / 0.773× | 0.721× / 0.922× |
+
+Grouped JOIN improves by matched ratios of 0.844 and 0.858 and reaches
+within 1.08 and 1.15 times the reference duration between arm medians.
+Delta scan is near parity; both complete orders and delta ranking outperform
+reference, and consolidated ranking is near parity. Consolidated analytical
+peak RSS falls from 37.250 to 28.797 MiB while delta remains 36.797 MiB.
+
+### Analytical controls, 10,000 rows
+
+| Indicator and boundary | V3 delta before → after | V3 consolidated before → after | External reference | C/P (delta / cons.) | R/C (delta / cons.) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full materialized scan | 0.963 ms → 0.939 ms | 1.187 ms → 1.186 ms | 1.101 ms | 0.975× / 1.004× | 1.178× / 0.928× |
+| Complete nonindexed ordering | 2.713 ms → 2.671 ms | 2.941 ms → 2.918 ms | 2.454 ms | 0.989× / 0.990× | 0.919× / 0.841× |
+| Grouped JOIN | 3.545 ms → 3.175 ms | 3.732 ms → 3.369 ms | 1.882 ms | 0.902× / 0.898× | 0.594× / 0.560× |
+| Bounded three-relation JOIN | 79.520 µs → 70.416 µs | 150.958 µs → 142.292 µs | 20.750 µs | 0.900× / 0.940× | 0.288× / 0.143× |
+| ROW_NUMBER, 128 rows | 83.270 µs → 81.479 µs | 111.626 µs → 108.750 µs | 94.875 µs | 0.964× / 0.978× | 1.169× / 0.870× |
+| Process peak RSS | 11.328 MiB → 11.328 MiB | 13.031 MiB → 13.125 MiB | 9.328 MiB | 1.001× / 1.010× | 0.822× / 0.710× |
+
+At this smaller extent the grouped JOIN remains 1.69–1.79 times the
+reference duration. The bounded three-relation JOIN remains about 3.39 and
+6.86 times the reference. Consolidated full scan/ranking and both nonindexed
+orders also remain above the reference. The full report retains every small,
+cold, fallback and recurrent query control.
+
 ## Narrow rows, TEXT execution and durable I/O, 22 December 2026 {#performance_narrow_text_durable}
 
 The paired native system iteration uses the exact compact-overlap baseline
@@ -21,8 +766,8 @@ All **355 independent native Release observations across 25 profiles**
 passed their original exact oracles. The independent validator recalculated
 3,386 statistical summary rows. Candidate manifest SHA-256
 `51e3268ae79d383585a694e017157423fc980a0d1f8ce437b350f2b143b03795`.
-The @ref performance_results "complete paired system report" retains the measured
-input shapes, matched ratios, observed spread and process telemetry.
+The [retained narrow-row report](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/results.md)
+retains the measured input shapes, matched ratios, observed spread and process telemetry.
 
 The native open path retains an existing checked empty WAL handle and defers its
 file synchronization until the first otherwise-admitted write, before any
@@ -170,7 +915,7 @@ All **355 independent native Release observations across 25 profiles**
 passed their original exact oracles. The offline validator independently
 recalculated 3,386 statistical summary rows. Candidate manifest SHA-256
 `e771c3ada4279a97b31f55ea8b410950427aedecebc758875d97dc97cd4a9620`.
-The [retained compact-overlap report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-overlap-2026-12-21/results.md)
+The [retained compact-overlap report (immutable Git archive)](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-compact-overlap-2026-12-21/results.md)
 retains every profile, process resource counter, matched ratio and observed spread.
 
 The durable writer retains independent writer ownership. For an admitted
@@ -616,29 +1361,27 @@ processes at this extent remain further measurement obligations.
 
 The project targets parity on each reviewed comparable workload, with a
 fivefold stretch goal on explicitly admitted workloads. The current paired
-system measurements suggest the following work order. Each proposed
-improvement requires its own correctness checks, algorithmic bounds and
-matched performance evidence.
+measurements suggest the following work order. Each change requires its own
+correctness checks, algorithmic bounds and matched performance evidence.
 
 | Priority | Observed gap and work to investigate |
 | --- | --- |
-| 1. Commit, file space and write traffic | Million-row commit and checkpoint take 4.92 and 4.98 times the reference duration, with logical file lengths at 1.60 and 3.05 times. Mixed writer throughput remains about 25% of reference. Examine redundant anchor refinement, durable multi-generation redo with checked read-through and bounded checkpoints, further lossless compact layouts and reclamation. The sparse resident WAL trial was rejected. Preserve every acknowledged durability guarantee, recovery authority and fault outcome. |
-| 2. Initial reads and partitioned TEXT | Million-row reopen now reaches 0.349 and 0.401 ms against 0.998 ms, and the 10,000-row ordered TEXT range is about four times the reference after a more than 42-fold reduction. The 1 GiB delta scan is near parity, while consolidated scan is about 3.04 times the reference. Repeat the large single-pair observation, investigate consolidated loading, nonindexed TEXT predicates and cold point/range access, and measure first post-reopen commit. Preserve complete cold-owner and page checks. |
-| 3. Concurrent service | At eight read-only clients throughput reaches 82% and 66% of reference. Mixed read P99 reaches 596.500 and 649.375 µs against 119.292 µs. Investigate read-only tail regressions, varying-key service and consolidated mutation latency. Extend overlap admission to demonstrably disjoint durable destinations under the same writer authority, epoch ownership, poison and race contracts. |
-| 4. JOIN and grouped aggregation | At 100,000 rows grouped JOIN is within factors of 1.25 and 1.32 of reference, while the three-relation JOIN remains about 3.20 and 4.83 times the reference duration. At 10,000 rows grouped JOIN remains close to twice the reference duration. Extend cardinality and checked fold strategies to qualified wider keys and multi-relation plans, preserving output bounds, work debit, encounter order and first failure. |
-| 5. Ordering, ranking and result ownership | At 100,000 rows complete nonindexed ordering and the short ranking window outperform the reference in both layouts, while the delta full scan is near parity. Consolidated analytical peak RSS has a higher observed median (37.312 MiB against 28.781 MiB before and 26.578 MiB for reference). Investigate this variability, broader ordering and ranking shapes and intermediate ownership while preserving the original comparison schedule and SQL work contract. |
+| 1. Incremental batch insertion and erasure publication | At 100,000 rows the bounded batch INSERT executes in about 226 µs, but its complete replacement commit takes about 100 ms. Batch DELETE still executes in 62–63 ms and takes 113–115 ms total, versus 12.002 ms for reference. Extend checked path copying to the union of affected row and primary-index paths and retain exact untouched references, stable identities and durable failure ordering. |
+| 2. Durable transfer and write latency | Single keyed mutations now approach reference at 100,000 rows, while batch UPDATE remains 13.357–14.127 ms and the short-profile batch UPDATE total regresses. Mixed writer throughput is 88.01 and 84.34 op/s versus 252.03. Million-row commit/checkpoint is about 595 ms versus 113 ms. Investigate commit, redo and checkpoint work under the same acknowledgement and recovery authority. |
+| 3. Mixed read tails and concurrent residency | Delta read-only throughput exceeds reference and consolidated reaches parity. Mixed read P99 is 377.666 and 459.708 µs versus 158.958 µs. Concurrent RSS remains above reference. Measure writer contention and remaining read ownership costs with admitted bounded private preparation and the existing epoch and poison contracts. |
+| 4. Multi-relation and intermediate-size JOIN | Three-relation JOIN remains about 2.8–3.9× reference at 10,000 rows and 1.9–2.4× at 100,000. Grouped JOIN at 10,000 remains about 1.6–1.8× reference. Investigate cardinality estimation, ownership and multi-relation planning around the common typed binding and physical operators, preserving order, logical work and first failure. |
+| 5. TEXT and analytical source costs | The TEXT point hit, range, equality and LIKE remain around 3.3×, 2.3×, 1.8× and 1.8× reference at 10,000 rows. First filtered SUM of a million rows is 83.793 and 75.463 ms against 59.863 ms. Analytical RSS at 100,000 remains about 37 MiB versus 26.516 MiB. Preserve checked input ownership while broadening typed execution and reducing retained metadata. Repeat the one-pair 1 GiB profile. |
 
-Keep the fast published-owner COUNT, repeated exact queries, SQL loading
-rate and bounded residency as explicit regression controls. Repeat the
-observed warm delta point, read tail, consolidated single-DELETE and
-analytical RSS regressions alongside the protected workload matrix. Preserve
-the improved reopen and TEXT range as explicit controls. Use the actual
-measured workloads and the same logical inputs, durable boundaries, result
-oracles and host when evaluating a candidate. Retain the source identity,
-raw observations, median, observed spread and telemetry before updating
-the baseline. The @ref performance_results "complete paired report" contains
-the full system workload matrix and measurement definitions. The historical
-analytical report above retains the independent ranking owner control.
+Keep single keyed mutations, warm published-owner COUNT, repeated exact
+queries, SQL loading, reopen, TEXT misses, contiguous overflow extent,
+retained row placement, bounded source reuse and read-only scaling as
+explicit regression controls. Repeat batch INSERT and DELETE, short batch
+UPDATE, mixed writer latency, first filtered SUM, analytical RSS and large
+single-pair controls alongside the protected workload matrix. Retain the
+actual host, source identity, oracles, durable boundary, raw observations,
+median, observed spread and process telemetry before updating the baseline.
+The @ref performance_results "complete paired report" contains the full
+workload matrix and definitions.
 
 The native resource counters describe process attribution. Their block
 operation rate is a proxy; the measured million-row block-operation median
@@ -650,6 +1393,38 @@ samples and simultaneous client throughput each retain their own definition.
 
 ## Verification and release status {#performance_verification}
 
+The compact-redo and checked-source reuse iteration passed all 113 Release
+and 113 ASan/UBSan tests. All 35 distinct ThreadSanitizer inventory
+cases passed across two selections, with the shared native-format fixture
+repeated. The execution, ranking and group coordinate cases completed in
+52.50, 40.25 and 46.76 s within the original timeouts. All enabled native
+static-analysis targets passed with LLVM 23.1.7. The native fault witnesses
+compare exact stored compact redo with the reconstructed full logical
+stream, partial frames, recovery binding, the alternating predecessor
+and ordinary fallback. The [current evidence](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md)
+retains the final 40-observation smoke, 355 accepted paired observations,
+source identities, separate native kernel and direct encoder controls,
+first-error oracles and exact reproducible commands. The fixed protected
+host admission remains inconclusive on macOS build 26C91.
+
+The alternating-anchor, retained-placement and relative-slot iteration
+passed all 113 Release and 113 ASan/UBSan tests. All 35 distinct
+ThreadSanitizer inventory cases passed across two selections with the
+shared format fixture repeated. The execution, ranking and group
+coordinate cases completed in 58.40, 43.79 and 46.74 s within the
+original timeouts. All enabled native static-analysis targets passed
+with LLVM 23.1.7. The native fault witnesses verify 13 reached commit
+cuts, recovery and a successful commit trace with three armed file
+synchronizations. The final source manifest differs from the original
+quality-checked manifest only in a documentation-policy test fixture,
+which passed its separate check. The [alternating-placement evidence](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-alternating-placement-2026-12-22/README.md)
+retains the exact source identities, the final 40-observation smoke
+control and 355 validated native performance observations. The first
+full timing run was superseded after a concurrent workspace began
+native analysis. The repeated campaign monitored native build activity
+and detected none. The fixed protected host admission remains
+inconclusive on macOS build 26C91.
+
 The narrow-row, TEXT and durable-I/O iteration passed all 113 Release
 and 113 ASan/UBSan tests. All 35 distinct ThreadSanitizer inventory cases
 passed across two selections with the shared format fixture repeated.
@@ -657,7 +1432,7 @@ The final execution, ranking and group coordinate cases completed in
 56.98, 44.48 and 46.16 s within the original timeouts. The deterministic
 durable read overlap and first pre-arm synchronization fault controls
 passed. All enabled native static-analysis targets passed with LLVM
-23.1.7. The [current evidence](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md)
+23.1.7. The [narrow-row evidence](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md)
 retains the exact source identities, the final 40-observation smoke
 control and the complete accepted matched performance measurements. The
 protected host admission remains inconclusive on macOS build 26C62.
@@ -668,7 +1443,7 @@ selections, with the format fixture repeated. The final execution, ranking
 and group coordinate cases completed in 55.07, 44.48 and 47.02 s within
 their original timeouts. The deterministic durable read overlap case
 passed. All enabled native static-analysis targets passed with LLVM 23.1.7.
-The [compact-overlap evidence](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-overlap-2026-12-21/README.md)
+The [compact-overlap evidence (immutable Git archive)](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-compact-overlap-2026-12-21/README.md)
 retains the exact source identities, test fixture corrections for the new
 leaf geometry, the 40-observation final smoke control, and the complete
 matched performance observations. The protected host admission remains

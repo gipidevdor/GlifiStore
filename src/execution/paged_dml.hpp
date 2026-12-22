@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace glifistore::detail {
 
@@ -57,16 +58,42 @@ transform_paged_dml(const PagedDmlTable& table, const sql::Statement& statement,
                     const PagedDmlEmitRow& emit, const PagedDmlValidate& validate = {});
 
 struct PagedPointUpdate {
-    std::optional<PagedDmlPoint> point;
-    Row replacement;
+    std::optional<PagedWriteRow> row;
 };
 
-using PagedDmlPrimaryProbe = std::function<Result<std::optional<PagedWriteRow>>(const Value&)>;
+struct PagedDmlProbeRow {
+    PagedWriteRow row;
+    /// An exact live encounter rank permits the ordinary prefix charge, even for variable work.
+    std::optional<std::size_t> ordinal;
+};
 
-/// Evaluate an exact unary point UPDATE on an already verified dense RowId domain.
+using PagedDmlPrimaryProbe = std::function<Result<std::optional<PagedDmlProbeRow>>(const Value&)>;
+
+/// Evaluate an exact unary point UPDATE on an already verified source.
 /// The synchronous probe must prove the key and stable identity against that same source.
 [[nodiscard]] Result<std::optional<PagedPointUpdate>>
 prepare_paged_point_update(const PagedDmlTable& table, const sql::Update& statement,
+                           std::span<const Value> parameters, const PagedDmlPrimaryProbe& probe,
+                           bool exact_encounter_rank);
+
+struct PagedRangeUpdate {
+    std::vector<PagedWriteRow> rows;
+};
+
+/// Prepare the exact matching original rows of a bounded fixed-work primary range.
+/// A declined speculative lookup leaves the ordinary source available.
+[[nodiscard]] Result<std::optional<PagedRangeUpdate>>
+prepare_paged_range_update(const PagedDmlTable& table, const sql::Update& statement,
+                           std::span<const Value> parameters, const PagedDmlPrimaryProbe& probe,
+                           std::size_t max_keys);
+
+struct PagedPointDelete {
+    std::optional<PagedWriteRow> row;
+};
+
+/// Bind and charge an exact fixed-width primary equality over a verified row source.
+[[nodiscard]] Result<std::optional<PagedPointDelete>>
+prepare_paged_point_delete(const PagedDmlTable& table, const sql::Delete& statement,
                            std::span<const Value> parameters, const PagedDmlPrimaryProbe& probe);
 
 /// Append only incoming rows to a private table with an already checked prefix and fitting RowIds.

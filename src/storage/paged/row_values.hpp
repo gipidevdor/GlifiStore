@@ -7,6 +7,7 @@
 #include "storage/paged/overflow.hpp"
 #include "storage/paged/rows.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -63,9 +64,12 @@ static_assert(kMaxRowValueStreamBytes <= kMaxOverflowBytes);
     return inline_bigint_row_extent(columns);
 }
 
+enum class RowOverflowLayout { indexed, contiguous };
+
 struct RowValueOverflow {
     std::uint32_t column;
-    PageRef index;
+    PageRef ref;
+    RowOverflowLayout layout = RowOverflowLayout::indexed;
 };
 
 struct EncodedRowValues {
@@ -79,7 +83,7 @@ struct EncodedRowValues {
                                                            std::span<const Column> schema,
                                                            std::size_t byte_budget);
 
-/// The plan supplies one index per large TEXT and an index for the whole stream when needed.
+/// The plan supplies one indexed or contiguous descriptor per large TEXT and an index for an external stream.
 /// TEXT refs are in column order. All refs belong to the same admitted commit plan.
 [[nodiscard]] Result<EncodedRowValues> encode_row_values(std::span<const Value> values,
                                                          std::span<const Column> schema, PageRef row_page,
@@ -172,28 +176,29 @@ struct BorrowedInlineText {
     std::size_t stream_bytes;
 };
 
-/// Bind exactly one NOT NULL TEXT column and otherwise NOT NULL BIGINT columns.
+/// Bind bounded NOT NULL TEXT columns and otherwise NOT NULL BIGINT columns.
 class InlineTextRowShape {
   public:
+    static constexpr std::size_t kMaxTextColumns = 8;
     [[nodiscard]] static std::optional<InlineTextRowShape> bind(std::span<const Column> schema) noexcept;
 
-    [[nodiscard]] std::size_t column() const noexcept {
-        return prefix_bytes_ / kInlineBigintCellBytes;
-    }
+    [[nodiscard]] bool supports(std::size_t column) const noexcept;
 
-    /// Validate the complete inline stream and lend its TEXT for the lifetime of the record bytes.
+    /// Validate the complete inline stream and lend a selected TEXT for the record bytes' lifetime.
     /// On a decline the owning decoder supplies the ordinary outcome for this checked row witness.
-    [[nodiscard]] std::optional<BorrowedInlineText> read(std::span<const std::byte> record,
-                                                         std::size_t byte_budget) const noexcept;
+    [[nodiscard]] std::optional<BorrowedInlineText>
+    read(std::span<const std::byte> record, std::size_t column, std::size_t byte_budget) const noexcept;
 
   private:
-    InlineTextRowShape(std::size_t prefix_bytes, std::size_t suffix_bytes,
-                       std::size_t max_text_bytes) noexcept
-        : prefix_bytes_(prefix_bytes), suffix_bytes_(suffix_bytes), max_text_bytes_(max_text_bytes) {}
+    struct TextField {
+        std::uint16_t column;
+        std::uint16_t prefix_bytes;
+        std::uint16_t max_text_bytes;
+    };
 
-    std::size_t prefix_bytes_;
-    std::size_t suffix_bytes_;
-    std::size_t max_text_bytes_;
+    std::array<TextField, kMaxTextColumns> fields_{};
+    std::size_t count_ = 0;
+    std::uint16_t suffix_bytes_ = 0;
 };
 
 /// Fills the exact output from the same checked snapshot. The buffer is private on any failure.
@@ -203,6 +208,7 @@ using RowValueOverflowReader = std::function<Result<void>(PageRef, OverflowOwner
 /// The byte budget charges encoded stream bytes and all decoded TEXT bytes.
 [[nodiscard]] Result<Row> decode_row_values(std::span<const std::byte> record, std::span<const Column> schema,
                                             PageRef row_page, std::uint64_t table, std::uint64_t row,
-                                            std::size_t byte_budget, const RowValueOverflowReader& reader);
+                                            std::size_t byte_budget, const RowValueOverflowReader& reader,
+                                            const RowValueOverflowReader& contiguous_reader = {});
 
 } // namespace glifistore::storage::paged

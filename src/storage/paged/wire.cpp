@@ -225,6 +225,17 @@ template <typename Checksum>
     return count != 0 && count <= kMaxWalFrames;
 }
 
+/// The compact form retains the full logical quota and admits only profitable bounded archives.
+[[nodiscard]] bool valid_compact_geometry(const WalHeader& header) noexcept {
+    if (header.compact_frame_bytes == 0) {
+        return true;
+    }
+    return header.target.mode == AnchorMode::alternating && header.frame_count >= 2 &&
+           header.frame_count <= kCompactWalMaxFrames &&
+           header.compact_frame_bytes >= header.frame_count * kCompactWalFrameHeaderBytes &&
+           header.compact_frame_bytes <= header.frame_count * kWalFrameBytes - kCompactWalMinimumSaving;
+}
+
 /// Validate both anchors, consecutive generations and bounded ordered-redo geometry.
 [[nodiscard]] bool valid_wal_header(const WalHeader& header) noexcept {
     return valid_anchor(header.base) && valid_anchor(header.target) &&
@@ -234,7 +245,8 @@ template <typename Checksum>
            header.target.generation == header.base.generation + 1 &&
            header.target.high_water >= header.base.high_water && valid_frame_count(header.frame_count) &&
            header.frame_count <= header.target.high_water &&
-           header.frame_count >= header.target.high_water - header.base.high_water;
+           header.frame_count >= header.target.high_water - header.base.high_water &&
+           valid_compact_geometry(header);
 }
 
 /// Bind each candidate frame to the successor identity, birth and high-water mark.
@@ -278,6 +290,25 @@ Result<std::uint64_t> wal_extent(std::uint64_t frame_count) {
         return std::unexpected(Error{ErrorCode::limit, "paged WAL extent exceeds signed file offsets"});
     }
     return kWalHeaderBytes + frame_count * kWalFrameBytes + kWalFooterBytes;
+}
+
+Result<std::uint64_t> wal_stored_extent(const WalHeader& header) {
+    if (!valid_compact_geometry(header)) {
+        return page_error(ErrorCode::invalid_argument, "invalid compact paged WAL extent");
+    }
+    if (header.compact_frame_bytes == 0) {
+        return wal_extent(header.frame_count);
+    }
+    return kWalHeaderBytes + header.compact_frame_bytes + kWalFooterBytes;
+}
+
+std::optional<std::size_t>
+compact_wal_frame_extent(std::span<const std::byte, kPageHeaderBytes> page_header) noexcept {
+    const auto payload = get<std::uint32_t, 40>(page_header);
+    if (payload > kPagePayloadBytes) {
+        return std::nullopt;
+    }
+    return kCompactWalFrameHeaderBytes + payload;
 }
 
 /// Map an admitted WAL frame ordinal to its checked byte position.
@@ -464,6 +495,10 @@ Result<WalHeaderImage> encode_wal_header(const WalHeader& header) {
     put<std::uint64_t, 96>(out, header.base.identity.high);
     put<std::uint8_t, 108>(out, std::to_underlying(header.base.mode));
     put<std::uint8_t, 109>(out, std::to_underlying(header.target.mode));
+    if (header.compact_frame_bytes != 0) {
+        put<std::uint8_t, 110>(out, 1);
+        put<std::uint64_t, 112>(out, header.compact_frame_bytes);
+    }
     put<std::uint32_t, kWalHeaderCrcOffset>(out, detail::storage_crc32c(out));
     return bytes;
 }
@@ -479,9 +514,12 @@ Result<WalHeader> decode_wal_header(std::span<const std::byte> bytes) {
                             static_cast<AnchorMode>(get<std::uint8_t, 108>(in))},
                            {get<std::uint64_t, 24>(in), get<std::uint64_t, 40>(in), identity, get_ref<64>(in),
                             static_cast<AnchorMode>(get<std::uint8_t, 109>(in))},
-                           get<std::uint64_t, 80>(in)};
+                           get<std::uint64_t, 80>(in),
+                           get<std::uint64_t, 112>(in)};
+    const auto mode = get<std::uint8_t, 110>(in);
     if (get<std::uint32_t, 8>(in) != kFormatVersion || get<std::uint32_t, 12>(in) != kPageBytes ||
-        !valid_wal_header(header) || !detail::padding_is_zero(in.subspan<110>()) ||
+        !valid_wal_header(header) || mode != static_cast<std::uint8_t>(header.compact_frame_bytes != 0) ||
+        get<std::uint8_t, 111>(in) != 0 || !detail::padding_is_zero(in.subspan<120>()) ||
         !checksum_valid(in, kWalHeaderCrcOffset)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged WAL descriptor"});
     }

@@ -410,6 +410,135 @@ void narrow_row_publication(const std::filesystem::path& path) {
     }
 }
 
+/// Verify actual run/index selection, exact native/generic page admission and retained ownership.
+void overflow_publication(const std::filesystem::path& path, bool fragmented) {
+    constexpr paged::Identity identity{62, 83};
+    constexpr std::size_t length = 128 * 1024;
+    constexpr auto count = (length - 1) / paged::kOverflowChunkBytes + 1;
+    std::string payload(length, 't');
+    payload[4001] = '\0';
+    payload.back() = 'u';
+    const std::vector<Value> expected{std::int64_t{1}, payload};
+    const auto published = [&] {
+        const auto writer = take(paged::File::create(path, identity));
+        if (fragmented) {
+            // Alternating Reserve addresses prevent a run even when all chunks fit in free space.
+            constexpr std::uint64_t root_id = 41;
+            const paged::Anchor anchor{1, root_id, identity, {root_id, 1}};
+            paged::RootSet roots{.generation = 1, .high_water = root_id};
+            std::vector<paged::PageImage> pages;
+            for (std::uint64_t id = 1; id < root_id; ++id) {
+                const bool reserve = id % 2 != 0;
+                if (reserve) {
+                    roots.credits[roots.credit_count++] = id;
+                }
+                pages.push_back(take(paged::encode_page(
+                    reserve ? paged::PageKind::reserve : paged::PageKind::catalog, {id, 1}, identity, {})));
+            }
+            pages.push_back(take(paged::encode_root_set(anchor, roots)));
+            success(writer->commit(anchor, pages));
+        }
+        detail::CatalogState input;
+        auto& table = input.tables["notes"];
+        table.storage = StorageMode::row;
+        table.columns = {{"id", SqlType::bigint, true, false}, {"body", SqlType::text}};
+        table.delta.push_back(Row{expected});
+        const auto plan = take(detail::plan_catalog_additions(*writer, input));
+        success(detail::publish_paged_catalog(*writer, plan));
+        return plan.target();
+    }();
+    paged::PageRef first;
+    {
+        const auto file = take(paged::File::open(path));
+        const auto epoch = take(file->pin_root_epoch());
+        require(epoch->anchor() == published, "reopen retains the exact prepared overflow owner");
+        std::size_t reads = 0;
+        std::size_t indexes = 0;
+        std::vector<paged::PageRef> chunks;
+        const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            ++reads;
+            indexes += static_cast<std::size_t>(kind == paged::PageKind::overflow_index);
+            if (kind == paged::PageKind::overflow_chunk) {
+                chunks.push_back(ref);
+            }
+            return file->read_snapshot_page(*epoch, ref, kind, bytes);
+        };
+        const auto catalog = take(detail::read_paged_catalog_metadata(*file, *epoch, {}));
+        const auto& table = catalog.tables.front().table;
+        const auto locator =
+            take(paged::lookup_row_directory(table.row_directory, identity, table.table_id, 1, read));
+        require(locator.has_value(), "the overflow row owns its published physical slot");
+        const auto location = std::get<paged::RowRecordLocation>(locator->location);
+        paged::PageImage scratch;
+        success(read(location.page, paged::PageKind::row, scratch));
+        const auto rows = take(
+            paged::RowPageView::open(scratch, location.page, identity, table.table_id, table.schema_version));
+        const auto record = rows.record(location.slot);
+        require(record && record->bytes.size() == 8 + 9 + 25 &&
+                    record->bytes[17] == (fragmented ? std::byte{5} : std::byte{14}),
+                "the actual allocator selects indexed fallback or contiguous tag before publishing");
+        reads = 0;
+        auto generic = take(detail::PagedTableCursor::open(epoch, "notes", read));
+        const auto binding = reads;
+        const auto row = take(generic.find_primary(Value{std::int64_t{1}}));
+        require(row && row->values == expected && indexes == static_cast<std::size_t>(fragmented) &&
+                    chunks.size() == count,
+                "the callback reaches exactly the expected index and complete chunk sequence");
+        first = chunks.front();
+        if (fragmented) {
+            require(chunks[1].id != first.id + 1, "the fragmented Reserve control actually needs an index");
+        } else {
+            require(paged::valid_contiguous_overflow(first, location.page, length) &&
+                        chunks.back().id == first.id + count - 1,
+                    "the run fits its exact published row owner and contains no index page");
+        }
+        const auto total = reads;
+        require(total > binding, "the point oracle includes physical row and overflow requests");
+        for (auto budget = binding; budget <= total; ++budget) {
+            const detail::PagedTableReadLimits limits{.max_page_reads = budget};
+            auto ordinary = take(detail::PagedTableCursor::open(epoch, "notes", read, limits));
+            auto native = take(detail::PagedTableCursor::open(epoch, "notes", *file, limits));
+            const auto checked = ordinary.find_primary(Value{std::int64_t{1}});
+            const auto direct = native.find_primary(Value{std::int64_t{1}});
+            if (budget < total) {
+                require(!checked && !direct && checked.error().code == ErrorCode::limit &&
+                            direct.error().code == checked.error().code &&
+                            direct.error().message == checked.error().message,
+                        "both read strategies settle the same physical allowance at every reached page");
+            } else {
+                require(checked && direct && *checked && *direct && (**checked).values == expected &&
+                            (**direct).values == expected,
+                        "the exact budget admits identical complete native and generic values");
+            }
+        }
+        const auto point = take(detail::read_paged_primary_row(*file, "notes", Value{std::int64_t{1}}));
+        require(point && point->values == expected && take(detail::read_paged_catalog(*file)).live_rows == 1,
+                "the mutation witness and complete catalog graph resolve the same value");
+    }
+    if (!fragmented) {
+        const auto database = take(Database::open(path));
+        auto older = take(database.begin_transaction());
+        take(database.execute("UPDATE notes SET body='new' WHERE id=1"));
+        const auto busy = database.reclaim_pages();
+        require(!busy && busy.error().code == ErrorCode::busy &&
+                    take(older.query("SELECT body FROM notes WHERE id=1")).rows.front().values ==
+                        std::vector<Value>{payload},
+                "a retained predecessor protects every contiguous chunk");
+        older.rollback();
+        require(take(database.reclaim_pages()) >= count,
+                "released overflow chunks participate in reclamation");
+        take(database.execute("INSERT INTO notes VALUES (?,?)", std::int64_t{2}, payload));
+    }
+    if (!fragmented) {
+        const auto database = take(Database::open(path));
+        const auto rows = take(database.query("SELECT id,body FROM notes ORDER BY id"));
+        require(rows.rows.size() == 2 &&
+                    rows.rows[0].values == std::vector<Value>{std::int64_t{1}, std::string("new")} &&
+                    rows.rows[1].values == std::vector<Value>{std::int64_t{2}, payload},
+                "reopen preserves updated and newly allocated values after physical reclamation");
+    }
+}
+
 /// A checked shared column carrier stays live through a row override and reclaimed credit reuse.
 void packed_segment_reclamation(const std::filesystem::path& path) {
     constexpr std::int64_t count = 4 * 1792;
@@ -487,6 +616,8 @@ int main() try {
     verify_reopen(scratch.path() / "native-values.gsdb", input);
     compact_row_publication(scratch.path() / "compact-values.gsdb");
     narrow_row_publication(scratch.path() / "narrow-values.gsdb");
+    overflow_publication(scratch.path() / "contiguous-overflow.gsdb", false);
+    overflow_publication(scratch.path() / "fragmented-overflow.gsdb", true);
     packed_segment_reclamation(scratch.path() / "packed-reclaim.gsdb");
     return EXIT_SUCCESS;
 } catch (const std::exception& error) {

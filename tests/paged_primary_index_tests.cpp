@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "storage/paged/overflow.hpp"
+#include "storage/paged/primary_bigint_slots.hpp"
 #include "storage/paged/primary_index.hpp"
 #include "storage/paged/primary_insert.hpp"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -121,6 +123,212 @@ void bigint_wire_order() {
             "NULL is excluded from a primary index");
     rejects(paged::compare_primary_keys(SqlType::bigint, zero, Value{0.0}), ErrorCode::invalid_argument,
             "the index comparator has one admitted type");
+}
+
+/// Compare the native predicate, scalar predicate and ordinary checked view over both fixed geometries.
+void fixed_bigint_slot_validation() {
+    namespace detail = glifistore::storage::detail;
+    constexpr std::size_t key_bytes = sizeof(std::int64_t);
+    constexpr auto header_bytes = paged::kPrimaryIndexHeaderBytes;
+    const auto validate = [](std::span<const std::byte> body, std::size_t count, bool leaf, bool expected) {
+        require(detail::validate_primary_bigint_slots(body, count, leaf, kRoot) == expected &&
+                    detail::validate_primary_bigint_slots_scalar(body, count, leaf, kRoot) == expected,
+                "native and scalar fixed-coordinate predicates agree");
+    };
+    for (const bool leaf : {true, false}) {
+        const auto slot_bytes =
+            leaf ? paged::kPrimaryIndexLeafSlotBytes : paged::kPrimaryIndexBranchSlotBytes;
+        const auto capacity = (paged::kPagePayloadBytes - header_bytes) / (slot_bytes + key_bytes);
+        const std::array counts{std::size_t{2},  std::size_t{3}, std::size_t{4},
+                                std::size_t{5},  std::size_t{8}, std::size_t{9},
+                                std::size_t{10}, capacity - 1,   capacity};
+        for (const auto count : counts) {
+            const auto key_offset = header_bytes + count * slot_bytes;
+            // Deliberately offset the complete logical body by one byte from the backing allocation.
+            std::vector<std::byte> storage(1 + key_offset + count * key_bytes);
+            const auto body = std::span{storage}.subspan(1);
+            put(body, 0, kBigint.table_id);
+            put(body, 8, kBigint.schema_version);
+            put(body, 16, static_cast<std::uint16_t>(count));
+            put(body, 18, static_cast<std::uint8_t>(!leaf));
+            put(body, 19, std::uint8_t{1});
+            put(body, 20, std::uint16_t{1});
+            for (std::size_t index = 0; index < count; ++index) {
+                const auto slot = header_bytes + index * slot_bytes;
+                const auto key = key_offset + index * key_bytes;
+                const auto signed_value = index == 0           ? std::numeric_limits<std::int64_t>::min()
+                                          : index + 1 == count ? std::numeric_limits<std::int64_t>::max()
+                                                               : static_cast<std::int64_t>(index) -
+                                                                     static_cast<std::int64_t>(count / 2);
+                put(body, slot, static_cast<std::uint16_t>(key));
+                put(body, slot + 2, std::uint16_t{8});
+                put(body, slot + 4,
+                    leaf ? std::numeric_limits<std::uint64_t>::max() - index : paged::kMaxPageId - index);
+                if (!leaf) {
+                    put(body, slot + 12, index % 2 == 0 ? kRoot.birth : std::uint64_t{1});
+                }
+                put(body, key, std::bit_cast<std::uint64_t>(signed_value));
+            }
+            validate(body, count, leaf, true);
+            const auto image = take(paged::encode_page(paged::PageKind::index, kRoot, kDatabase, body));
+            const auto view = take(paged::PrimaryIndexView::open(image, kRoot, kDatabase, kBigint));
+            require(view.size() == count, "fixed predicate lends the complete original checked view");
+            for (std::size_t index = 0; index < count; ++index) {
+                require(take(view.locate(view.key(index).inline_bytes)) == index,
+                        "direct signed search returns each exact signed-domain key");
+            }
+            std::array<std::byte, key_bytes> gap{};
+            put(gap, 0, std::bit_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::min() + 1));
+            require(take(view.locate(gap)) ==
+                        (leaf ? std::optional<std::size_t>{} : std::optional<std::size_t>{0}),
+                    "direct BIGINT search preserves a leaf miss and branch lower fence");
+
+            const auto reject = [&](std::size_t offset, std::uint64_t value, std::size_t width,
+                                    std::string_view expected) {
+                const std::vector<std::byte> old(body.begin() + static_cast<std::ptrdiff_t>(offset),
+                                                 body.begin() + static_cast<std::ptrdiff_t>(offset + width));
+                for (std::size_t byte = 0; byte < width; ++byte) {
+                    body[offset + byte] = static_cast<std::byte>(value & 255U);
+                    value >>= 8U;
+                }
+                validate(body, count, leaf, false);
+                const auto damaged = take(paged::encode_page(paged::PageKind::index, kRoot, kDatabase, body));
+                const auto result = paged::PrimaryIndexView::open(damaged, kRoot, kDatabase, kBigint);
+                require(!result && result.error().code == ErrorCode::corruption &&
+                            result.error().message == expected,
+                        "declined fixed-coordinate proof preserves the original exact diagnostic");
+                std::ranges::copy(old, body.begin() + static_cast<std::ptrdiff_t>(offset));
+            };
+            const std::array positions{std::size_t{0}, std::size_t{1}, std::min<std::size_t>(count - 1, 4),
+                                       count / 2, count - 1};
+            for (const auto index : positions) {
+                const auto slot = header_bytes + index * slot_bytes;
+                reject(slot, 0, 2, "invalid paged primary index slot extent");
+                reject(slot + 2, 7, 2, "invalid paged primary index key value");
+                reject(slot + 4, 0, 8, "invalid paged primary index slot target");
+                if (!leaf) {
+                    reject(slot + 4, kRoot.id, 8, "invalid paged primary index slot target");
+                    reject(slot + 4, paged::kMaxPageId + 1, 8, "invalid paged primary index slot target");
+                    reject(slot + 12, 0, 8, "invalid paged primary index slot target");
+                    reject(slot + 12, kRoot.birth + 1, 8, "invalid paged primary index slot target");
+                }
+                if (index != 0) {
+                    reject(key_offset + index * key_bytes,
+                           std::bit_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::min()), key_bytes,
+                           "invalid paged primary index key order");
+                }
+            }
+            validate(body.first(body.size() - 1), count, leaf, false);
+            validate(body, std::numeric_limits<std::size_t>::max(), leaf, false);
+            const auto competing = edit_payload(image, kRoot, [&](std::span<std::byte> bytes) {
+                put(bytes, header_bytes + 4, std::uint64_t{0});
+                put(bytes, header_bytes + (count - 1) * slot_bytes, std::uint16_t{0});
+            });
+            const auto first = paged::PrimaryIndexView::open(competing, kRoot, kDatabase, kBigint);
+            require(!first && first.error().message == "invalid paged primary index slot target",
+                    "an earlier target error precedes a later slot extent error");
+        }
+    }
+
+    // Empty and single-key controls retain the original absence and signed minimum semantics.
+    validate({}, 0, true, false);
+    const Value minimum{std::numeric_limits<std::int64_t>::min()};
+    const std::array entry{paged::PrimaryIndexEntry{minimum, 1}};
+    const auto image = take(paged::encode_primary_index_leaf(kRoot, kDatabase, kBigint, entry));
+    const auto extent = take(paged::decode_page(image)).payload_size;
+    validate(std::span{image}.subspan(paged::kPageHeaderBytes, extent), 1, true, true);
+}
+
+/// Direct planner coordinates preserve the generic BIGINT encoder's complete bytes and first failure.
+void typed_bigint_image_equivalence() {
+    const auto equivalent = [](const Result<paged::PageImage>& original,
+                               const Result<paged::PageImage>& typed) {
+        require(original.has_value() == typed.has_value(), "typed and generic image admission agree");
+        if (original) {
+            require(*original == *typed, "typed planner emits byte-identical complete page images");
+        } else {
+            require(original.error().code == typed.error().code &&
+                        original.error().message == typed.error().message &&
+                        original.error().offset == typed.error().offset,
+                    "typed and generic first image rejection agree");
+        }
+    };
+    const auto leaf = [&](std::span<const paged::BigintPrimaryIndexEntry> entries) {
+        std::vector<Value> values;
+        std::vector<paged::PrimaryIndexEntry> generic;
+        values.reserve(entries.size());
+        generic.reserve(entries.size());
+        for (const auto& entry : entries) {
+            values.emplace_back(entry.key);
+            generic.push_back({std::cref(values.back()), entry.row_id});
+        }
+        equivalent(paged::encode_primary_index_leaf(kRoot, kDatabase, kBigint, generic),
+                   paged::encode_bigint_primary_index_leaf(kRoot, kDatabase, kBigint, entries));
+    };
+    const auto branch = [&](std::span<const paged::BigintPrimaryIndexChild> entries, std::uint8_t height) {
+        std::vector<Value> values;
+        std::vector<paged::PrimaryIndexChild> generic;
+        values.reserve(entries.size());
+        generic.reserve(entries.size());
+        for (const auto& entry : entries) {
+            values.emplace_back(entry.minimum);
+            generic.push_back({std::cref(values.back()), entry.ref});
+        }
+        equivalent(paged::encode_primary_index_branch(kRoot, kDatabase, kBigint, height, generic),
+                   paged::encode_bigint_primary_index_branch(kRoot, kDatabase, kBigint, height, entries));
+    };
+    std::vector<paged::BigintPrimaryIndexEntry> rows;
+    rows.reserve(paged::kMaxBigintPrimaryIndexLeafEntries + 1);
+    for (std::size_t index = 0; index <= paged::kMaxBigintPrimaryIndexLeafEntries; ++index) {
+        const auto key =
+            index == 0 ? std::numeric_limits<std::int64_t>::min() : static_cast<std::int64_t>(index) - 500;
+        rows.push_back({key, std::numeric_limits<std::uint64_t>::max() - index});
+    }
+    leaf({});
+    leaf(std::span{rows}.first(1));
+    leaf(std::span{rows}.first(paged::kMaxBigintPrimaryIndexLeafEntries / 2));
+    rows[paged::kMaxBigintPrimaryIndexLeafEntries - 1].key = std::numeric_limits<std::int64_t>::max() - 1;
+    rows.back().key = std::numeric_limits<std::int64_t>::max();
+    leaf(std::span{rows}.first(paged::kMaxBigintPrimaryIndexLeafEntries));
+    leaf(rows); // Fits the slot extent but exhausts the packed key extent.
+    rows.back().row_id = 0;
+    leaf(rows); // Last target rejection must precede the exhausted key extent.
+    rows.back().row_id = 1;
+    rows[1].key = rows[0].key;
+    leaf(rows); // First duplicate wins even though the final image could not fit.
+    rows[1].row_id = 0;
+    leaf(rows); // Target rejection wins over the duplicate within the same entry.
+    rows[1].row_id = 2;
+    rows[1].key = -1;
+    rows[2].key = -2;
+    leaf(rows);
+
+    std::vector<paged::BigintPrimaryIndexChild> children;
+    children.reserve(paged::kMaxBigintPrimaryIndexBranchEntries + 1);
+    for (std::size_t index = 0; index <= paged::kMaxBigintPrimaryIndexBranchEntries; ++index) {
+        const auto key =
+            index == 0 ? std::numeric_limits<std::int64_t>::min() : static_cast<std::int64_t>(index) - 300;
+        children.push_back({key, {paged::kMaxPageId - index, kRoot.birth - index % 2}});
+    }
+    branch({}, 1);
+    branch(std::span{children}.first(1), 1);
+    branch(std::span{children}.first(2), 1);
+    branch(std::span{children}.first(paged::kMaxBigintPrimaryIndexBranchEntries / 2), 2);
+    children[paged::kMaxBigintPrimaryIndexBranchEntries - 1].minimum =
+        std::numeric_limits<std::int64_t>::max() - 1;
+    children.back().minimum = std::numeric_limits<std::int64_t>::max();
+    branch(std::span{children}.first(paged::kMaxBigintPrimaryIndexBranchEntries),
+           paged::kMaxPrimaryIndexHeight);
+    branch(children, 1);
+    branch(children, 0);
+    branch(children, paged::kMaxPrimaryIndexHeight + 1);
+    children.back().ref = kRoot;
+    branch(children, 1);
+    children.back().ref = {1, 1};
+    children[1].minimum = children[0].minimum;
+    branch(children, 1);
+    children[1].ref.birth = kRoot.birth + 1;
+    branch(children, 1);
 }
 
 /// Checks that TEXT uses full unsigned byte ordering with prefixes, NUL and non-ASCII bytes.
@@ -1051,6 +1259,8 @@ void erase_inline_text_path() {
 int main() {
     try {
         bigint_wire_order();
+        fixed_bigint_slot_validation();
+        typed_bigint_image_equivalence();
         real_text_and_boolean();
         temporal_and_decimal_order();
         time_and_interval_key_order();

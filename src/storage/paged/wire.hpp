@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -25,6 +26,9 @@ inline constexpr std::size_t kWalHeaderBytes = 128;
 inline constexpr std::size_t kWalFramePrefixBytes = 24;
 inline constexpr std::size_t kWalFrameBytes = kPageBytes + kWalFramePrefixBytes;
 inline constexpr std::size_t kWalFooterBytes = 32;
+inline constexpr std::size_t kCompactWalMaxFrames = 32;
+inline constexpr std::size_t kCompactWalMinimumSaving = kPageBytes;
+inline constexpr std::size_t kCompactWalFrameHeaderBytes = kWalFramePrefixBytes + kPageHeaderBytes;
 inline constexpr std::size_t kRootCreditLimit = 256;
 inline constexpr auto kMaxFileOffset = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
 inline constexpr auto kMaxPageId = (kMaxFileOffset - kDataOffset) / kPageBytes;
@@ -143,6 +147,7 @@ struct WalHeader {
     Anchor base;
     Anchor target;
     std::uint64_t frame_count{};
+    std::uint64_t compact_frame_bytes{};
     [[nodiscard]] bool operator==(const WalHeader&) const = default;
 };
 
@@ -156,7 +161,12 @@ struct WalFooter {
 [[nodiscard]] Result<std::uint64_t> page_offset(std::uint64_t id);
 [[nodiscard]] Result<std::uint64_t> main_extent(std::uint64_t high_water);
 [[nodiscard]] Result<std::uint64_t> wal_extent(std::uint64_t frame_count);
+/// Checked stored extent. The ordinary full-frame extent remains the logical quota.
+[[nodiscard]] Result<std::uint64_t> wal_stored_extent(const WalHeader& header);
 [[nodiscard]] Result<std::uint64_t> wal_frame_offset(std::uint64_t ordinal);
+/// Derive a bounded stored-frame length from the reached page header's payload coordinate.
+[[nodiscard]] std::optional<std::size_t>
+compact_wal_frame_extent(std::span<const std::byte, kPageHeaderBytes> page_header) noexcept;
 
 [[nodiscard]] Result<PageImage> encode_anchor(const Anchor& anchor);
 [[nodiscard]] Result<Anchor> decode_anchor(std::span<const std::byte> bytes);

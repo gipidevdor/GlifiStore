@@ -229,6 +229,21 @@ The deterministic `durable_read_overlap` fixture in
 pauses the writer at transport boundaries and checks reads, poison and
 recovery. The file format and recovery contract are covered in @ref book_storage.
 
+Transaction-private mutation preparation uses the same bounded lane admission
+as SELECT. The shared file gate protects its immutable base epoch and a
+dedicated cache mutex serializes only checkpoint admission. Distinct private
+owners can prepare concurrently; final physical planning and publication
+remain serialized. The overlap fixture pauses a private spool write and
+checks a second writer's private view, ordinary readers and rollback before
+the first writer resumes. See the [private preparation model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-concurrent-private-preparation.md).
+
+The [finite protocol model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-finite-protocol-verification.md)
+explores a bounded independent abstraction of commit, crash, reader and
+Reserve transitions. [SQL metamorphic checks](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/sql-metamorphic-verification.md)
+check three-valued predicate partitioning and truth counts across storage
+phases. These bounded witnesses complement the native fault and exact-result
+oracles.
+
 ## 5.3 Bounded parallelism within one operation {#book_verification_parallel}
 
 ### Admission, execution and lifetime
@@ -559,20 +574,22 @@ protected thresholds on an incompatible host is inconclusive.
 
 The two current accepted system campaigns are registered in
 [`engineering/benchmark-retention.json`](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/benchmark-retention.json).
-Both campaigns use native Release builds on an Apple M4 arm64 system
-(Mac16,3), with ten logical processors, 16 GiB RAM, macOS 27.3 build 26C62
-and Apple Clang 21.0.0. Each accepted 355 independent observations across
+Both retained campaigns use native Release builds on an Apple M4 arm64
+system (Mac16,3), with ten logical processors, 16 GiB RAM and Apple Clang
+21.0.0, macOS build 26C91. Each accepted 355 independent observations across
 25 profiles, and its offline validator independently recalculated 3,386
 summary rows. The retained records identify the exact predecessor revision
 and candidate source manifest.
 
 | Campaign | Measured predecessor | Integrated candidate source manifest SHA-256 |
 | --- | --- | --- |
-| 21 December 2026, compact overlap | `30ca77d2ab483967a78c1526266ab0fe849c64bd` | `e771c3ada4279a97b31f55ea8b410950427aedecebc758875d97dc97cd4a9620` |
-| 22 December 2026, narrow TEXT and durability | `c10331cd26c2d4dcdd9d8b63ac368c1a7a302d6f` | `51e3268ae79d383585a694e017157423fc980a0d1f8ce437b350f2b143b03795` |
+| 22 December 2026, compact redo and source reuse | `d973c77872e37b33c91cf4a1df7c26ce1989d955` | `7e996cf1d037825ef6c1045fb31673bd5136d343c6686d86b61848047cee7e53` |
+| 22 December 2026, architectural refinements | `6067da5dc5d98fa567c17321aae67f415b98cbb9` | `16a3ad757d4fa6e44a8495631c8d363f628a4f9fdf2c2cc4ef389b0fa3e1930c` |
 
-[21 December report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-overlap-2026-12-21/README.md) ·
-[22 December report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md)
+[21 December report and reproduction record (immutable Git archive)](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-compact-overlap-2026-12-21/README.md) ·
+[Narrow-row report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md) ·
+[Alternating-placement report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-alternating-placement-2026-12-22/README.md) ·
+[Compact-redo and source-reuse report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md)
 
 ### Demonstration A. Separate read tails from write throughput
 
@@ -682,9 +699,17 @@ peak RSS increases from a predecessor median of 28.781 to 37.312 MiB, with a
 paired ratio of 1.296 [1.003, 1.299]. These differences motivate independent
 operator-level investigations of execution and allocation costs.
 
-The tables in this chapter reproduce selected observations from the two
-retained campaign reports. @ref performance_results provides the full
-statistics, raw records and exact oracles.
+The preceding historical tables reproduce selected accepted observations.
+The latest architectural refinement separates SQL preparation from commit:
+at 100,000 rows, direct singleton UPDATE preparation reaches 76.875 µs
+in the delta arm from 43.673 ms, with total durable latency of 11.665 ms
+from 56.127 ms. The bounded 32-key range UPDATE reaches 0.624 ms for
+preparation and 14.127 ms including commit, compared with 60.321 and
+108.772 ms in the predecessor. The independent reclamation probe lowers
+the paired median wall ratio to 0.608 at 100,000 rows by reusing the checked
+live census. The complete profiles, resource measurements, residual bulk
+mutation gaps and uncertainty are in @ref performance and
+@ref performance_results.
 
 ## 5.6 Verification as a layered argument {#book_verification_assurance}
 
@@ -726,13 +751,13 @@ measured source identities.
 | Native Release | 113/113 tests passed. |
 | Native ASan/UBSan | 113/113 tests passed. |
 | ThreadSanitizer | 35 concurrency inventory cases passed in two selections, with an additional repeated native-format fixture. |
-| Deterministic `durable_read_overlap` | Passed in 0.74 s under the recorded race profile. |
+| Deterministic `durable_read_overlap` | Passed in 0.72 s under the recorded race profile. |
 | Native static analysis | All enabled targets passed with LLVM 23.1.7. |
-| Protected native performance admission | Inconclusive, host build 26C62 differs from pinned 26B131. |
+| Protected native performance admission | Inconclusive, host build 26C91 differs from pinned 26B131. |
 | General paired system campaign | 355 accepted observations, 25 profiles and 3,386 summary rows independently recalculated. |
 
 The exact logs are linked in the
-[retained 22 December correctness and measurement record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md).
+[retained compact-redo correctness and measurement record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md).
 The test count pertains to the recorded configuration and source identity.
 The accepted system campaign and inconclusive protected admission concern
 separate experimental contracts.
@@ -772,8 +797,10 @@ python3 -B engineering/paired_system_report.py "$ITERATION/paired-results"
 ```
 
 For complete reproducibility, see the
-[21 December exact commands](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-overlap-2026-12-21/commands.txt)
-and [22 December exact commands](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/commands.txt),
+[21 December exact commands (immutable Git archive)](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-compact-overlap-2026-12-21/commands.txt)
+[narrow-row exact commands](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/commands.txt)
+[alternating-placement exact commands](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-alternating-placement-2026-12-22/commands.txt)
+and [compact-redo exact commands](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/commands.txt),
 including the configurations and protected performance gate. Run latency and
 resource measurements on otherwise quiescent native hardware before the
 instrumented builds. Keep only the two latest accepted benchmark campaigns

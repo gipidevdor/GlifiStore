@@ -152,12 +152,15 @@ class TableGraph {
         if (!record || record->row_id != entry.row_id || record->version != entry.version) {
             return page_error(ErrorCode::corruption, "paged row graph locator differs from its record");
         }
-        if (auto decoded =
-                decode_row_values(record->bytes, schema_.columns, location->page, table_.table_id,
-                                  entry.row_id, kMaxRecordBytes,
-                                  [&](PageRef ref, OverflowOwner owner, std::span<std::byte> bytes) {
-                                      return read_overflow(anchor_.identity, read_, ref, owner, bytes);
-                                  });
+        if (auto decoded = decode_row_values(
+                record->bytes, schema_.columns, location->page, table_.table_id, entry.row_id,
+                kMaxRecordBytes,
+                [&](PageRef ref, OverflowOwner owner, std::span<std::byte> bytes) {
+                    return read_overflow(anchor_.identity, read_, ref, owner, bytes);
+                },
+                [&](PageRef first, OverflowOwner owner, std::span<std::byte> bytes) {
+                    return read_contiguous_overflow_into(first, anchor_.identity, owner, bytes, read_);
+                });
             !decoded) {
             return std::unexpected(decoded.error());
         }

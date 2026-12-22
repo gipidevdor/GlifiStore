@@ -34,7 +34,7 @@ remain the same. A contiguous builder of R rows emits `ceil(R/494)` leaves
 and the same rounded branch layers, using one bounded leaf buffer. Earlier
 leaves consume at most 339 entries and fit when copied. All possible old
 segment ordinals and row versions fit the compact mode without a domain
-restriction. Transfer and recovery retain canonical full-page frames.
+restriction. Transfer and recovery retain canonical full-page logical frames, including exact reconstruction in compact resident mode.
 
 Verify independent canonical bytes for all three variants in both modes,
 maximum page/slot and segment coordinates, zero/malformed packed fields,

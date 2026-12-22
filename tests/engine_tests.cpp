@@ -2893,6 +2893,19 @@ void observed_text_intervals(const Scratch& scratch) {
                     std::ranges::equal(actual.rows, expected.rows, {}, &Row::values, &Row::values),
                 "the checked TEXT interval agrees with the ordinary complete scan and sort");
     };
+    const auto compare_predicates = [&](auto& owner) {
+        const auto verify = [&](std::string_view statement, std::span<const Value> parameters) {
+            const auto expected = take(memory.query(statement, parameters));
+            const auto actual = take(owner.query(statement, parameters));
+            require(actual.columns == expected.columns &&
+                        std::ranges::equal(actual.rows, expected.rows, {}, &Row::values, &Row::values),
+                    "borrowed nonindexed TEXT preserves the ordinary matcher and owned rows");
+        };
+        const std::array<Value, 1> equal{std::string{"value494"}};
+        const std::array<Value, 1> like{std::string{"value49%"}};
+        verify("SELECT code,n,body FROM text_intervals WHERE body = ?", equal);
+        verify("SELECT body,code,n,body FROM text_intervals WHERE body LIKE ? ORDER BY n", like);
+    };
     {
         const auto file = take(Database::open(path, {.max_workers = 1}));
         seed(file);
@@ -2903,6 +2916,7 @@ void observed_text_intervals(const Scratch& scratch) {
         compare(file, absent);
         compare(file, std::array<Value, 2>{std::string{"k2038"}, std::string{"z"}});
         compare(file, std::array<Value, 2>{std::string{"z"}, std::string{"a"}});
+        compare_predicates(file);
         constexpr auto sliced = "SELECT body,code,n,body FROM text_intervals WHERE code > ? AND ? >= code "
                                 "ORDER BY code OFFSET 3 ROWS FETCH NEXT 7 ROWS ONLY";
         const auto expected = take(memory.query(sliced, exact));
@@ -2920,6 +2934,7 @@ void observed_text_intervals(const Scratch& scratch) {
         success(memory.consolidate());
         compare(file, exact);
         compare(file, absent);
+        compare_predicates(file);
         const auto before = take(memory.query(ordinary, exact));
         auto pinned = take(file.begin_transaction());
         for (const auto* owner : {&file, &memory}) {
@@ -2930,6 +2945,11 @@ void observed_text_intervals(const Scratch& scratch) {
         const auto old = take(pinned.query(sql, exact));
         require(std::ranges::equal(old.rows, before.rows, {}, &Row::values, &Row::values),
                 "the prior immutable TEXT order never lends successor payload bytes");
+        const auto retained_body =
+            take(pinned.query("SELECT body FROM text_intervals WHERE body = 'value494'"));
+        require(retained_body.rows.size() == 1 &&
+                    retained_body.rows.front().values == std::vector<Value>{std::string{"value494"}},
+                "the checked nonindexed TEXT predicate uses its retained immutable source");
         for (const auto* owner : {&file, &memory}) {
             take(owner->execute("DELETE FROM text_intervals WHERE code = 'k1996'"));
         }
@@ -2939,6 +2959,7 @@ void observed_text_intervals(const Scratch& scratch) {
     const auto reopened = take(Database::open(path, {.max_workers = 1}));
     compare(reopened, exact);
     compare(reopened, absent);
+    compare_predicates(reopened);
 }
 
 /// Checks equivalent long TEXT keys consume the shared work budget before sorting completes.
@@ -8017,6 +8038,20 @@ void paged_join_parity(const Scratch& scratch) {
         take(database.execute("INSERT INTO paged_run_right VALUES "
                               "(-9223372036854775808,1),(-16,2),(-16,3),(0,4),(16,5),(9223372036854775806,6),"
                               "(NULL,7)"));
+        take(database.execute("CREATE TABLE paged_dense_low (k BIGINT, payload BIGINT NOT NULL)"));
+        take(database.execute("INSERT INTO paged_dense_low VALUES "
+                              "(-9223372036854775806,1),(-9223372036854775808,2),"
+                              "(-9223372036854775808,3),(NULL,4)"));
+        take(database.execute("CREATE TABLE paged_dense_high (k BIGINT, payload BIGINT NOT NULL)"));
+        take(database.execute("INSERT INTO paged_dense_high VALUES "
+                              "(9223372036854775807,1),(9223372036854775805,2),"
+                              "(9223372036854775806,3),(NULL,4)"));
+        take(database.execute("CREATE TABLE paged_dense_right (k BIGINT, payload BIGINT NOT NULL)"));
+        seed_paged_operator_rows(database, "INSERT INTO paged_dense_right VALUES ", 67,
+                                 [](std::string& insert, std::int64_t row) {
+                                     const auto key = row == 32 ? 1 : 32 - row;
+                                     insert += '(' + std::to_string(key) + ',' + std::to_string(row) + ')';
+                                 });
         seed_paged_operator_rows(
             database, "INSERT INTO paged_run_left VALUES ", 256, [](std::string& insert, std::int64_t row) {
                 constexpr std::array<std::string_view, 8> keys{
@@ -8097,6 +8132,20 @@ void paged_join_parity(const Scratch& scratch) {
     require(reused_runs.columns == ordinary_runs.columns &&
                 std::ranges::equal(reused_runs.rows, ordinary_runs.rows, {}, &Row::values, &Row::values),
             "repeated signed runs preserve ordinal order, collisions, duplicate matches and outer NULLs");
+    const auto dense_matches = [&](std::string_view sql) {
+        verify(paged, sql);
+        const auto actual = take(paged.query(sql));
+        const auto reference = take(paged.query(std::string(sql) + " AND TRUE"));
+        require(actual.columns == reference.columns &&
+                    std::ranges::equal(actual.rows, reference.rows, {}, &Row::values, &Row::values),
+                "dense signed runs preserve the ordinary candidate order and outer extensions");
+    };
+    dense_matches("SELECT a.id,b.payload FROM paged_run_left a FULL JOIN paged_dense_low b ON a.k=b.k");
+    dense_matches("SELECT a.id,b.payload FROM paged_run_left a RIGHT JOIN paged_dense_high b ON a.k=b.k");
+    dense_matches("SELECT a.id,b.payload FROM (SELECT id FROM paged_product WHERE id<300) a "
+                  "LEFT JOIN paged_dense_right b ON a.id=b.k");
+    dense_matches("SELECT a.id,b.payload FROM (SELECT id,k FROM paged_run_left WHERE id<32) a "
+                  "FULL JOIN paged_dense_low b ON a.k=b.k");
     verify(paged, "SELECT a.id AS left_id, b.id AS right_id FROM paged_product a "
                   "JOIN paged_product b ON a.id = b.id ORDER BY right_id DESC, left_id "
                   "OFFSET 5 ROWS FETCH NEXT 7 ROWS ONLY");
@@ -8295,6 +8344,12 @@ void paged_select_scalar_parity(const Scratch& scratch) {
         take(database.execute("CREATE TABLE paged_groups (tag TEXT, n BIGINT, score REAL)"));
         take(database.execute("INSERT INTO paged_groups VALUES (NULL, 1, -0.0), ('earlier', -2, 1.0), "
                               "(NULL, 1, 0.0), ('later', 1, NULL), ('earlier', -2, 1.0)"));
+        take(database.execute("CREATE TABLE paged_text_predicate (a TEXT NOT NULL, id BIGINT PRIMARY KEY, "
+                              "b TEXT NOT NULL) STORAGE HYBRID"));
+        const std::array<Value, 3> text_values{std::string{"a\0\xff", 3}, overflow, std::string{"\xff", 1}};
+        take(database.execute("INSERT INTO paged_text_predicate VALUES (?,1,'match'), (?,2,'match'), "
+                              "('ordinary',3,?)",
+                              text_values));
     };
     auto memory = take(Database::open(":memory:"));
     seed(memory);
@@ -8312,6 +8367,29 @@ void paged_select_scalar_parity(const Scratch& scratch) {
     };
     compare("SELECT p.id, p.n + 2 AS shifted, p.hint FROM paged_scalar AS p WHERE p.flag "
             "OFFSET 1 ROW FETCH FIRST 1 ROW ONLY");
+    constexpr auto scalar = "SELECT p.id, CASE WHEN p.n IS NULL THEN p.id + ? ELSE p.n - p.id END "
+                            "AS computed, p.id + p.id AS repeated FROM paged_scalar AS p "
+                            "WHERE p.flag OR p.id + p.n > ? ORDER BY p.id";
+    const std::array<Value, 2> scalar_first{std::int64_t{5}, std::int64_t{100}};
+    const std::array<Value, 2> scalar_next{std::int64_t{8}, std::int64_t{0}};
+    const std::vector<Row> scalar_first_rows{{{std::int64_t{1}, std::int64_t{6}, std::int64_t{2}}},
+                                             {{std::int64_t{4}, std::int64_t{36}, std::int64_t{8}}}};
+    const std::vector<Row> scalar_next_rows{{{std::int64_t{-2}, std::int64_t{22}, std::int64_t{-4}}},
+                                            {{std::int64_t{1}, std::int64_t{9}, std::int64_t{2}}},
+                                            {{std::int64_t{4}, std::int64_t{36}, std::int64_t{8}}}};
+    for (const auto* owner : std::array<const Database*, 2>{&memory, &paged}) {
+        const auto first = take(owner->query(scalar, scalar_first));
+        const auto next = take(owner->query(scalar, scalar_next));
+        require(std::ranges::equal(first.rows, scalar_first_rows, {}, &Row::values, &Row::values) &&
+                    std::ranges::equal(next.rows, scalar_next_rows, {}, &Row::values, &Row::values),
+                "private bound leaves preserve repeated ordinals, computed CASE and each parameter binding");
+    }
+    auto scalar_pages = take(paged.query_pages(scalar, scalar_next));
+    const auto scalar_page = take(scalar_pages.next());
+    require(scalar_page &&
+                std::ranges::equal(*scalar_page, scalar_next_rows, {}, &Row::values, &Row::values) &&
+                !take(scalar_pages.next()),
+            "bound scalar roots execute through the completed paged result owner");
     compare("SELECT id, n, hint FROM paged_scalar WHERE n IS NULL");
     compare("SELECT n, hint FROM paged_scalar WHERE id = -2");
     compare("SELECT n FROM paged_scalar WHERE id = 3");
@@ -8341,6 +8419,20 @@ void paged_select_scalar_parity(const Scratch& scratch) {
     compare("SELECT n + COUNT(*) FROM paged_groups GROUP BY n HAVING COUNT(*) > 1");
     compare("SELECT n, COUNT(*) FROM paged_groups WHERE n > 91 GROUP BY n");
     compare("SELECT hint, COUNT(*) FROM paged_scalar GROUP BY hint ORDER BY hint");
+    const std::array<Value, 1> binary{std::string{"a\0\xff", 3}};
+    compare("SELECT a,id,b FROM paged_text_predicate WHERE a = ?", binary);
+    compare("SELECT b,a,id,b FROM paged_text_predicate WHERE 'match' = b ORDER BY id");
+    compare("SELECT DISTINCT b FROM paged_text_predicate WHERE b <> 'match'");
+    compare("SELECT a,id,b FROM paged_text_predicate WHERE b LIKE 'm%' FETCH FIRST 2 ROWS ONLY");
+    compare("SELECT id FROM paged_text_predicate WHERE b SIMILAR TO 'm%' FETCH FIRST ROW ONLY");
+    compare("SELECT id FROM paged_scalar WHERE hint LIKE 'x%'");
+    const auto paged_sql = "SELECT b,a,id,b FROM paged_text_predicate WHERE b = 'match' ORDER BY id";
+    auto text_pages = take(paged.query_pages(paged_sql));
+    const auto expected_text = take(memory.query(paged_sql));
+    const auto text_page = take(text_pages.next());
+    require(text_page && std::ranges::equal(*text_page, expected_text.rows, {}, &Row::values, &Row::values) &&
+                !take(text_pages.next()),
+            "paged TEXT output owns repeated columns and the ordinary overflow fallback");
     const auto zero = take(paged.query("SELECT score, COUNT(*) FROM paged_groups GROUP BY score"));
     require(zero.rows.size() == 3 && std::signbit(std::get<double>(zero.rows[1].values[0])) &&
                 std::get<std::int64_t>(zero.rows[1].values[1]) == 2,
@@ -8353,6 +8445,8 @@ void paged_select_scalar_parity(const Scratch& scratch) {
                 "cold SELECT preserves the first ordinary diagnostic");
     };
     rejected_equal("SELECT 1 / (id - 1) FROM paged_scalar FETCH FIRST ROW ONLY");
+    rejected_equal("SELECT CASE WHEN id = 1 THEN id ELSE 1 / (id - 4) END, 1 / (id - 1) "
+                   "FROM paged_scalar WHERE flag OR id + n > 0");
     rejected_equal("SELECT id, 1 / (id - 4) FROM paged_scalar ORDER BY id FETCH FIRST ROW ONLY");
     rejected_equal("SELECT SUM(9223372036854775807 + id) FROM paged_scalar WHERE 1 / (id - 4) >= 0");
     rejected_equal("SELECT COUNT(*) + SUM(1 / (id - 4)) FROM paged_scalar");
@@ -8360,8 +8454,42 @@ void paged_select_scalar_parity(const Scratch& scratch) {
         "SELECT ROW_NUMBER() OVER () FROM paged_scalar WHERE 1 / (id - 4) = 0 FETCH FIRST ROW ONLY");
     rejected_equal("SELECT COUNT(*) / (n - 1) FROM paged_groups WHERE 1 / (n + 2) = 0 GROUP BY n");
     rejected_equal("SELECT missing FROM paged_scalar FETCH FIRST 0 ROWS ONLY");
+    rejected_equal("SELECT id FROM paged_text_predicate WHERE b LIKE 'm%'");
+    rejected_equal("SELECT id FROM paged_text_predicate WHERE b NOT LIKE 'm%'");
+    rejected_equal("SELECT 1 / (id - 1) FROM paged_text_predicate WHERE b LIKE 'm%'");
+    const std::array<Value, 2> invalid_pattern{std::string{"x\\"}, std::string{"\\"}};
+    rejected_equal("SELECT id FROM paged_text_predicate WHERE b LIKE ? ESCAPE ?", invalid_pattern);
     const std::array<Value, 1> invalid{std::numeric_limits<double>::quiet_NaN()};
     rejected_equal("SELECT ? FROM missing_table", invalid);
+
+    auto wide = take(Database::open(":memory:", {.max_workers = 1}));
+    constexpr std::size_t wide_columns = 257;
+    std::string wide_schema = "CREATE TABLE wide_scalar (";
+    std::string wide_values = "INSERT INTO wide_scalar VALUES (";
+    for (std::size_t column = 0; column < wide_columns; ++column) {
+        if (column != 0) {
+            wide_schema += ',';
+            wide_values += ',';
+        }
+        wide_schema += "c" + std::to_string(column) + " BIGINT NOT NULL";
+        wide_values += std::to_string(column);
+    }
+    take(wide.execute(wide_schema + ')'));
+    take(wide.execute(wide_values + ')'));
+    const auto wide_bound =
+        take(wide.query("SELECT c256 - c0 + c256 FROM wide_scalar WHERE c256 + c0 = 256"));
+    require(wide_bound.rows.size() == 1 &&
+                wide_bound.rows.front().values == std::vector<Value>{std::int64_t{512}},
+            "bound scalar leaves retain the exact wide-schema ordinal");
+    constexpr std::size_t fallback_projections = 2049; // Two references each exceed the optional binding cap.
+    std::string fallback = "SELECT c0+c256";
+    for (std::size_t column = 1; column < fallback_projections; ++column) {
+        fallback += ",c0+c256";
+    }
+    const auto wide_fallback = take(wide.query(fallback + " FROM wide_scalar"));
+    require(wide_fallback.rows.size() == 1 && wide_fallback.rows.front().values ==
+                                                  std::vector<Value>(fallback_projections, std::int64_t{256}),
+            "declined scalar lowering retains the complete ordinary projection sequence");
 }
 
 /// Compare keyless append failures after spilling rows and prove that the private suffix is discarded.
@@ -8628,6 +8756,13 @@ void paged_bigint_projection_parity(const Scratch& scratch) {
                               "untouched BIGINT NOT NULL) STORAGE COLUMN"));
         take(database.execute("CREATE TABLE projected_empty (a BIGINT NOT NULL, b BIGINT NOT NULL) "
                               "STORAGE COLUMN"));
+        take(database.execute("CREATE TABLE row_lanes (id BIGINT PRIMARY KEY, n BIGINT NOT NULL, "
+                              "filter_key BIGINT NOT NULL, unused BIGINT NOT NULL) STORAGE ROW"));
+        seed_paged_operator_rows(
+            database, "INSERT INTO row_lanes VALUES ", 128, [](std::string& sql, std::int64_t row) {
+                sql += '(' + std::to_string(row + 1) + ',' + std::to_string(row % 7 - 3) + ',' +
+                       std::to_string(row % 5) + ',' + (row % 2 == 0 ? "9223372036854775807" : "1") + ')';
+            });
         take(database.execute(
             "INSERT INTO projected_lanes VALUES (1, 9, -1, 9223372036854775807), (2, 7, 3, 71), "
             "(3, 7, 4, -71), (4, 9, 0, 44)"));
@@ -8650,6 +8785,22 @@ void paged_bigint_projection_parity(const Scratch& scratch) {
     };
     verify("SELECT n AS picked FROM projected_lanes WHERE filter_key >= 0 ORDER BY picked");
     verify("SELECT n + filter_key FROM projected_lanes WHERE filter_key > 0 FETCH FIRST ROW ONLY");
+    verify(
+        "SELECT n + filter_key AS picked, n FROM projected_lanes WHERE filter_key + n >= 9 ORDER BY picked");
+    verify("SELECT n,id,n FROM row_lanes WHERE filter_key >= 3 OFFSET 2 ROWS FETCH FIRST 5 ROWS ONLY");
+    verify("SELECT n AS picked,id,n AS repeated FROM row_lanes WHERE filter_key <= 1 ORDER BY picked,id");
+    verify("SELECT n,id FROM row_lanes WHERE filter_key IS NULL");
+    verify("SELECT n,id FROM row_lanes WHERE filter_key IS NOT NULL FETCH FIRST 3 ROWS ONLY");
+    constexpr auto native_projection = "SELECT n AS picked,id,n AS repeated FROM row_lanes "
+                                       "WHERE filter_key = 3 ORDER BY picked,id";
+    auto native_pages = take(paged.query_pages(native_projection));
+    const auto expected_native = take(memory.query(native_projection));
+    const auto native_page = take(native_pages.next());
+    require(
+        native_page &&
+            std::ranges::equal(*native_page, expected_native.rows, {}, &Row::values, &Row::values) &&
+            !take(native_pages.next()),
+        "the fused native predicate and direct projection transfer complete paged rows in ordinary order");
     verify("SELECT n FROM projected_lanes WHERE id = 2");
     verify("SELECT 42 FROM projected_lanes FETCH FIRST 2 ROWS ONLY");
     verify("SELECT COUNT(*) FROM projected_lanes");

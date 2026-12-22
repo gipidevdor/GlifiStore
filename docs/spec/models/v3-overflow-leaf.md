@@ -4,7 +4,9 @@ This profile refines inline and overflow record ownership in the
 [v3 integration contract](../final-htap-integration.md#physical-row-and-column-owners).
 The model applies to one out-of-line byte value of a stable table, row and
 column owner. Binding determines its SQL type. The current index profile uses
-one leaf. A multilevel chunk tree has a separate refinement obligation.
+one leaf. The [contiguous overflow model](v3-contiguous-overflow.md) extends
+the checked chunk sequence with a derived consecutive run for admitted inline
+TEXT descriptors. A multilevel chunk tree has a separate refinement obligation.
 
 ## States, guards and ownership
 

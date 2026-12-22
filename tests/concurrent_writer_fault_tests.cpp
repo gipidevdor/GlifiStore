@@ -1090,7 +1090,7 @@ struct DurableTransportPause {
 /// Release a test-paused writer before any reader or writer thread can unwind and join.
 class ResumeTransport {
   public:
-    explicit ResumeTransport(DurableTransportPause& pause) noexcept : pause_(pause) {}
+    explicit ResumeTransport(std::binary_semaphore& resume) noexcept : resume_(resume) {}
 
     ~ResumeTransport() {
         release();
@@ -1101,14 +1101,118 @@ class ResumeTransport {
 
     void release() noexcept {
         if (std::exchange(pending_, false)) {
-            pause_.resume.release();
+            resume_.release();
         }
     }
 
   private:
-    DurableTransportPause& pause_;
+    std::binary_semaphore& resume_;
     bool pending_ = true;
 };
+
+struct PrivatePreparationPause {
+    std::binary_semaphore reached{0};
+    std::binary_semaphore resume{0};
+    bool fired = false;
+
+    /// Pause a private scratch transfer before the transaction can publish any bytes.
+    static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+        auto& pause = *static_cast<PrivatePreparationPause*>(context);
+        if (!pause.fired && event.operation == fault::Operation::write &&
+            event.boundary == fault::Boundary::before && event.path.native().ends_with("/payload")) {
+            pause.fired = true;
+            pause.reached.release();
+            pause.resume.acquire();
+        }
+        return {};
+    }
+};
+
+/// A separate transaction can stage and read its own rows while another private write is paused.
+void run_private_preparation_overlap(const glifistore::test::ScratchDirectory& scratch, bool autocommit) {
+    using namespace glifistore;
+    using std::chrono::seconds;
+    current_case =
+        autocommit ? "concurrent autocommit input preparation" : "concurrent private SQL preparation";
+    const Directory fixture(scratch.path() / (autocommit ? "autocommit-preparation" : "private-preparation"));
+    const auto path = fixture.path / "database.gsdb";
+    const DatabaseOptions options{.max_workers = 2};
+    const auto db = take(Database::open(path, options));
+    take(db.execute("CREATE TABLE left_table (id BIGINT NOT NULL, payload TEXT) STORAGE ROW"));
+    take(db.execute("CREATE TABLE right_table (id BIGINT NOT NULL, payload TEXT) STORAGE ROW"));
+    take(db.execute("INSERT INTO left_table VALUES (1, 'old')"));
+    take(db.execute("INSERT INTO right_table VALUES (1, 'old')"));
+    const Rows old{{Value{1}, Value{std::string{"old"}}}};
+    // The autocommit result spool retains up to 128 KiB before spilling.
+    const std::string wide(autocommit ? 200'000 : 50'000, 'a');
+    const Rows left_target =
+        autocommit ? Rows{old.front(), {Value{2}, Value{wide}}} : Rows{{Value{1}, Value{wide}}};
+    const Rows right_private{{Value{1}, Value{std::string{"private"}}}};
+    auto pinned = take(db.begin_transaction());
+
+    PrivatePreparationPause pause;
+    std::exception_ptr first_failure;
+    std::exception_ptr second_failure;
+    std::binary_semaphore second_done{0};
+    std::jthread first([&] {
+        try {
+            if (autocommit) {
+                fault::Observer observer{&pause, PrivatePreparationPause::observe};
+                const fault::ObserverScope scope(observer);
+                take(db.execute("INSERT INTO left_table VALUES (2, ?)", wide));
+                return;
+            }
+            auto transaction = take(db.begin_transaction());
+            {
+                fault::Observer observer{&pause, PrivatePreparationPause::observe};
+                const fault::ObserverScope scope(observer);
+                take(transaction.execute("UPDATE left_table SET payload = ?", wide));
+            }
+            require(query_rows(transaction, "left_table", "id, payload") == left_target,
+                    "the first prepared mutation owns its complete private rows");
+            success(transaction.commit());
+        } catch (...) {
+            first_failure = std::current_exception();
+        }
+    });
+    std::jthread second;
+    ResumeTransport resume(pause.resume);
+    const bool reached = pause.reached.try_acquire_for(seconds(10));
+    if (reached) {
+        second = std::jthread([&] {
+            try {
+                auto transaction = take(db.begin_transaction());
+                take(transaction.execute("UPDATE right_table SET payload = 'private'"));
+                require(query_rows(transaction, "right_table", "id, payload") == right_private &&
+                            query_rows(db, "right_table", "id, payload") == old &&
+                            query_rows(db, "left_table", "id, payload") == old,
+                        "independent private staging and published reads agree while the first stage waits");
+                transaction.rollback();
+            } catch (...) {
+                second_failure = std::current_exception();
+            }
+            second_done.release();
+        });
+    }
+    const bool overlapped = reached && second_done.try_acquire_for(seconds(10));
+    resume.release();
+    first.join();
+    if (second.joinable()) {
+        second.join();
+    }
+    if (first_failure) {
+        std::rethrow_exception(first_failure);
+    }
+    if (second_failure) {
+        std::rethrow_exception(second_failure);
+    }
+    require(reached && pause.fired && overlapped,
+            "a second private write completes while the first scratch transfer is paused");
+    require(query_rows(db, "left_table", "id, payload") == left_target &&
+                query_rows(db, "right_table", "id, payload") == old &&
+                query_rows(pinned, "left_table", "id, payload") == old,
+            "commit and rollback preserve the published and pinned generations");
+}
 
 struct ReadOverlapCase {
     std::string_view name;
@@ -1190,7 +1294,7 @@ void run_durable_read_overlap(const glifistore::test::ScratchDirectory& scratch,
             }
         });
         std::jthread reader;
-        ResumeTransport resume(pause);
+        ResumeTransport resume(pause.resume);
         const bool reached = pause.reached.try_acquire_for(seconds(10));
         if (reached) {
             reader = std::jthread([&] {
@@ -1271,6 +1375,8 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--durable-read-overlap") {
+            run_private_preparation_overlap(scratch, false);
+            run_private_preparation_overlap(scratch, true);
             for (const auto scenario :
                  std::array{ReadOverlapCase{"tail-wal", true, false, true, false},
                             ReadOverlapCase{"predecessor-main", false, true, false, false},

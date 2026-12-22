@@ -34,6 +34,47 @@ extends the type map.
 - The caller pins a consistent root and resolves a located row identity through the same snapshot's row directory. Whole-graph verification must visit all edges, establish reachability and resolve every indexed row to its matching typed value. Point lookup checks its visited path.
 - [Native witnesses](../../../tests/paged_primary_index_tests.cpp) cover signed, floating-point, text and Boolean ordering, canonical bytes, duplicate admission, capacity, malformed bound nodes, branch routing, checked fence propagation and an absent result. These witnesses exercise implementation properties under bounded fixtures.
 
+## Fixed-width BIGINT node validation
+
+The existing representation-1 BIGINT node has exactly eight bytes per
+key, immediately following the 12-byte leaf or 20-byte branch slots.
+Every bit pattern is a valid signed two's-complement key. The complete
+validity predicate can therefore be expressed with fixed coordinates,
+without repeatedly constructing key, row and child descriptors.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Binding and exact outer envelope checked, inner header admitted, inline BIGINT | Require exact body extent `24 + N * (S + 8)`, where S is the checked slot width. Verify each slot declares its exact key offset and length 8, both leaf and branch satisfy their role-specific target predicate, and adjacent signed keys increase strictly. | If the complete predicate succeeds, lend the same immutable checked view. |
+| Exact fixed-width leaf geometry, native little-endian ARM64 and at least five entries | Check the first key and slot with scalar coordinates. Read only complete four-slot groups through byte loads and shuffle canonical little-endian fields into lanes. Compare offset/length, nonzero row identities and signed adjacent keys, including the preceding group. Finish the short tail in encounter order with scalar checks. | Same all-valid predicate as the scalar fixed-coordinate validator. |
+| Exact fixed-width branch or shorter leaf | Use the role-specific scalar fixed-coordinate predicate. | The measured two-slot branch gather had higher cost on wide admitted nodes; the scalar route retains the checked geometry. |
+| Fixed-width admission or any lane predicate fails | Resume the original checked node traversal from its beginning. | Original slot, target, key, key-order or trailing-byte diagnostic at its original precedence. No reader callback or publication was reached by the failed proof. |
+| Another key type or external representation | Use the original checked traversal. | Existing typed order, reader calls and errors. |
+| Already checked BIGINT view and encoded probe of exactly eight bytes | Search signed keys directly by fixed key position. Preserve leaf equality and branch lower-fence rules. | Same located slot or absence; no revalidation or allocation. |
+
+The native lane predicate requires nonzero row IDs without narrowing.
+Each branch child ID is nonzero, bounded by the maximum page ID and
+distinct from the parent ID, and its birth is positive and at most
+the containing page birth. At the first key the comparison prefix is
+empty, so the entire signed domain including its minimum is admitted.
+Subsequent lanes compare strictly against the previous signed key,
+including across group and scalar tail boundaries. Fixed byte loads are
+unaligned-safe and remain within the checked slots and complete key span.
+The branch and leaf layouts differ only in their slot target predicate.
+No view of unchecked bytes is exposed, and the persisted bytes, checksums
+and snapshot authority are unchanged.
+
+For N entries, both validators take O(N) time, constant auxiliary space
+and no additional I/O or allocation. A declined proof followed by the
+ordinary validation takes at most two bounded node traversals, preserving
+the original first failure even when two slots are malformed. N is
+bounded by the payload capacity (814 leaf or 582 branch entries). The
+checked binary search takes O(log N) comparisons using direct fixed
+positions. Native and scalar predicates require differential fixtures at
+short, full and partial group boundaries, negative and maximum keys,
+malformed offsets and widths, invalid coordinates, duplicates, inversions
+and competing faults. Qualification compares the kernel and native
+end-to-end indexed reads and mutations separately against the prior source.
+
 ## Full-width TEXT
 
 The admitted TEXT domain extends from the inline bound of 4,054 bytes to

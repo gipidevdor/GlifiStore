@@ -54,7 +54,7 @@ case. The directory, index and logical caps remain checked independently.
 An early minimum-frame admission uses the smallest admitted record extent,
 and each actual frame is still admitted before preparation. Optional
 reservation may use the ordinary upper estimate. No tighter logical byte
-allowance follows from the compression. Every WAL frame remains a full
+allowance follows from the compression. Every logical WAL frame remains a full
 checked page image and the existing replay order and durability barriers
 are retained. Existing mode-0 and mode-1 records and all other page roles
 remain valid. A reader without mode-2 support rejects the reached carrier.

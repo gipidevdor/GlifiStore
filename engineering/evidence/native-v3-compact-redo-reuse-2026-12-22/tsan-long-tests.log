@@ -1,0 +1,19 @@
+Test project /private/var/tmp/glifistore-refinement.29fkWNo8/candidate-release
+    Start 112: native_format
+1/4 Test #112: native_format ....................   Passed    3.72 sec
+    Start  16: paged_execution
+2/4 Test  #16: paged_execution ..................   Passed   52.50 sec
+    Start  19: paged_ranking_coordinates
+3/4 Test  #19: paged_ranking_coordinates ........   Passed   40.25 sec
+    Start  20: paged_group_coordinates
+4/4 Test  #20: paged_group_coordinates ..........   Passed   46.76 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+concurrency    = 139.51 sec*proc (3 tests)
+quick          = 143.23 sec*proc (4 tests)
+storage        = 139.51 sec*proc (3 tests)
+tooling        =   3.72 sec*proc (1 test)
+
+Total Test time (real) = 143.24 sec

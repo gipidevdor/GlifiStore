@@ -189,8 +189,8 @@ of its four schema bindings. Each cursor retains the memo's owner through
 use, and the lane or exclusive file authority prevents overlapping mutation
 of that memo. Other readers use disjoint lane owners.
 
-The fixed slots admit only the table's primary-index root, row-directory
-root and segment manifest, two recent column-directory pages, and three
+The envelope-only slots admit the table's row-directory root and segment
+manifest, two recent column-directory pages, and three
 recent column-block pages when the bound schema has at most three columns.
 Only reached pages of the expected kind can enter these slots. Page images
 are acquired lazily, after their native checked read. There is no shared
@@ -217,16 +217,18 @@ is outside that witness invariant. Semantic page validation and all
 private result admission still occur on each reached use. The memo never
 grants authority to unverified callback bytes or a reopened owner.
 
-For P admitted SELECT lanes and B fixed page bytes, optional memo image
-storage is at most 8PB (2 MiB at sixteen lanes and 16 KiB pages); a lane
-that has reached only row storage uses at most two images. No additional
+For P admitted SELECT lanes and B fixed page bytes, optional envelope memo
+storage is at most 7PB, or 1.75 MiB at sixteen lanes and 16 KiB pages. Together
+with the four typed index frames described below, the fixed maximum is
+11PB, or 2.75 MiB at sixteen lanes. A lane that has reached only row storage
+uses at most one envelope memo image. No additional
 registry slots or retained row owners are needed. Each request adds a
 bounded role selection and at most three slot comparisons; reuse copies
 one page, the same payload extent as the ordinary checked file copy.
 An uncached request on the admitted varying-key route has unchanged native
 I/O and at most one extra bounded retained page copy. The two-slot point
 history suffices for admission, keeping observation constant in space and
-work. The memo owner is optional until the distinct pair is established;
+work. The BIGINT envelope memo owner is optional until the distinct pair is established;
 its owning references survive cursor lifetime without creating another
 memo per binding. Repeated retained keys never enter this page memo, even
 when their tighter allowance forces a fresh ordinary point traversal.
@@ -265,6 +267,62 @@ confirmation adds the worst-case cost of a full checked directory scan
 while retaining only one decoded row.
 The source provides no logical-rank seek. Sparse RowIds and tombstones
 make the table's RowId high water unsuitable as a live row count.
+
+### Checked inline primary-index node reuse
+
+The logical index operation remains a checked root-to-leaf descent for
+the bound unary key. A reached node admits its envelope, exact table,
+schema and key binding, every packed slot and key in node order, then
+the parent's height and fences before searching its typed keys. A hit
+still resolves the exact live directory entry and row and compares the
+stored key. An index miss still requires the ordinary absence proof.
+The complete observed TEXT range retains its own independent speculative
+allowance and ordinary scan fallback. No index evidence alone authorizes
+omitting a row check or the range source's logical charges.
+
+| State and guard | Action | Result |
+| --- | --- | --- |
+| Native retained bound point or speculative observed TEXT range | Choose the native typed node opening strategy. Debit every reached page using the existing reference and allowance checks. Read and verify the envelope once under the registered epoch, then call the same node body validator as the generic reader. | Original node or reached failure, without repeated envelope decoding. Generic callbacks retain the ordinary full validator. |
+| Exact memo owner and inline-only retained node | Require the exact binding and epoch control blocks and objects, table descriptor, schema and unary key binding. Use its fully checked immutable borrowed view after the same admitted logical request. | Skip the repeated page transfer and node-body validation. Height, fences and typed search still execute in their original order. |
+| Reached node with no retained view | Read through the typed opener, optionally into a lane-owned frame. Retain the checked view provisionally only when all keys are inline. External-key nodes use their ordinary validation and every overflow read on each reached use. Allocation of an optional frame can decline into caller scratch. | Fully checked node lending bytes until the next node open, or ordinary failure. |
+| Complete admitted point hit, confirmed absence or accepted observed interval | Commit the newly verified inline views after the original row, key, extent, absence and interval checks. | Reusable immutable page evidence under the same registered owner. |
+| Failed point, unconfirmed miss, rejected interval or changed owner | Forget provisional views. On owner change invalidate every view while retaining only the bounded scratch allocation. | No newly reusable evidence derived from a failed or incomplete traversal. Other ordinary failure and absence controls remain authoritative. |
+
+At most four native typed index frames per lane are reserved lazily, one
+for the exact primary root and three for recent checked nodes. The existing
+BIGINT envelope memo retains its independent directory and segment partitions
+and no longer needs a raw index-root slot when using the typed node view.
+The typed view borrows the frame's immutable allocation. Moving its explicit
+owner between bounded replacement slots preserves the borrowed address.
+The traversal copies each parent fence before opening the next node, so
+no view outlives a possible replacement. The memo retains weak owner
+coordinates and no additional root epoch pin. External-key nodes cannot be
+retained because checking their key order can itself consume reached overflow
+reads. The generic callback route has no cached node authority.
+
+For an index of height H, with P bytes and at most S slots per reached
+node, cold point-index work includes O(H·P) envelope and complete ordered
+slot validation plus key-byte comparisons and O(H log S) search
+comparisons. A fully checked cached path retains O(H log S) search
+comparisons and edge checks, including the actual key comparison byte
+cost, which is the ordinary comparison-based lookup bound for arbitrary
+ordered keys. The lane retains O(P) extra fixed space and at most four
+independent page images. A fragmented or adversarial path wider than
+the memo capacity falls to the original bounded cold cost without a
+second scan. The row, directory, overflow and result costs retain their
+separate original bounds. An observed TEXT interval may use the same
+memo for its two endpoint index paths and retains the original bounded
+speculative read allowance and row slice. A failed speculative attempt
+discards its new evidence and incurs the same complete checked fallback.
+
+Exercise exact native and callback results, binary short TEXT including
+empty and embedded-zero keys, different keys and eviction, external keys,
+poisoned or changed epoch, reduced page allowances, late directory and
+row failures, and speculative interval rejection. Retained inline nodes
+must keep their byte owners stable through move, repeated lookup and
+range/point alternation. Native measurement separately compares cold
+and retained point, short ordered window, misses and RSS against the
+ordinary prior source.
 
 ### Unary projected BIGINT read and counted directory traversal
 
@@ -328,7 +386,8 @@ and data requests, with a second lookup after rewinding the same binding.
 
 ## Checked TEXT gaps
 
-An unconsolidated schema may admit the borrowed inline TEXT strategy in
+An immutable row-backed schema with a null segment manifest, including a
+logically consolidated row-only table, may admit the borrowed inline TEXT strategy in
 [typed row values](v3-row-values.md). On a miss, the first traversal checks
 each reached record carrier, all tags and the original decode budget. A
 successful view settles the ordinary row, cell and resident byte charges
@@ -340,6 +399,26 @@ avoids boxing inline cells on the admitted shape, including on an omitted
 key, and retains the original directory bound. Each TEXT comparison is
 bounded by the shorter compared length and each retained endpoint by the
 existing gap limit.
+
+For a selected inline TEXT ordinal, the cursor can also lend the completely
+checked value synchronously to a result-returning residual matcher. If the
+shape, carrier, decoded-byte or ordinary catalog admission declines, the
+ordinary owning decoder and its first error remain authoritative. After the
+complete checked inline row and the original row/cell/catalog extent fit,
+the cursor settles those admissions before invoking the matcher. Reached
+matching output is materialized by the ordinary typed record decoder using
+the same row owner and original byte allowance, without settling a second
+catalog debit. A matcher rejection also reaches this owning decode before
+returning the matcher diagnostic, so a row allocation failure retains its
+ordinary precedence. On successful exclusion, no row/string allocations
+are needed. A fallback row always completes ordinary decoding and admission
+before the matcher. The matcher cannot retain the borrowed view; any error
+rejects the cursor and prevents later records from reaching the statement.
+An active primary-order observation can borrow only its own primary TEXT
+ordinal; a different requested lane uses owning decode so the primary
+observation still reads its actual key. No new retained data, physical
+requests or logical row/cell/byte allowances are introduced. A failed view
+costs at most the bounded complete inline check followed by ordinary decode.
 
 The file's scalar SELECT cache can retain four open intervals over the unary
 TEXT key. Each interval comes from a successful directory confirmation after

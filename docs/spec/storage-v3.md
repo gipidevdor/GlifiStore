@@ -167,7 +167,7 @@ any count, length, offset or child ID from the payload.
 | --- | --- |
 | Catalog, table metadata and schema | [Name tree](models/v3-catalog-name-tree.md), [table descriptor](models/v3-table-descriptor.md) and [schema stream](models/v3-schema-stream.md) |
 | Stable RowId and visible version | [Row directory cursor](models/v3-row-cursor.md) and [row records](models/v3-row-pages.md) |
-| SQL scalar values and out-of-row data | [Typed row values](models/v3-row-values.md), [compact BIGINT rows](models/v3-compact-bigint-rows.md), [narrow BIGINT rows](models/v3-narrow-bigint-rows.md) and [overflow chunks](models/v3-overflow-leaf.md) |
+| SQL scalar values and out-of-row data | [Typed row values](models/v3-row-values.md), [compact BIGINT rows](models/v3-compact-bigint-rows.md), [narrow BIGINT rows](models/v3-narrow-bigint-rows.md), [overflow chunks](models/v3-overflow-leaf.md) and [contiguous TEXT descriptors](models/v3-contiguous-overflow.md) |
 | Unary physical primary-key index | [Primary index](models/v3_primary_index.md) |
 | Consolidated BIGINT prefix | [Segment, column directory, witness and block codecs](models/v3-durable-column-segments.md) |
 
@@ -186,7 +186,10 @@ unchanged. [Root epochs](models/v3-root-epochs.md) ·
 
 The WAL is empty or holds one pending transaction. A complete transaction
 has a 128-byte header, the ordered distinct frames, and a 32-byte footer.
-The complete byte length is `160 + frame_count * (24 + B)`.
+The logical complete byte length is `160 + frame_count * (24 + B)`.
+Ordinary mode stores this complete length. Compact resident mode stores
+only the canonical used-page prefixes described below, under the same
+logical quota.
 `frame_count` is positive and at most the target high-water mark. Check all
 arithmetic in the signed file-offset domain and the configured WAL byte
 quota before admission. The host API and storage quota may impose further
@@ -215,10 +218,13 @@ WAL arm. The admitted durable redo governs recovery after reopen.
 | 104 | 4 | Whole-header CRC32C |
 | 108 | 1 | Base anchor mode |
 | 109 | 1 | Target anchor mode |
-| 110 | 18 | Reserved zero |
+| 110 | 1 | WAL framing mode (0 full, 1 compact resident) |
+| 111 | 1 | Reserved zero |
+| 112 | 8 | Compact stored frame extent, zero in full mode |
+| 120 | 8 | Reserved zero |
 
-Frame `i` starts at `128 + i * (24 + B)`. Its first 24 bytes encode the
-following fields immediately before the full after-image.
+In ordinary mode frame `i` starts at `128 + i * (24 + B)`. Each logical
+frame contains the following fields immediately before the full after-image.
 
 | Frame offset | Bytes | Field |
 | --- | ---: | --- |
@@ -233,7 +239,7 @@ frame ID, birth and WAL identity. Every frame birth equals the target generation
 A frame writes a newly allocated page with reuse admitted by the base allocator and its
 retention and credit rules. Reader-visible base pages and their immutable
 metadata remain intact. Every newly exposed ID in `(base H, target H]`
-has a full frame, including canonical Reserve pages for unused tail credits.
+has a logical full frame, including canonical Reserve pages for unused tail credits.
 The target RootSet has a fresh frame and its identity, ID, role and birth
 agree with the target anchor. Framing a reused ID requires the same
 allocation proof as the commit path. In the predecessor profile the old
@@ -251,8 +257,19 @@ their committed incarnation.
 | 0 | 8 | ASCII `GLIFEND3` |
 | 8 | 8 | Target generation |
 | 16 | 8 | Frame count |
-| 24 | 4 | CRC32C of the exact stored header and ordered stored frame bytes, excluding footer |
+| 24 | 4 | CRC32C of the exact stored header and ordered complete logical frame bytes, excluding footer |
 | 28 | 4 | Whole-footer CRC32C |
+
+Mode 1 is allowed for alternating targets with two to 32 resident frames,
+where removing the checked page zero suffixes saves at least one full
+page. It stores each existing 24-byte prefix, 64-byte page header and
+exact declared page payload consecutively. Its header records the sum
+of the stored frame extents. Recovery checks the complete stored extent,
+reconstructs omitted zero suffixes, validates the original full-page and
+frame CRCs and the footer over the compact header and complete logical
+frames. At most 33 checked offsets identify the compact frames. The
+ordinary logical WAL quota and durable ordering remain in force.
+See [compact resident redo](models/v3-compact-resident-wal.md).
 
 The stored footer values must agree with the admitted header. After-image
 CRC, frame CRC and the ordered CRC have separate domains. The ordered CRC

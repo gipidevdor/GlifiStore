@@ -17,9 +17,63 @@ namespace {
 
 using vfs::detail::NativeFile;
 
+/// Reconstruct one complete logical frame from a bounded stored prefix and payload.
+[[nodiscard]] Result<std::uint64_t> read_compact_frame(const NativeFile& wal, std::uint64_t offset,
+                                                       std::uint64_t limit, WalFrameImage& frame) {
+    if (offset > limit || limit - offset < kCompactWalFrameHeaderBytes) {
+        return page_error(ErrorCode::corruption, "truncated compact paged WAL frame header");
+    }
+    const auto bytes = std::span{frame};
+    if (auto read = wal.read(offset, bytes.first<kCompactWalFrameHeaderBytes>()); !read) {
+        return std::unexpected(std::move(read.error()));
+    }
+    const auto stored = compact_wal_frame_extent(bytes.subspan<kWalFramePrefixBytes, kPageHeaderBytes>());
+    if (!stored || *stored > limit - offset) {
+        return page_error(ErrorCode::corruption, "compact paged WAL frame exceeds its extent");
+    }
+    const auto payload = bytes.subspan(kCompactWalFrameHeaderBytes, *stored - kCompactWalFrameHeaderBytes);
+    if (!payload.empty()) {
+        if (auto read = wal.read(offset + kCompactWalFrameHeaderBytes, payload); !read) {
+            return std::unexpected(std::move(read.error()));
+        }
+    }
+    std::ranges::fill(bytes.subspan(*stored), std::byte{});
+    return offset + *stored;
+}
+
+/// Bind the reconstructed frame to the exact offsets admitted during complete inspection.
+[[nodiscard]] Result<void> read_located_compact_frame(const NativeFile& wal, const WalHeader& header,
+                                                      const WalFrameLocations& locations,
+                                                      std::uint64_t ordinal, WalFrameImage& frame) {
+    if (ordinal >= header.frame_count || ordinal >= kCompactWalMaxFrames) {
+        return page_error(ErrorCode::corruption, "compact paged WAL ordinal exceeds its extent");
+    }
+    const auto first = locations.compact_offsets[ordinal];
+    const auto last = locations.compact_offsets[ordinal + 1];
+    if (first < kWalHeaderBytes || last < kWalHeaderBytes ||
+        last - kWalHeaderBytes > header.compact_frame_bytes) {
+        return page_error(ErrorCode::corruption, "compact paged WAL frame lies outside the admitted stream");
+    }
+    const auto end = read_compact_frame(wal, first, last, frame);
+    if (!end) {
+        return std::unexpected(std::move(end.error()));
+    }
+    if (*end != last) {
+        return page_error(ErrorCode::corruption, "compact paged WAL frame geometry changed");
+    }
+    return {};
+}
+
 /// Resolve the checked frame offset and decode its image against the target anchor.
 [[nodiscard]] Result<PageHeader> read_frame(const NativeFile& wal, const WalHeader& header,
-                                            std::uint64_t ordinal, WalFrameImage& frame) {
+                                            const WalFrameLocations& locations, std::uint64_t ordinal,
+                                            WalFrameImage& frame) {
+    if (header.compact_frame_bytes != 0) {
+        if (auto read = read_located_compact_frame(wal, header, locations, ordinal, frame); !read) {
+            return std::unexpected(std::move(read.error()));
+        }
+        return decode_wal_frame(frame, header.target);
+    }
     const auto offset = wal_frame_offset(ordinal);
     if (!offset) {
         return std::unexpected(offset.error());
@@ -61,7 +115,11 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
     if (!header) {
         return std::unexpected(header.error());
     }
-    const auto end = wal_extent(header->frame_count);
+    const auto logical_end = wal_extent(header->frame_count);
+    if (!logical_end) {
+        return std::unexpected(logical_end.error());
+    }
+    const auto end = wal_stored_extent(*header);
     if (!end) {
         return std::unexpected(end.error());
     }
@@ -69,7 +127,7 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
     if (!main_end) {
         return std::unexpected(main_end.error());
     }
-    if (*end > wal_quota || *main_end > file_quota) {
+    if (*logical_end > wal_quota || *main_end > file_quota) {
         return std::unexpected(Error{ErrorCode::limit, "paged WAL exceeds recovery extent quota"});
     }
     if (*observed < *end) {
@@ -127,10 +185,31 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
         return {};
     };
 
-    if (auto inspected = detail::inspect_wal_frame_batches<kWalFrameBytes>(
-            wal, kWalHeaderBytes, header->frame_count, inspect_frame);
-        !inspected) {
-        return std::unexpected(std::move(inspected.error()));
+    if (header->compact_frame_bytes != 0) {
+        WalFrameImage frame;
+        auto offset = static_cast<std::uint64_t>(kWalHeaderBytes);
+        const auto limit = *end - kWalFooterBytes;
+        locations.compact_offsets.front() = offset;
+        for (std::uint64_t ordinal = 0; ordinal < header->frame_count; ++ordinal) {
+            const auto next = read_compact_frame(wal, offset, limit, frame);
+            if (!next) {
+                return std::unexpected(std::move(next.error()));
+            }
+            if (auto inspected = inspect_frame(frame); !inspected) {
+                return std::unexpected(std::move(inspected.error()));
+            }
+            offset = *next;
+            locations.compact_offsets[ordinal + 1] = offset;
+        }
+        if (offset != limit) {
+            return page_error(ErrorCode::corruption, "compact paged WAL frame extent differs from header");
+        }
+    } else {
+        if (auto inspected = detail::inspect_wal_frame_batches<kWalFrameBytes>(
+                wal, kWalHeaderBytes, header->frame_count, inspect_frame);
+            !inspected) {
+            return std::unexpected(std::move(inspected.error()));
+        }
     }
     if (covered_tail != header->target.high_water || !found_root) {
         return std::unexpected(Error{ErrorCode::corruption, "paged WAL lacks required target frames"});
@@ -226,7 +305,7 @@ Result<PageHeader> read_wal_overlay_page(const NativeFile& main, const NativeFil
         return read_main_page(main, header.base, ref, image);
     }
     WalFrameImage frame;
-    const auto page = read_frame(wal, header, **ordinal, frame);
+    const auto page = read_frame(wal, header, locations, **ordinal, frame);
     if (!page) {
         return std::unexpected(page.error());
     }
@@ -297,6 +376,18 @@ Result<void> apply_wal_frames(NativeFile& main, const NativeFile& wal, const Wal
         }
         return flush();
     };
+    if (header.compact_frame_bytes != 0) {
+        WalFrameImage frame;
+        while (ordinal < header.frame_count) {
+            if (auto read = read_located_compact_frame(wal, header, locations, ordinal, frame); !read) {
+                return read;
+            }
+            if (auto applied = apply_batch(frame); !applied) {
+                return applied;
+            }
+        }
+        return {};
+    }
     if (!transport.empty()) {
         return detail::visit_wal_frame_batches_with_scratch<kWalFrameBytes>(
             wal, kWalHeaderBytes, header.frame_count, apply_batch, transport);

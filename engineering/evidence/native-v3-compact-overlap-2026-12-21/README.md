@@ -12,8 +12,28 @@ il piano degli esperimenti, gli otto binari, i comandi e i risultati.
 
 ## Rapporto e riproducibilità
 
-- [Rapporto completo](results.md), [statistiche CSV](paired-summary.csv),
-  [osservazioni grezze](paired-raw.jsonl.gz) e [validazione offline](validator.log).
+La campagna storica conserva i propri dati originali nel commit immutabile
+pubblicato `07b0ef413875d81167f2eb060b1f56134d8b42a4`. I due file di risultati, il rapporto e il
+manifesto di integrità coincidono byte per byte con quelli della revisione
+sorgente locale `c10331cd26c2d4dcdd9d8b63ac368c1a7a302d6f`, mantenuta dal ramo
+`codex/benchmark-archive-v3-compact-overlap-20261221` e usata come base esatta della campagna successiva.
+Le copie dei risultati vengono rimosse dal checkout corrente. Il rapporto
+conservato, i log di verifica e le impronte rimangono nel checkout. Il
+[registro delle campagne](../../benchmark-retention.json) identifica le due
+campagne accettate più recenti. Il [manifesto originale](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-compact-overlap-2026-12-21/SHA256SUMS)
+riporta le impronte dei file prima della rimozione.
+
+I comandi seguenti recuperano i dati originali in una directory temporanea.
+
+```sh
+archive_dir=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-compact-overlap.XXXXXX")
+git show 07b0ef413875d81167f2eb060b1f56134d8b42a4:engineering/evidence/native-v3-compact-overlap-2026-12-21/paired-raw.jsonl.gz > "$archive_dir/paired-raw.jsonl.gz"
+git show 07b0ef413875d81167f2eb060b1f56134d8b42a4:engineering/evidence/native-v3-compact-overlap-2026-12-21/paired-summary.csv > "$archive_dir/paired-summary.csv"
+git show 07b0ef413875d81167f2eb060b1f56134d8b42a4:engineering/evidence/native-v3-compact-overlap-2026-12-21/SHA256SUMS > "$archive_dir/SHA256SUMS"
+```
+
+- [Rapporto completo](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-compact-overlap-2026-12-21/results.md), [statistiche CSV](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-compact-overlap-2026-12-21/paired-summary.csv),
+  [osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-compact-overlap-2026-12-21/paired-raw.jsonl.gz) e [validazione offline](validator.log).
 - [Ambiente e identità sorgenti e binarie](environment.json),
   [comandi](commands.jsonl), [esito](outcome.json),
   [manifesto precedente](prior-source-sha256.txt) e

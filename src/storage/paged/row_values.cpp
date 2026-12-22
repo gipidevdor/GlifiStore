@@ -41,13 +41,15 @@ enum class Tag : std::uint8_t {
     timestamp_with_zone = 11,
     year_month_interval = 12,
     day_time_interval = 13,
+    contiguous_overflow = 14,
 };
 
 /// Return the tagged width and exclude only the variable inline TEXT bytes.
 constexpr std::size_t fixed_cell_bytes(Tag tag) noexcept {
-    constexpr std::array<std::size_t, 14> widths{
-        1, 9, 9, 1 + kTextPrefixBytes, 2, 1 + kDescriptorBytes, 5, 9, 10, 9, 9, 9, 9, 9};
-    static_assert(widths.size() == std::to_underlying(Tag::day_time_interval) + 1U);
+    constexpr std::array<std::size_t, 15> widths{
+        1, 9, 9, 1 + kTextPrefixBytes, 2, 1 + kDescriptorBytes, 5, 9, 10, 9, 9,
+        9, 9, 9, 1 + kDescriptorBytes};
+    static_assert(widths.size() == std::to_underlying(Tag::contiguous_overflow) + 1U);
     return widths[std::to_underlying(tag)];
 }
 
@@ -304,7 +306,8 @@ class StreamCursor {
 /// Check length and ownership before allocating and copying inline or overflow TEXT.
 [[nodiscard]] Result<Value> read_text(StreamCursor& cursor, Tag tag, const Column& column, PageRef row_page,
                                       PageRef carrier, OverflowOwner owner, std::size_t& bytes_left,
-                                      const RowValueOverflowReader& reader) {
+                                      const RowValueOverflowReader& reader,
+                                      const RowValueOverflowReader& contiguous_reader) {
     std::string result;
     if (tag == Tag::text) {
         const auto prefix = cursor.take(kTextPrefixBytes);
@@ -331,15 +334,19 @@ class StreamCursor {
             return std::unexpected(invalid_cell());
         }
         const auto descriptor = get_descriptor(encoded);
+        const bool contiguous = tag == Tag::contiguous_overflow;
         if (descriptor.length <= kInlineTextBytes || !valid_text(descriptor.length, column) ||
-            descriptor.ref.id == row_page.id || !valid_child(descriptor.ref, carrier)) {
+            descriptor.ref.id == row_page.id || !valid_child(descriptor.ref, carrier) ||
+            (contiguous && (column.primary_key || carrier != row_page ||
+                            !valid_contiguous_overflow(descriptor.ref, row_page, descriptor.length)))) {
             return std::unexpected(invalid_cell());
         }
         if (descriptor.length > bytes_left) {
             return std::unexpected(byte_limit());
         }
         result.resize(static_cast<std::size_t>(descriptor.length));
-        auto loaded = load_exact(reader, descriptor, owner, std::as_writable_bytes(std::span(result)));
+        auto loaded = load_exact(contiguous ? contiguous_reader : reader, descriptor, owner,
+                                 std::as_writable_bytes(std::span(result)));
         if (!loaded) {
             return std::unexpected(std::move(loaded.error()));
         }
@@ -418,6 +425,7 @@ class StreamCursor {
     }
     case Tag::text:
     case Tag::overflow:
+    case Tag::contiguous_overflow:
         break;
     }
     return std::unexpected(invalid_cell());
@@ -494,8 +502,10 @@ std::size_t put_value(std::span<std::byte> bytes, const Value& value, SqlType ty
     case Tag::text: {
         const auto& text = std::get<std::string>(value);
         if (text.size() > kInlineTextBytes) {
-            bytes.front() = static_cast<std::byte>(Tag::overflow);
-            put_descriptor(payload, {text.size(), refs.front().index});
+            const auto planned = refs.front();
+            bytes.front() = static_cast<std::byte>(
+                planned.layout == RowOverflowLayout::contiguous ? Tag::contiguous_overflow : Tag::overflow);
+            put_descriptor(payload, {text.size(), planned.ref});
             refs = refs.subspan(1);
             return 1 + kDescriptorBytes;
         }
@@ -504,6 +514,7 @@ std::size_t put_value(std::span<std::byte> bytes, const Value& value, SqlType ty
         return 1 + kTextPrefixBytes + text.size();
     }
     case Tag::overflow:
+    case Tag::contiguous_overflow:
         std::unreachable();
     }
     std::unreachable();
@@ -540,8 +551,14 @@ std::size_t put_value(std::span<std::byte> bytes, const Value& value, SqlType ty
         if (used == overflow.size() || overflow[used].column != index) {
             return false;
         }
-        const auto ref = overflow[used++].index;
-        return ref.id != row_page.id && valid_child(ref, carrier);
+        const auto planned = overflow[used++];
+        if (planned.layout == RowOverflowLayout::contiguous) {
+            return !stream_index && !schema[index].primary_key &&
+                   valid_contiguous_overflow(planned.ref, row_page,
+                                             std::get<std::string>(values[index]).size());
+        }
+        return planned.layout == RowOverflowLayout::indexed && planned.ref.id != row_page.id &&
+               valid_child(planned.ref, carrier);
     });
     if (!extent) {
         return std::unexpected(extent.error());
@@ -839,69 +856,99 @@ bool decode_inline_bigint_projection(std::span<const std::byte> record, std::siz
 }
 
 std::optional<InlineTextRowShape> InlineTextRowShape::bind(std::span<const Column> schema) noexcept {
-    if (schema.size() > kMaxInlineBigintRowColumns + 1 || !valid_schema(schema)) {
+    if (!valid_schema(schema)) {
         return std::nullopt;
     }
     constexpr auto text_header_bytes = fixed_cell_bytes(Tag::text);
-    const auto fixed_bytes = (schema.size() - 1) * kInlineBigintCellBytes;
-    if (fixed_bytes > kMaxInlineRowValueStreamBytes - text_header_bytes) {
-        return std::nullopt;
-    }
-    auto text_column = schema.size();
+    static_assert(kMaxRowValueColumns <= std::numeric_limits<std::uint16_t>::max() &&
+                  kMaxInlineRowValueStreamBytes <= std::numeric_limits<std::uint16_t>::max() &&
+                  kInlineTextBytes <= std::numeric_limits<std::uint16_t>::max());
+    InlineTextRowShape shape;
+    std::size_t minimum_bytes = 0;
+    std::size_t prefix = 0;
     for (std::size_t ordinal = 0; ordinal < schema.size(); ++ordinal) {
         const auto& column = schema[ordinal];
         if (column.nullable) {
             return std::nullopt;
         }
-        if (column.type == SqlType::text && text_column == schema.size()) {
-            text_column = ordinal;
-        } else if (column.type != SqlType::bigint) {
+        if (column.type == SqlType::text && shape.count_ < kMaxTextColumns) {
+            const auto maximum = column.max_length == 0
+                                     ? kInlineTextBytes
+                                     : std::min<std::size_t>(column.max_length, kInlineTextBytes);
+            shape.fields_[shape.count_++] = {static_cast<std::uint16_t>(ordinal),
+                                             static_cast<std::uint16_t>(prefix),
+                                             static_cast<std::uint16_t>(maximum)};
+            minimum_bytes += text_header_bytes;
+            prefix = 0;
+        } else if (column.type == SqlType::bigint) {
+            minimum_bytes += kInlineBigintCellBytes;
+            prefix += kInlineBigintCellBytes;
+        } else {
+            return std::nullopt;
+        }
+        if (minimum_bytes > kMaxInlineRowValueStreamBytes) {
             return std::nullopt;
         }
     }
-    if (text_column == schema.size()) {
+    if (shape.count_ == 0) {
         return std::nullopt;
     }
-    const auto maximum = schema[text_column].max_length;
-    const auto prefix = text_column * kInlineBigintCellBytes;
-    return InlineTextRowShape{prefix, fixed_bytes - prefix,
-                              maximum == 0 ? kInlineTextBytes
-                                           : std::min<std::size_t>(maximum, kInlineTextBytes)};
+    shape.suffix_bytes_ = static_cast<std::uint16_t>(prefix);
+    return shape;
+}
+
+bool InlineTextRowShape::supports(std::size_t column) const noexcept {
+    return std::ranges::any_of(std::span{fields_}.first(count_),
+                               [column](const TextField& field) { return field.column == column; });
 }
 
 std::optional<BorrowedInlineText> InlineTextRowShape::read(std::span<const std::byte> record,
+                                                           std::size_t column,
                                                            std::size_t byte_budget) const noexcept {
     if (!valid_record_prefix(record) || record[4] != std::byte{0}) {
         return std::nullopt;
     }
     constexpr auto text_header_bytes = fixed_cell_bytes(Tag::text);
-    const auto stream = record.subspan(kRecordPrefixBytes);
-    const auto fixed_bytes = prefix_bytes_ + text_header_bytes + suffix_bytes_;
-    if (stream.size() < fixed_bytes || stream.size() > byte_budget) {
-        return std::nullopt;
-    }
-    const auto header = stream.subspan(prefix_bytes_, text_header_bytes);
-    const auto text_bytes = get<std::uint32_t>(header, 1);
-    if (header.front() != static_cast<std::byte>(Tag::text) || text_bytes != stream.size() - fixed_bytes ||
-        text_bytes > max_text_bytes_ || text_bytes > byte_budget - stream.size()) {
-        return std::nullopt;
-    }
     constexpr auto bigint_tag = static_cast<std::byte>(Tag::bigint);
-    if ((prefix_bytes_ != 0 &&
-         !detail::matches_inline_bigint_tags(stream.first(prefix_bytes_), bigint_tag)) ||
-        (suffix_bytes_ != 0 && !detail::matches_inline_bigint_tags(stream.last(suffix_bytes_), bigint_tag))) {
+    const auto stream = record.subspan(kRecordPrefixBytes);
+    if (stream.size() > byte_budget) {
         return std::nullopt;
     }
-    const auto text = stream.subspan(prefix_bytes_ + text_header_bytes, text_bytes);
-    // The checked span supplies the byte extent and remains borrowed from the record owner.
-    return BorrowedInlineText{{reinterpret_cast<const char*>(text.data()), text.size()}, stream.size()};
+    auto remaining = stream;
+    auto decoded_budget = byte_budget - stream.size();
+    std::optional<std::string_view> selected;
+    for (const auto& field : std::span{fields_}.first(count_)) {
+        if (remaining.size() < field.prefix_bytes + text_header_bytes ||
+            (field.prefix_bytes != 0 &&
+             !detail::matches_inline_bigint_tags(remaining.first(field.prefix_bytes), bigint_tag))) {
+            return std::nullopt;
+        }
+        const auto header = remaining.subspan(field.prefix_bytes, text_header_bytes);
+        remaining = remaining.subspan(field.prefix_bytes + text_header_bytes);
+        const auto length = get<std::uint32_t>(header, 1);
+        if (header.front() != static_cast<std::byte>(Tag::text) || length > remaining.size() ||
+            length > field.max_text_bytes || length > decoded_budget) {
+            return std::nullopt;
+        }
+        if (field.column == column) {
+            // The complete checked value remains borrowed from the current record owner.
+            selected = std::string_view{reinterpret_cast<const char*>(remaining.data()), length};
+        }
+        decoded_budget -= length;
+        remaining = remaining.subspan(length);
+    }
+    if (!selected || remaining.size() != suffix_bytes_ ||
+        (suffix_bytes_ != 0 && !detail::matches_inline_bigint_tags(remaining, bigint_tag))) {
+        return std::nullopt;
+    }
+    return BorrowedInlineText{*selected, stream.size()};
 }
 
 /// Resolve the record's carrier, then decode checked cells in schema order within budget.
 [[nodiscard]] Result<Row> decode_row_values(std::span<const std::byte> record, std::span<const Column> schema,
                                             PageRef row_page, std::uint64_t table, std::uint64_t row,
-                                            std::size_t byte_budget,
-                                            const RowValueOverflowReader& reader) try {
+                                            std::size_t byte_budget, const RowValueOverflowReader& reader,
+                                            const RowValueOverflowReader& contiguous_reader) try {
     if (!valid_ref(row_page) || table == 0 || row == 0 || !valid_schema(schema)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row value witness"});
     }
@@ -965,14 +1012,16 @@ std::optional<BorrowedInlineText> InlineTextRowShape::read(std::span<const std::
         }
         const auto tag = static_cast<Tag>(encoded_tag.front());
         const auto& column = schema[index];
-        const bool text = tag == Tag::text || tag == Tag::overflow;
-        if (tag == Tag::null ? !column.nullable
-                             : (tag != scalar_tag(column.type) &&
-                                !(tag == Tag::overflow && column.type == SqlType::text))) {
+        const bool outside = tag == Tag::overflow || tag == Tag::contiguous_overflow;
+        const bool text = tag == Tag::text || outside;
+        if (tag == Tag::null
+                ? !column.nullable
+                : (tag != scalar_tag(column.type) && !(outside && column.type == SqlType::text))) {
             return std::unexpected(invalid_cell());
         }
         const OverflowOwner owner{table, row, static_cast<std::uint32_t>(index), 0};
-        auto value = text ? read_text(cursor, tag, column, row_page, carrier, owner, bytes_left, reader)
+        auto value = text ? read_text(cursor, tag, column, row_page, carrier, owner, bytes_left, reader,
+                                      contiguous_reader)
                           : read_scalar(cursor, tag, column);
         if (!value) {
             return std::unexpected(std::move(value.error()));

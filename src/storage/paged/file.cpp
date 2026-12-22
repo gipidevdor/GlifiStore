@@ -431,9 +431,9 @@ template <typename Visit>
 }
 
 /// Only a physical maintenance transition can publish Reserve images at existing addresses.
-[[nodiscard]] Result<void> verify_reclamation(const NativeFile& main, const WalHeader& header,
-                                              const RootSet& base, const RootSet& target,
-                                              const WalFrameLocations& locations, ErrorCode error) {
+[[nodiscard]] Result<void> admit_reclamation(const WalHeader& header, const RootSet& base,
+                                             const RootSet& target, const WalFrameLocations& locations,
+                                             ErrorCode error) {
     const auto reclaimed = locations.reclaimed();
     if (reclaimed.empty()) {
         return {};
@@ -449,6 +449,20 @@ template <typename Visit>
         !std::ranges::includes(credits(target), credits(base)) ||
         !std::ranges::includes(credits(target), reclaimed)) {
         return page_error(error, "paged reclamation credits differ from its admitted Reserve frames");
+    }
+    return {};
+}
+
+/// A raw commit or complete recovery must independently establish graph nonintersection.
+[[nodiscard]] Result<void> verify_reclamation(const NativeFile& main, const WalHeader& header,
+                                              const RootSet& base, const RootSet& target,
+                                              const WalFrameLocations& locations, ErrorCode error) {
+    if (auto admitted = admit_reclamation(header, base, target, locations, error); !admitted) {
+        return admitted;
+    }
+    const auto reclaimed = locations.reclaimed();
+    if (reclaimed.empty()) {
+        return {};
     }
     return inspect_content(main, header.base, base, [&](std::uint64_t id) -> Result<void> {
         if (std::ranges::binary_search(reclaimed, id)) {
@@ -580,8 +594,33 @@ template <CommitImageRead Read, CommitImageWindow Window>
     return locations;
 }
 
+/// Select compact framing only on the exact immutable resident image set already admitted above.
+void prepare_compact_wal(WalHeader& header, WalFrameLocations& locations,
+                         std::span<const PageImage> images) noexcept {
+    if (header.target.mode != AnchorMode::alternating || images.size() < 2 ||
+        images.size() > kCompactWalMaxFrames || images.size() != header.frame_count) {
+        return;
+    }
+    std::array<std::uint64_t, kCompactWalMaxFrames + 1> offsets{};
+    auto offset = static_cast<std::uint64_t>(kWalHeaderBytes);
+    offsets.front() = offset;
+    for (std::size_t index = 0; index < images.size(); ++index) {
+        const auto stored = compact_wal_frame_extent(std::span{images[index]}.first<kPageHeaderBytes>());
+        if (!stored) {
+            return;
+        }
+        offset += *stored;
+        offsets[index + 1] = offset;
+    }
+    const auto compact_bytes = offset - kWalHeaderBytes;
+    if (compact_bytes <= images.size() * kWalFrameBytes - kCompactWalMinimumSaving) {
+        header.compact_frame_bytes = compact_bytes;
+        locations.compact_offsets = offsets;
+    }
+}
+
 /// Transfer canonical WAL prefixes and their immutable pages in bounded ordered windows.
-template <CommitImageWindow Window>
+template <bool Compact, CommitImageWindow Window>
 [[nodiscard]] Result<std::uint32_t>
 write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLocations& locations,
                     const WalHeaderImage& log_header, const Window& window, std::size_t frames) {
@@ -598,14 +637,26 @@ write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLoca
             const PageRef ref{wal_frame_id(header, locations, first + index), header.target.generation};
             prefixes[index] = encode(image, ref);
             slices[2 * index] = prefixes[index];
-            slices[2 * index + 1] = image;
+            if constexpr (Compact) {
+                const auto ordinal = first + index;
+                const auto stored =
+                    locations.compact_offsets[ordinal + 1] - locations.compact_offsets[ordinal];
+                slices[2 * index + 1] =
+                    std::span{image}.first(static_cast<std::size_t>(stored - kWalFramePrefixBytes));
+            } else {
+                slices[2 * index + 1] = image;
+            }
             ordered_crc = append_checked_wal_frame_crc(ordered_crc, prefixes[index]);
         }
         if (auto written = wal.write_slices(offset, std::span{slices}.first(2 * count)); !written) {
             return std::unexpected(std::move(written.error()));
         }
         // The admitted WAL extent includes every complete window and the footer.
-        offset += count * kWalFrameBytes;
+        if constexpr (Compact) {
+            offset = locations.compact_offsets[first + count];
+        } else {
+            offset += count * kWalFrameBytes;
+        }
         return {};
     };
     const auto recover = [](std::uint64_t, std::size_t) -> Result<void> { return {}; };
@@ -986,12 +1037,37 @@ struct File::Impl {
         }
     }
 
+    /// Ephemeral evidence from a complete checked census of this exclusive file owner.
+    struct ReclamationSelection {
+        const Impl* owner;
+        Anchor base;
+        RootSet roots;
+        std::span<const std::uint64_t> selected;
+
+        [[nodiscard]] bool matches(const Impl& file, const Anchor& anchor, const RootSet& actual,
+                                   std::span<const std::uint64_t> reclaimed) const noexcept {
+            return owner == &file && base == anchor && roots.generation == actual.generation &&
+                   roots.high_water == actual.high_water && roots.catalog == actual.catalog &&
+                   roots.reusable == actual.reusable && roots.retirement == actual.retirement &&
+                   roots.credits == actual.credits && roots.credit_count == actual.credit_count &&
+                   roots.previous_root == actual.previous_root &&
+                   roots.previous_high_water == actual.previous_high_water &&
+                   roots.previous_mode == actual.previous_mode && std::ranges::equal(selected, reclaimed);
+        }
+    };
+
+    /// Submit an immutable resident image sequence, with census evidence only from maintenance itself.
+    [[nodiscard]] Result<void> commit_resident(const Anchor& target, std::span<const PageImage> images,
+                                               std::unique_lock<std::shared_mutex>* read_gate,
+                                               const ReclamationSelection* selection = nullptr);
+
     /// Validate and write ordered memory-backed or scratch-backed images through one WAL contract.
     template <CommitImageRead Read, CommitImageWindow Window>
     [[nodiscard]] Result<void>
     commit_source(const Anchor& target, std::uint64_t image_count, const Read& read, const Window& window,
                   std::span<const PageImage> live_images, std::size_t window_frames,
-                  std::unique_lock<std::shared_mutex>* read_gate, std::span<std::byte> replay_scratch = {});
+                  std::unique_lock<std::shared_mutex>* read_gate, std::span<std::byte> replay_scratch = {},
+                  const ReclamationSelection* selection = nullptr);
 
     /// Apply redo, synchronize the admitted anchors and retire the WAL without changing published metadata.
     [[nodiscard]] Result<void> install_physical(const WalHeader& header, const WalFrameLocations& locations,
@@ -1370,10 +1446,11 @@ Result<std::size_t> File::reclaim_pages() try {
     if (!base) {
         return std::unexpected(base.error());
     }
-    if (uses_allocation_ledgers(state.roots)) {
+    const auto base_roots = state.roots;
+    if (uses_allocation_ledgers(base_roots)) {
         return page_error(ErrorCode::unsupported, "paged allocator ledgers are outside this profile");
     }
-    if (base->generation == 0 || state.roots.credit_count == kRootCreditLimit) {
+    if (base->generation == 0 || base_roots.credit_count == kRootCreditLimit) {
         return std::size_t{0};
     }
     if (!state.reclamation_participants_clear()) {
@@ -1394,7 +1471,7 @@ Result<std::size_t> File::reclaim_pages() try {
     const Anchor target{generation, high_water, base->identity,
                         reuse.value_or(PageRef{high_water, generation}), base->mode};
 
-    const auto capacity = std::min<std::uint64_t>({kRootCreditLimit - state.roots.credit_count,
+    const auto capacity = std::min<std::uint64_t>({kRootCreditLimit - base_roots.credit_count,
                                                    kRootCreditLimit - (reuse ? 1U : 0U),
                                                    (state.limits.wal_bytes - overhead) / kWalFrameBytes - 1});
     std::array<std::uint64_t, kRootCreditLimit> candidates{};
@@ -1407,7 +1484,7 @@ Result<std::size_t> File::reclaim_pages() try {
             return std::unexpected(std::move(census.error()));
         }
         std::optional<Error> scratch_failure;
-        if (auto checked = inspect_content(state.main, *base, state.roots,
+        if (auto checked = inspect_content(state.main, *base, base_roots,
                                            [&](std::uint64_t id) -> Result<void> {
                                                // Scratch failure must not mask a reached graph failure.
                                                if (!scratch_failure) {
@@ -1423,7 +1500,7 @@ Result<std::size_t> File::reclaim_pages() try {
         if (scratch_failure) {
             return std::unexpected(std::move(*scratch_failure));
         }
-        auto selected = census->select(base->root, state.roots, std::span{candidates}.first(capacity));
+        auto selected = census->select(base->root, base_roots, std::span{candidates}.first(capacity));
         if (!selected) {
             return std::unexpected(std::move(selected.error()));
         }
@@ -1432,7 +1509,7 @@ Result<std::size_t> File::reclaim_pages() try {
     if (count == 0) {
         return std::size_t{0};
     }
-    auto successor = state.roots;
+    auto successor = base_roots;
     successor.generation = generation;
     successor.high_water = high_water;
     successor.previous_root = base->root;
@@ -1460,7 +1537,8 @@ Result<std::size_t> File::reclaim_pages() try {
     }
     const auto position = std::ranges::lower_bound(selected, target.root.id) - selected.begin();
     images.insert(images.begin() + position, std::move(*root));
-    if (auto committed = commit(target, images); !committed) {
+    const Impl::ReclamationSelection proof{&state, *base, base_roots, selected};
+    if (auto committed = state.commit_resident(target, images, nullptr, &proof); !committed) {
         return std::unexpected(std::move(committed.error()));
     }
     return count;
@@ -1601,6 +1679,20 @@ Result<RowDirectoryView> File::read_snapshot_row_directory(const RootEpoch& epoc
     }
     const auto body = std::span<const std::byte>{scratch}.subspan(kPageHeaderBytes, envelope->payload_size);
     return RowDirectoryView::open_body(body, ref, table);
+}
+
+Result<PrimaryIndexView> File::read_snapshot_primary_index(const RootEpoch& epoch, PageRef ref,
+                                                           PrimaryIndexBinding binding, PageImage& scratch,
+                                                           const PrimaryIndexPageReader& reader) const {
+    if (auto admitted = admit_snapshot_read(epoch, ref, PageKind::index, scratch.size()); !admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+    auto envelope = read_typed_main_page(impl_->main, epoch.anchor(), ref, PageKind::index, scratch);
+    if (!envelope) {
+        return std::unexpected(std::move(envelope.error()));
+    }
+    const auto body = std::span<const std::byte>{scratch}.subspan(kPageHeaderBytes, envelope->payload_size);
+    return PrimaryIndexView::open_body(body, ref, epoch.anchor().identity, binding, reader);
 }
 
 Result<OverflowIndexView> File::read_snapshot_overflow_index(const RootEpoch& epoch, PageRef ref,
@@ -1766,11 +1858,11 @@ Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
 
 /// Validate successor images and credits before arming and durably installing the WAL.
 template <CommitImageRead Read, CommitImageWindow Window>
-Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const Read& read,
-                                       const Window& window, std::span<const PageImage> live_images,
-                                       std::size_t window_frames,
-                                       std::unique_lock<std::shared_mutex>* read_gate,
-                                       std::span<std::byte> replay_scratch) try {
+Result<void>
+File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const Read& read,
+                          const Window& window, std::span<const PageImage> live_images,
+                          std::size_t window_frames, std::unique_lock<std::shared_mutex>* read_gate,
+                          std::span<std::byte> replay_scratch, const ReclamationSelection* selection) try {
     auto& state = *this;
     if (state.poisoned) {
         return page_error(ErrorCode::indeterminate, "paged file must be reopened");
@@ -1789,14 +1881,14 @@ Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image
     if (target.high_water < base.high_water || image_count < target.high_water - base.high_water) {
         return page_error(ErrorCode::invalid_argument, "paged commit cannot omit its new tail");
     }
-    const WalHeader header{base, target, image_count};
+    WalHeader header{base, target, image_count};
     const auto physical_extent = main_extent(target.high_water);
     const auto log_extent = wal_extent(header.frame_count);
     if (!physical_extent || !log_extent || *physical_extent > state.limits.main_bytes ||
         *log_extent > state.limits.wal_bytes) {
         return page_error(ErrorCode::limit, "paged commit exceeds configured extent");
     }
-    const auto log_header = encode_wal_header(header);
+    auto log_header = encode_wal_header(header);
     if (!log_header) {
         return std::unexpected(log_header.error());
     }
@@ -1805,7 +1897,7 @@ Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image
         return std::unexpected(anchor_bytes.error());
     }
 
-    const auto locations = locate_commit_frames(header, read, window, window_frames);
+    auto locations = locate_commit_frames(header, read, window, window_frames);
     if (!locations) {
         return std::unexpected(locations.error());
     }
@@ -1851,11 +1943,17 @@ Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image
     if (!locations->reclaimed().empty() && !state.reclamation_participants_clear()) {
         return page_error(ErrorCode::busy, "paged reclamation is blocked by an older reader");
     }
-    auto allocation = locations->reclaimed().empty()
-                          ? verify_target_credits(state.roots, *target_roots, consumed, locations->reserved(),
-                                                  ErrorCode::invalid_argument)
-                          : verify_reclamation(state.main, header, state.roots, *target_roots, *locations,
-                                               ErrorCode::invalid_argument);
+    Result<void> allocation;
+    if (locations->reclaimed().empty()) {
+        allocation = verify_target_credits(state.roots, *target_roots, consumed, locations->reserved(),
+                                           ErrorCode::invalid_argument);
+    } else if (selection && selection->matches(state, base, state.roots, locations->reclaimed())) {
+        allocation =
+            admit_reclamation(header, state.roots, *target_roots, *locations, ErrorCode::invalid_argument);
+    } else {
+        allocation = verify_reclamation(state.main, header, state.roots, *target_roots, *locations,
+                                        ErrorCode::invalid_argument);
+    }
     if (!allocation) {
         return allocation;
     }
@@ -1874,6 +1972,22 @@ Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image
             return std::unexpected(std::move(prepared.error()));
         }
         target_epoch = std::move(*prepared);
+    }
+
+    // The full-image quota and all ordinary checked transitions are already admitted.
+    // Only the resident immutable owner may lend omitted zero suffixes as compact redo.
+    prepare_compact_wal(header, *locations, live_images);
+    auto stored_log_extent = *log_extent;
+    if (header.compact_frame_bytes != 0) {
+        log_header = encode_wal_header(header);
+        const auto extent = wal_stored_extent(header);
+        if (!log_header) {
+            return std::unexpected(log_header.error());
+        }
+        if (!extent) {
+            return std::unexpected(extent.error());
+        }
+        stored_log_extent = *extent;
     }
 
     // Settle an existing empty sidecar's binding before any WAL mutation or reader overlap.
@@ -1914,7 +2028,10 @@ Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image
             return written;
         }
         auto checksum =
-            write_commit_frames(state.wal, header, *locations, *log_header, window, window_frames);
+            header.compact_frame_bytes != 0
+                ? write_commit_frames<true>(state.wal, header, *locations, *log_header, window, window_frames)
+                : write_commit_frames<false>(state.wal, header, *locations, *log_header, window,
+                                             window_frames);
         if (!checksum) {
             return std::unexpected(std::move(checksum.error()));
         }
@@ -1922,7 +2039,7 @@ Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image
         if (!footer) {
             return std::unexpected(footer.error());
         }
-        if (auto written = state.wal.write(*log_extent - kWalFooterBytes, *footer); !written) {
+        if (auto written = state.wal.write(stored_log_extent - kWalFooterBytes, *footer); !written) {
             return written;
         }
         if (auto synced = state.wal.sync(); !synced) {
@@ -1953,8 +2070,9 @@ Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image
     return std::unexpected(Error{poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
 }
 
-Result<void> File::commit(const Anchor& target, std::span<const PageImage> images,
-                          std::unique_lock<std::shared_mutex>* read_gate) {
+Result<void> File::Impl::commit_resident(const Anchor& target, std::span<const PageImage> images,
+                                         std::unique_lock<std::shared_mutex>* read_gate,
+                                         const ReclamationSelection* selection) {
     const auto read =
         [&](std::uint64_t ordinal,
             std::span<std::byte, kPageBytes>) -> Result<std::span<const std::byte, kPageBytes>> {
@@ -1963,7 +2081,13 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
     const auto window = [&](std::uint64_t first, std::size_t count) -> Result<CommitWindow> {
         return CommitWindow{images.subspan(static_cast<std::size_t>(first), count), true};
     };
-    return impl_->commit_source(target, images.size(), read, window, images, kCommitFrames, read_gate);
+    return commit_source(target, images.size(), read, window, images, kCommitFrames, read_gate, {},
+                         selection);
+}
+
+Result<void> File::commit(const Anchor& target, std::span<const PageImage> images,
+                          std::unique_lock<std::shared_mutex>* read_gate) {
+    return impl_->commit_resident(target, images, read_gate);
 }
 
 Result<void> File::commit(const Anchor& target, const StagedPageImages& images,
