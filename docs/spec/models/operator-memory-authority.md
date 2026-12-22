@@ -23,6 +23,75 @@ because a resident representation is unavailable.
 | Multiple operators or readers admitted | Partition independently checked work into bounded requests. Never block on another credit while retaining a conflicting worker acknowledgement or holding an I/O callback lock. | A bounded execution or the documented physical-resource outcome. |
 | Operator completion, cancellation or failure | Retire all callbacks and borrows, close private scratch, and release the exact reservation. | Owning SQL result or the existing failed-statement outcome. |
 
+## Implemented statement-local resident relational row admission
+
+The database owns a four MiB pool of optional resident relational row
+credit. Before preparing a file-backed relational query, the admitted
+read lane acquires a claim of up to one MiB from this database's pool.
+The pool uses a short mutex-protected subtraction of the lesser of the
+remaining credit and the statement cap. Every claim has one synchronous
+owner. No claim waits for credit to become available. A zero-byte claim
+is valid and uses the existing checked private paging route for all owned
+rows. The statement constructs a thread-confined row credit authority of
+exactly the claimed size before preparing the named-source catalog and
+retains it through retirement of source rows,
+intermediate joins, derived operands, temporary projected-range candidates,
+ranked inputs and retained expression-subquery rows. These operators share
+admission even when their local row stages remain distinct. The stage-local
+128 KiB allowance still applies. The local authority is thread-confined to
+the paged statement's existing synchronous scratch owner and has no wait,
+lock or retry transition while adopting rows or promoting their prefix.
+The database-pool claim is constructed before the statement-local owner
+and retires after all row owners, sources and subqueries have released the
+statement's credit. The pool mutex neither encloses nor acquires a read
+lane, file gate, I/O, allocation, worker or callback. Its acquisition and
+release take one short bounded arithmetic update under exclusive mutex
+ownership; no operation waits for another claim's release. The claim does
+not outlive the database owner. The sum of live claims and available pool
+credit is exactly four MiB. Borrowed private-transaction sources contribute
+no owned row capacity. A completed `QueryPages` owner can outlive the
+statement, so its independent resident/spill allowance and final output
+ownership remain outside this authority, as do the direct single-table
+executor, memory-backed execution, persistent storage, page-window memory,
+join pair coordinates, maps, sorts and DML staging. Database-wide admission
+for all of those owners remains proposed above.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Candidate owning row, stage and authority available | Check actual retained `Value` allocation capacity and TEXT capacities including terminators, with checked remaining-byte arithmetic. Determine the next descriptor capacity before allocation. Reserve its complete newly allocated descriptor array and the adopted row payload while any old array remains live. | A private lease covering both arrays and the incoming adopted row, or decline without changing the owner or row. |
+| Descriptor replacement reserved | Allocate an exact array of `Row` objects, transfer its previously admitted rows by nonthrowing move, retire the old descriptor array and release that array's credit. | Stable existing row ordinals with only the new allocation and retained payload charged. Allocation rejection releases the new reservation and declines before moving any row. |
+| Newly admitted row | Move its existing payload into the reserved slot and advance size. | Same resident row and typed encounter order. The statement lease records the actual retained capacity. |
+| Local or shared credit cannot admit a complete row | Use the existing checked private paging transition, retaining the preceding lease while its source rows are still borrowed. Release the resident row owner only after its complete prefix transfer. | Complete promoted stage with no remaining retained row credit; an ordinary physical transfer failure rejects without a published prefix. |
+| Owner completion or cancellation | Retire the row array and every contained payload before releasing its lease. | Exact reusable credit on the same live authority. A moved stage transfers its lease and sole owner together. |
+
+The credit measures retained C++ allocation payload, including row descriptor
+capacity and adopted cell and string capacities. Small string capacity may
+be charged conservatively even when embedded in its value. Allocator metadata,
+stack frames, the currently evaluated temporary row, cursor source pages and
+private paging windows retain their other bounded ownership contracts. During
+promotion, resident row credit remains held until every prefix transfer has
+completed. One complete resident array construction uses O(C) time for C
+slots, and geometric growth bounds the total successively created slots by
+O(R) for R admitted rows. Admission and credit mutation are O(1) except for
+examining the candidate's W typed cells. No structure proportional to the
+catalog size is added. Every active lease names one authority; a statement
+cannot transfer one to a later statement or a worker. The full logical SQL
+budget and first-error order continue to govern both resident and spilled
+representations. Exhaustion of the optional credit does not constitute a SQL
+limit or busy error.
+
+Check below, at and above shared credit capacity, failed adoption preserving
+both owners, exact reuse after owner destruction, empty and wide rows, and
+competing named operands forcing promotion. Compare resident and paged SQL
+outputs and exact first failure. Admit five or more overlapping independent claims, including
+a zero-credit spill, then release and reacquire an exact claim. The combined
+resident row retention of these relational operators across concurrently
+executing statements is bounded by the four MiB database pool, including
+simultaneous descriptor replacement. The bound does not establish a total
+process RSS limit or a progress guarantee for filesystem operations.
+
+## Proposed database-wide extension
+
 Credit accounting must include capacity, not only logical payload. Work
 buffers that coexist during a spill, merge or ownership transition have
 separate reservations before the transfer begins. Credits for persistent

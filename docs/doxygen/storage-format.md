@@ -79,7 +79,7 @@ the new roots and advances the stable RowId counter in that same commit.
 
 ## Write and recovery outcomes
 
-An empty WAL has no pending transaction. A complete V3 WAL contains
+An empty WAL has no pending transaction. Ordinary and retained complete redo records contain
 a 128-byte header, ordered logical frames with complete 16 KiB
 after-images and a 32-byte footer. Ordinary framing stores 16,408 bytes
 per frame. Compact resident framing stores its exact prefix and used page
@@ -112,6 +112,28 @@ the WAL. SQL publishes its prepared epoch after those steps succeed.
 This gives three mandatory full file syncs in the ordinary alternating
 commit and four in mirrored mode. Complete redo recovery can restore
 equal target anchors. [Alternating anchor model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-alternating-durable-anchors.md).
+An optional small-redo profile appends a checked consecutive prefix of
+up to eight records within a 1 MiB logical and physical budget. Each
+acknowledged commit still fully synchronizes WAL and home images. The
+third synchronization is amortized across prefix retirement. An explicit
+`Database::checkpoint()` settles the installed prefix, including while
+older SQL snapshots are pinned. Open checks the entire retained prefix,
+replays the newest complete admissible record and retires the log.
+[Retained redo model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-retained-redo-prefix.md).
+The optional large fresh-tail intent profile begins at 4,096 eligible
+fresh frames with the target RootSet as the final page. The writer
+fully synchronizes a small prepared WAL record, transfers and fully
+synchronizes the complete fresh main tail, appends and synchronizes a
+separate commit seal, synchronizes the target parity anchor, and retires
+the WAL with its own synchronization. The sealed sidecar occupies 16 KiB
+plus 48 bytes and contains no second copy of the complete data pages.
+The full logical WAL quota remains in force. An unsealed intent can
+authorize truncation of a provisional tail only above its exact intact base.
+A sealed intent requires the actual complete checked tail and ordered
+digest. Recovery repairs anchors and retires the sidecar without rewriting
+the durable tail. Both ordinary redo and the optional large profile preserve
+the same ordinary acknowledged home-installation boundary.
+[Fresh-tail intent model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-tail-intent.md).
 The file gate can be released during a prepared fresh-tail transfer or the
 specifically admitted predecessor-RootSet reuse. The writer mutex and checked
 image ownership remain held. Readers of protected roots use independent
@@ -169,11 +191,13 @@ Both readers check row page ownership, slot geometry and overflow data.
 
 | Outcome | File behavior |
 | --- | --- |
-| Preparation rejected | The previous roots and WAL remain unchanged. |
+| Preparation rejected | The previous roots remain acknowledged. Retirement of an already installed prefix may settle its sidecar before a new transaction arms. |
 | Commit acknowledged | New SQL readers can acquire the published generation. Existing pinned readers keep their view. |
 | Failure after WAL arm | The owner returns `indeterminate` and requires reopen. |
-| Complete, bound WAL on open | Validate the complete redo stream and its target root boundary before applying any frames. Install the same target even if a prefix was already written. |
+| Complete, bound ordinary redo on open | Validate the complete redo stream and its target root boundary before applying any frames. Install the same target even if a prefix was already written. |
 | Empty or admitted incomplete WAL | Require equal checked anchors or the exact adjacent alternating pair at its required parity with existing WAL. Check the stable extent and selected root, and match a reached complete incomplete-WAL header to the selected base. Retire only after those checks succeed. |
+| Prepared fresh-tail intent | Verify the exact stable base and provisional extent. Roll back only that unsealed fresh tail and synchronize the base before retiring the intent. |
+| Sealed fresh-tail intent | Verify the actual exact complete tail and digest with the base and target anchor/RootSet authority. Repair and synchronize the anchors and retire the WAL. |
 | Anchor admission fails or redo is malformed | Preserve the rejected bytes and return a checked error. |
 | Earlier file envelope | Reject before opening or modifying its WAL. |
 

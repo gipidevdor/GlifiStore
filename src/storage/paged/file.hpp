@@ -26,6 +26,12 @@ struct Limits {
     std::size_t cache_frames = 64;
     std::size_t cache_pins = 256;
     std::size_t snapshot_epochs = kMaxRootEpochs;
+    /// Amortize retirement across a bounded prefix of fully installed small alternating records.
+    bool retain_small_redo = false;
+    /// Use a prepared intent and separately synchronized seal for large, fresh tails.
+    bool enable_tail_intent = false;
+    /// Dispatch threshold of this internal owner (the wire has no minimum dispatch threshold).
+    std::uint64_t tail_intent_min_frames = kTailIntentMinFrames;
 };
 
 /// A serialized owner of append-only page images in a private, unlinked file.
@@ -115,6 +121,8 @@ class File {
     /// Open an existing V3 file, or use the supplied identity to create a definitely absent main.
     /// Open an existing owner or use the native random source for a new file.
     [[nodiscard]] static Result<std::unique_ptr<File>> open_or_create(const std::filesystem::path& path);
+    [[nodiscard]] static Result<std::unique_ptr<File>>
+    open_or_create_with_limits(const std::filesystem::path& path, Limits limits);
 
     [[nodiscard]] static Result<std::unique_ptr<File>> open_or_create(const std::filesystem::path& path,
                                                                       Identity identity, Limits limits = {});
@@ -123,6 +131,9 @@ class File {
     [[nodiscard]] Limits limits() const noexcept;
     [[nodiscard]] Result<Anchor> anchor() const;
     [[nodiscard]] Result<RootSet> root_set() const;
+    /// Under exclusive file authority, settle all installed redo retirement obligations.
+    /// A failed retirement is retryable without changing any acknowledged generation.
+    [[nodiscard]] Result<void> checkpoint();
     /// Return the next RootSet reference when the retired address is currently eligible.
     [[nodiscard]] std::optional<PageRef> reusable_root_destination() const noexcept;
     /// Certify currently unreachable addresses and publish them as durable Reserve credits.

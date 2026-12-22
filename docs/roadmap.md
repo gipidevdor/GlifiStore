@@ -26,11 +26,11 @@ are acceptance work across the phases, not substitutes for conformance.
 The executable baseline integrates parts of Foundation, SQL and Transactions.
 SQL opens V3 catalog metadata and reads the admitted relational sources
 through checked table pages. The result reader delivers bounded SQL
-batches. Durable BIGINT segments and eligible point writes share unchanged
+batches. Durable exact-coordinate segments and eligible point writes share unchanged
 pages. General writes stage changed table rows and after-images on disk.
 Explicit transactions query their private pages before committing a checked
 set of changes to the current root. Explicit maintenance can certify
-unreachable pages for reuse. Column codecs beyond BIGINT, a cost optimizer
+unreachable pages for reuse. Variable-width and approximate column codecs, a cost optimizer
 and AUTO policy remain open.
 
 ## Architecture refinement sequence
@@ -42,11 +42,11 @@ milestones through bounded profiles; the final requirements remain open.
 
 | Milestone | Implemented refinement | Remaining dependency |
 | --- | --- | --- |
-| Incremental transactions | [Bounded keyed write set](spec/models/v3-sparse-transaction-write-set.md) and [concurrent private preparation](spec/models/v3-concurrent-private-preparation.md) | General typed row edits and batch insert/erase, logical versus layout revisions, key/range conflict validation and phantom protection |
-| Bound relational execution | [Local bound scalar roots](spec/models/borrowed-select-input.md#execution-private-bound-scalar-roots), typed paged projections and existing checked JOIN/aggregate strategies | Independent typed relational IR, [logical resource accounting](spec/models/relational-logical-work.md), cost selection, general batch operators and [shared memory/spill authority](spec/models/operator-memory-authority.md) |
+| Incremental transactions | [Bounded keyed write set and mixed structural batch path copy](spec/models/v3-sparse-transaction-write-set.md), concurrent private preparation, [logical and physical table revisions](spec/models/v3-logical-table-revisions.md) and [exact-hit row-version validation](spec/models/v3-row-version-validation.md) | General typed/massive edits and predicate/range conflict validation with phantom protection |
+| Bound relational execution | [Local bound scalar roots](spec/models/borrowed-select-input.md#execution-private-bound-scalar-roots), typed paged projections, JOIN source storage and compound equality strategies, [database-wide resident relational row credit](spec/models/operator-memory-authority.md) | Independent typed relational IR, [logical resource accounting](spec/models/relational-logical-work.md), general cost optimizer, vector operators and shared admission for other memory/spill domains |
 | Compact paged storage | [Contiguous TEXT overflow](spec/models/v3-contiguous-overflow.md), compact row records and directory entries | [Order-statistic directory](spec/models/v3-order-statistic-row-directory.md) and run encoding with checked split/merge, packed overflow tails, persistent reusable extents and generation-ordered retirement |
-| Durable concurrency | Immutable roots and checked read overlap with the existing serialized WAL | [Multigeneration redo proposal](spec/models/v3-multigeneration-redo.md), exact versioned page resolution, bounded group acknowledgement and checkpoint/retirement horizons; physical power-loss qualification |
-| Hybrid placement | Existing durable BIGINT segments, retained mixed-row placement and explicit consolidation | General typed segments, segment statistics and incremental dirty-range consolidation, then adaptive maintenance |
+| Durable concurrency | Immutable roots, checked read overlap, [optional installed-redo prefix with explicit checkpoint](spec/models/v3-retained-redo-prefix.md) and [sealed large-tail intent](spec/models/v3-tail-intent.md) | [Multigeneration redo proposal](spec/models/v3-multigeneration-redo.md), WAL-only acknowledgement, exact versioned page resolution, bounded group commit and checkpoint/retirement horizons, physical power-loss qualification |
+| Hybrid placement | Existing durable BIGINT segments, [exact typed coordinate column segments](spec/models/v3-typed-coordinate-segments.md) including NULL validity, retained mixed TEXT/REAL row placement and explicit consolidation | Variable-width and approximate typed segments, segment statistics, incremental dirty-range consolidation and adaptive maintenance |
 | Verification | [Finite abstract protocol exploration](spec/models/v3-finite-protocol-verification.md), [SQL metamorphic checks](spec/models/sql-metamorphic-verification.md), exact oracles and native fault and race profiles | Broader executable refinement, crash-device qualification, bounded mixed HTAP interference and SQL conformance evidence |
 
 The grouped redo and allocator transitions must be modeled together because
@@ -63,7 +63,7 @@ estimates never grant authority to skip fallible SQL or page validation.
 | 02 Storage | V3 qualified references, checked records and explicit content page reclamation within the reader horizon | Automatic maintenance and persisted free ranges |
 | 03 SQL frontend | Structural IR import with pinned SQL/Foundation provenance | Full grammar and semantic admission |
 | 04 Transactions | [V3 SQL publication](spec/models/v3-public-sql-publication.md) with one WAL, checked reopen, stable row identities and [paged private mutations and rebase](spec/models/v3-private-paged-sql.md) | Native durability qualification across filesystems and crash schedules |
-| 06 Columns | Durable BIGINT segments, projected lanes and the checked [V3 block codec](spec/models/v3-bigint-column-page.md) | Typed encodings and placement for additional SQL types |
+| 06 Columns | Durable BIGINT and mixed exact typed coordinate segments, projected lanes and the checked [V3 block codec](spec/models/v3-bigint-column-page.md) | Variable-width/approximate encodings, adaptive placement and general typed projections |
 | 09 Optimization | [Native scans and reductions](development/macos-optimization.md) with checked scalar equivalence | Matched end-to-end file workloads under V3 |
 
 No Python/Rust/C bindings are planned in this C++23-only baseline. A later request

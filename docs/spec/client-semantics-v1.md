@@ -162,19 +162,47 @@ new generation after the persistence boundary succeeds. An unfinished transactio
 rolls back when destroyed; rollback discards private state and does not write a
 compensating transaction.
 
-The conflict unit is a table. Transactions track observed and written table names;
+The default conflict unit is a table. Transactions track observed and written table names;
 a writer rejects changed existence/revisions for its dependencies at commit. Writers
 from the same snapshot may both commit when their table dependencies are disjoint:
 their written tables are merged into the latest catalog. Reads inside either
 transaction retain the original snapshot plus that transaction's own changes.
 Failed database-dependent statements conservatively record observations as well.
 At most 256 distinct table names may be observed per transaction; excess returns
-`limit` before applying a new statement. Same-table writers still conflict, including
-writes to different rows. Commit persistence/publication remains ordered under one
-mutex. See [ADR 0013](../adr/0013-concurrent-table-writers.md) and the
-[operational model](models/concurrent-table-writers.md). This is not per-record MVCC
-or a general serializability/performance claim. Read-only transactions must not
-manufacture a new write generation.
+`limit` before applying a new statement. File-backed transactions restricted to
+successful exact-hit, unchanged-key sparse BIGINT point updates on one table can
+validate a bounded set of stable row identities and record versions under the
+original and latest roots. The exact immutable index, schema, membership and
+placement guards must hold. A SELECT, failed observation, miss, range, other
+mutation or unsupported shape retains table validation. Commit persistence and
+publication remain ordered under one writer authority. See
+[table validation](models/concurrent-table-writers.md) and
+[row-version validation](models/v3-row-version-validation.md).
+Read-only transactions must not manufacture a new write generation.
+
+Pure V3 placement advances the physical table revision while retaining
+the logical revision. A writing transaction's observed-only tables compare
+their logical revisions, allowing a purely physical consolidation without
+an unrelated read-dependency conflict. Admitted exact-hit point updates
+can also rebind across checked pure placement after comparing stable row
+identity and values under both retained roots. General stale writes still
+validate physical table revisions. See [logical and physical table revisions](models/v3-logical-table-revisions.md).
+
+Durable owners can select the retained-small-redo profile at open. Each successful
+commit fully synchronizes its WAL record and home successor before acknowledging.
+The installed prefix may remain in the sidecar until `Database::checkpoint()`,
+capacity pressure or reopen. Checkpoint has no logical write generation, works
+with earlier snapshots retained, and reports a retryable retirement error for a
+healthy owner. Memory database checkpoint is a no-op. See
+[retained redo](models/v3-retained-redo-prefix.md).
+
+The optional large fresh-tail intent profile permits only a complete,
+disjoint fresh physical extension. It synchronizes the prepared intent,
+data, separate commit seal, target anchor and retirement in that order.
+Acknowledgement is still after the complete durable home boundary.
+Unsealed interrupted tails can roll back under the checked original
+base; the complete seal binds the checked roll-forward target.
+See [sealed tail intent](models/v3-tail-intent.md).
 Explicit consolidation depends on the `COLUMN` and `HYBRID` tables with a
 nonempty delta in its captured snapshot. It publishes their new layouts
 together. Other tables retain their revisions, so disjoint writers can commit.

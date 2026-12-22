@@ -1,0 +1,20 @@
+Test project /private/var/tmp/glifistore-durable-refinement.TDf5kf/tail-intent-isolation-build
+    Start 80: native_format
+1/4 Test #80: native_format ....................   Passed    3.88 sec
+    Start 24: paged_wire
+2/4 Test #24: paged_wire .......................   Passed    0.16 sec
+    Start 37: paged_storage
+3/4 Test #37: paged_storage ....................   Passed    2.43 sec
+    Start 53: paged_fault
+4/4 Test #53: paged_fault ......................   Passed    4.48 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+concurrency    =   2.43 sec*proc (1 test)
+fault          =   4.48 sec*proc (1 test)
+quick          =   6.46 sec*proc (3 tests)
+storage        =   7.07 sec*proc (3 tests)
+tooling        =   3.88 sec*proc (1 test)
+
+Total Test time (real) =  10.95 sec

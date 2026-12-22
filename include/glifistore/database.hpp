@@ -229,6 +229,10 @@ struct DatabaseOptions {
     bool enable_parallel_writes = true;
     /// Stage eligible durable BIGINT consolidation in bounded private groups.
     bool enable_paged_consolidation = false;
+    /// Retain a bounded prefix of fully installed durable redo until checkpoint.
+    bool retain_small_redo = false;
+    /// Use a sealed intent for admitted large fresh-tail durable commits.
+    bool enable_tail_intent = false;
 };
 
 /// @brief Move-only reader for a completed SQL statement result.
@@ -472,6 +476,11 @@ class Database {
     /// file-backed commit records that layout in the next V3 generation.
     /// An empty eligible set returns success without publishing a generation.
     [[nodiscard]] Result<void> consolidate() const;
+
+    /// @brief Retire fully installed durable redo and synchronize the WAL.
+    /// @return Success or a checked I/O failure; retry is safe for a healthy owner.
+    /// Memory databases have no durable redo. A checkpoint creates no SQL generation.
+    [[nodiscard]] Result<void> checkpoint() const;
 
     /// @brief Certify unreachable V3 file pages for reuse by later commits.
     /// @return Number of new Reserve credits, or a checked error. An older retained

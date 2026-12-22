@@ -11,7 +11,11 @@ an ADR, an admitted V3 wire refinement and executable transition witnesses
 before it can govern production. The existing implemented commit installs
 one complete redo transaction, synchronizes home pages and anchors,
 retires the WAL and then publishes its target. That contract remains the
-authority for the current engine.
+authority for the ordinary profile. The implemented
+[retained redo prefix](v3-retained-redo-prefix.md) amortizes retirement
+after fully synchronized home publication. Acknowledgement from WAL before
+home installation and grouping independently prepared members remain
+separate proposed transitions here.
 
 ## Authority and state
 

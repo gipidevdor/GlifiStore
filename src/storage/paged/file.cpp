@@ -97,7 +97,8 @@ template <CommitImageWindow Window, typename Visit, typename Recover>
         limits.wal_bytes > kMaxFileOffset || limits.cache_frames == 0 ||
         limits.cache_frames > kMaxCacheFrames || limits.cache_pins == 0 ||
         limits.cache_pins > kMaxCachePins || limits.snapshot_epochs < 2 ||
-        limits.snapshot_epochs > kMaxRootEpochs) {
+        limits.snapshot_epochs > kMaxRootEpochs || limits.tail_intent_min_frames == 0 ||
+        limits.tail_intent_min_frames > kMaxWalFrames) {
         return page_error(ErrorCode::invalid_argument, "invalid paged file limits");
     }
     return {};
@@ -518,10 +519,185 @@ template <typename Visit>
     return {};
 }
 
-/// Inspect ordered frame destinations and record reused and newly reserved addresses.
+/// Match a complete recovery record only to its exact base/target or an admitted stale base peer.
+[[nodiscard]] Result<const Anchor*> recovery_stale_peer(const Anchors& anchors, const WalHeader& header) {
+    const auto bound = [&](const std::optional<Anchor>& root) {
+        return !root || *root == header.base || *root == header.target;
+    };
+    if (bound(anchors.front()) && bound(anchors.back())) {
+        return nullptr;
+    }
+    const auto base_slot = static_cast<std::size_t>(header.base.generation % 2);
+    const auto& base = anchors[base_slot];
+    const auto& peer = anchors[1 - base_slot];
+    if (!base || *base != header.base || !peer || !possible_previous_anchor(header.base, *peer)) {
+        return page_error(ErrorCode::corruption, "paged WAL and main anchors disagree");
+    }
+    return &*peer;
+}
+
+/// Retain a surviving exact anchor binding while recovery repairs the other copy.
+[[nodiscard]] std::size_t recovery_first_slot(const Anchors& anchors, const WalHeader& header) noexcept {
+    const auto bound = [&](const std::optional<Anchor>& root) {
+        return !root || *root == header.base || *root == header.target;
+    };
+    if (!anchors.front() || !bound(anchors.front())) {
+        return 0;
+    }
+    if (!anchors.back() || !bound(anchors.back())) {
+        return 1;
+    }
+    if (*anchors.front() != *anchors.back()) {
+        return *anchors.front() == header.target ? 1 : 0;
+    }
+    return static_cast<std::size_t>(header.target.generation % 2);
+}
+
+/// A prepared fresh tail may be truncated only above an intact exact stable base.
+[[nodiscard]] Result<RootSet> checked_intent_base(const NativeFile& main, const Anchors& anchors,
+                                                  const Anchor& base) {
+    if (!anchors.front() || !anchors.back()) {
+        return page_error(ErrorCode::corruption, "paged tail intent stable base anchors disagree");
+    }
+    const Anchor* peer = nullptr;
+    if (*anchors.front() != base || *anchors.back() != base) {
+        const auto slot = static_cast<std::size_t>(base.generation % 2);
+        if (*anchors[slot] != base || !possible_previous_anchor(base, *anchors[1 - slot])) {
+            return page_error(ErrorCode::corruption, "paged tail intent stable base anchors disagree");
+        }
+        peer = &*anchors[1 - slot];
+    }
+    auto roots = read_main_boundary(main, base);
+    if (!roots) {
+        return roots;
+    }
+    if ((peer && *peer != previous_anchor(base, *roots)) || roots->credit_count != 0 ||
+        uses_allocation_ledgers(*roots)) {
+        return page_error(ErrorCode::corruption,
+                          "paged tail intent differs from the base allocation authority");
+    }
+    if (auto checked = verify_previous_root_page(main, base, *roots); !checked) {
+        return std::unexpected(std::move(checked.error()));
+    }
+    return roots;
+}
+
+struct TailDigest {
+    std::uint32_t ordered_crc{};
+    bool admissible_roles = true;
+};
+
+/// The only root frame in the admitted intent is its final fresh image.
+[[nodiscard]] bool intent_page_role(const PageHeader& page, const Anchor& target) noexcept {
+    return page.kind != PageKind::reserve && (page.kind == PageKind::root_set) == (page.ref == target.root);
+}
+
+/// Check the actual reached image and accumulate the virtual complete frame without copying it.
+[[nodiscard]] Result<void> check_tail_image(const WalHeader& header, std::uint64_t ordinal,
+                                            std::span<const std::byte, kPageBytes> image,
+                                            std::uint32_t& digest) {
+    const PageRef ref{header.base.high_water + ordinal + 1, header.target.generation};
+    const auto page = decode_main_page(header.target, ref, image);
+    if (!page) {
+        return std::unexpected(page.error());
+    }
+    if (!intent_page_role(*page, header.target)) {
+        return page_error(ErrorCode::corruption, "paged tail intent contains an inadmissible page role");
+    }
+    digest = append_checked_wal_frame_crc(digest, encode_checked_wal_prefix(image, ref));
+    return {};
+}
+
+/// Transfer the validated immutable source directly to its complete fresh home tail.
 template <CommitImageRead Read, CommitImageWindow Window>
+[[nodiscard]] Result<void> apply_tail_intent(NativeFile& main, const WalHeader& header,
+                                             const WalHeaderImage& prepared_header, std::uint32_t expected,
+                                             const Read& read, const Window& window, std::size_t frames) {
+    auto digest = detail::storage_crc32c(prepared_header);
+    const auto visit = [&](std::uint64_t first, CommitWindow pages) -> Result<void> {
+        for (std::size_t index = 0; index < pages.images.size(); ++index) {
+            if (auto checked = check_tail_image(header, first + index, pages.images[index], digest);
+                !checked) {
+                return checked;
+            }
+        }
+        const auto offset = page_offset(header.base.high_water + first + 1);
+        if (!offset) {
+            return std::unexpected(offset.error());
+        }
+        return main.write(*offset, std::as_bytes(pages.images));
+    };
+    const auto recover = [&](std::uint64_t first, std::size_t count) -> Result<void> {
+        if (count != 1) {
+            PageImage scratch;
+            for (std::size_t index = 0; index < count; ++index) {
+                const auto ordinal = first + index;
+                auto image = read(ordinal, scratch);
+                if (!image) {
+                    return std::unexpected(std::move(image.error()));
+                }
+                if (auto checked = check_tail_image(header, ordinal, *image, digest); !checked) {
+                    return checked;
+                }
+                const auto offset = page_offset(header.base.high_water + ordinal + 1);
+                if (!offset) {
+                    return std::unexpected(offset.error());
+                }
+                if (auto written = main.write(*offset, *image); !written) {
+                    return written;
+                }
+            }
+        }
+        return {};
+    };
+    if (auto applied = visit_commit_image_windows(window, 0, header.frame_count, frames, visit, recover);
+        !applied) {
+        return applied;
+    }
+    if (digest != expected) {
+        return page_error(ErrorCode::corruption, "paged tail intent source changed during transfer");
+    }
+    return {};
+}
+
+/// A complete commit seal authorizes publication only after the actual durable tail passes its full digest.
+[[nodiscard]] Result<void> verify_intent_tail(const NativeFile& main, const WalHeader& header,
+                                              std::uint32_t expected) {
+    const auto prepared = encode_wal_header(header);
+    if (!prepared) {
+        return std::unexpected(prepared.error());
+    }
+    auto digest = detail::storage_crc32c(*prepared);
+    std::array<PageImage, kCommitFrames> scratch;
+    for (std::uint64_t first = 0; first < header.frame_count;) {
+        const auto count =
+            static_cast<std::size_t>(std::min<std::uint64_t>(header.frame_count - first, scratch.size()));
+        const auto offset = page_offset(header.base.high_water + first + 1);
+        if (!offset) {
+            return std::unexpected(offset.error());
+        }
+        auto pages = std::span{scratch}.first(count);
+        if (auto read = main.read(*offset, std::as_writable_bytes(pages)); !read) {
+            return read;
+        }
+        for (std::size_t index = 0; index < count; ++index) {
+            if (auto checked = check_tail_image(header, first + index, pages[index], digest); !checked) {
+                return checked;
+            }
+        }
+        first += count;
+    }
+    if (digest != expected) {
+        return page_error(ErrorCode::corruption, "paged tail intent data differs from its sealed digest");
+    }
+    return {};
+}
+
+/// Inspect ordered frame destinations and record reused and newly reserved addresses.
+template <bool ComputeIntent, CommitImageRead Read, CommitImageWindow Window>
 [[nodiscard]] Result<WalFrameLocations> locate_commit_frames(const WalHeader& header, const Read& read,
-                                                             const Window& window, std::size_t frames) {
+                                                             const Window& window, std::size_t frames,
+                                                             TailDigest& digest) {
     WalFrameLocations locations{};
     std::uint64_t previous = 0;
     auto covered_tail = header.base.high_water;
@@ -535,6 +711,11 @@ template <CommitImageRead Read, CommitImageWindow Window>
         }
         const auto id = page->ref.id;
         previous = id;
+        if constexpr (ComputeIntent) {
+            digest.admissible_roles = digest.admissible_roles && intent_page_role(*page, header.target);
+            digest.ordered_crc =
+                append_checked_wal_frame_crc(digest.ordered_crc, encode_checked_wal_prefix(image, page->ref));
+        }
         const auto reserve = page->kind == PageKind::reserve;
         if (id <= header.base.high_water) {
             if (locations.reused_count == locations.reused_ids.size()) {
@@ -627,7 +808,7 @@ write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLoca
     std::array<WalFramePrefix, kLargeStagedCommitFrames> prefixes;
     std::array<std::span<const std::byte>, 2 * kLargeStagedCommitFrames> slices;
     auto ordered_crc = detail::storage_crc32c(log_header);
-    std::uint64_t offset = kWalHeaderBytes;
+    auto offset = locations.record_offset + kWalHeaderBytes;
     const auto visit = [&](std::uint64_t first, CommitWindow window_pages) -> Result<void> {
         const auto images = window_pages.images;
         const auto count = images.size();
@@ -653,7 +834,7 @@ write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLoca
         }
         // The admitted WAL extent includes every complete window and the footer.
         if constexpr (Compact) {
-            offset = locations.compact_offsets[first + count];
+            offset = locations.record_offset + locations.compact_offsets[first + count];
         } else {
             offset += count * kWalFrameBytes;
         }
@@ -951,6 +1132,11 @@ struct File::Impl {
     bool poisoned = false;
     // A checked existing empty sidecar has no write authority until its locked file is synchronized.
     bool pending_empty_wal_sync = false;
+    // The writer owns this prefix only after both full synchronizations. No reader borrows its bytes.
+    std::size_t retained_wal_records = 0;
+    std::uint64_t retained_wal_bytes = 0;
+    std::uint64_t retained_wal_logical_bytes = 0;
+    bool retirement_pending = false;
     // A verified, unreadable predecessor may be undergoing physical replacement.
     // Publish and clear only while the caller owns the exclusive read gate.
     PageRef transport_retired{};
@@ -1069,17 +1255,36 @@ struct File::Impl {
                   std::unique_lock<std::shared_mutex>* read_gate, std::span<std::byte> replay_scratch = {},
                   const ReclamationSelection* selection = nullptr);
 
-    /// Apply redo, synchronize the admitted anchors and retire the WAL without changing published metadata.
-    [[nodiscard]] Result<void> install_physical(const WalHeader& header, const WalFrameLocations& locations,
-                                                const PageImage& anchor_bytes, std::size_t first_slot,
-                                                AnchorMode installation,
-                                                std::span<const PageImage> live_images = {},
-                                                std::span<std::byte> replay_scratch = {}) {
-        auto applied = live_images.empty() ? apply_wal_frames(main, wal, header, locations, replay_scratch)
-                                           : apply_commit_frames(main, header, locations, live_images);
-        if (!applied) {
-            return applied;
+    /// Retire the durable installed prefix before reusing its bytes. Failure cannot publish a new target.
+    [[nodiscard]] Result<void> retire_prefix() {
+        if (retained_wal_records == 0 && !retirement_pending) {
+            return {};
         }
+        retirement_pending = true;
+        if (auto cleared = wal.resize(0); !cleared) {
+            return cleared;
+        }
+        if (auto synced = wal.sync(); !synced) {
+            return synced;
+        }
+        retained_wal_bytes = 0;
+        retained_wal_logical_bytes = 0;
+        retained_wal_records = 0;
+        retirement_pending = false;
+        return {};
+    }
+
+    /// Settle the durable retirement boundary after main installation or rollback synchronization.
+    [[nodiscard]] Result<void> retire_wal() {
+        if (auto cleared = wal.resize(0); !cleared) {
+            return cleared;
+        }
+        return wal.sync();
+    }
+
+    /// Install and synchronize the admitted anchors, optionally retiring the WAL.
+    [[nodiscard]] Result<void> install_anchors(const PageImage& anchor_bytes, std::size_t first_slot,
+                                               AnchorMode installation, bool retire = true) {
         const std::array slots{first_slot, 1 - first_slot};
         const auto copies = installation == AnchorMode::mirrored ? std::size_t{2} : std::size_t{1};
         for (const auto slot : std::span{slots}.first(copies)) {
@@ -1090,13 +1295,70 @@ struct File::Impl {
                 return synced;
             }
         }
+        return retire ? retire_wal() : Result<void>{};
+    }
+
+    /// Apply redo and synchronize the admitted anchors, optionally retiring the WAL.
+    [[nodiscard]] Result<void> install_physical(const WalHeader& header, const WalFrameLocations& locations,
+                                                const PageImage& anchor_bytes, std::size_t first_slot,
+                                                AnchorMode installation,
+                                                std::span<const PageImage> live_images = {},
+                                                std::span<std::byte> replay_scratch = {},
+                                                bool retire = true) {
+        auto applied = live_images.empty() ? apply_wal_frames(main, wal, header, locations, replay_scratch)
+                                           : apply_commit_frames(main, header, locations, live_images);
+        if (!applied) {
+            return applied;
+        }
+        return install_anchors(anchor_bytes, first_slot, installation, retire);
+    }
+
+    /// Install a large fresh tail with its separately synchronized commit seal.
+    template <CommitImageRead Read, CommitImageWindow Window>
+    [[nodiscard]] Result<void>
+    install_tail_intent(const WalHeader& header, const WalHeaderImage& prepared_header,
+                        const WalFooterImage& prepared_footer, const TailCommitSealImage& seal,
+                        std::uint32_t expected_digest, const PageImage& anchor_bytes, const Read& read,
+                        const Window& window, std::size_t window_frames) {
         if (auto cleared = wal.resize(0); !cleared) {
             return cleared;
+        }
+        if (auto written = wal.write(0, prepared_header); !written) {
+            return written;
+        }
+        if (auto written = wal.write(kWalHeaderBytes, prepared_footer); !written) {
+            return written;
+        }
+        if (auto padded = wal.resize(kTailIntentPreparedBytes); !padded) {
+            return padded;
         }
         if (auto synced = wal.sync(); !synced) {
             return synced;
         }
-        return {};
+        if (auto applied = apply_tail_intent(main, header, prepared_header, expected_digest, read, window,
+                                             window_frames);
+            !applied) {
+            return applied;
+        }
+        const auto expected = main_extent(header.target.high_water);
+        const auto actual = main.size();
+        if (!actual) {
+            return std::unexpected(actual.error());
+        }
+        if (!expected || *actual != *expected) {
+            return page_error(ErrorCode::corruption, "paged tail intent home extent differs from its target");
+        }
+        if (auto synced = main.sync(); !synced) {
+            return synced;
+        }
+        if (auto written = wal.write(kTailIntentPreparedBytes, seal); !written) {
+            return written;
+        }
+        if (auto synced = wal.sync(); !synced) {
+            return synced;
+        }
+        return install_anchors(anchor_bytes, static_cast<std::size_t>(header.target.generation % 2),
+                               header.target.mode);
     }
 
     /// Install the already durable target under exclusive file access.
@@ -1113,19 +1375,11 @@ struct File::Impl {
     /// Bind redo to the admitted anchors and validate the target boundary before installation.
     [[nodiscard]] Result<void> recover(const Anchors& anchors, const WalHeader& header,
                                        const WalFrameLocations& locations, std::uint64_t physical_bytes,
-                                       const std::filesystem::path& path) {
-        const auto bound = [&](const std::optional<Anchor>& root) {
-            return !root || *root == header.base || *root == header.target;
-        };
-        const Anchor* stale_peer = nullptr;
-        if (!bound(anchors.front()) || !bound(anchors.back())) {
-            const auto base_slot = static_cast<std::size_t>(header.base.generation % 2);
-            const auto& base = anchors[base_slot];
-            const auto& peer = anchors[1 - base_slot];
-            if (!base || *base != header.base || !peer || !possible_previous_anchor(header.base, *peer)) {
-                return std::unexpected(Error{ErrorCode::corruption, "paged WAL and main anchors disagree"});
-            }
-            stale_peer = &*peer;
+                                       const std::filesystem::path& path,
+                                       const std::optional<RootSet>& expected_base_roots) {
+        const auto stale_peer = recovery_stale_peer(anchors, header);
+        if (!stale_peer) {
+            return std::unexpected(stale_peer.error());
         }
         const auto old_extent = main_extent(header.base.high_water);
         const auto new_extent = main_extent(header.target.high_water);
@@ -1136,7 +1390,11 @@ struct File::Impl {
         if (!base_roots) {
             return std::unexpected(base_roots.error());
         }
-        if (stale_peer && *stale_peer != previous_anchor(header.base, *base_roots)) {
+        if (expected_base_roots && *base_roots != *expected_base_roots) {
+            return page_error(ErrorCode::corruption,
+                              "paged main base RootSet differs from the retained predecessor");
+        }
+        if (*stale_peer && **stale_peer != previous_anchor(header.base, *base_roots)) {
             return page_error(ErrorCode::corruption, "paged WAL and main anchors disagree");
         }
         if (uses_allocation_ledgers(*base_roots)) {
@@ -1181,15 +1439,7 @@ struct File::Impl {
         if (!anchor_bytes) {
             return std::unexpected(anchor_bytes.error());
         }
-        auto first_slot = static_cast<std::size_t>(header.target.generation % 2);
-        if (!anchors.front() || !bound(anchors.front())) {
-            first_slot = 0;
-        } else if (!anchors.back() || !bound(anchors.back())) {
-            first_slot = 1;
-        } else if (*anchors.front() != *anchors.back()) {
-            // Retain the already installed target while rebuilding the peer.
-            first_slot = *anchors.front() == header.target ? 1 : 0;
-        }
+        const auto first_slot = recovery_first_slot(anchors, header);
         poisoned = true;
         if (auto synced = bind_wal(wal, path, true); !synced) {
             return indeterminate(std::move(synced.error()));
@@ -1200,6 +1450,97 @@ struct File::Impl {
             return indeterminate(std::move(applied.error()));
         }
         adopt(header.target, *target_roots, locations);
+        return {};
+    }
+
+    /// Recover a prepared provisional tail or a complete separately sealed target.
+    [[nodiscard]] Result<void> recover_tail_intent(const Anchors& anchors, const WalScan& scan,
+                                                   std::uint64_t physical_bytes,
+                                                   const std::filesystem::path& path) {
+        if (!scan.header || !scan.intent_crc) {
+            return page_error(ErrorCode::corruption, "paged tail intent recovery authority is missing");
+        }
+        const auto& header = *scan.header;
+        const auto base_extent = main_extent(header.base.high_water);
+        const auto target_extent = main_extent(header.target.high_water);
+        if (!base_extent || !target_extent || physical_bytes < *base_extent ||
+            physical_bytes > *target_extent) {
+            return page_error(ErrorCode::corruption, "paged main extent cannot match tail intent");
+        }
+        if (scan.state == WalState::intent_prepared) {
+            const auto checked_base = checked_intent_base(main, anchors, header.base);
+            if (!checked_base) {
+                return std::unexpected(checked_base.error());
+            }
+            poisoned = true;
+            if (auto synced = bind_wal(wal, path, true); !synced) {
+                return indeterminate(std::move(synced.error()));
+            }
+            if (physical_bytes != *base_extent) {
+                if (auto truncated = main.resize(*base_extent); !truncated) {
+                    return indeterminate(std::move(truncated.error()));
+                }
+            }
+            if (auto synced = main.sync(); !synced) {
+                return indeterminate(std::move(synced.error()));
+            }
+            if (auto retired = retire_wal(); !retired) {
+                return indeterminate(std::move(retired.error()));
+            }
+            adopt(header.base, *checked_base, {});
+            return {};
+        }
+        if (scan.state != WalState::intent_sealed || physical_bytes != *target_extent) {
+            return page_error(ErrorCode::corruption,
+                              "paged sealed tail intent requires the complete home extent");
+        }
+        const auto stale_peer = recovery_stale_peer(anchors, header);
+        if (!stale_peer) {
+            return std::unexpected(stale_peer.error());
+        }
+        const auto base_roots = read_main_boundary(main, header.base);
+        if (!base_roots) {
+            return std::unexpected(base_roots.error());
+        }
+        if ((*stale_peer && **stale_peer != previous_anchor(header.base, *base_roots)) ||
+            base_roots->credit_count != 0 || uses_allocation_ledgers(*base_roots)) {
+            return page_error(ErrorCode::corruption,
+                              "paged sealed tail intent differs from the base authority");
+        }
+        if (auto checked = verify_previous_root_page(main, header.base, *base_roots); !checked) {
+            return checked;
+        }
+        if (auto checked = verify_intent_tail(main, header, *scan.intent_crc); !checked) {
+            return checked;
+        }
+        const auto target_roots = read_main_boundary(main, header.target);
+        if (!target_roots) {
+            return std::unexpected(target_roots.error());
+        }
+        if (target_roots->credit_count != 0 || uses_allocation_ledgers(*target_roots)) {
+            return page_error(ErrorCode::corruption, "paged sealed tail intent changes allocation credits");
+        }
+        if (auto checked = verify_root_transition(header, *target_roots, {}, ErrorCode::corruption);
+            !checked) {
+            return checked;
+        }
+        const auto anchor_bytes = encode_anchor(header.target);
+        if (!anchor_bytes) {
+            return std::unexpected(anchor_bytes.error());
+        }
+        poisoned = true;
+        if (auto synced = bind_wal(wal, path, true); !synced) {
+            return indeterminate(std::move(synced.error()));
+        }
+        if (auto synced = main.sync(); !synced) {
+            return indeterminate(std::move(synced.error()));
+        }
+        if (auto installed =
+                install_anchors(*anchor_bytes, recovery_first_slot(anchors, header), AnchorMode::mirrored);
+            !installed) {
+            return indeterminate(std::move(installed.error()));
+        }
+        adopt(header.target, *target_roots, {});
         return {};
     }
 };
@@ -1346,8 +1687,15 @@ Result<std::unique_ptr<File>> File::open_impl(const std::filesystem::path& path,
         if (!scan) {
             return std::unexpected(scan.error());
         }
+        if (scan->state == WalState::intent_prepared || scan->state == WalState::intent_sealed) {
+            if (auto recovered = state.recover_tail_intent(*anchors, *scan, *extent, wal_path); !recovered) {
+                return std::unexpected(std::move(recovered.error()));
+            }
+            return result;
+        }
         if (scan->state == WalState::complete) {
-            if (auto recovered = state.recover(*anchors, *scan->header, scan->locations, *extent, wal_path);
+            if (auto recovered = state.recover(*anchors, *scan->header, scan->locations, *extent, wal_path,
+                                               scan->retained_base_roots);
                 !recovered) {
                 return std::unexpected(std::move(recovered.error()));
             }
@@ -1385,6 +1733,11 @@ Result<std::unique_ptr<File>> File::open_impl(const std::filesystem::path& path,
         }
         if (peer && *peer != previous_anchor(selected, *roots)) {
             return page_error(ErrorCode::corruption, "paged clean or incomplete WAL anchors disagree");
+        }
+        if (scan->header && scan->header->tail_intent() &&
+            (roots->credit_count != 0 || uses_allocation_ledgers(*roots))) {
+            return page_error(ErrorCode::corruption,
+                              "paged incomplete tail intent has unsupported allocation");
         }
         if (auto checked = verify_reserve_pages(state.main, selected, credits(*roots)); !checked) {
             return std::unexpected(std::move(checked.error()));
@@ -1434,6 +1787,23 @@ Result<RootSet> File::root_set() const {
         return page_error(ErrorCode::indeterminate, "paged file must be reopened");
     }
     return impl_->roots;
+}
+
+Result<void> File::checkpoint() try {
+    auto& state = *impl_;
+    if (state.poisoned) {
+        return page_error(ErrorCode::indeterminate, "paged file must be reopened");
+    }
+    if (state.pending_empty_wal_sync) {
+        if (auto synced = state.wal.sync(); !synced) {
+            return synced;
+        }
+        state.pending_empty_wal_sync = false;
+    }
+    return state.retire_prefix();
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
 }
 
 std::optional<PageRef> File::reusable_root_destination() const noexcept {
@@ -1897,7 +2267,25 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
         return std::unexpected(anchor_bytes.error());
     }
 
-    auto locations = locate_commit_frames(header, read, window, window_frames);
+    const auto intent_candidate =
+        state.limits.enable_tail_intent && image_count >= state.limits.tail_intent_min_frames &&
+        target.mode == AnchorMode::alternating && target.root.id == target.high_water &&
+        image_count == target.high_water - base.high_water && state.roots.credit_count == 0;
+    WalHeaderImage intent_header_bytes{};
+    TailDigest intent_digest;
+    if (intent_candidate) {
+        auto prepared_header = header;
+        prepared_header.publication = WalPublication::tail_intent;
+        const auto encoded = encode_wal_header(prepared_header);
+        if (!encoded) {
+            return std::unexpected(encoded.error());
+        }
+        intent_header_bytes = *encoded;
+        intent_digest.ordered_crc = detail::storage_crc32c(intent_header_bytes);
+    }
+    auto locations = intent_candidate
+                         ? locate_commit_frames<true>(header, read, window, window_frames, intent_digest)
+                         : locate_commit_frames<false>(header, read, window, window_frames, intent_digest);
     if (!locations) {
         return std::unexpected(locations.error());
     }
@@ -1974,20 +2362,66 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
         target_epoch = std::move(*prepared);
     }
 
-    // The full-image quota and all ordinary checked transitions are already admitted.
-    // Only the resident immutable owner may lend omitted zero suffixes as compact redo.
-    prepare_compact_wal(header, *locations, live_images);
-    auto stored_log_extent = *log_extent;
-    if (header.compact_frame_bytes != 0) {
-        log_header = encode_wal_header(header);
-        const auto extent = wal_stored_extent(header);
-        if (!log_header) {
-            return std::unexpected(log_header.error());
+    // The original full-image quota, ordered images and RootSet transitions are already admitted.
+    const auto reused = locations->reused();
+    const auto tail_intent = intent_candidate && intent_digest.admissible_roles && reused.empty() &&
+                             locations->reserved().empty() && locations->reclaimed().empty() &&
+                             target_roots->credit_count == 0;
+    WalFooterImage intent_footer{};
+    TailCommitSealImage intent_seal{};
+    if (tail_intent) {
+        // This profile can truncate a provisional append only under the exact stable base authority.
+        const auto expected_base_extent = main_extent(base.high_water);
+        const auto actual_base_extent = state.main.size();
+        if (!actual_base_extent) {
+            return std::unexpected(actual_base_extent.error());
         }
-        if (!extent) {
-            return std::unexpected(extent.error());
+        if (!expected_base_extent || *actual_base_extent != *expected_base_extent) {
+            return page_error(ErrorCode::corruption, "paged tail intent base extent differs from its anchor");
         }
-        stored_log_extent = *extent;
+        const auto anchors = read_anchors(state.main);
+        if (!anchors) {
+            return std::unexpected(anchors.error());
+        }
+        const auto checked_base = checked_intent_base(state.main, *anchors, base);
+        if (!checked_base) {
+            return std::unexpected(checked_base.error());
+        }
+        if (*checked_base != state.roots) {
+            return page_error(ErrorCode::corruption, "paged tail intent base RootSet differs from its owner");
+        }
+        header.publication = WalPublication::tail_intent;
+        log_header = intent_header_bytes;
+        const auto footer = encode_wal_footer({target.generation, image_count, intent_digest.ordered_crc});
+        if (!footer) {
+            return std::unexpected(footer.error());
+        }
+        intent_footer = *footer;
+        intent_seal = encode_tail_commit_seal(header, *log_header, intent_footer, intent_digest.ordered_crc);
+    } else {
+        // Only the resident immutable owner may lend omitted zero suffixes as compact redo.
+        prepare_compact_wal(header, *locations, live_images);
+    }
+    const auto stored = wal_stored_extent(header);
+    if (!stored) {
+        return std::unexpected(stored.error());
+    }
+    const auto stored_log_extent = *stored;
+    const auto prefix_cap = std::min(state.limits.wal_bytes, kRetainedWalBytes);
+    const auto retain =
+        !tail_intent && state.limits.retain_small_redo && target.mode == AnchorMode::alternating &&
+        *log_extent <= prefix_cap && retained_wal_extent(stored_log_extent) <= prefix_cap &&
+        consumed.empty() && locations->reserved().empty() && locations->reclaimed().empty() &&
+        (reused.empty() || (reused.size() == 1 && !retired.is_null() && reused.front() == retired.id));
+    const auto retained_extent = retain ? retained_wal_extent(stored_log_extent) : std::uint64_t{0};
+    if (!tail_intent) {
+        header.publication = retain ? WalPublication::retained : WalPublication::ordinary;
+        if (header.compact_frame_bytes != 0 || retain) {
+            log_header = encode_wal_header(header);
+            if (!log_header) {
+                return std::unexpected(log_header.error());
+            }
+        }
     }
 
     // Settle an existing empty sidecar's binding before any WAL mutation or reader overlap.
@@ -1998,9 +2432,20 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
         state.pending_empty_wal_sync = false;
     }
 
+    // The last acknowledged home anchor is already durable. Retiring its redo prefix can
+    // fail without arming this successor. Retry a pending retirement before reusing any bytes.
+    if (state.retirement_pending ||
+        (state.retained_wal_records != 0 && (!retain || state.retained_wal_records >= kRetainedWalRecords ||
+                                             retained_extent > prefix_cap - state.retained_wal_bytes ||
+                                             *log_extent > prefix_cap - state.retained_wal_logical_bytes))) {
+        if (auto cleared = state.retire_prefix(); !cleared) {
+            return cleared;
+        }
+    }
+    locations->record_offset = state.retained_wal_bytes;
+
     // The existing retirement check proves that no retained reader can name an overwritten
     // predecessor. Other reused destinations remain under exclusive file access.
-    const auto reused = locations->reused();
     bool overlap =
         read_gate && state.epochs && state.current_epoch && consumed.empty() &&
         locations->reclaimed().empty() &&
@@ -2021,10 +2466,17 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
     }
 
     const auto transport = [&]() -> Result<void> {
-        if (auto cleared = state.wal.resize(0); !cleared) {
-            return cleared;
+        if (tail_intent) {
+            return state.install_tail_intent(header, *log_header, intent_footer, intent_seal,
+                                             intent_digest.ordered_crc, *anchor_bytes, read, window,
+                                             window_frames);
         }
-        if (auto written = state.wal.write(0, *log_header); !written) {
+        if (locations->record_offset == 0) {
+            if (auto cleared = state.wal.resize(0); !cleared) {
+                return cleared;
+            }
+        }
+        if (auto written = state.wal.write(locations->record_offset, *log_header); !written) {
             return written;
         }
         auto checksum =
@@ -2039,15 +2491,23 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
         if (!footer) {
             return std::unexpected(footer.error());
         }
-        if (auto written = state.wal.write(stored_log_extent - kWalFooterBytes, *footer); !written) {
+        if (auto written =
+                state.wal.write(locations->record_offset + stored_log_extent - kWalFooterBytes, *footer);
+            !written) {
             return written;
+        }
+        if (retain) {
+            // A successor starts only after the aligned, zero-filled end of this synchronized record.
+            if (auto padded = state.wal.resize(locations->record_offset + retained_extent); !padded) {
+                return padded;
+            }
         }
         if (auto synced = state.wal.sync(); !synced) {
             return synced;
         }
         return state.install_physical(header, *locations, *anchor_bytes,
                                       static_cast<std::size_t>(target.generation % 2), target.mode,
-                                      live_images, replay_scratch);
+                                      live_images, replay_scratch, !retain);
     };
     auto installed = [&]() -> Result<void> {
         const CommitReadOverlap window_scope(overlap ? read_gate : nullptr);
@@ -2062,6 +2522,11 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
     if (!installed) {
         state.poisoned = true;
         return indeterminate(std::move(installed.error()));
+    }
+    if (retain) {
+        ++state.retained_wal_records;
+        state.retained_wal_bytes += retained_extent;
+        state.retained_wal_logical_bytes += *log_extent;
     }
     state.adopt(target, *target_roots, *locations, std::move(target_epoch));
     return {};

@@ -313,11 +313,295 @@ void check_protocol() {
     std::cout << "V3 abstract protocol: " << visited.size() << " states, " << edges << " transitions\n";
 }
 
+enum class RedoPhase : std::uint8_t {
+    idle,
+    prepared,
+    incomplete_append,
+    complete_append,
+    synchronized_append,
+    synchronized_home,
+    retiring,
+    retirement_pending_sync
+};
+
+struct RedoState {
+    std::uint8_t home = 1;
+    std::uint8_t acknowledged = 1;
+    std::uint8_t first = 0;
+    std::uint8_t installed = 0;
+    RedoPhase phase = RedoPhase::idle;
+    auto operator<=>(const RedoState&) const = default;
+};
+
+constexpr std::uint8_t kModeledPrefix = 3;
+constexpr std::uint8_t kModeledRedoGeneration = 6;
+
+void verify_redo(const RedoState& state) {
+    require(state.acknowledged <= state.home && state.home <= kModeledRedoGeneration,
+            "retained redo acknowledgement escaped durable home");
+    require(state.installed <= kModeledPrefix && (state.first == 0) == (state.installed == 0),
+            "retained redo prefix escaped its bound");
+    if (state.installed != 0) {
+        require(state.first + state.installed - 1 == state.home,
+                "installed redo prefix is not consecutive through home");
+    }
+    if (state.phase >= RedoPhase::prepared && state.phase <= RedoPhase::synchronized_append) {
+        require(state.home < kModeledRedoGeneration && state.installed < kModeledPrefix,
+                "uninstalled append exceeded the prefix admission");
+    }
+    if (state.phase == RedoPhase::synchronized_home) {
+        require(state.installed != 0 && state.acknowledged < state.home,
+                "home sync did not establish the next acknowledgement");
+    }
+    if (state.phase == RedoPhase::retiring || state.phase == RedoPhase::retirement_pending_sync) {
+        require(state.installed != 0, "retirement lost its exact installed prefix witness");
+    }
+}
+
+RedoState recover_redo(RedoState state, bool complete_successor) {
+    if (complete_successor) {
+        require(state.phase == RedoPhase::complete_append || state.phase == RedoPhase::synchronized_append,
+                "an incomplete append cannot authorize recovery");
+        ++state.home;
+    }
+    state.first = 0;
+    state.installed = 0;
+    state.phase = RedoPhase::idle;
+    return state;
+}
+
+/// Enumerate append, installation, failed retirement and recovery as separate guarded transitions.
+std::vector<RedoState> redo_successors(const RedoState& state) {
+    std::vector<RedoState> next;
+    auto candidate = state;
+    switch (state.phase) {
+    case RedoPhase::idle:
+        if (state.installed < kModeledPrefix && state.home < kModeledRedoGeneration) {
+            candidate.phase = RedoPhase::prepared;
+            next.push_back(candidate);
+        }
+        if (state.installed != 0) {
+            candidate.phase = RedoPhase::retiring;
+            next.push_back(candidate);
+            next.push_back(recover_redo(state, false));
+        }
+        break;
+    case RedoPhase::prepared:
+        candidate.phase = RedoPhase::incomplete_append;
+        next.push_back(candidate);
+        candidate.phase = RedoPhase::idle;
+        next.push_back(candidate);
+        break;
+    case RedoPhase::incomplete_append:
+        candidate.phase = RedoPhase::complete_append;
+        next.push_back(candidate);
+        next.push_back(recover_redo(state, false));
+        break;
+    case RedoPhase::complete_append:
+        candidate.phase = RedoPhase::synchronized_append;
+        next.push_back(candidate);
+        next.push_back(recover_redo(state, false));
+        next.push_back(recover_redo(state, true));
+        break;
+    case RedoPhase::synchronized_append:
+        candidate.phase = RedoPhase::synchronized_home;
+        ++candidate.home;
+        if (candidate.installed == 0) {
+            candidate.first = candidate.home;
+        }
+        ++candidate.installed;
+        next.push_back(candidate);
+        next.push_back(recover_redo(state, true));
+        break;
+    case RedoPhase::synchronized_home:
+        candidate.acknowledged = candidate.home;
+        candidate.phase = RedoPhase::idle;
+        next.push_back(candidate);
+        next.push_back(recover_redo(state, false));
+        break;
+    case RedoPhase::retiring:
+        candidate.phase = RedoPhase::retirement_pending_sync;
+        next.push_back(candidate);
+        next.push_back(recover_redo(state, false));
+        break;
+    case RedoPhase::retirement_pending_sync:
+        next.push_back(state); // A definite sync failure can leave the pending obligation intact.
+        next.push_back(recover_redo(state, false));
+        candidate.first = 0;
+        candidate.installed = 0;
+        candidate.phase = RedoPhase::idle;
+        next.push_back(candidate);
+        break;
+    }
+    return next;
+}
+
+void check_retained_redo() {
+    std::set<RedoState> visited{RedoState{}};
+    std::vector<RedoState> work{RedoState{}};
+    std::size_t edges = 0;
+    bool full = false;
+    bool recovered = false;
+    bool retry = false;
+    for (std::size_t cursor = 0; cursor < work.size(); ++cursor) {
+        const auto state = work[cursor];
+        verify_redo(state);
+        full |= state.phase == RedoPhase::retiring && state.installed == kModeledPrefix;
+        recovered |= state.phase == RedoPhase::idle && state.home > state.acknowledged;
+        retry |= state.phase == RedoPhase::retirement_pending_sync;
+        for (const auto& successor : redo_successors(state)) {
+            require(successor.home >= state.home && successor.acknowledged >= state.acknowledged,
+                    "retained redo transition regressed durable state");
+            ++edges;
+            if (visited.insert(successor).second) {
+                work.push_back(successor);
+            }
+        }
+    }
+    require(full && recovered && retry, "retained redo exploration missed a required boundary");
+    std::cout << "V3 retained redo abstraction: " << visited.size() << " states, " << edges
+              << " transitions\n";
+}
+
+enum class IntentPhase : std::uint8_t {
+    idle,
+    partial_intent,
+    complete_intent,
+    durable_intent,
+    partial_tail,
+    complete_tail,
+    durable_tail,
+    partial_seal,
+    complete_seal,
+    durable_seal,
+    target_anchor_written,
+    target_anchor_synced,
+    retiring
+};
+
+struct IntentState {
+    std::uint8_t published = 1;
+    std::uint8_t home = 1;
+    std::uint8_t acknowledged = 1;
+    IntentPhase phase = IntentPhase::idle;
+    bool data_synced = false;
+    bool seal_synced = false;
+    bool anchor_synced = false;
+    auto operator<=>(const IntentState&) const = default;
+};
+
+void verify_intent(const IntentState& state) {
+    require(state.acknowledged <= state.published && state.published <= state.home &&
+                state.home <= kModeledRedoGeneration,
+            "intent acknowledged a provisional home generation");
+    require(state.data_synced == (state.phase >= IntentPhase::durable_tail) &&
+                state.seal_synced == (state.phase >= IntentPhase::durable_seal) &&
+                state.anchor_synced == (state.phase >= IntentPhase::target_anchor_synced),
+            "intent synchronization order differs");
+    if (state.phase == IntentPhase::idle) {
+        require(state.published == state.home, "idle intent publication is not synchronized");
+    } else {
+        require(state.home == state.published + (state.anchor_synced ? 1 : 0),
+                "provisional tail changed the selected durable base");
+    }
+}
+
+IntentState recover_intent(IntentState state, bool complete_seal) {
+    if (complete_seal) {
+        require(state.phase >= IntentPhase::complete_seal && state.data_synced,
+                "intent recovery acquired a seal before the complete data synchronization");
+        state.home = static_cast<std::uint8_t>(state.published + 1);
+    } else {
+        require(!state.seal_synced || state.anchor_synced,
+                "intent recovery discarded a synchronized seal without a durable target");
+    }
+    state.published = state.home;
+    state.phase = IntentPhase::idle;
+    state.data_synced = false;
+    state.seal_synced = false;
+    state.anchor_synced = false;
+    return state;
+}
+
+std::vector<IntentState> intent_successors(const IntentState& state) {
+    std::vector<IntentState> next;
+    if (state.phase == IntentPhase::idle) {
+        if (state.home < kModeledRedoGeneration) {
+            auto prepared = state;
+            prepared.phase = IntentPhase::partial_intent;
+            next.push_back(prepared);
+        }
+        return next;
+    }
+    // A provisional tail can be removed only before a complete synchronized
+    // seal, or after the final anchor is already synchronized.
+    if (!state.seal_synced || state.anchor_synced) {
+        next.push_back(recover_intent(state, false));
+    }
+    if (state.phase >= IntentPhase::complete_seal) {
+        next.push_back(recover_intent(state, true));
+    }
+    auto candidate = state;
+    if (state.phase == IntentPhase::retiring) {
+        candidate.published = candidate.home;
+        candidate.acknowledged = candidate.home;
+        candidate.phase = IntentPhase::idle;
+        candidate.data_synced = false;
+        candidate.seal_synced = false;
+        candidate.anchor_synced = false;
+    } else {
+        candidate.phase = static_cast<IntentPhase>(static_cast<std::uint8_t>(state.phase) + 1);
+        if (candidate.phase == IntentPhase::durable_tail) {
+            candidate.data_synced = true;
+        } else if (candidate.phase == IntentPhase::durable_seal) {
+            candidate.seal_synced = true;
+        } else if (candidate.phase == IntentPhase::target_anchor_synced) {
+            candidate.anchor_synced = true;
+            candidate.home = static_cast<std::uint8_t>(candidate.published + 1);
+        }
+    }
+    next.push_back(candidate);
+    return next;
+}
+
+void check_tail_intent() {
+    std::set<IntentState> visited{IntentState{}};
+    std::vector<IntentState> work{IntentState{}};
+    std::size_t edges = 0;
+    bool partial_rollback = false;
+    bool complete_seal_rollforward = false;
+    bool retired_ack = false;
+    for (std::size_t cursor = 0; cursor < work.size(); ++cursor) {
+        const auto state = work[cursor];
+        verify_intent(state);
+        for (const auto& successor : intent_successors(state)) {
+            require(successor.home >= state.home && successor.acknowledged >= state.acknowledged,
+                    "tail intent transition regressed acknowledged data");
+            partial_rollback |= state.phase == IntentPhase::partial_tail &&
+                                successor.phase == IntentPhase::idle && successor.home == state.home;
+            complete_seal_rollforward |= state.phase == IntentPhase::complete_seal &&
+                                         successor.phase == IntentPhase::idle && successor.home > state.home;
+            retired_ack |=
+                state.phase == IntentPhase::retiring && successor.acknowledged > state.acknowledged;
+            ++edges;
+            if (visited.insert(successor).second) {
+                work.push_back(successor);
+            }
+        }
+    }
+    require(partial_rollback && complete_seal_rollforward && retired_ack,
+            "tail intent exploration omitted a publication or recovery witness");
+    std::cout << "V3 sealed tail intent abstraction: " << visited.size() << " states, " << edges
+              << " transitions\n";
+}
+
 } // namespace
 
 int main() {
     try {
         check_protocol();
+        check_retained_redo();
+        check_tail_intent();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "V3 abstract protocol: " << error.what() << '\n';

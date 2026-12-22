@@ -42,6 +42,7 @@ and unsupported layouts retain ordinary private table staging.
 | Read-your-writes requires general encounter traversal | Materialize only the merged logical source into the existing checked paged table buffer; cache that private owner until the next accepted edit. Direct access to a known edited successor row can borrow its exact typed cells. | Exact ordinary order, schema, live RowIds and result rules. |
 | Prepare commit | Rebase unchanged table dependencies using the existing serialized authority, verify exact descriptor and source coordinates, and use the existing bounded point paths when the net edit is one update, insert or erase and its layout agrees. A net empty edit still carries the correct high water and successful statement revision. | One private successor or the original admitted failure; no relaxed uniqueness, generation or durability rule. |
 | One through 64 unchanged-key replacements without a usable single-point ordinal path, one table, same assigned identities and layout | Rebind every exact key and RowId through the actual current owner in RowId order, retaining the reached old revision and segment witnesses. Pack replacement records through the existing bounded writer. Traverse only the directory branches whose qualified ranges contain an edit, rewrite each reached leaf/ancestor once, validate inherited fences and exclude retained links to displaced directory pages. The original index and segment remain immutable. | One private successor with the original logical identities, untouched exact record/child references and checked replacement coordinates. No fabricated encounter ordinal enters publication. |
+| Bounded physical net edits | Use the structural and mixed path union transitions specified below when their source, count and layout guards agree. | One ordinary atomic generation and all previous readers remain valid. |
 | Other multipoint physical edits or unsupported path | The merged private source and ordinary paged replacement remain available. | One ordinary atomic generation and all previous readers remain valid. |
 
 ### Bounded fixed-work primary range replacement
@@ -83,8 +84,7 @@ visits. This proof assumes the prior complete checked source and exact
 owner, so skipped row payloads need no new validation. A declined attempt
 adds at most S point paths and bounded candidate storage before the
 ordinary paged scan, preserving its original first SQL or physical error
-within that route. No primary range DELETE publication strategy is added
-here. Verify signed endpoint overflow/empty bounds, NULL and larger span
+within that route. The range DELETE transition is specified in the structural batch model below. Verify signed endpoint overflow/empty bounds, NULL and larger span
 fallback, nonmonotone keys and gapped RowIds, simultaneous assignments,
 parameter reuse, competing arithmetic and parameter errors, earlier edits,
 rollback, old readers and committed reopen against ordinary execution.
@@ -133,3 +133,160 @@ conflict, old pinned readers, sparse point and full-plan reopen
 equivalence. Qualify stage and durable publication separately and retain
 the actual native paired measurements, including short and unsupported
 shapes, before claiming the performance change.
+
+
+### Bounded structural batch publication and primary range erasure
+
+For one checked table and at most 64 distinct net key edits, admit a set
+of newly allocated rows and/or deleted original identities. The admitted
+schema remains the bounded nonnullable BIGINT schema. The subsequent
+composition also admits unchanged-key replacements and same-key
+reinsertions with different assigned identities. An unproved layout
+keeps ordinary complete replacement. An INSERT
+retains the original consolidated logical prefix and its exact segment
+binding. A DELETE requires the original row-backed logical layout with
+no consolidated prefix, as any ordinary erasure discards that prefix.
+The exact checkpoint witness binds the whole predecessor descriptor and
+live row count. The successor live count is the checked predecessor
+count plus inserted rows minus erased rows. Each inserted RowId belongs
+to the transaction-private domain strictly above the predecessor high
+water, and each deleted RowId is at or below it. The successor high
+water includes any previously issued and canceled private identity.
+There is one net change per signed primary key and per stable RowId.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Bounded range predicate over the same row-only immutable source | Bind both inequalities using the ordinary fixed-width predicate binder. Normalize checked signed endpoints to at most 64 possible integer keys and charge the same seven expression visits per live row. Probe each possible key, check width, exact key and identity, and retain at most one matching original row per key. A declined proof or probe failure preserves ordinary execution and diagnostic order. | Exact distinct deleted identity candidates, then ordinary parameter-count settlement and private catalog admission. |
+| Checked net structural edit set and exact current predecessor | Rebind every erased original key, identity and row incarnation. Verify every inserted row's checked schema, key, identity and row count. Pack only the new rows in increasing RowId order, using the existing canonical bounded record writer. | Private new record locations and exact tombstones with the successor revision. |
+| Directory path union | Route ordered erased identities to the containing paths; route all inserted identities along the rightmost path. Verify every reached page and inherited fence, and reproduce retained live records, segment locators, tombstones and untouched child edges. Replace only the exact erased incarnations with tombstones and append the new identities. Split overflowing fixed-capacity leaves and branches into legal groups. | One private successor directory. The old subtree references retain their exact births. |
+| Primary-index path union | Route the ordered signed edit keys using the checked lower fences, including insertions below the former minimum. Merge each reached leaf with its exact additions and removals, proving each claimed absence or existing RowId. Recompute changed minima from its surviving or new entries. Pack overflowing nodes in bounded groups and remove empty leaves/subtrees. A strictly increasing global suffix can fill its left leaf; interior splits and primary branches divide near their midpoint. Collapse a single-child root. A nonroot underfull single-child branch declines to the ordinary writer. | One private successor index preserving exact key uniqueness and identity mapping, including an empty index if the last live row is erased. |
+| Completed path unions | Check distinct displaced and retained child coordinates, exclude retained edges into displaced path nodes, install one descriptor with the exact successor high water and layout, and finish the ordinary root-set writer. | Ordinary atomic publication, accounting, rollback, read visibility and redo validation. A declined shape or private physical extent limit discards the candidate and stages the ordinary path. |
+
+The branch/leaf wire codecs, page identities, allocation credit authority,
+anchor transitions and WAL protocol are unchanged. No relocated RowId or
+intermediate tree state becomes visible. Reuse typed fixed-width index
+codecs and the existing shared row packing and directory rewrite. For K
+net edits, H the maximum reached directory/index height and B the maximum
+fixed node fanout, at most T = O(K(H+1)) nodes are reached. Ordered
+leaf merge requires O(TB + K) coordinate visits, before per-node codec
+validation. Branch partitions require O(TB log(K+1)) comparisons. Explicit
+path and retained-edge physical identity checks cost O(TB log(TB+1))
+comparisons. Ordering the edits costs O(K log(K+1)) and packing inserted
+rows costs O(K*C) cell work. Erasure rebindings require at most K ordinary
+point paths. At most O(T) nodes are rewritten or split, and their page
+bytes are owned by the ordinary capped CatalogWriter, with unchanged
+spill admission. The reached path coordinate witnesses and heap-owned
+scratch are O(TB) integers and O(H) pages respectively. The directory
+and index height limits and fixed capacities bound adversarial shapes.
+Cold complete-source verification remains the ordinary independent
+paged traversal. The
+existing complete verified source and exact owner prove the untouched
+subtrees, alongside ordinary validation of their retained references.
+Unsuccessful speculative physical planning is bounded by these costs and
+falls back to the original paged scan, retaining that route's resource
+limits. No table-sized per-row auxiliary index is introduced.
+
+Verify empty and dense trees, split leaf and branch boundaries, signed
+minimum and maximum keys, nonmonotone key order, gapped RowIds, range
+bound variants and missing keys, cancellation and repeated edits, full
+erasure, root collapse, old snapshot/read-your-writes, reopen, exact page
+extent and atomic fault behavior. Retain the same native comparative
+workloads and distinguish private stage, durable publication and total
+latency. The ordinary full replacement remains the fallback for
+unadmitted geometry, layout or private change sets.
+
+
+### Composition of all bounded net key edits
+
+The existing admitted point, unchanged-key update batch and structural
+batch preserve their implemented contracts. The composed physical edit
+set for a single exact predecessor table covers at most 64 distinct
+net keys. It admits the mixed UPDATE with structural changes and
+same-key reinsertion routes under the reviewed transitions below.
+Unadmitted shapes retain the ordinary complete replacement.
+
+A key edit carries the signed key, optional original live RowId and
+optional successor's owned typed row with its assigned RowId. At least
+one side is present. The private key map determines both sides and retains
+the original epoch. Each original RowId belongs to the predecessor
+high-water interval and names a live row through the exact primary index.
+A successor retaining an original RowId must keep that key and identity.
+A newly inserted or reinserted RowId is strictly above the predecessor
+high water and at most the transaction's final high water. Canceled new
+identities can leave gaps in that allocation interval. Original and
+successor RowIds are independently unique among edits. Distinct key
+edits must not share an original or current live identity.
+
+The physical change set has at most 2K directory edits, K changed index
+mappings and K new records for K admitted net keys. It is composed as
+follows.
+
+| Exact original | Exact successor | Directory effects | Primary-index effects |
+| --- | --- | --- | --- |
+| Absent | New RowId | Append new record locator. | Insert absent key and new identity. |
+| Present | Absent | Replace original incarnation with successor tombstone. | Remove exact original mapping. |
+| Present | Same RowId | Replace original incarnation with a new record locator. | Retain exact original mapping. |
+| Present | Different new RowId | Replace original incarnation with successor tombstone and append new record locator. | Replace exact original key mapping with the new identity. |
+
+A same-key reinsertion preserves live cardinality and changes identity.
+Its original locator is retired even if the new typed cells compare
+equal. If a privately inserted identity is later removed, the net map
+can omit it while the successor high water still reflects the issued
+identity. A wholly empty net change keeps the existing successful
+metadata-only generation. The net live count is predecessor live count
+minus the number of original-only keys plus the number of successor-only
+keys. Check those independent operands before addition. The number of
+directory tombstones is the number of removed original identities, not
+a decrement derived solely from live count. No key change can reuse an
+old RowId through a different key edit.
+
+| State and guard | Action | Observable outcome |
+| --- | --- | --- |
+| Exact checked changed table, admitted bounded private key set and full schema witness | Classify all edits. Sort the original identity and new identity coordinates. Compare predecessor and successor high-water and exact live counts; retain only typed cells owned by the private write set. Delegate unsupported schema, unproved source or over-cap shape to the existing complete replacement. | A complete disjoint bounded edit set with no file mutation. |
+| Original side present | Rebind the exact key, RowId, version and row/segment incarnation through the actual current predecessor owner in ascending RowId order. | Checked original locator, or ordinary pre-arm error. No original absence is silently inferred. |
+| Preserve placement | Admit the exact unchanged segment extent and logical prefix. A structural retirement, including same-key reinsertion, requires row-only layout with no consolidated logical prefix. A replacement of an existing segment identity can retain the ordinary checked overlay proof. Pure new inserts preserve the previous prefix. | The original segment reference remains valid when admitted. Any prefix-demoting edit delegates to ordinary preparation. |
+| Owning candidate | Form ordered directory replacements for all old identities and append new identities. Sort all replacement record sources by their destination RowId. Use the existing record packer, advancing over the directory edits that are tombstones, checking each emitted record against its exact non-tombstone destination. | Every new RowId/version/location and every original successor tombstone are bound once. |
+| Directory path union | Use the existing bounded directory union rewrite and fresh right-edge splits over at most 2K edits. Check inherited fences, original version/location and retained/displaced physical page identities. | One private successor directory. |
+| Changed-index path union | Omit unchanged identity mappings from the edit span. Merge the remaining ordered signed keys through checked leaves and branches. The insert action requires absence; removal and replacement both require the original exact RowId before accepting the new mapping. | One successor index, or the unchanged exact root if every mapping was retained. |
+| Complete candidate | Use the existing single descriptor mutation and root finishing authority. The ordinary private writer applies its page-credit and WAL extent bounds. | Atomic acknowledged generation or ordinary checked failure. No intermediate tree or replacement record becomes visible. |
+
+Current nonroot one-child branch rejection still delegates to the ordinary
+writer. That fallback must use the exact latest checked private merged
+source, including every replaced identity and reinserted row. A future
+sibling redistribution strategy requires a further explicit witness:
+before encoding a changed branch that has only one child, retain its
+private child group and check one adjacent same-height sibling in the
+parent. Merge or redistribute the two child arrays, encode legal groups
+and replace the two edges together. Do not first emit a deficient branch
+or a sibling image destined to become unreachable. The parent must admit
+the reached sibling's inherited bounds, role, owner and distinctness and
+the complete changed child groups. If this witness cannot be formed,
+the existing bounded speculative attempt and full replacement remain
+available.
+
+For K <= 64 keys, H maximum checked tree height, B fixed maximum fanout
+and C <= 32 columns, at most 2K directory paths and K changed index
+paths are reached. At most K complete original rows and K successor rows
+are read or owned, with O(KC) private cell work and ownership. Ordering
+the coordinate edit arrays costs O(K log(K+1)). The existing union
+proofs bound T = O(K(H+1)) reached nodes, O(TB log(TB+1)) coordinate
+comparison and retained-edge work, O(T) new directory/index images and
+bounded record pages for K fixed-width payloads. Row-level original
+rebindings retain their ordinary point-path I/O. The writer's admitted
+resident/spill limit and old epoch horizon continue to bound image
+ownership. If a plan declines for a bound or underfull sibling, the
+bounded failed path plus the ordinary complete replacement determine
+worst-case work and I/O. No additional persistent coordination table or
+wire representation is introduced.
+
+Verify the sixteen pairwise combinations of the four nonempty edit
+categories on distinct keys, repeated edits, original delete/reinsert
+with identical and different values, privately canceled RowIds, mixed
+signed min/max keys, exact original and successor identities, retained
+unchanged index root on update-only, alias and fence rejection, empty
+root, split and collapse, over-cap fallback, catalog limit arithmetic,
+same-table conflicts and retained old snapshots. Apply the actual
+ordinary SQL and physical first-error oracle, rollback and complete
+redo recovery with a mixed structural/update set. Measure private
+statement time and durable commit independently across row-only and
+declined physical-prefix layouts against the preceding source.

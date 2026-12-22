@@ -85,6 +85,33 @@ class PagedRetainedPlacement {
     std::size_t rows_;
 };
 
+/// Exact pure consolidation authority, including placements that rewrite the data graph.
+class PagedLayoutRevisionWitness {
+  public:
+    [[nodiscard]] const std::shared_ptr<const storage::paged::RootEpoch>& epoch() const noexcept {
+        return epoch_;
+    }
+
+    [[nodiscard]] const storage::paged::TableDescriptor& predecessor() const noexcept {
+        return predecessor_;
+    }
+
+    [[nodiscard]] std::size_t rows() const noexcept {
+        return rows_;
+    }
+
+  private:
+    friend class PagedWorkingCatalog;
+
+    PagedLayoutRevisionWitness(std::shared_ptr<const storage::paged::RootEpoch> epoch,
+                               storage::paged::TableDescriptor predecessor, std::size_t rows) noexcept
+        : epoch_(std::move(epoch)), predecessor_(predecessor), rows_(rows) {}
+
+    std::shared_ptr<const storage::paged::RootEpoch> epoch_;
+    storage::paged::TableDescriptor predecessor_;
+    std::size_t rows_;
+};
+
 /// Exact predecessor evidence retained only by the checked sparse transaction owner.
 class PagedSparseWriteWitness {
   public:
@@ -120,9 +147,23 @@ struct PagedSparseUpdatedRow {
     std::reference_wrapper<const Row> replacement;
 };
 
+struct PagedSparseCurrentRow {
+    std::uint64_t row_id;
+    std::reference_wrapper<const Row> values;
+};
+
+/// The original and current sides of one admitted key edit. Current rows outlive planning.
+struct PagedSparseNetEdit {
+    std::int64_t key;
+    std::optional<std::uint64_t> original;
+    std::optional<PagedSparseCurrentRow> successor;
+};
+
 /// Use the same physical placement rule as the ordinary complete replacement.
 [[nodiscard]] bool retains_row_placement(const storage::paged::TableDescriptor& predecessor,
                                          std::size_t live_rows, std::span<const Column> columns);
+/// Determine whether the checked schema and row extent admit a physical column segment.
+[[nodiscard]] bool admits_paged_column_placement(std::size_t rows, std::span<const Column> columns);
 
 /// Borrows the caller's checked and immutable successor through synchronous planning.
 struct PagedTableWrite {
@@ -146,6 +187,10 @@ struct PagedTableWrite {
     const PagedSparseWriteWitness* sparse_witness = nullptr;
     /// Ordered unchanged-key replacements owned by the exact private write set.
     std::span<const PagedSparseUpdatedRow> sparse_updates{};
+    /// Strictly key-ordered original and current witnesses for mixed net edits.
+    std::span<const PagedSparseNetEdit> sparse_net_edits{};
+    /// Minted only by exact private consolidation, never by logical DML.
+    const PagedLayoutRevisionWitness* layout_revision = nullptr;
 
     [[nodiscard]] Result<PagedWriteRow> read_row(std::size_t ordinal) const {
         return private_rows ? private_rows->read(ordinal) : read(ordinal);

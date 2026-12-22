@@ -73,6 +73,12 @@ work required to adopt the paged HTAP design in live SQL.
 - [0078 Compact resident V3 redo framing](0078-v3-compact-resident-wal.md)
 - [0079 Contiguous TEXT overflow descriptors](0079-v3-contiguous-text-overflow.md)
 - [0080 Reuse the live reclamation census](0080-v3-reuse-live-reclamation-census.md)
+- [0081 Retain fully installed small redo records](0081-v3-retained-redo-prefix.md)
+- [0082 Publish bounded mixed sparse key edits through paged path unions](0082-v3-bounded-sparse-net-publication.md)
+- [0083 Validate admitted exact-hit updates by row version](0083-v3-exact-hit-row-validation.md)
+- [0084 Large fresh-tail intent with a separately synchronized commit seal](0084-v3-tail-intent.md)
+- [0085 Typed coordinate column segments](0085-v3-typed-coordinate-column-segments.md)
+- [0086 Separate logical table and physical placement revisions](0086-v3-logical-table-revisions.md)
 
 The [decision archive](https://github.com/gipidevdor/GlifiStore/tree/8a004c20f530151a4fdf59fbe01f997856e1c95d/docs/adr)
 preserves the original records for retired components.

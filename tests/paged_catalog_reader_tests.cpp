@@ -1218,7 +1218,7 @@ void verify_native_unary_replay(const std::filesystem::path& path) {
             "ordinary replay observes its exhausted budget");
 
     const auto ample =
-        requests * 2 + paged::bigint_segment_unary_replay_page_bound(callback.consolidated_rows());
+        requests * 2 + paged::column_segment_unary_replay_page_bound(callback.consolidated_rows());
     auto certified =
         take(PagedTableCursor::open(epoch, "points", *file, PagedTableReadLimits{.max_page_reads = ample}));
     prepare(certified);
@@ -1579,7 +1579,7 @@ void projected_dense_cursor() {
                              Column{"c", SqlType::bigint, false, false}};
     const auto schema_ref = schema(fixture, "projected", columns, table_id);
     std::vector<paged::PageRef> column_pages;
-    const auto manifest = take(paged::write_bigint_segment(
+    const auto manifest = take(paged::write_column_segment(
         kDatabase, {table_id, kSchemaVersion, segment_id}, 1, columns,
         [](std::uint64_t) -> Result<paged::SegmentRowWitness> {
             return paged::SegmentRowWitness{2, kGeneration};

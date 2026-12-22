@@ -22,30 +22,37 @@ has constant width regardless of schema size.
 ## Exact body bytes
 
 The catalog envelope holds the 104-byte body for a table with no consolidated
-prefix. A positive consolidated prefix uses the 112-byte extension. All
-integer fields use explicit little-endian order.
+prefix. A positive consolidated prefix uses the 112-byte extension when
+logical and physical revisions coincide. Version 3 uses a 120-byte body
+with a positive older logical revision after a pure placement publication.
+All integer fields use explicit little-endian order.
 
 | Body offset | Bytes | Field |
 | ---: | ---: | --- |
 | 0 | 4 | ASCII `GVT3` |
-| 4 | 2 | Format version `1` for the base body or `2` for the extended body |
+| 4 | 2 | Format version `1`, `2` or `3` for the 104-, 112- or 120-byte body |
 | 6 | 1 | Requested layout, `1` ROW, `2` COLUMN, `3` HYBRID |
 | 7 | 1 | Reserved zero |
 | 8 | 8 | Positive stable `TableId` |
 | 16 | 8 | Positive schema version |
-| 24 | 8 | Positive generation of latest logical table change |
+| 24 | 8 | Positive physical table revision, including pure placement |
 | 32 | 8 | Highest `RowId` issued, zero before the first issuance |
 | 40 | 16 | Nonnull schema root with catalog page kind |
 | 56 | 16 | Optional root with row-directory page kind |
 | 72 | 16 | Optional primary-key root with index page kind |
 | 88 | 16 | Optional root with segment-manifest page kind |
 | 104 | 8 | Positive consolidated prefix, present only in the extended body |
+| 112 | 8 | Positive logical table revision, strictly below physical revision, present only in version 3 |
 
 Each `PageRef` has a page ID (`u64`) followed by its birth (`u64`). A null
 optional descriptor is exactly `(0,0)`. An admitted child reference has a
 positive representable ID and a positive birth no later than its parent. The
 physical IDs of all nonnull children and the containing page are distinct.
-The logical table revision is no later than the page birth. The schema
+The physical table revision is no later than the page birth. Versions 1
+and 2 imply logical revision equality. Version 3 preserves the previous
+logical revision after checked pure consolidation. See
+[logical table revisions](v3-logical-table-revisions.md).
+The schema
 version is compared to the version bound by the schema stream. The primary
 index and segment manifest require a row directory. Before the first issued
 RowId all three optional references are null. Later tombstone reclamation

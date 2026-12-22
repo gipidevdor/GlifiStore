@@ -47,7 +47,8 @@ if(BUILD_TESTING)
     endif()
     set_tests_properties(engine adaptive_execution concurrency publication parallel PROPERTIES LABELS "quick;concurrency")
     set_tests_properties(paged_execution paged_filtered_sum paged_join_coordinates paged_ranking_coordinates
-        paged_group_coordinates paged_membership_coordinates PROPERTIES LABELS "quick;concurrency;storage")
+        paged_group_coordinates paged_membership_coordinates paged_join_parity paged_compound_keys paged_compound_on
+        PROPERTIES LABELS "quick;concurrency;storage")
     set_tests_properties(relational_integration PROPERTIES LABELS "quick;concurrency;integration")
     set_tests_properties(property PROPERTIES LABELS "property")
     set_tests_properties(grammar_analysis grammar_check grammar_generation_reproducibility
@@ -128,6 +129,10 @@ if(GLIFISTORE_COVERAGE)
         set_property(TEST ${suite} APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_${suite}_tests/%p-%m.profraw")
     endforeach()
+    set_property(TEST adaptive_execution paged_execution paged_filtered_sum paged_join_coordinates
+        paged_ranking_coordinates paged_group_coordinates paged_membership_coordinates paged_join_parity
+        paged_compound_keys paged_compound_on APPEND PROPERTY ENVIRONMENT
+        "LLVM_PROFILE_FILE=${profile_root}/glifistore_engine_tests/%p-%m.profraw")
     set_property(TEST concurrent_writer APPEND PROPERTY ENVIRONMENT
         "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_tests/%p-%m.profraw")
     if(TEST concurrent_writer_fault)

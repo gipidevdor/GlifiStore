@@ -61,6 +61,15 @@ provide conservative conflict detection at table granularity. The concurrent
 writer tests exercise a cross-table read/write cycle and the consequent
 rejection of a stale writer.
 
+The admitted file-backed exact-hit UPDATE profile refines that guard to at
+most 64 stable RowIds and record versions within one table. Its unchanged
+index, schema, membership and placement prove the same predicate domain and
+encounter order under the latest root. Each edited row must retain its
+original version and value. The private overlay is rebound to the latest
+root, preserving independently acknowledged edits. Queries, misses and
+failed observations retain the conservative table guard.
+[Row-version validation model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-row-version-validation.md).
+
 The same example establishes a commutativity condition for the logical merge.
 If the two write sets are disjoint and each operation preserves every table
 observed by the other, composing the independent table replacements in either

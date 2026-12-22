@@ -10,6 +10,7 @@
 #include "storage/paged/epochs.hpp"
 #include "storage/paged/file.hpp"
 #include "storage/paged/primary_index.hpp"
+#include "storage/paged/primary_insert.hpp"
 #include "storage/paged/rows.hpp"
 
 #include <algorithm>
@@ -2028,6 +2029,226 @@ void sparse_keyed_write_set(const std::filesystem::path& path) {
             "the exact private write-set outcome survives reopen");
 }
 
+/// Structural batches preserve old record incarnations at split and collapse boundaries.
+void sparse_structural_batches(const std::filesystem::path& path, std::size_t count) {
+    constexpr std::int64_t batch = 32;
+    const auto last = static_cast<std::int64_t>(count);
+    const auto lookup = [&](auto& owner, std::int64_t key) {
+        return take(owner.query("SELECT n FROM ledger WHERE id = ?", std::array{Value{key}}));
+    };
+    const auto insert_rows = [&](auto& owner, std::int64_t first, std::int64_t size) {
+        std::string sql{"INSERT INTO ledger VALUES "};
+        std::vector<Value> values;
+        for (std::int64_t index = 0; index < size; ++index) {
+            if (index != 0) {
+                sql += ',';
+            }
+            sql += "(?,?)";
+            values.emplace_back(first + index);
+            values.emplace_back((first + index) * 10);
+        }
+        require(take(owner.execute(sql, std::span<const Value>{values})).affected_rows ==
+                    static_cast<std::uint64_t>(size),
+                "bounded insert result count");
+    };
+
+    struct Layout {
+        paged::TableDescriptor table;
+        paged::RowDirectoryEntry first;
+        std::optional<paged::RowDirectoryEntry> last_insert;
+        std::uint8_t primary_height;
+        std::uint8_t directory_height;
+    };
+
+    const auto inspect = [&](std::uint64_t id) {
+        const auto file = take(paged::File::open(path));
+        const auto anchor = take(file->anchor());
+        const auto table = take(detail::read_paged_catalog_metadata(*file)).tables.front().table;
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        const auto first =
+            take(paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, 1, read));
+        require(first.has_value(), "first assigned RowId remains in the directory");
+        auto last_insert =
+            take(paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, id, read));
+        paged::PageImage page;
+        success(read(table.primary_index, paged::PageKind::index, page));
+        auto height =
+            take(paged::PrimaryIndexView::open(page, table.primary_index, anchor.identity,
+                                               {table.table_id, table.schema_version, SqlType::bigint}))
+                .height();
+        success(read(table.row_directory, paged::PageKind::row_directory, page));
+        auto directory_height =
+            take(paged::RowDirectoryView::open(page, table.row_directory, anchor.identity, table.table_id))
+                .height();
+        return Layout{table, *first, std::move(last_insert), height, directory_height};
+    };
+    {
+        const auto db = take(Database::open(path));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE ledger (id BIGINT PRIMARY KEY, n BIGINT NOT NULL) STORAGE ROW"));
+        for (std::int64_t first = 1; first <= last; first += batch) {
+            insert_rows(seed, first, std::min(batch, last - first + 1));
+        }
+        success(seed.commit());
+    }
+    const auto before = inspect(1);
+    {
+        const auto db = take(Database::open(path));
+        const auto initial_bytes = std::filesystem::file_size(path);
+        auto pinned = take(db.begin_transaction());
+        auto edit = take(db.begin_transaction());
+        insert_rows(edit, last + 1, batch);
+        require(lookup(edit, last + batch).rows.front().values ==
+                        std::vector<Value>{Value{(last + batch) * 10}} &&
+                    lookup(pinned, last + batch).rows.empty(),
+                "batch insertion is private until acknowledged");
+        success(edit.commit());
+        require(lookup(db, last + batch).rows.size() == 1 && lookup(pinned, last + batch).rows.empty() &&
+                    std::filesystem::file_size(path) - initial_bytes <= 12 * paged::kPageBytes,
+                "insert batch has bounded copied pages and retains the old root");
+    }
+    const auto after = inspect(count + static_cast<std::size_t>(batch));
+    require(after.first == before.first && after.table.row_id_high_water == count + batch &&
+                after.last_insert &&
+                std::holds_alternative<paged::RowRecordLocation>(after.last_insert->location),
+            "structural batch appends records without rewriting the previous identities");
+    if (count == paged::kMaxBigintPrimaryIndexLeafEntries) {
+        require(before.primary_height == 0 && after.primary_height == 1,
+                "the full primary leaf splits during the bounded batch");
+    } else {
+        require(before.directory_height == 0 && after.directory_height == 1,
+                "the full directory leaf splits during the bounded batch");
+    }
+    {
+        const auto db = take(Database::open(path));
+        const auto initial_bytes = std::filesystem::file_size(path);
+        auto pinned = take(db.begin_transaction());
+        auto edit = take(db.begin_transaction());
+        constexpr auto range = "DELETE FROM ledger WHERE id >= ? AND id < ?";
+        reject(edit.execute(range, last + 1, last + batch + 1, std::int64_t{0}), ErrorCode::invalid_argument,
+               "surplus range DELETE parameter rejects before the private transition");
+        require(lookup(edit, last + batch).rows.size() == 1 &&
+                    take(edit.execute(range, last + 1, last + batch + 1)).affected_rows == batch &&
+                    lookup(edit, last + batch).rows.empty(),
+                "fixed-work range erasure settles the exact original rows");
+        success(edit.commit());
+        require(lookup(db, last + batch).rows.empty() && lookup(pinned, last + batch).rows.size() == 1 &&
+                    std::filesystem::file_size(path) - initial_bytes <= 10 * paged::kPageBytes,
+                "erasure batch retains acknowledged old readers and bounds page growth");
+    }
+    const auto erased = inspect(count + static_cast<std::size_t>(batch));
+    require(erased.first == before.first && erased.last_insert &&
+                std::holds_alternative<paged::RowTombstone>(erased.last_insert->location) &&
+                erased.table.row_id_high_water == after.table.row_id_high_water &&
+                erased.primary_height == before.primary_height,
+            "erasure preserves the earlier record, assigned high water and collapsed primary root");
+    constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
+    constexpr auto largest = std::numeric_limits<std::int64_t>::max();
+    {
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        auto edit = take(db.begin_transaction());
+        require(take(edit.execute("DELETE FROM ledger WHERE id >= ? AND id < ?", std::int64_t{2},
+                                  std::int64_t{4}))
+                        .affected_rows == 2,
+                "erase from the current gapped RowId source");
+        take(edit.execute("UPDATE ledger SET n = 444 WHERE id = 4"));
+        take(edit.execute("DELETE FROM ledger WHERE id = 5"));
+        take(edit.execute("INSERT INTO ledger VALUES (5, 50)"));
+        take(edit.execute("INSERT INTO ledger VALUES (?, 90), (?, 91), (-100, 92)", largest, smallest));
+        take(edit.execute("DELETE FROM ledger WHERE id = ?", std::int64_t{-100}));
+        require(take(edit.execute("DELETE FROM ledger WHERE id > ? AND id <= ?", largest, largest))
+                            .affected_rows == 0 &&
+                    lookup(edit, 2).rows.empty() && lookup(edit, smallest).rows.size() == 1 &&
+                    lookup(edit, 4).rows.front().values == std::vector<Value>{Value{444}},
+                "mixed net edits admit signed endpoints, updates, reinsertion and canceled identities");
+        success(edit.commit());
+        require(lookup(pinned, 2).rows.size() == 1 && lookup(pinned, smallest).rows.empty() &&
+                    lookup(pinned, 4).rows.front().values == std::vector<Value>{Value{40}},
+                "mixed changes leave the earlier generation intact");
+    }
+    {
+        const auto db = take(Database::open(path));
+        require(lookup(db, 2).rows.empty() && lookup(db, 3).rows.empty() && lookup(db, -100).rows.empty() &&
+                    lookup(db, 4).rows.front().values == std::vector<Value>{Value{444}} &&
+                    lookup(db, 5).rows.front().values == std::vector<Value>{Value{50}} &&
+                    lookup(db, smallest).rows.front().values == std::vector<Value>{Value{91}} &&
+                    lookup(db, largest).rows.front().values == std::vector<Value>{Value{90}} &&
+                    take(db.query("SELECT COUNT(*) FROM ledger")).rows.front().values ==
+                        std::vector<Value>{Value{last}},
+                "mixed structural and update oracles agree after complete native recovery");
+    }
+    const auto old_five = inspect(5);
+    const auto new_five = inspect(erased.table.row_id_high_water + 1);
+    const auto canceled = inspect(erased.table.row_id_high_water + 4);
+    const auto updated = inspect(4);
+    require(new_five.first == before.first && old_five.last_insert &&
+                std::holds_alternative<paged::RowTombstone>(old_five.last_insert->location) &&
+                new_five.last_insert &&
+                std::holds_alternative<paged::RowRecordLocation>(new_five.last_insert->location) &&
+                new_five.table.row_id_high_water == erased.table.row_id_high_water + 4 &&
+                !canceled.last_insert && updated.last_insert &&
+                updated.last_insert->version == new_five.table.revision,
+            "mixed path copies preserve unrelated records, the exact reinserted identity and canceled high "
+            "water");
+}
+
+void sparse_structural_empty_roots(const std::filesystem::path& path) {
+    {
+        const auto db = take(Database::open(path));
+        take(db.execute("CREATE TABLE ledger (id BIGINT PRIMARY KEY, n BIGINT NOT NULL) STORAGE ROW"));
+        auto append = take(db.begin_transaction());
+        take(append.execute("INSERT INTO ledger VALUES (3,30),(1,10),(2,20)"));
+        success(append.commit());
+        auto erase = take(db.begin_transaction());
+        require(take(erase.execute("DELETE FROM ledger WHERE id >= 1 AND id <= 3")).affected_rows == 3,
+                "bounded complete erasure admits the empty primary root");
+        success(erase.commit());
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto table = take(detail::read_paged_catalog_metadata(*file)).tables.front().table;
+        require(table.row_id_high_water == 3 && table.primary_index.is_null() &&
+                    !table.row_directory.is_null(),
+                "empty live tables preserve their directory tombstones and assigned identities");
+    }
+    {
+        const auto db = take(Database::open(path));
+        auto append = take(db.begin_transaction());
+        take(append.execute("INSERT INTO ledger VALUES (3,300),(1,100)"));
+        success(append.commit());
+    }
+    {
+        const auto db = take(Database::open(path));
+        const auto rows = take(db.query("SELECT id,n FROM ledger")).rows;
+        require(rows.size() == 2 && rows.front().values == std::vector<Value>{Value{3}, Value{300}} &&
+                    rows.back().values == std::vector<Value>{Value{1}, Value{100}},
+                "reinsertion after complete erasure restores exact encounter order");
+        auto replace = take(db.begin_transaction());
+        take(replace.execute("DELETE FROM ledger WHERE id = 3"));
+        take(replace.execute("INSERT INTO ledger VALUES (3,300)"));
+        success(replace.commit());
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto table = take(detail::read_paged_catalog_metadata(*file)).tables.front().table;
+        const auto anchor = take(file->anchor());
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        const auto old =
+            take(paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, 4, read));
+        const auto now =
+            take(paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, 6, read));
+        require(table.row_id_high_water == 6 && old &&
+                    std::holds_alternative<paged::RowTombstone>(old->location) && now &&
+                    std::holds_alternative<paged::RowRecordLocation>(now->location),
+                "a same-key same-value reinsertion cannot retain the old identity");
+    }
+}
+
 /// Check bounded primary replacement in encounter order, with gaps and a private predecessor edit.
 void bounded_primary_range_update(const std::filesystem::path& path) {
     constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
@@ -2409,7 +2630,7 @@ void retained_row_placement(const std::filesystem::path& directory) {
     }
     const auto [after, placed, segmented, new_first, new_erased, new_last] = inspect();
     auto expected_descriptor = textual;
-    expected_descriptor.revision = after.generation;
+    expected_descriptor.advance_layout_revision(after.generation);
     expected_descriptor.consolidated_rows = 2;
     require(after.generation == before.generation + 1 && placed == expected_descriptor &&
                 first == new_first && erased == new_erased && last == new_last &&
@@ -2432,6 +2653,148 @@ void retained_row_placement(const std::filesystem::path& directory) {
     }
 }
 
+/// Pure placement cannot invalidate an observed data revision; exact-hit writes can rebind their row owner.
+void logical_layout_dependencies(const std::filesystem::path& path, bool staged) {
+    const auto value = [](auto& owner, std::string_view sql) {
+        return take(owner.query(sql)).rows.at(0).values.at(0);
+    };
+    const DatabaseOptions options{.max_workers = 2, .enable_paged_consolidation = staged};
+    {
+        const auto db = take(Database::open(path, options));
+        take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE HYBRID"));
+        take(db.execute("CREATE TABLE audit (entry BIGINT NOT NULL) STORAGE ROW"));
+        take(db.execute("INSERT INTO edits VALUES (1, 10), (2, 20)"));
+        auto pinned = take(db.begin_transaction());
+        auto observer = take(db.begin_transaction());
+        auto exact = take(db.begin_transaction());
+        auto ordinary = take(db.begin_transaction());
+        require(value(observer, "SELECT SUM(amount) FROM edits") == Value{30},
+                "read dependency records the exact pre-placement logical state");
+        take(observer.execute("INSERT INTO audit VALUES (30)"));
+        take(exact.execute("UPDATE edits SET amount = amount + 1 WHERE id = 1"));
+        take(ordinary.execute("UPDATE edits SET amount = amount + 10"));
+        success(db.consolidate());
+        reject(ordinary.commit(), ErrorCode::conflict, "general stale writes retain physical validation");
+        success(observer.commit());
+        require(value(db, "SELECT entry FROM audit") == Value{30}, "layout-only read dependency revalidates");
+        success(exact.commit());
+        require(value(db, "SELECT SUM(amount) FROM edits") == Value{31} &&
+                    value(pinned, "SELECT SUM(amount) FROM edits") == Value{30},
+                "exact-hit update rebases across pure placement while older generation remains readable");
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto table =
+            std::ranges::find(metadata.tables, "edits", &detail::PagedCatalogTableReference::name);
+        require(table != metadata.tables.end() && table->table.logical_revision == 0 &&
+                    table->table.data_revision() == table->table.revision &&
+                    table->table.consolidated_rows == 2,
+                "logical replacement republishes both revisions while preserving the latest placement");
+    }
+    const auto reopened = take(Database::open(path, options));
+    require(value(reopened, "SELECT SUM(amount) FROM edits") == Value{31} &&
+                value(reopened, "SELECT entry FROM audit") == Value{30},
+            "reopen retains logical data and the observed-only merged writer");
+}
+
+/// Validate only the reached immutable row versions across concurrent private preparations.
+void row_version_rebase(const std::filesystem::path& path, bool consolidated) {
+    constexpr auto increment = "UPDATE edits SET amount = amount + 1 WHERE id = ?";
+    const auto amount = [](auto& owner, std::int64_t key) {
+        const std::array<Value, 1> parameters{key};
+        return take(owner.query("SELECT amount FROM edits WHERE id = ?", parameters)).rows.at(0).values.at(0);
+    };
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1}));
+        take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
+        take(db.execute("INSERT INTO edits VALUES (9, 90), (1, 10), (4, 40)"));
+        if (consolidated) {
+            success(db.consolidate());
+        }
+        auto pinned = take(db.begin_transaction());
+        auto left = take(db.begin_transaction());
+        auto right = take(db.begin_transaction());
+        take(left.execute(increment, 1));
+        take(right.execute(increment, 4));
+        take(right.execute(increment, 4));
+        take(right.execute(increment, 9));
+        success(left.commit());
+        success(right.commit());
+        require(amount(db, 1) == Value{11} && amount(db, 4) == Value{42} && amount(db, 9) == Value{91} &&
+                    amount(pinned, 4) == Value{40} && amount(pinned, 9) == Value{90},
+                "disjoint exact-hit updates preserve both successors and the old snapshot");
+        pinned.rollback();
+
+        auto competing = take(db.begin_transaction());
+        take(competing.execute(increment, 1));
+        take(db.execute(increment, 1));
+        take(db.execute("UPDATE edits SET amount = amount - 1 WHERE id = 1"));
+        reject(competing.commit(), ErrorCode::conflict, "change and revert changes the original row version");
+
+        auto coarse_read = take(db.begin_transaction());
+        require(amount(coarse_read, 1) == Value{11}, "query observes the pinned table");
+        take(coarse_read.execute(increment, 4));
+        take(db.execute(increment, 9));
+        reject(coarse_read.commit(), ErrorCode::conflict, "ordinary query retains table validation");
+
+        auto missed = take(db.begin_transaction());
+        require(take(missed.execute(increment, 99)).affected_rows == 0, "miss has no exact-hit witness");
+        take(missed.execute(increment, 4));
+        take(db.execute(increment, 9));
+        reject(missed.commit(), ErrorCode::conflict, "absence observation retains table validation");
+
+        auto failed = take(db.begin_transaction());
+        reject(failed.execute("UPDATE edits SET amount = 1 / 0 WHERE id = 1"), ErrorCode::invalid_argument,
+               "failed expression observes the table");
+        take(failed.execute(increment, 4));
+        take(db.execute(increment, 9));
+        reject(failed.commit(), ErrorCode::conflict, "failed statement retains table validation");
+
+        auto changed_membership = take(db.begin_transaction());
+        take(changed_membership.execute(increment, 4));
+        take(db.execute("INSERT INTO edits VALUES (99, 99)"));
+        reject(changed_membership.commit(), ErrorCode::conflict, "membership and rank proof is unchanged");
+    }
+    const auto reopened = take(Database::open(path));
+    require(amount(reopened, 1) == Value{11} && amount(reopened, 4) == Value{42} &&
+                amount(reopened, 9) == Value{94} && amount(reopened, 99) == Value{99},
+            "reopen retains both admitted updates and all independently committed values");
+}
+
+/// Check the public checkpoint boundary and a close with retained durable redo.
+void retained_redo_public_checkpoint(const std::filesystem::path& path) {
+    const auto wal = std::filesystem::path(path.string() + ".wal");
+    const auto amount = "SELECT amount FROM edits WHERE id = 1";
+    {
+        const auto db = take(Database::open(path, {.retain_small_redo = true}));
+        take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
+        take(db.execute("INSERT INTO edits VALUES (1, 10)"));
+        success(db.checkpoint());
+        require(std::filesystem::file_size(wal) == 0, "explicit checkpoint retires acknowledged redo");
+        auto pinned = take(db.begin_transaction());
+        for (int step = 0; step < 3; ++step) {
+            take(db.execute("UPDATE edits SET amount = amount + 1 WHERE id = 1"));
+        }
+        require(std::filesystem::file_size(wal) != 0 &&
+                    take(db.query(amount)).rows.at(0).values.at(0) == Value{13},
+                "small commits acknowledge their installed successor with retained redo");
+        success(db.checkpoint());
+        require(std::filesystem::file_size(wal) == 0 &&
+                    take(pinned.query(amount)).rows.at(0).values.at(0) == Value{10},
+                "checkpoint preserves pinned snapshot reads");
+        take(db.execute("UPDATE edits SET amount = amount + 1 WHERE id = 1"));
+        require(std::filesystem::file_size(wal) != 0, "closing owner can leave a retained prefix");
+    }
+    const auto reopened = take(Database::open(path));
+    require(take(reopened.query(amount)).rows.at(0).values.at(0) == Value{14} &&
+                std::filesystem::file_size(wal) == 0,
+            "reopen verifies and retires the durable prefix even in ordinary mode");
+    success(reopened.checkpoint());
+    const auto memory = take(Database::open(":memory:"));
+    success(memory.checkpoint());
+}
+
 } // namespace
 
 int main() try {
@@ -2445,6 +2808,16 @@ int main() try {
     private_dense_point_update(scratch.path() / "private-point-rows.gsdb", false);
     private_dense_point_update(scratch.path() / "private-point-columns.gsdb", true);
     sparse_keyed_write_set(scratch.path() / "sparse-keyed-write-set.gsdb");
+    sparse_structural_batches(scratch.path() / "structural-directory.gsdb",
+                              paged::kMaxRowDirectoryLeafEntries);
+    sparse_structural_batches(scratch.path() / "structural-primary.gsdb",
+                              paged::kMaxBigintPrimaryIndexLeafEntries);
+    sparse_structural_empty_roots(scratch.path() / "structural-empty.gsdb");
+    row_version_rebase(scratch.path() / "row-version-rebase.gsdb", false);
+    row_version_rebase(scratch.path() / "column-row-version-rebase.gsdb", true);
+    logical_layout_dependencies(scratch.path() / "logical-layout-revisions.gsdb", false);
+    logical_layout_dependencies(scratch.path() / "logical-layout-staged.gsdb", true);
+    retained_redo_public_checkpoint(scratch.path() / "retained-redo-checkpoint.gsdb");
     bounded_primary_range_update(scratch.path() / "bounded-primary-range.gsdb");
     gapped_segment_duplicate_insert(scratch.path() / "gapped-segment-duplicate.gsdb");
     ordered_point_append(scratch.path() / "ordered-point-append.gsdb");

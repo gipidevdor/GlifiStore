@@ -246,7 +246,16 @@ template <typename Checksum>
            header.target.high_water >= header.base.high_water && valid_frame_count(header.frame_count) &&
            header.frame_count <= header.target.high_water &&
            header.frame_count >= header.target.high_water - header.base.high_water &&
-           valid_compact_geometry(header);
+           valid_compact_geometry(header) &&
+           (header.publication == WalPublication::ordinary || header.retained() || header.tail_intent()) &&
+           (!header.retained() ||
+            (header.target.mode == AnchorMode::alternating &&
+             header.frame_count <=
+                 (kRetainedWalBytes - kWalHeaderBytes - kWalFooterBytes) / kWalFrameBytes)) &&
+           (!header.tail_intent() ||
+            (header.target.mode == AnchorMode::alternating && header.compact_frame_bytes == 0 &&
+             header.frame_count == header.target.high_water - header.base.high_water &&
+             header.target.root.id == header.target.high_water));
 }
 
 /// Bind each candidate frame to the successor identity, birth and high-water mark.
@@ -295,6 +304,12 @@ Result<std::uint64_t> wal_extent(std::uint64_t frame_count) {
 Result<std::uint64_t> wal_stored_extent(const WalHeader& header) {
     if (!valid_compact_geometry(header)) {
         return page_error(ErrorCode::invalid_argument, "invalid compact paged WAL extent");
+    }
+    if (header.tail_intent()) {
+        if (!valid_wal_header(header)) {
+            return page_error(ErrorCode::invalid_argument, "invalid paged tail intent extent");
+        }
+        return kTailIntentSealedBytes;
     }
     if (header.compact_frame_bytes == 0) {
         return wal_extent(header.frame_count);
@@ -499,6 +514,7 @@ Result<WalHeaderImage> encode_wal_header(const WalHeader& header) {
         put<std::uint8_t, 110>(out, 1);
         put<std::uint64_t, 112>(out, header.compact_frame_bytes);
     }
+    put<std::uint8_t, 111>(out, std::to_underlying(header.publication));
     put<std::uint32_t, kWalHeaderCrcOffset>(out, detail::storage_crc32c(out));
     return bytes;
 }
@@ -515,15 +531,48 @@ Result<WalHeader> decode_wal_header(std::span<const std::byte> bytes) {
                            {get<std::uint64_t, 24>(in), get<std::uint64_t, 40>(in), identity, get_ref<64>(in),
                             static_cast<AnchorMode>(get<std::uint8_t, 109>(in))},
                            get<std::uint64_t, 80>(in),
-                           get<std::uint64_t, 112>(in)};
+                           get<std::uint64_t, 112>(in),
+                           static_cast<WalPublication>(get<std::uint8_t, 111>(in))};
     const auto mode = get<std::uint8_t, 110>(in);
     if (get<std::uint32_t, 8>(in) != kFormatVersion || get<std::uint32_t, 12>(in) != kPageBytes ||
         !valid_wal_header(header) || mode != static_cast<std::uint8_t>(header.compact_frame_bytes != 0) ||
-        get<std::uint8_t, 111>(in) != 0 || !detail::padding_is_zero(in.subspan<120>()) ||
-        !checksum_valid(in, kWalHeaderCrcOffset)) {
+        !detail::padding_is_zero(in.subspan<120>()) || !checksum_valid(in, kWalHeaderCrcOffset)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged WAL descriptor"});
     }
     return header;
+}
+
+/// Match all known coordinates, discriminators and fixed bytes of a short retained successor header.
+bool matches_retained_wal_prefix(std::span<const std::byte> bytes, const Anchor& base) noexcept {
+    if (bytes.size() >= kWalHeaderBytes || !valid_anchor(base) ||
+        base.generation == std::numeric_limits<std::uint64_t>::max()) {
+        return false;
+    }
+    WalHeaderImage expected{};
+    const auto out = std::span{expected};
+    std::ranges::copy(magic_bytes(kWalMagic), out.begin());
+    put<std::uint32_t, 8>(out, kFormatVersion);
+    put<std::uint32_t, 12>(out, static_cast<std::uint32_t>(kPageBytes));
+    put<std::uint64_t, 16>(out, base.generation);
+    put<std::uint64_t, 24>(out, base.generation + 1);
+    put<std::uint64_t, 32>(out, base.high_water);
+    put_ref<48>(out, base.root);
+    put<std::uint64_t, 88>(out, base.identity.low);
+    put<std::uint64_t, 96>(out, base.identity.high);
+    put<std::uint8_t, 108>(out, std::to_underlying(base.mode));
+    put<std::uint8_t, 109>(out, std::to_underlying(AnchorMode::alternating));
+    put<std::uint8_t, 111>(out, 1);
+    const auto matches = [&](std::size_t first, std::size_t last) {
+        if (bytes.size() <= first) {
+            return true;
+        }
+        const auto count = std::min(bytes.size(), last) - first;
+        return std::ranges::equal(bytes.subspan(first, count), out.subspan(first, count));
+    };
+    return matches(0, 40) && matches(48, 64) && matches(88, 104) && matches(108, 110) && matches(111, 112) &&
+           matches(120, 128) &&
+           (bytes.size() <= 110 ||
+            (bytes[110] == std::byte{} ? matches(112, 120) : bytes[110] == std::byte{1}));
 }
 
 /// Validate and embed the target page image as one canonical redo frame.
@@ -634,6 +683,25 @@ Result<WalFooter> decode_wal_footer(std::span<const std::byte> bytes) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged WAL footer"});
     }
     return footer;
+}
+
+TailCommitSealImage encode_tail_commit_seal(const WalHeader& header, const WalHeaderImage& prepared_header,
+                                            const WalFooterImage& prepared_footer,
+                                            std::uint32_t image_crc) noexcept {
+    TailCommitSealImage bytes{};
+    const auto out = std::span{bytes};
+    constexpr std::string_view magic = "GLIFCOM3";
+    std::ranges::copy(magic_bytes(magic), out.begin());
+    put<std::uint64_t, 8>(out, header.target.generation);
+    put<std::uint64_t, 16>(out, header.frame_count);
+    put<std::uint64_t, 24>(out, header.target.high_water);
+    put<std::uint32_t, 32>(out, image_crc);
+    detail::StorageCrc32c prepared_crc;
+    prepared_crc.update(prepared_header);
+    prepared_crc.update(prepared_footer);
+    put<std::uint32_t, 36>(out, prepared_crc.checksum());
+    put<std::uint32_t, 40>(out, detail::storage_crc32c(out));
+    return bytes;
 }
 
 } // namespace glifistore::storage::paged

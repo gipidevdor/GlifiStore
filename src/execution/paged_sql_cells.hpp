@@ -7,9 +7,9 @@
 #include "storage/crc32c.hpp"
 #include "vfs/native_file.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
-#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -29,21 +29,20 @@ class PagedSqlCells {
     static constexpr std::size_t kSlots = (kPageBytes - kHeaderBytes) / sizeof(std::uint64_t);
     static constexpr std::size_t kWindows = 16;
     static constexpr std::size_t kMaxEntries = 1'000'000;
-    static constexpr std::size_t kMaxPages = (kMaxEntries + kSlots - 1) / kSlots;
     using Page = std::array<std::byte, kPageBytes>;
 
   public:
     static constexpr std::size_t kEntriesPerPage = kSlots;
     static constexpr std::size_t kResidentEntries = 16 * 1024;
+    static constexpr std::size_t kMaxDenseEntries = 30'000'000;
 
-    [[nodiscard]] static Result<PagedSqlCells> open(std::size_t count, std::size_t windows = kWindows) try {
-        if (count > kMaxEntries || windows == 0 || windows > kWindows) {
-            return failure_with_optional_text(ErrorCode::limit, "private SQL cells exceed their extent");
-        }
-        return PagedSqlCells{count, std::make_unique<Backing>(windows)};
-    } catch (const std::bad_alloc&) {
+    [[nodiscard]] static Result<PagedSqlCells> open(std::size_t count, std::size_t windows = kWindows) {
+        return open_bounded(count, windows, kMaxEntries);
+    }
 
-        return failure_with_optional_text(ErrorCode::limit, "cannot allocate private SQL cell windows");
+    /// Admit the wider extent of a complete checked typed source independently of scalar intermediates.
+    [[nodiscard]] static Result<PagedSqlCells> open_dense(std::size_t count, std::size_t windows = kWindows) {
+        return open_bounded(count, windows, kMaxDenseEntries);
     }
 
     [[nodiscard]] Result<std::int64_t> read(std::size_t index) const {
@@ -73,6 +72,47 @@ class PagedSqlCells {
         return {};
     }
 
+    /// Check the entire cell interval first. On transfer rejection, only private output may be partial.
+    [[nodiscard]] Result<void> read_range(std::size_t first, std::span<std::int64_t> values) const {
+        if (first > count_ || values.size() > count_ - first) {
+            return invalid();
+        }
+        while (!values.empty()) {
+            auto window = acquire(first / kSlots);
+            if (!window) {
+                return std::unexpected(std::move(window.error()));
+            }
+            const auto cells = std::min(values.size(), kSlots - first % kSlots);
+            const auto bytes = std::span{std::as_const((*window)->bytes)}.subspan(
+                slot_position(first), cells * sizeof(std::uint64_t));
+            decode_cells(bytes, values.first(cells));
+            first += cells;
+            values = values.subspan(cells);
+        }
+        return {};
+    }
+
+    /// A failed transfer can change private page bytes; the caller owns append publication and rejection.
+    [[nodiscard]] Result<void> write_range(std::size_t first, std::span<const std::int64_t> values) {
+        if (first > count_ || values.size() > count_ - first) {
+            return invalid();
+        }
+        while (!values.empty()) {
+            auto window = acquire(first / kSlots);
+            if (!window) {
+                return std::unexpected(std::move(window.error()));
+            }
+            const auto cells = std::min(values.size(), kSlots - first % kSlots);
+            auto bytes =
+                std::span{(*window)->bytes}.subspan(slot_position(first), cells * sizeof(std::uint64_t));
+            encode_cells(bytes, values.first(cells));
+            (*window)->dirty = true;
+            first += cells;
+            values = values.subspan(cells);
+        }
+        return {};
+    }
+
     /// Decode one complete record from a single checked window. The count is in cells.
     template <std::size_t Width>
         requires(Width != 0 && kSlots % Width == 0)
@@ -87,10 +127,7 @@ class PagedSqlCells {
         }
         const auto bytes = std::span{std::as_const((*window)->bytes)}.subspan(slot_position(first));
         std::array<std::int64_t, Width> values;
-        for (std::size_t cell = 0; cell < Width; ++cell) {
-            values[cell] = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(
-                bytes.subspan(cell * sizeof(std::uint64_t)).template first<sizeof(std::uint64_t)>()));
-        }
+        decode_cells(bytes.first(Width * sizeof(std::uint64_t)), values);
         return values;
     }
 
@@ -108,11 +145,7 @@ class PagedSqlCells {
             return std::unexpected(std::move(window.error()));
         }
         auto bytes = std::span{(*window)->bytes}.subspan(slot_position(first));
-        for (std::size_t cell = 0; cell < Width; ++cell) {
-            core::write_le(
-                bytes.subspan(cell * sizeof(std::uint64_t)).template first<sizeof(std::uint64_t)>(),
-                std::bit_cast<std::uint64_t>(values[cell]));
-        }
+        encode_cells(bytes.first(Width * sizeof(std::uint64_t)), values);
         (*window)->dirty = true;
         return {};
     }
@@ -125,10 +158,11 @@ class PagedSqlCells {
     };
 
     struct Backing {
-        explicit Backing(std::size_t count) : windows(count) {}
+        Backing(std::size_t count, std::size_t entries)
+            : written(entries / kSlots + static_cast<std::size_t>(entries % kSlots != 0)), windows(count) {}
 
         std::unique_ptr<vfs::detail::NativeFile> file;
-        std::bitset<kMaxPages> written;
+        std::vector<bool> written;
         std::vector<Window> windows;
         std::size_t latest = 0;
         std::size_t replacement = 0;
@@ -136,6 +170,31 @@ class PagedSqlCells {
 
     explicit PagedSqlCells(std::size_t count, std::unique_ptr<Backing> backing) noexcept
         : count_(count), backing_(std::move(backing)) {}
+
+    [[nodiscard]] static Result<PagedSqlCells> open_bounded(std::size_t count, std::size_t windows,
+                                                            std::size_t limit) try {
+        if (count > limit || windows == 0 || windows > kWindows) {
+            return failure_with_optional_text(ErrorCode::limit, "private SQL cells exceed their extent");
+        }
+        return PagedSqlCells{count, std::make_unique<Backing>(windows, count)};
+    } catch (const std::bad_alloc&) {
+
+        return failure_with_optional_text(ErrorCode::limit, "cannot allocate private SQL cell windows");
+    }
+
+    static void decode_cells(std::span<const std::byte> bytes, std::span<std::int64_t> values) noexcept {
+        for (std::size_t cell = 0; cell < values.size(); ++cell) {
+            values[cell] = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(
+                bytes.subspan(cell * sizeof(std::uint64_t)).first<sizeof(std::uint64_t)>()));
+        }
+    }
+
+    static void encode_cells(std::span<std::byte> bytes, std::span<const std::int64_t> values) noexcept {
+        for (std::size_t cell = 0; cell < values.size(); ++cell) {
+            core::write_le(bytes.subspan(cell * sizeof(std::uint64_t)).first<sizeof(std::uint64_t)>(),
+                           std::bit_cast<std::uint64_t>(values[cell]));
+        }
+    }
 
     [[nodiscard]] static std::unexpected<Error> invalid() noexcept {
         return failure_with_optional_text(ErrorCode::corruption, "invalid private SQL cell page");
@@ -146,7 +205,8 @@ class PagedSqlCells {
     }
 
     [[nodiscard]] static std::uint64_t page_position(std::size_t block) noexcept {
-        static_assert(kMaxPages <= platform::NativeFileBackend::maximum_offset() / kPageBytes);
+        constexpr auto max_pages = (kMaxDenseEntries + kSlots - 1) / kSlots;
+        static_assert(max_pages <= platform::NativeFileBackend::maximum_offset() / kPageBytes);
         return static_cast<std::uint64_t>(block) * kPageBytes;
     }
 
@@ -187,13 +247,16 @@ class PagedSqlCells {
         if (auto written = store.file->write(page_position(block), bytes); !written) {
             return written;
         }
-        store.written.set(block);
+        store.written[block] = true;
         window.dirty = false;
         return {};
     }
 
     [[nodiscard]] Result<Window*> acquire(std::size_t block) const {
         auto& store = *backing_;
+        if (block >= store.written.size()) {
+            return invalid();
+        }
         if (auto& latest = store.windows[store.latest]; latest.block == block) {
             return &latest;
         }
@@ -209,7 +272,7 @@ class PagedSqlCells {
             return std::unexpected(std::move(flushed.error()));
         }
         window.block.reset();
-        if (store.written.test(block)) {
+        if (store.written[block]) {
             if (auto loaded = store.file->read(page_position(block), window.bytes); !loaded) {
                 return std::unexpected(std::move(loaded.error()));
             }

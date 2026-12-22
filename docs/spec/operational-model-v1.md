@@ -136,13 +136,20 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Native SQL latency and process peak RSS | [RSS benchmark](models/select-rss-benchmark.md); `benchmarks/select_rss.cpp` |
 | Public V3 catalog, WAL and recovery | [SQL file authority](models/v3-public-sql-publication.md); `src/core/database.cpp`, `src/storage/paged/file.cpp` |
 | Private V3 writes, cross-table publication and restore | [Private paged SQL](models/v3-private-paged-sql.md), [bounded keyed write set](models/v3-sparse-transaction-write-set.md), [paged mutation](models/v3-paged-mutation-transform.md), [streamed table replacement](models/v3-streamed-table-replacement.md), [append checkpoint](models/v3-private-append-checkpoint.md) |
+| Same-table exact-hit UPDATE rebase | [Row-version validation](models/v3-row-version-validation.md), [ADR 0083](../adr/0083-v3-exact-hit-row-validation.md) |
+| Logical table and placement revisions | [Logical revision model](models/v3-logical-table-revisions.md), [ADR 0086](../adr/0086-v3-logical-table-revisions.md) |
+| Mixed sparse net mutation publication | [Sparse transaction write set](models/v3-sparse-transaction-write-set.md), [ADR 0082](../adr/0082-v3-bounded-sparse-net-publication.md) |
+| Exact scalar typed coordinate column segments | [Typed segments](models/v3-typed-coordinate-segments.md), [ADR 0085](../adr/0085-v3-typed-coordinate-column-segments.md) |
 | In-memory primary-key lookup and ordinal ownership | [Memory primary-key lookup](models/memory-primary-key-lookup.md) · `src/core/memory_primary_key.cpp`, `src/catalog/catalog_validation.cpp` |
 | In-memory SQL point UPDATE binding, work and preparation | [Memory point UPDATE](models/memory-point-update.md) · `src/execution/executor.cpp` |
 | In-memory primary-key reads and filtered counts | [Memory point SELECT](models/memory-point-select.md) · `src/execution/executor.cpp` |
 | In-memory point staging, extent rebase and publication | [Memory point transactions](models/memory-point-update-transactions.md) · [ADR 0033](../adr/0033-memory-primary-key-update.md) · `src/core/database.cpp` |
 | Independent v3 root-only open, checked page reads and append-only WAL | [V3 file foundation](models/v3-file-foundation.md), [deferred empty WAL sync](../adr/0071-v3-defer-empty-wal-sync.md), [alternating durable anchors](models/v3-alternating-durable-anchors.md), [compact resident redo](models/v3-compact-resident-wal.md); `src/storage/paged/` |
+| Bounded installed redo prefix and explicit checkpoint | [Retained redo](models/v3-retained-redo-prefix.md), [ADR 0081](../adr/0081-v3-retained-redo-prefix.md) |
+| Large fresh-tail publication with separate commit seal | [Tail intent](models/v3-tail-intent.md), [ADR 0084](../adr/0084-v3-tail-intent.md) |
 | Proposed multigeneration WAL, grouped acknowledgement and checkpoint | [Multigeneration redo and checkpoint](models/v3-multigeneration-redo.md) [P] |
-| Proposed relational accounting and cross-operator memory ownership | [Logical work](models/relational-logical-work.md), [operator memory authority](models/operator-memory-authority.md) [P] |
+| Bounded database-wide resident relational row ownership [I] | [Operator row credit and checked spill](models/operator-memory-authority.md) |
+| General logical accounting and remaining operator memory domains [P] | [Logical work](models/relational-logical-work.md), [operator memory authority](models/operator-memory-authority.md) |
 | V3 clean-page pins and immutable root epochs | [Page cache](models/v3-page-cache.md), [root epochs](models/v3-root-epochs.md) |
 | V3 allocation leaves and private allocation and reclamation planning | [Allocation leaves](models/v3-allocation-leaves.md) |
 | V3 table descriptors, catalog names, schemas and ordered keys | [Table descriptors](models/v3-table-descriptor.md), [name tree](models/v3-catalog-name-tree.md), [schemas](models/v3-schema-stream.md), [primary index](models/v3_primary_index.md) |

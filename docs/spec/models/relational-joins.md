@@ -280,6 +280,116 @@ and row-limit errors, and short-input control against the scalar route.
 [Native signed-key measurements](../../../engineering/evidence/native-v3-cross-paths-local-2026-12-12/README.md#join-indipendente-su-una-chiave-bigint)
 cover the first admitted size and larger one-participant joins.
 
+### Bounded typed BIGINT key tuples
+
+An independent indexed JOIN can retain a complete right equality tuple
+rather than repeatedly acquiring its source values. This refines the same
+ordered equality operator established for USING and NATURAL. Use its already
+bound key descriptor order, with two through eight keys, and require the
+exact BIGINT domain on both sides of every key. Nullability is allowed. No
+coercion or derived comparison domain is inferred from sampled data. A tuple
+of present signed coordinates is ordered lexicographically by ordinary
+signed comparison and has exactly the same identity and equivalence as its
+complete source key. A missing component excludes the row from the matching
+index. The ordinary outer preservation owner still retains that ordinal.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Ordinary right visit charge and index allocation completed, fixed integer keys, nonempty operands | Admit either an inline owner of at most one delta block of right tuples with enough left probes to amortize capture, or a checked private typed page owner for an already promoted right source. Bound key count and input-cell extent before acquiring it. | Empty optional key cache or the ordinary index builder, with no additional SQL debit and no source-key read on decline. |
+| Visit a right source ordinal | Read the original key components in binding order, charging one unit before every reached component after the first. Stop at the first NULL, as in the ordinary completeness test. Append the complete signed tuple at the exact source ordinal before admitting it to the ordinary permutation. | The same ordinal inclusion, NULL extension authority and first reached source/work failure. |
+| Order completed right permutation | Resolve each compared tuple from the immutable cache. For every reached lexicographic component, charge one ordinary comparison unit and compare signed values. On equality keep the existing ascending source ordinal tie break. | The same native comparator result and actual comparison sequence, with the ordinary row limit and remaining work unchanged. |
+| Visit left ordinal | Settle the ordinary one-unit left visit, capture its complete key through the same component and NULL checks, then use the existing lower bound and matching-run walk over the right ordinal permutation. | Every admitted match, in original right-ordinal order for a complete equal tuple, under the same emitter, preservation flags and first SQL diagnostic. |
+| Reject or retire | Release the typed cache and its private page owner after the permutation and every consuming call leave. | No cached data, ordinal, or partial result crosses the stage boundary. |
+
+A checked private page owner retains one signed cell per admitted right
+coordinate, with the cell count at most the ordinary source cell limit.
+The row coordinate is its checked ordinal multiplied by the fixed key
+width. Each reached read or append resolves the complete tuple using the
+[fixed-width typed spans](v3-paged-joins.md#fixed-width-typed-source-batches)
+without a per-row tag or frame. Physical scratch acquisition can decline
+before the first capture; physical transfer failure after capture begins
+aborts the private stage, retaining ordinary SQL work ordering. A left or
+right key source is already checked by the ordinary source owner. No earlier
+persistent source read may be skipped. Both ordinary and cached strategies
+use the same native sorting and binary search implementation without assuming
+its comparison count, preserving comparator return order for all keys and
+library versions. The existing native qualification on paged permutations
+still applies independently. Mixed numeric, text, other domains, wider
+keys, dependent invocations and shapes that do not justify capture continue
+to use the ordinary comparator.
+
+For L left rows, R right rows, K <= 8 keys and J emitted pairs, the existing
+lower bound is Omega(L+R+J) visits. The capture reads at most O((L+R)K) source
+values. Sort and search use O(KR log(R+1)+KL log(R+1)+KJ) comparisons in the
+same ordinary work contract, with O(RK) retained cells and bounded resident
+page windows for the promoted-source case. The inline owner uses at most
+one delta block of fixed-size tuples, independent of input size. A cache
+access decodes at most K cells and faults at most two pages for a reached
+tuple. An allocation decline adds constant bounded admission before fallback.
+Every candidate, nullable, empty, maximum extent, skewed and duplicate shape
+remains subject to the same statement work and intermediate row/cell limits.
+No hash collision or partition overflow is introduced. Verify signed
+extrema, duplicate key tuples, NULL at each key position, outer extension,
+repeated qualified USING/NATURAL projections, empty sources, unsupported
+mixed domains, result/work boundary competition and page eviction above
+the fixed windows. Native comparison must include a below-threshold control,
+short repeated right tuples and a large selective compound relation, with
+identical input, result order, complete work outcome, latency and peak RSS.
+
+### Total compound ON predicate planning
+
+An independent INNER JOIN can choose the indexed tuple algorithm for an
+ordinary ON predicate containing only an AND tree of two through eight
+opposite-side column equalities. Complete binding precedes this optional
+recognition. Require the established packed nonnullable BIGINT output
+shape and no correlated captures or dependent operand. Reject any other
+expression or type, including constants, computations, nullable columns
+and mixed numeric domains. The existing ON contract evaluates both operands
+of every binary AND eagerly. Each checked equality reaches exactly its
+binary node and two borrowed column leaves, charges three work units, and
+compares two total signed BIGINT values without text debit. Every AND node
+charges one additional unit. For K equalities the complete ordinary debit
+per candidate is therefore exactly 4K-1, independent of equality outcomes
+and tree association. The ordinary outer row visit still charges one unit.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Completed independent sources, bound total conjunction, both extents within the bounded preview range | Compare the candidate product to a conservative estimated sorting and probing cost. Check the complete ordinary candidate debit and original left visits against remaining work using checked division before allocation or traversal. | The ordinary route or an uncharged bounded typed preview. A failed bound does not itself produce a work diagnostic. |
+| Preview admitted | Capture complete signed right tuples in checked source ordinal order and sort their ordinal permutation lexicographically with ascending ordinal ties. Capture each complete left tuple in encounter order and locate its equal range through binary bounds. Retain the match interval and exact cardinality, stopping before either the ordinary result-row limit or remaining emitted-cell work can be exceeded. | Exact pair sequence and complete logical work witness, or ordinary fallback with all work and output untouched. |
+| Preview complete, every predicate and emitted-width charge fits the original remaining work and all matches fit the original intermediate limits | Settle the complete original candidate and left-visit debit. Emit each retained equal range in left encounter and right ordinal order through the ordinary pair emitter. | The same accepted pairs, same final work counter and completed ordinary output. No intervening SQL work, row, cell, payload or expression guard can fail. The downstream SELECT has not begun. |
+| Speculative acquisition, checked private key access, incomplete shape, limit proof or physical preview fails before settlement | Release provisional tuple, interval and permutation owners. | Execute the ordinary nested predicate against the same immutable input and original remaining work so the first reached logical or physical failure retains its normal authority. |
+| Emission or downstream failure | Retire the statement-private owners under the usual outcome. | No published prefix. |
+
+Use a bounded resident preview for at most 1,024 right and 4,096 left rows,
+with at least 32 on either side. Its cost policy requires the candidate
+product to be at least four times the estimated (L+R) log2(R+1) index
+comparison scale; the estimate supplies no authority over SQL admission.
+The ordinary route handles smaller shapes and larger extents. Tuple
+capture is uncharged physical work only under this total-predicate proof.
+For W fixed nonnullable BIGINT output columns, the exact emitted work is
+JW, and row/cell limits guarantee the typed payload fits within the existing
+64 MiB intermediate allowance. The checked combined proof allows charging
+all predicate work before the emitters without changing any first SQL
+failure, because no SQL failure remains in this stage. Competing row and
+work errors, excess extents and all unsupported shapes decline. Matching
+right ordinals are in increasing order for an equal tuple, which is exactly
+the ordinary nested candidate order for that left row. Since the operator
+is INNER, no unmatched extension is suppressed.
+
+For admitted L and R, K <= 8 and J emitted pairs, the preview does
+O((L+R)K + KR log(R+1) + KL log(R+1)) checked source/key operations,
+and emits O(JW) cells. It owns O(RK+R+L) bounded native metadata; the right
+tuple owner is retired before emission. No large, unbounded resident hash
+or sort state is introduced. A declined preview adds at most the same
+bounded work and storage before the ordinary nested traversal. The ordinary
+work and output budgets still cap the fallback, including skew and duplicates.
+Verify pure ON against its ordinary conjunction with an extra TRUE operand
+for exact pair order, both association orders, signed extremes, skew, empty
+and short controls, nullable/fallible rejection, and exact work boundary
+and competing row/work failures against an independent eager-node oracle.
+Measure the qualified selective and skewed bounded shapes separately from
+the ordinary fallback and protected workload comparisons.
+
 ### Repeated signed match runs
 
 The same signed equality strategy can admit a short right input on the

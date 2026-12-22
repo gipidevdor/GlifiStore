@@ -1,0 +1,3 @@
+V3 abstract protocol: 1661 states, 6490 transitions
+V3 retained redo abstraction: 167 states, 348 transitions
+V3 sealed tail intent abstraction: 201 states, 420 transitions

@@ -270,11 +270,28 @@ void alternating_anchor_images() {
     repair_crc(bad_compact, 104);
     error_is(paged::decode_wal_header(bad_compact), ErrorCode::corruption,
              "compact extent cannot be carried by the ordinary mode");
+    auto retained_wire = compact_wire;
+    retained_wire[111] = std::byte{1};
+    repair_crc(retained_wire, 104);
+    const paged::WalHeader retained{base, target, 4, compact_bytes, paged::WalPublication::retained};
+    require(take(paged::encode_wal_header(retained)) == retained_wire &&
+                take(paged::decode_wal_header(retained_wire)) == retained,
+            "retained records bind their separate checked discriminator");
+    for (std::size_t count = 0; count < retained_wire.size(); ++count) {
+        require(paged::matches_retained_wal_prefix(std::span{retained_wire}.first(count), base),
+                "every short canonical retained header prefix binds the exact base");
+    }
+    auto foreign_prefix = retained_wire;
+    foreign_prefix[88] ^= std::byte{1};
+    require(!paged::matches_retained_wal_prefix(std::span{foreign_prefix}.first(89), base),
+            "short retained header cannot name another identity");
     bad_compact = compact_wire;
-    bad_compact[111] = std::byte{1};
+    bad_compact[111] = std::byte{3};
     repair_crc(bad_compact, 104);
     error_is(paged::decode_wal_header(bad_compact), ErrorCode::corruption,
-             "compact reserved bytes remain canonical");
+             "unknown retained discriminator rejects");
+    error_is(paged::encode_wal_header({kBase, kTarget, 4, 0, paged::WalPublication::retained}),
+             ErrorCode::invalid_argument, "retained redo requires an alternating target");
     bad_compact = compact_wire;
     rewrite(bad_compact, 112, static_cast<std::uint64_t>(4 * paged::kWalFrameBytes));
     repair_crc(bad_compact, 104);
@@ -282,6 +299,27 @@ void alternating_anchor_images() {
              "compact extent must satisfy the admitted saving");
     error_is(paged::encode_wal_header({kBase, kTarget, 4, compact_bytes}), ErrorCode::invalid_argument,
              "compact framing requires an alternating target");
+    auto fresh_target = target;
+    fresh_target.root.id = fresh_target.high_water;
+    const auto fresh_count = fresh_target.high_water - base.high_water;
+    const paged::WalHeader intent{base, fresh_target, fresh_count, 0, paged::WalPublication::tail_intent};
+    auto intent_wire = expected_wal;
+    rewrite(intent_wire, 64, fresh_target.root.id);
+    rewrite(intent_wire, 80, fresh_count);
+    intent_wire[111] = std::byte{2};
+    repair_crc(intent_wire, 104);
+    require(take(paged::encode_wal_header(intent)) == intent_wire &&
+                take(paged::decode_wal_header(intent_wire)) == intent &&
+                take(paged::wal_stored_extent(intent)) == paged::kTailIntentSealedBytes,
+            "tail intent header admits only its complete fresh extent");
+    error_is(paged::encode_wal_header({base, target, fresh_count, 0, paged::WalPublication::tail_intent}),
+             ErrorCode::invalid_argument, "tail intent cannot reuse an old root destination");
+    error_is(paged::encode_wal_header(
+                 {base, fresh_target, fresh_count + 1, 0, paged::WalPublication::tail_intent}),
+             ErrorCode::invalid_argument, "tail intent cannot carry old-address frames");
+    error_is(paged::encode_wal_header(
+                 {base, fresh_target, fresh_count, compact_bytes, paged::WalPublication::tail_intent}),
+             ErrorCode::invalid_argument, "tail intent cannot select compact framing");
     auto one_target = target;
     one_target.high_water = base.high_water;
     one_target.root.id = base.root.id;

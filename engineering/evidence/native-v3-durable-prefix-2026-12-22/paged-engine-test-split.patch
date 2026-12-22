@@ -1,0 +1,81 @@
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -8315,9 +8315,6 @@
+     if (mode == "--paged-join") {
+         paged_sparse_row_id_coordinates(scratch);
+         paged_preserved_right_membership(scratch);
+-        paged_resident_operator_pressure(scratch);
+-        paged_compound_join_work(scratch);
+-        paged_total_join_conjunction(scratch);
+     }
+     if (mode == "--paged-group" || mode == "--paged-ranking") {
+         // The extra fixtures own distinct scratch directories and database handles.
+@@ -9705,7 +9702,6 @@
+             paged_transaction_overlay_queries(scratch);
+             paged_ordinal_comparison_trace();
+             paged_record_comparison_trace();
+-            paged_join_parity(scratch);
+             paged_unordered_primary_work(scratch);
+             paged_select_scalar_parity(scratch);
+             paged_insert_diagnostics(scratch);
+@@ -9718,6 +9714,25 @@
+             observed_text_intervals(scratch);
+             cached_grouping_comparison_budget(scratch);
+             std::cout << "paged execution tests passed\n";
++            return 0;
++        }
++        if (argc == 2 && std::string_view{argv[1]} == "--paged-join-parity") {
++            Scratch scratch;
++            paged_join_parity(scratch);
++            std::cout << "paged JOIN parity tests passed\n";
++            return 0;
++        }
++        if (argc == 2 && std::string_view{argv[1]} == "--paged-compound-keys") {
++            Scratch scratch;
++            paged_resident_operator_pressure(scratch);
++            paged_compound_join_work(scratch);
++            std::cout << "paged compound JOIN key tests passed\n";
++            return 0;
++        }
++        if (argc == 2 && std::string_view{argv[1]} == "--paged-compound-on") {
++            Scratch scratch;
++            paged_total_join_conjunction(scratch);
++            std::cout << "paged compound JOIN ON tests passed\n";
+             return 0;
+         }
+         if (argc == 2 && std::string_view{argv[1]} == "--paged-filtered-sum") {
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -246,6 +246,9 @@
+     add_test(NAME adaptive_execution COMMAND glifistore_engine_tests --adaptive-execution)
+     add_test(NAME paged_execution COMMAND glifistore_engine_tests --paged-execution)
+     add_test(NAME paged_filtered_sum COMMAND glifistore_engine_tests --paged-filtered-sum)
++    add_test(NAME paged_join_parity COMMAND glifistore_engine_tests --paged-join-parity)
++    add_test(NAME paged_compound_keys COMMAND glifistore_engine_tests --paged-compound-keys)
++    add_test(NAME paged_compound_on COMMAND glifistore_engine_tests --paged-compound-on)
+     foreach(operator IN ITEMS join ranking group membership)
+         add_test(NAME paged_${operator}_coordinates COMMAND glifistore_engine_tests --paged-${operator})
+     endforeach()
+--- a/cmake/QualityChecks.cmake
++++ b/cmake/QualityChecks.cmake
+@@ -47,7 +47,8 @@
+     endif()
+     set_tests_properties(engine adaptive_execution concurrency publication parallel PROPERTIES LABELS "quick;concurrency")
+     set_tests_properties(paged_execution paged_filtered_sum paged_join_coordinates paged_ranking_coordinates
+-        paged_group_coordinates paged_membership_coordinates PROPERTIES LABELS "quick;concurrency;storage")
++        paged_group_coordinates paged_membership_coordinates paged_join_parity paged_compound_keys paged_compound_on
++        PROPERTIES LABELS "quick;concurrency;storage")
+     set_tests_properties(relational_integration PROPERTIES LABELS "quick;concurrency;integration")
+     set_tests_properties(property PROPERTIES LABELS "property")
+     set_tests_properties(grammar_analysis grammar_check grammar_generation_reproducibility
+@@ -128,6 +129,10 @@
+         set_property(TEST ${suite} APPEND PROPERTY ENVIRONMENT
+             "LLVM_PROFILE_FILE=${profile_root}/glifistore_${suite}_tests/%p-%m.profraw")
+     endforeach()
++    set_property(TEST adaptive_execution paged_execution paged_filtered_sum paged_join_coordinates
++        paged_ranking_coordinates paged_group_coordinates paged_membership_coordinates paged_join_parity
++        paged_compound_keys paged_compound_on APPEND PROPERTY ENVIRONMENT
++        "LLVM_PROFILE_FILE=${profile_root}/glifistore_engine_tests/%p-%m.profraw")
+     set_property(TEST concurrent_writer APPEND PROPERTY ENVIRONMENT
+         "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_tests/%p-%m.profraw")
+     if(TEST concurrent_writer_fault)

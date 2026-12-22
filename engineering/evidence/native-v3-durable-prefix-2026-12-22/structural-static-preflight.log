@@ -1,0 +1,116 @@
+[1/4] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_catalog_writer.cpp.
+[1/4] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_catalog_writer.cpp.
+[2/4] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/core/paged_transaction.cpp.
+[2/4] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/core/paged_transaction.cpp.
+Error while processing /Users/gpicchiarelli/Documents/GlifiStore/src/core/paged_transaction.cpp.
+[3/4] Processing file /Users/gpicchiarelli/Documents/GlifiStore/tests/v3_public_database_tests.cpp.
+Error while processing /Users/gpicchiarelli/Documents/GlifiStore/tests/v3_public_database_tests.cpp.
+[4/4] Processing file /Users/gpicchiarelli/Documents/GlifiStore/tests/concurrent_writer_fault_tests.cpp.
+Error while processing /Users/gpicchiarelli/Documents/GlifiStore/tests/concurrent_writer_fault_tests.cpp.
+error: too many errors emitted, stopping now [clang-diagnostic-error]
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.sdk/usr/include/sys/fcntl.h:414:18: error: field has incomplete type 'struct flock' [clang-diagnostic-error]
+  414 |         struct flock    fl;             /* flock passed for file locking */
+      |                         ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.sdk/usr/include/sys/fcntl.h:414:9: note: forward declaration of 'glifistore::detail::flock'
+  414 |         struct flock    fl;             /* flock passed for file locking */
+      |                ^
+/Users/gpicchiarelli/Documents/GlifiStore/include/glifistore/core/codec.hpp:21:1: error: expected ')' [clang-diagnostic-error]
+   21 | namespace glifistore::core {
+      | ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/core/state.hpp:536:51: note: to match this '('
+  536 | [[nodiscard]] Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select& statement,
+      |                                                   ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/core/paged_transaction.cpp:1383:34: error: expected '}' [clang-diagnostic-error]
+ 1383 | } // namespace glifistore::detail
+      |                                  ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/core/state.hpp:45:30: note: to match this '{'
+   45 | namespace glifistore::detail {
+      |                              ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/core/paged_transaction.cpp:1383:34: error: expected function body after function declarator [clang-diagnostic-error]
+ 1383 | } // namespace glifistore::detail
+      |                                  ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/core/state.hpp:539:52: error: unknown type name 'PagedScalarSe' [clang-diagnostic-error]
+  539 |                                                    PagedScalarSelectCache& cache,
+      |                                                    ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/execution/paged_dml.hpp:18:1: error: expected ')' [clang-diagnostic-error]
+   18 | namespace glifistore::detail {
+      | ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/core/state.hpp:536:51: note: to match this '('
+  536 | [[nodiscard]] Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select& statement,
+      |                                                   ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:50:16: error: use of undeclared identifier 'native_offset_limit' [clang-diagnostic-error]
+   50 |         return native_offset_limit<off_t>();
+      |                ^~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:60:16: error: use of undeclared identifier 'admit_native_open' [clang-diagnostic-error]
+   60 |         return admit_native_open(is_open(), path);
+      |                ^~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:76:16: error: use of undeclared identifier 'admit_native_range' [clang-diagnostic-error]
+   76 |         return admit_native_range<off_t>(offset, bytes);
+      |                ^~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:102:26: error: use of undeclared identifier 'admit_native_range' [clang-diagnostic-error]
+  102 |         if (auto range = admit_native_range<off_t>(offset, total); !range) {
+      |                          ^~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:125:23: error: no member named 'open' in the global namespace; did you mean simply 'open'? [clang-diagnostic-error]
+  125 |         descriptor_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+      |                       ^~~~~~
+      |                       open
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:121:32: note: 'open' declared here
+  121 |     [[nodiscard]] Result<bool> open(const std::filesystem::path& path) {
+      |                                ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:125:25: error: assigning to 'int' from incompatible type 'Result<bool>' (aka 'std::expected<bool, Error>') [clang-diagnostic-error]
+  125 |         descriptor_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+      |                         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:125:44: error: too many arguments to function call, expected single argument 'path', have 3 arguments [clang-diagnostic-error]
+  125 |         descriptor_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+      |                         ~~~~               ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.sdk/usr/include/sys/fcntl.h:98:25: note: expanded from macro 'O_RDWR'
+   98 | #define O_RDWR          0x0002          /* open for reading and writing */
+      |                         ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:121:32: note: 'open' declared here
+  121 |     [[nodiscard]] Result<bool> open(const std::filesystem::path& path) {
+      |                                ^    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:131:20: error: use of undeclared identifier 'native_io_failure' [clang-diagnostic-error]
+  131 |             return native_io_failure("create database file", create_error);
+      |                    ^~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:153:30: error: no member named 'open' in the global namespace; did you mean simply 'open'? [clang-diagnostic-error]
+  153 |         parent.descriptor_ = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      |                              ^~~~~~
+      |                              open
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:121:32: note: 'open' declared here
+  121 |     [[nodiscard]] Result<bool> open(const std::filesystem::path& path) {
+      |                                ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:153:32: error: assigning to 'int' from incompatible type 'Result<bool>' (aka 'std::expected<bool, Error>') [clang-diagnostic-error]
+  153 |         parent.descriptor_ = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      |                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:153:56: error: too many arguments to function call, expected single argument 'path', have 2 arguments [clang-diagnostic-error]
+  153 |         parent.descriptor_ = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      |                                ~~~~                    ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.sdk/usr/include/sys/fcntl.h:96:25: note: expanded from macro 'O_RDONLY'
+   96 | #define O_RDONLY        0x0000          /* open for reading only */
+      |                         ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:121:32: note: 'open' declared here
+  121 |     [[nodiscard]] Result<bool> open(const std::filesystem::path& path) {
+      |                                ^    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:156:20: error: use of undeclared identifier 'native_io_failure' [clang-diagnostic-error]
+  156 |             return native_io_failure("open private scratch directory", native_code);
+      |                    ^~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:159:33: error: no member named 'openat' in the global namespace; did you mean simply 'openat'? [clang-diagnostic-error]
+  159 |         candidate.descriptor_ = ::openat(parent.descriptor_, kPrivateScratchName,
+      |                                 ^~~~~~~~
+      |                                 openat
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.sdk/usr/include/sys/fcntl.h:621:9: note: 'openat' declared here
+  621 | int     openat(int, const char *, int, ...) __DARWIN_NOCANCEL(openat) __OSX_AVAILABLE_STARTING(__MAC_10_10, __IPHONE_8_0);
+      |         ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:163:20: error: use of undeclared identifier 'native_io_failure' [clang-diagnostic-error]
+  163 |             return native_io_failure("create private scratch file", native_code);
+      |                    ^~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:165:16: error: no member named 'unlinkat' in the global namespace; did you mean simply 'unlinkat'? [clang-diagnostic-error]
+  165 |         while (::unlinkat(parent.descriptor_, kPrivateScratchName, 0) != 0) {
+      |                ^~~~~~~~~~
+      |                unlinkat
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.sdk/usr/include/sys/unistd.h:214:9: note: 'unlinkat' declared here
+  214 | int     unlinkat(int, const char *, int) __OSX_AVAILABLE_STARTING(__MAC_10_10, __IPHONE_8_0);
+      |         ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/platform/darwin_file.hpp:168:24: error: use of undeclared identifier 'native_io_failure' [clang-diagnostic-error]
+  168 |                 return native_io_failure("unlink private scratch file", native_code);
+      |                        ^~~~~~~~~~~~~~~~~

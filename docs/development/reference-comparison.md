@@ -277,6 +277,33 @@ after 1.868 s. These individual measurements do not establish a repeated
 latency distribution. All large-value result checks pass. The local
 protected gate remains inconclusive on macOS build 26C62.
 
+### Durable publication, row versions and typed relational execution, 22 December 2026
+
+The [new paired campaign](../../engineering/evidence/native-v3-durable-prefix-2026-12-22/README.md)
+compares public revision `b8a1b470f6a4288131d9521fc84cdfb6b6864d5b`
+with exact candidate manifest `cad0479de3be8c8f68fb798027a8ddf314024215370670ebfb8c35d2357d5cec`.
+The [complete report](../../engineering/evidence/native-v3-durable-prefix-2026-12-22/results.md)
+includes 355 ordinary system observations across 25 profiles and separate
+dedicated measurements. At 1,000,000 rows × 30 BIGINT columns, loading
+reaches 348,206 and 351,519 rows/s in delta and consolidated mode against
+311,477 for the reference. Ordinary commit and checkpoint take 572.14 and
+556.25 ms against 113.25 ms. Peak RSS is 15.06 and 15.58 MiB against
+11.97 MiB. Main-file extent is 129.80 and 240.47 MiB against 89.72 MiB.
+The consolidated extent declines from 259.73 MiB. Warm point latency
+changes from 2.209 and 2.292 µs to 2.792 and 2.708 µs, while the reference
+requires 20.833 µs. At 100,000 rows grouped JOIN improves from 24.36 and
+26.41 ms to 20.22 and 22.44 ms, ahead of the reference's 23.49 ms.
+The eight-reader throughput is 462,050 and 371,230 op/s against 351,281.
+The eight-participant mixed writer reaches 88.26 and 85.05 op/s against
+246.10. The protected gate remains inconclusive on host build 26C91.
+
+The optional installed-prefix and sealed-tail policies keep their own
+measured boundaries. The native protocol witness verifies every SQL cell
+and records requested WAL transfer falling from 187,231,848 bytes to
+208 bytes for the admitted million-row fresh tail, with two additional
+synchronization requests and the same requested main and private bytes.
+This observation is independent of the attributed process I/O and timing.
+
 ### Bound execution, sparse write sets and contiguous TEXT overflow, 22 December 2026
 
 The [paired native campaign](../../engineering/evidence/native-v3-architectural-refinements-2026-12-22/README.md)
@@ -357,7 +384,7 @@ compares the exact alternating-placement baseline at revision
 `d973c77872e37b33c91cf4a1df7c26ce1989d955`. The final candidate manifest is
 `7e996cf1d037825ef6c1045fb31673bd5136d343c6686d86b61848047cee7e53`.
 The offline validator accepted 355 native Release observations across 25
-profiles and recalculated 3,386 statistical rows. The [complete report](../../engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/results.md)
+profiles and recalculated 3,386 statistical rows. The [complete report](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/results.md)
 retains matched ratios, arm medians, observed spread and reproduction.
 
 [Compact resident redo](../adr/0078-v3-compact-resident-wal.md) reduces the

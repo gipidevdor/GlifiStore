@@ -184,8 +184,12 @@ unchanged. [Root epochs](models/v3-root-epochs.md) ·
 
 ## WAL wire records
 
-The WAL is empty or holds one pending transaction. A complete transaction
-has a 128-byte header, the ordered distinct frames, and a 32-byte footer.
+The ordinary WAL is empty or holds one pending transaction. The optional
+retained-redo profile holds a bounded installed prefix, possibly followed
+by one incomplete successor. The optional large fresh-tail intent
+holds one prepared or separately sealed transaction with its full images
+at checked main-file destinations. A complete ordinary or retained redo
+record has a 128-byte header, the ordered distinct frames, and a 32-byte footer.
 The logical complete byte length is `160 + frame_count * (24 + B)`.
 Ordinary mode stores this complete length. Compact resident mode stores
 only the canonical used-page prefixes described below, under the same
@@ -219,7 +223,7 @@ WAL arm. The admitted durable redo governs recovery after reopen.
 | 108 | 1 | Base anchor mode |
 | 109 | 1 | Target anchor mode |
 | 110 | 1 | WAL framing mode (0 full, 1 compact resident) |
-| 111 | 1 | Reserved zero |
+| 111 | 1 | Publication mode (0 ordinary redo, 1 retained prefix, 2 fresh-tail intent) |
 | 112 | 8 | Compact stored frame extent, zero in full mode |
 | 120 | 8 | Reserved zero |
 
@@ -276,18 +280,66 @@ CRC, frame CRC and the ordered CRC have separate domains. The ordered CRC
 detects accidental omissions, substitutions or reordering across the
 transaction. The file contains exactly the declared records.
 
+Retention mode 1 admits alternating targets without renewed or consumed
+Reserve credits. It binds a checked consecutive prefix of at most eight
+records, at most 1 MiB cumulative logical full-record bytes and physically
+padded extent, further limited by the actual WAL quota. Each record starts
+at a 16 KiB boundary and uses checked zero padding after its footer. Its
+successor's base is exactly the preceding target. A short incomplete
+successor has no publication authority. A malformed complete record or
+noncanonical padding rejects. See [retained redo prefix](models/v3-retained-redo-prefix.md).
+
+Publication mode 2 admits a single fresh-tail intent for an alternating
+target. Its exact full-image count equals the target high-water minus
+the base high-water. The fresh RootSet is the final address. The checked
+base and target allocation ledgers and Reserve credit sets are empty.
+The current optional public dispatch begins at 4,096 frames. At final
+preparation, a fresh root is preferred only within the already admitted
+main and WAL allowances, and ordinary root reuse remains available.
+
+The prepared metadata consists of the original 128-byte header followed
+directly by the original 32-byte footer. Its ordered CRC32C covers the
+header and complete virtual ordered frames. Physical zero padding extends
+the prepared metadata to the 16 KiB boundary before its full
+synchronization. The logical full-record quota still governs admission.
+Only after the actual complete fresh tail has been checked and fully
+synchronized does the writer append this 48-byte commit seal at offset
+16384.
+
+| Seal offset | Bytes | Field |
+| --- | ---: | --- |
+| 0 | 8 | ASCII GLIFCOM3 |
+| 8 | 8 | Target generation |
+| 16 | 8 | Full logical frame count |
+| 24 | 8 | Target high-water page ID |
+| 32 | 4 | Ordered full-image CRC32C |
+| 36 | 4 | CRC32C of the exact 160 prepared metadata bytes |
+| 40 | 4 | Whole-seal CRC32C, with this field zeroed during calculation |
+| 44 | 4 | Reserved zero |
+
+The complete sealed physical length is 16,432 bytes. Each reached
+padding byte must be zero and a short seal must match the prefix of its
+exact canonical bytes. The entire sealed intent is the recovery authority
+for the already synchronized main tail. A malformed complete intent,
+an inappropriate publication or framing mode, or additional bytes reject.
+See [fresh-tail intent](models/v3-tail-intent.md).
+
 ## Publication and WAL classification
 
 The existing serialized commit authority prepares all after-images, allocation
 evidence and target RootSet before arm. Large catalog plans retain a bounded
 resident prefix and stage their after-images in a private, unlinked file.
-Both sources use the same WAL encoding and recovery protocol.
+Both owners use the same logical frame checks and allocation authority.
+The admitted physical publication mode selects its recovery protocol.
 [Private commit staging](models/v3-private-commit-staging.md)
 
 Validate target bounds, frames and resources before the native writes.
-A pre-arm rejection preserves the acknowledged state and durable files.
+A pre-arm rejection preserves the acknowledged generation. Retirement of an
+already installed prefix can settle its sidecar before a new transaction arms.
 Once armed the owner poisons on a returned write or sync failure and reports
 `indeterminate`. Ordinary calls require a successful reopen before retry.
+
+For ordinary complete redo, perform these ordered transfers.
 
 1. Truncate the WAL, write the header, frames and footer, then synchronize it.
 2. Apply the complete page after-images to main. Write the first target
@@ -306,6 +358,27 @@ with the intervening main syncs. Repair the invalid or stale slot first if
 present. With one base and one target, preserve the target while replacing
 the base. The recovered stable pair contains equal target anchors.
 [ADR 0075](../adr/0075-v3-alternating-durable-anchors.md).
+
+In the admitted retained profile, the complete consecutive record is
+appended to the installed prefix and the WAL is synchronized before home
+installation. The target parity anchor and complete after-images are still
+fully synchronized before acknowledgement. Retirement is then deferred.
+Explicit checkpoint, quota pressure or an ineligible successor retires the
+installed prefix under the same writer authority. The installed home
+boundary makes a returned retirement failure definite and retryable; no
+new record can arm until the pending empty synchronization succeeds.
+[ADR 0081](../adr/0081-v3-retained-redo-prefix.md).
+
+For the admitted fresh-tail intent, fully synchronize the prepared
+aligned intent, transfer and recheck the complete fresh main tail and
+synchronize its data, append and synchronize the commit seal, write and
+synchronize the target parity anchor, and retire and synchronize WAL.
+A successful acknowledgement completes five full synchronization requests,
+with complete main images transferred once. The existing stable base
+addresses remain intact before and after the seal. A retained prefix
+must be drained before a new intent can arm. All other shapes retain
+their ordinary publication contract.
+[ADR 0084](../adr/0084-v3-tail-intent.md).
 
 ### Checked frame transfers
 
@@ -352,8 +425,11 @@ existing typed outcome for the stage.
 | WAL state | Guards and outcome |
 | --- | --- |
 | Empty or absent | Require two equal valid anchors or, with an existing WAL, an adjacent alternating pair at its required parity with the exact preceding anchor bound by the selected RootSet. Require exact stable main extent and a valid selected RootSet boundary. Open that generation. A divergent pair requires its existing WAL sidecar. |
-| Incomplete | A short header or a valid header with a declared extent larger than the file is uncommitted. Require the admitted stable pair, exact stable main extent and a valid selected RootSet boundary. A reached complete header must bind to the exact selected base anchor. Retire only after this admission. |
+| Incomplete | A short header, incomplete ordinary redo, or short prepared intent metadata/padding requires the exact unchanged base. Require the admitted stable pair, exact stable main extent and a valid selected RootSet boundary. A reached complete header must bind to the exact selected base anchor. Retire only after this admission. |
 | Complete | At least one valid anchor must exactly match base or target. The additional admissible valid peer is the alternating base's exact persisted predecessor while that base anchors its parity slot. Validate the complete archive, base and target extent, consumed allocation authority and target RootSet overlay before writes, including the exact predecessor relation for alternating targets. Synchronize the WAL, replay and repair both anchors in the prescribed order. Replaying an applied transaction repeats the exact target safely. |
+| Retained prefix | Validate the bounded canonical records, padding, exact consecutive base/target bindings and unchanged credit authority. The newest complete record and its exact predecessor bind the admitted current main boundaries. Replay the newest record using the ordinary checks, repair anchors and retire the entire sidecar. A short suffix is admitted only at the checked append boundary. |
+| Prepared fresh-tail intent | Require both original stable base anchors, the exact base boundary and empty allocation authority, and an observed main extent between the exact base and target lengths. An absent or canonical short commit seal has provisional-tail authority only. Truncate to the base extent, synchronize main, then retire and synchronize the intent. |
+| Sealed fresh-tail intent | Require the exact target extent, ordinary complete-record anchor binding, untouched actual base and predecessor, every fresh target page in exact qualified order, the complete sealed digest and exact target boundary. Verify all before mutation. Synchronize the checked intent and main data, repair and synchronize both target anchors, then retire the WAL. Missing or damaged sealed data rejects. |
 
 Two destroyed anchors cannot be reconstructed from WAL alone. A stable
 pair with one damaged anchor and no complete WAL also fails admission in

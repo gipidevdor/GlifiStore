@@ -322,6 +322,9 @@ class PagedTableCursor {
     /// Decode the next complete row in increasing RowId order. The first error closes the source.
     [[nodiscard]] Result<std::optional<Row>> next();
 
+    /// Reuse a private complete row destination. Its contents are usable only after true.
+    [[nodiscard]] Result<bool> next_into(Row& result);
+
     /// Decode all columns of the next dense BIGINT row into checked, caller-owned scratch.
     [[nodiscard]] Result<bool> next_dense_bigints(std::span<std::int64_t> output);
 

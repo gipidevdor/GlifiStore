@@ -23,8 +23,8 @@ struct PagedDmlTable {
     std::size_t rows;
     std::size_t base_rows;
     std::uint64_t row_id_high_water;
-    /// True only when the current source has a checked physical BIGINT segment.
-    bool consolidated_bigint_segment = false;
+    /// True only when the current source has a checked physical column segment.
+    bool physical_segment = false;
 };
 
 struct PagedDmlPoint {
@@ -95,6 +95,12 @@ struct PagedPointDelete {
 [[nodiscard]] Result<std::optional<PagedPointDelete>>
 prepare_paged_point_delete(const PagedDmlTable& table, const sql::Delete& statement,
                            std::span<const Value> parameters, const PagedDmlPrimaryProbe& probe);
+
+/// Own the original matches of an admitted bounded, fixed-work primary DELETE range.
+[[nodiscard]] Result<std::optional<std::vector<PagedWriteRow>>>
+prepare_paged_range_delete(const PagedDmlTable& table, const sql::Delete& statement,
+                           std::span<const Value> parameters, const PagedDmlPrimaryProbe& probe,
+                           std::size_t max_keys);
 
 /// Append only incoming rows to a private table with an already checked prefix and fitting RowIds.
 [[nodiscard]] Result<PagedDmlResult>

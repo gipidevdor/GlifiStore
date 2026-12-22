@@ -4,6 +4,26 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-NATIVE-V3-DURABLE-PREFIX-20261222",
+      "directory": "engineering/evidence/native-v3-durable-prefix-2026-12-22",
+      "accepted_source_manifest": "candidate-source-sha256.txt",
+      "results": [
+        "paired-raw.jsonl.gz",
+        "paired-summary.csv",
+        "durable-raw.jsonl",
+        "durable-summary.csv",
+        "prepared-raw.jsonl",
+        "prepared-summary.csv",
+        "bulk-raw.jsonl",
+        "bulk-summary.csv",
+        "typed-raw.jsonl",
+        "typed-summary.csv",
+        "compound-raw.jsonl",
+        "compound-summary.csv"
+      ],
+      "accepted_source": "sha256:cad0479de3be8c8f68fb798027a8ddf314024215370670ebfb8c35d2357d5cec"
+    },
+    {
       "evidence_id": "GFS-EVID-NATIVE-V3-ARCHITECTURAL-REFINEMENTS-20261222",
       "directory": "engineering/evidence/native-v3-architectural-refinements-2026-12-22",
       "accepted_source_manifest": "candidate-source-sha256.txt",
@@ -14,16 +34,6 @@
         "reclamation-summary.csv"
       ],
       "accepted_source": "sha256:16a3ad757d4fa6e44a8495631c8d363f628a4f9fdf2c2cc4ef389b0fa3e1930c"
-    },
-    {
-      "evidence_id": "GFS-EVID-NATIVE-V3-COMPACT-REDO-REUSE-20261222",
-      "directory": "engineering/evidence/native-v3-compact-redo-reuse-2026-12-22",
-      "accepted_source_manifest": "candidate-source-sha256.txt",
-      "results": [
-        "paired-raw.jsonl.gz",
-        "paired-summary.csv"
-      ],
-      "accepted_source": "sha256:7e996cf1d037825ef6c1045fb31673bd5136d343c6686d86b61848047cee7e53"
     }
   ]
 }

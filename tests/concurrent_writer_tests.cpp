@@ -797,10 +797,10 @@ void consolidation_skips_unselected_tables(const Scratch& scratch) {
             DatabaseOptions options{.max_workers = 4, .enable_catalog_wide_consolidation = catalog_wide};
             options.parallel_thresholds.catalog_consolidation_min_cells = 1;
             options.parallel_thresholds.consolidation_min_rows = 1;
-            const auto check_values = [](const Database& database) {
+            const auto check_values = [durable](const Database& database) {
                 require(scalar(database, "SELECT value FROM fixed_rows WHERE id = 1") == 11 &&
                             scalar(database, "SELECT SUM(value) FROM column_base") == 41 &&
-                            scalar(database, "SELECT SUM(value) FROM active_delta") == 210,
+                            scalar(database, "SELECT SUM(value) FROM active_delta") == (durable ? 1109 : 210),
                         "consolidation and both disjoint writes preserve exact values");
             };
             {
@@ -828,8 +828,12 @@ void consolidation_skips_unselected_tables(const Scratch& scratch) {
                 require(row_writer.commit().has_value(), "real consolidation preserves a skipped ROW writer");
                 require(column_writer.commit().has_value(),
                         "real consolidation preserves a writer on an already consolidated COLUMN");
-                rejects(eligible_writer.commit(), ErrorCode::conflict,
-                        "a selected table retains the consolidation revision conflict");
+                if (durable) {
+                    success(eligible_writer.commit());
+                } else {
+                    rejects(eligible_writer.commit(), ErrorCode::conflict,
+                            "ordinary resident table retains the consolidation revision conflict");
+                }
                 require(scalar(reader, "SELECT value FROM fixed_rows WHERE id = 1") == 10 &&
                             scalar(reader, "SELECT SUM(value) FROM column_base") == 20 &&
                             scalar(reader, "SELECT SUM(value) FROM active_delta") == 210,

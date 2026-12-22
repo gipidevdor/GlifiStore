@@ -1,0 +1,9 @@
+[1/4] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/paged/replay.cpp.
+[1/4] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/paged/replay.cpp.
+[2/4] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/paged/wire.cpp.
+[2/4] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/paged/wire.cpp.
+[3/4] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/paged/file.cpp.
+[3/4] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/paged/file.cpp.
+[4/4] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/platform/paged_file_open.cpp.
+[4/4] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/platform/paged_file_open.cpp.
+Suppressed 8 warnings (8 NOLINT).

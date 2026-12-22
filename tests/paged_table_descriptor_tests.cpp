@@ -214,6 +214,47 @@ void consolidated_prefix() {
             "the prefix cannot exceed the number of issued identities");
 }
 
+/// Check the exact separate logical revision body and its canonical ordinary successors.
+void logical_table_revision() {
+    auto table = kTable;
+    table.consolidated_rows = 123;
+    require(table.data_revision() == table.revision, "old descriptor has implicit revision equality");
+    table.advance_layout_revision(21);
+    require(table.revision == 21 && table.data_revision() == 20, "pure placement retains the data revision");
+    std::array<std::byte, 120> body{};
+    const auto ordinary = oracle(std::byte{3});
+    std::ranges::copy(ordinary, body.begin());
+    put(body, 4, std::uint16_t{3});
+    put(body, 24, std::uint64_t{21});
+    put(body, 104, std::uint64_t{123});
+    put(body, 112, std::uint64_t{20});
+    const auto page = take(paged::encode_table_descriptor(kPage, kDatabase, table));
+    require(page == take(paged::encode_page(paged::PageKind::catalog, kPage, kDatabase, body)) &&
+                take(paged::decode_table_descriptor(page, kPage, kDatabase, table.table_id)) == table,
+            "separated revision uses the exact canonical version-three body");
+    for (const auto invalid : std::array<std::uint64_t, 4>{0, 13, 21, 22}) {
+        put(body, 112, invalid);
+        const auto malformed = take(paged::encode_page(paged::PageKind::catalog, kPage, kDatabase, body));
+        rejects(paged::decode_table_descriptor(malformed, kPage, kDatabase, table.table_id),
+                ErrorCode::corruption, "separated body requires an older positive data revision");
+    }
+    table.advance_layout_revision(24);
+    require(table.data_revision() == 20, "repeated layout changes do not revise the logical table");
+    table.advance_logical_revision(25);
+    const auto logical = take(paged::encode_table_descriptor(kPage, kDatabase, table));
+    require(table.logical_revision == 0 && table.data_revision() == 25 &&
+                take(paged::decode_page(logical)).payload_size == 112 &&
+                take(paged::decode_table_descriptor(logical, kPage, kDatabase, table.table_id)) == table,
+            "logical mutation returns to the canonical implicit-equality body");
+    table.logical_revision = 26;
+    rejects(paged::encode_table_descriptor(kPage, kDatabase, table), ErrorCode::invalid_argument,
+            "a data revision cannot exceed its physical revision");
+    table.logical_revision = 20;
+    table.consolidated_rows = 0;
+    rejects(paged::encode_table_descriptor(kPage, kDatabase, table), ErrorCode::invalid_argument,
+            "separated revision requires a consolidated placement");
+}
+
 /// Checks that an issuance plan requires a positive count.
 void row_id_issuance() {
     const auto first = take(paged::plan_row_ids(0, 3));
@@ -238,6 +279,7 @@ int main() {
         table_round_trip();
         rejected_fields();
         consolidated_prefix();
+        logical_table_revision();
         row_id_issuance();
         std::cout << "paged table descriptor and RowId issuance checks passed\n";
         return 0;

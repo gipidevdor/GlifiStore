@@ -17,7 +17,7 @@ class NativeFile;
 
 namespace glifistore::storage::paged {
 
-enum class WalState { empty, incomplete, complete };
+enum class WalState { empty, incomplete, complete, intent_prepared, intent_sealed };
 
 inline constexpr std::size_t kLargeStagedCommitFrames = 32;
 
@@ -29,6 +29,8 @@ struct WalFrameLocations {
     std::array<std::uint64_t, kRootCreditLimit> reclaimed_ids{};
     std::size_t reclaimed_count{};
     std::array<std::uint64_t, kCompactWalMaxFrames + 1> compact_offsets{};
+    // Exact admitted record start. Compact offsets remain relative to this coordinate.
+    std::uint64_t record_offset{};
 
     /// Borrow only the consumed credit IDs established by the WAL scan.
     [[nodiscard]] std::span<const std::uint64_t> reused() const noexcept {
@@ -49,6 +51,9 @@ struct WalScan {
     WalState state;
     std::optional<WalHeader> header;
     WalFrameLocations locations{};
+    std::optional<RootSet> retained_roots{};
+    std::optional<RootSet> retained_base_roots{};
+    std::optional<std::uint32_t> intent_crc{};
 };
 
 /// Recover a checked positional ID from the reused prefix and complete fresh tail.

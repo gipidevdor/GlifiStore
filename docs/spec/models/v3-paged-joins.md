@@ -11,8 +11,8 @@ a relational FROM tree or expression subquery uses one checked snapshot.
 | --- | --- | --- |
 | Bound arguments | Retain one issued epoch and admit a SELECT lane with shared file access. Resolve the left and right schema through checked catalog pages. Expose both schemas to the ordinary JOIN and SELECT binder. | The ordinary plan owns resolved slots and result labels. Neither source has visited a row page. An admitted zero FETCH can finish here. |
 | Sources | Read checked live locators in RowId order. Stage each exact typed row in its source owner. Self joins use the same staged source. A terminal fixed-width product count takes both checked live locator counts without acquiring row payloads. | Ready sources have an exact size. A source fault releases private state and produces no output. |
-| Prefix | Borrow a resident row after staging finishes. The stage can retain up to 128 KiB of admitted native rows, counting row descriptors, value allocation capacities and TEXT capacity with its terminator. | Small stages can finish without acquiring a temporary file. |
-| Promote | The next exact row exceeds the resident allowance. Open one private scratch descriptor and append every retained row in encounter order. Settle the new row after the prefix and release the resident payload. | The completed stage owns frame offsets by encounter ordinal. It does not return to resident mode. A partial write releases the private staged relation. |
+| Prefix | Borrow a resident row after staging finishes. The stage can retain up to 128 KiB of admitted native row capacity, counting its complete descriptor owner, value allocation capacities and TEXT capacity with its terminator, under the [statement-local shared credit](operator-memory-authority.md#implemented-statement-local-resident-relational-row-admission). | Small stages can finish without acquiring a temporary file. |
+| Promote | The next exact row cannot acquire its local and shared resident allowance. Open one private scratch descriptor and append every retained row in encounter order. Settle the new row after the prefix and release the resident payload. | The completed stage owns frame offsets by encounter ordinal. It does not return to resident mode. A partial write releases the private staged relation. |
 | Join | Use the ordinary matcher, key order, NULL extension and guarded output admission on the two source owners. Append the complete admitted intermediate row or use the existing terminal cardinality witness. | The JOIN output has the ordinary encounter order, work, cell and payload extent. It is complete before evaluating a downstream filter, projection or result window. |
 | Derived operand | Bind its SELECT in the ordinary local or lateral scope. Execute the prepared SELECT when its operand is demanded, with a paged result owner for the accepted rows. Apply DISTINCT, ordering, OFFSET and FETCH before the bag can supply the next operator. | The completed result owns the exact visible cells and encounter order. Retire the operand after the consuming stage. |
 | Dependent operand | Admit the next supplying row to the statement work counter, then install its active correlation frame. Execute the right SELECT and finish its private result before testing ON or USING. | Consume matching candidates in order or admit the ordinary NULL extension. Release the right result and frame before advancing left. Small right results use the same fixed resident prefix as other private relations. |
@@ -51,6 +51,62 @@ its dependent operator borrows the rows. Row and directory admission use
 the exact same logical frame boundaries and private coordinate checks.
 The transferred portion and admitted encoded tail jointly own the frame
 bytes until the stage retires.
+
+## Fixed-width typed source batches
+
+The complete checked nonnullable BIGINT source need not encode a row tag,
+width, or frame checksum for each encounter ordinal in scratch storage.
+The already bound source schema fixes its width. After the ordinary resident
+prefix reaches its allowance, use the same checked fixed-width cell pages as
+the private ordering and membership operators. The source's exact completed
+row count owns each admitted prefix of the cell extent. A private page
+retains its block identity, capacity and checksum, independently of any
+persistent page coordinate. The private page bytes encode canonical signed
+coordinates through the explicit little-endian codec. No persistent format
+or database authority changes.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Complete source row admitted by the cursor and within the ordinary resident allowance | Keep the existing resident row representation. | Short, empty and mixed-source shapes retain the ordinary route. |
+| Dense source prefix requires promotion | Admit the fixed width and the maximum checked source cell count before allocating the private page windows. Copy every resident row in encounter order into its corresponding run of cells. | The same completed prefix; retire its resident owners before evaluating further rows. |
+| Reached complete dense row after promotion | Borrow the checked signed stream or span that the source cursor has validated. Decode once into fixed-width native scratch where needed, append its contiguous cells across checked page boundaries and advance the private row count only on complete success. | Immutable source row at its original encounter ordinal, with ordinary primary identity and monotonicity checks unchanged. |
+| Borrow row or cell from completed source | Check its admitted ordinal and width and read all cells of that exact row using the private page owner. Cache that complete typed row until the next requested ordinal. | Ordinary BIGINT cells, including signed extremes, borrowed or copied at the existing expression boundary. A failed transfer publishes no cached row. |
+| Rejection or completion | Release every private window, backing descriptor and row cache. | No database changes, incomplete intermediate or surviving source borrow. |
+
+An indexed dense source's cursor checks its row, cell and payload allowance
+before yielding each row. Its fixed-width private pages admit at most the
+existing one-million-row and thirty-million-cell bounds. A promotion that
+cannot acquire the optional typed page owner may use the ordinary checked
+row spool before copying any prefix data. Once a representation accepts a
+prefix, transfer failure rejects the statement. A span operation checks its
+entire cell interval before deriving addresses. A read or write across a page
+boundary may change private scratch on physical failure; the source publishes
+its row count or cached ordinal only after all cells succeed. It does not expose
+partial data. A page eviction checks the block identity and checksum on the
+whole reloaded page. A current resident page is still the exact private owner.
+
+For R admitted rows and W fixed lanes with R·W <= the cursor cell bound,
+promotion and later staging each visit O(R·W) cells overall. An encounter
+ordinal identifies the row's first cell by checked multiplication, and both
+read and append work are O(W) with at most ceil(W/P)+1 acquisitions for a
+page capacity P. Sequential transfer is O(ceil(R·W/P)) pages plus the
+bounded resident tail. Arbitrary access can fault O(ceil(W/P)+1) pages per
+row. The page-presence ledger has one bit per possible page, fixed by the
+admitted maximum before source traversal. Resident transfer windows and the
+one decoded row remain bounded independently of R. The total retained scratch
+extent is O(R·W) cells plus page headers and a partial page. The ordinary
+fallback copies at most the resident prefix after acquisition failure, without
+repeating checked file traversal. Mixed, nullable and forward-only sources
+continue to use the ordinary row owner. Scratch I/O, allocation and
+corruption errors retain their own physical outcomes. Logical SQL work,
+comparison debit, first SQL failure, match order and result limits remain
+with the same matcher and downstream evaluator.
+
+Verify complete span operations through partial page tails, page eviction,
+empty spans, signed extrema and out-of-extent writes before address derivation.
+Compare memory and durable queries for spilled dense sources, repeated
+self-joins, consolidated sources and existing generic fallback. Measure
+latency, process memory and scratch writes against the preceding source.
 
 ## Fixed-width pair coordinates
 

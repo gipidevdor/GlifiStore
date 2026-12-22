@@ -9,6 +9,7 @@
 #include "core/memory_primary_key.hpp"
 #include "core/sql_row_ids.hpp"
 #include "core/table_columns.hpp"
+#include "execution/resident_operator_rows.hpp"
 #include "glifistore/concurrency/immutable_publication.hpp"
 #include "glifistore/concurrency/parallel_executor.hpp"
 #include "glifistore/database.hpp"
@@ -387,6 +388,7 @@ struct DatabaseState {
     // Exactly max_workers lanes for a durable owner, and no allocation for memory-only owners.
     // The writer uses the first lane's binding cache only under exclusive file access.
     std::unique_ptr<PagedReadLane[]> paged_reads;
+    ResidentOperatorPool relational_rows;
     // Admission evidence is scoped to the file and exact anchor under commit_mutex.
     std::optional<PagedCatalogExtent> paged_catalog_extent;
     // Shared private preparations serialize checkpoint-cache admission. Exclusive
@@ -444,6 +446,8 @@ struct TransactionState {
     std::shared_ptr<PagedWorkingCatalog> paged_working;
     std::set<std::string, std::less<>> observed_tables;
     std::set<std::string, std::less<>> written_tables;
+    // Narrow V3 row-version validation is admitted only by successful exact-hit UPDATEs.
+    bool exact_hit_updates_only = true;
 };
 
 [[nodiscard]] std::vector<Row> materialize(const Table& table);
@@ -524,7 +528,8 @@ using PagedSelectOverlay = std::function<std::optional<PagedSelectTable>(std::st
 run_paged_query(const storage::paged::File& file, std::shared_ptr<const storage::paged::RootEpoch> epoch,
                 const sql::Select& statement, std::span<const Value> parameters, PagedJoinRangeCache& ranges,
                 const PagedOrderedRangeCache& ordered_ranges, PagedTableBindingCache& bindings,
-                QueryPageState* page_state = nullptr, const PagedSelectOverlay* overlay = nullptr);
+                ResidentOperatorPool& resident_pool, QueryPageState* page_state = nullptr,
+                const PagedSelectOverlay* overlay = nullptr);
 /// Admit bound values before the caller opens a page-backed source.
 [[nodiscard]] Result<void> validate_select_parameters(std::span<const Value> parameters);
 /// Consume the checked cursor and previously admitted bound values.

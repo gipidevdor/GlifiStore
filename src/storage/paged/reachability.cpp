@@ -64,7 +64,7 @@ class TableGraph {
 
     [[nodiscard]] Result<void> walk() {
         if (!table_.segment_manifest.is_null()) {
-            auto segment = BigintSegmentReader::open(anchor_, table_, schema_.columns, read_);
+            auto segment = ColumnSegmentReader::open(anchor_, table_, schema_.columns, read_);
             if (!segment) {
                 return std::unexpected(std::move(segment.error()));
             }
@@ -207,7 +207,7 @@ class TableGraph {
     PageImage record_page_;
     PageRef record_ref_;
     std::optional<RowPageView> records_;
-    std::optional<BigintSegmentReader> segment_;
+    std::optional<ColumnSegmentReader> segment_;
     std::uint64_t previous_row_{};
 };
 

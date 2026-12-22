@@ -439,7 +439,7 @@ class TableRecordReader {
 };
 
 /// Apply the same typed payload bound to rows owned by a column segment.
-[[nodiscard]] Result<Row> read_segment_row(paged::BigintSegmentReader& segment,
+[[nodiscard]] Result<Row> read_segment_row(paged::ColumnSegmentReader& segment,
                                            const paged::RowDirectoryEntry& entry, std::size_t byte_budget) {
     auto row = segment.row(entry);
     if (!row) {
@@ -489,7 +489,7 @@ class TableScan {
     const PagedCatalogVisitor& visitor_;
     CatalogRecovery* const recovery_;
     const std::size_t inline_bigint_width_;
-    std::optional<paged::BigintSegmentReader> segment_;
+    std::optional<paged::ColumnSegmentReader> segment_;
     std::optional<std::size_t> key_column_;
     std::vector<Value> previous_composite_key_;
     paged::PrimaryIndexBinding index_binding_{};
@@ -516,7 +516,7 @@ class TableScan {
         return corrupt("paged table has a primary index without a key column");
     }
     if (!table_.segment_manifest.is_null()) {
-        auto segment = paged::BigintSegmentReader::open(anchor_, table_, schema_.columns, read_);
+        auto segment = paged::ColumnSegmentReader::open(anchor_, table_, schema_.columns, read_);
         if (!segment) {
             return std::unexpected(std::move(segment.error()));
         }
@@ -1844,7 +1844,7 @@ struct PagedTableCursor::Impl {
     [[nodiscard]] Result<void> bind_segment() {
         if (!segment) {
             auto opened =
-                paged::BigintSegmentReader::open(epoch->anchor(), table, schema().columns, checked_reader);
+                paged::ColumnSegmentReader::open(epoch->anchor(), table, schema().columns, checked_reader);
             if (!opened) {
                 return std::unexpected(std::move(opened.error()));
             }
@@ -1937,15 +1937,40 @@ struct PagedTableCursor::Impl {
         return std::move(*row);
     }
 
-    [[nodiscard]] Result<std::optional<Row>> advance() {
+    [[nodiscard]] Result<bool> advance_into(Row& result) {
         auto record = next_record();
         if (!record) {
             return std::unexpected(std::move(record.error()));
         }
         if (!*record) {
-            return std::nullopt;
+            return false;
         }
-        return decode_record(**record).transform([](Row&& row) { return std::optional{std::move(row)}; });
+        const auto& located = **record;
+        if (!located.image) {
+            // The complete checked segment row establishes its canonical tagged extent during projection.
+            auto bytes = segment->row_into(located.entry, result);
+            if (!bytes) {
+                return std::unexpected(std::move(bytes.error()));
+            }
+            if (*bytes > row_budget()) {
+                return limit("paged column row exceeds its byte budget");
+            }
+            if (auto admitted = admit_checked_extent(*bytes); !admitted) {
+                return std::unexpected(std::move(admitted.error()));
+            }
+            remember_location(located);
+            // Segment schemas cannot supply the ordinary row-backed TEXT observation.
+            text_order_observation.reset();
+            return true;
+        }
+        // A row-backed record has its own checked owning decoder, including overflow and TEXT.
+        result = Row{};
+        auto row = decode_record(located);
+        if (!row) {
+            return std::unexpected(std::move(row.error()));
+        }
+        result = std::move(*row);
+        return true;
     }
 
     /// Settle the ordinary catalog charges after verifying the complete record.
@@ -2580,7 +2605,7 @@ struct PagedTableCursor::Impl {
     paged::RowValueOverflowReader overflow_reader;
     paged::RowValueOverflowReader contiguous_reader;
     std::unique_ptr<TableRecordReader> records;
-    std::optional<paged::BigintSegmentReader> segment;
+    std::optional<paged::ColumnSegmentReader> segment;
     std::optional<paged::RowDirectoryCursor> directory;
     std::optional<std::vector<std::size_t>> projection;
     std::optional<std::vector<std::int64_t>> projected_inline_values;
@@ -2808,14 +2833,21 @@ Result<std::optional<std::uint64_t>> PagedTableCursor::find_staged_primary_ident
     return impl_->find_staged_primary_identity(key);
 }
 
-Result<std::optional<Row>> PagedTableCursor::next() try {
+Result<std::optional<Row>> PagedTableCursor::next() {
+    Row result;
+    return next_into(result).transform([&](bool found) -> std::optional<Row> {
+        return found ? std::optional{std::move(result)} : std::nullopt;
+    });
+}
+
+Result<bool> PagedTableCursor::next_into(Row& result) try {
     if (!impl_ || impl_->state == Impl::State::rejected) {
         return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
     }
     if (impl_->state == Impl::State::ended) {
-        return std::nullopt;
+        return false;
     }
-    auto next = impl_->advance();
+    auto next = impl_->advance_into(result);
     if (!next) {
         impl_->finish(Impl::State::rejected);
     } else if (!*next) {
@@ -2825,7 +2857,9 @@ Result<std::optional<Row>> PagedTableCursor::next() try {
     return next;
 } catch (const std::bad_alloc&) {
 
-    impl_->finish(Impl::State::rejected);
+    if (impl_) {
+        impl_->finish(Impl::State::rejected);
+    }
     return limit("cannot allocate paged table row");
 }
 
@@ -2988,7 +3022,7 @@ PagedTableCursor::constructed_range(const DenseBigintRange& range) const noexcep
         }
         const auto data_reads = table.consolidated_rows == 0
                                     ? std::uint64_t{rows}
-                                    : paged::bigint_segment_unary_replay_page_bound(rows) * width;
+                                    : paged::column_segment_unary_replay_page_bound(rows) * width;
         if (data_reads > available - directory_reads) {
             return std::nullopt;
         }
@@ -3048,9 +3082,9 @@ std::optional<std::vector<Row>> PagedTableCursor::read_constructed_range(const D
         return rows;
     }
     TableRecordReader records(epoch.anchor().identity, read, record_page);
-    std::optional<paged::BigintSegmentReader> segment;
+    std::optional<paged::ColumnSegmentReader> segment;
     if (table.consolidated_rows != 0) {
-        auto opened = paged::BigintSegmentReader::open(epoch.anchor(), table, impl_->schema().columns, read);
+        auto opened = paged::ColumnSegmentReader::open(epoch.anchor(), table, impl_->schema().columns, read);
         if (!opened) {
             return std::nullopt;
         }
@@ -3473,7 +3507,7 @@ bool PagedTableCursor::completed_projected_replay_fits() const noexcept {
     const auto reached = impl_->initial_page_reads - remaining;
     // The full first pass bounds directory and record reads. Bound segment requests separately
     // because the retained nested frames can have a different miss sequence on replay.
-    return reached <= remaining && paged::bigint_segment_unary_replay_page_bound(
+    return reached <= remaining && paged::column_segment_unary_replay_page_bound(
                                        impl_->table.consolidated_rows) <= remaining - reached;
 }
 

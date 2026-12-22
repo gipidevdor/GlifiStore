@@ -107,10 +107,11 @@ canonicalizes identifiers before the tree comparison. Long names may
 reference their complete bytes in the validated schema stream. The
 fixed-width prefix suffices whenever it determines the comparison.
 
-A table descriptor stores the stable TableId, schema version, latest
-logical table revision, requested storage mode, RowId high water and
-typed roots. Its role body is 104 bytes, or 112 bytes when it stores a
-positive consolidated prefix. It binds the immutable schema and the
+A table descriptor stores the stable TableId, schema version, physical
+table revision, requested storage mode, RowId high water and typed roots.
+Its role body is 104 bytes, 112 bytes when it stores a positive consolidated
+prefix, or 120 bytes when pure placement retains a distinct older logical
+revision. It binds the immutable schema and the
 optional row-directory, unary physical index and segment roots.
 The schema is recovered from a separately validated stream. The descriptor
 defines the identity and extent of the table's storage placement.
@@ -348,10 +349,14 @@ specifies the new descriptor, range admission and graph ownership.
 A ROW table retains its rows in the delta. COLUMN and HYBRID accept writes
 through the delta and support explicit consolidation. AUTO is reserved
 and currently yields an unsupported-operation error. The logical column prefix is in RowId
-encounter order. A physical column segment requires the exact BIGINT
-schema and the storage planner's checked frame admission. Other schemas
-or layouts can retain physical row records, including after logical
-consolidation.
+encounter order. A physical column segment requires an admitted exact
+coordinate schema and the storage planner's checked frame admission.
+The original BIGINT modes and the mixed fixed-coordinate mode cover
+nullable BIGINT, BOOLEAN, DATE, DECIMAL, temporal and interval values.
+The mixed mode binds each reached column group to the declared schema type,
+precision and coordinate domain. TEXT and REAL combinations retain the
+row-backed placement. Other ineligible layouts can also retain physical
+row records after logical consolidation.
 
 An immutable column segment has a manifest bound to table, schema and
 segment identities. A column directory maps logical slots to validated physical pages. A row witness supplies the RowId and row version for the
@@ -638,7 +643,7 @@ and [publication model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/
 
 @image html book-storage-commit.svg "Figure 4.3. Mirrored durable acknowledgment and error transitions."
 
-The WAL represents at most one pending redo transaction. A complete wire
+The ordinary WAL represents at most one pending redo transaction. A complete wire
 stream comprises a 128-byte header binding the base and target anchors
 to one database identity, distinct frames ordered by physical address,
 and a 32-byte footer binding the target generation, frame count and
@@ -671,6 +676,16 @@ installation retain their ordinary contract. The mode binds the exact
 stored extent in the checked header and restricts the selection to at
 most 32 frames with at least one page of savings. See the
 [compact resident model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-compact-resident-wal.md).
+
+The optional installed-prefix profile adds a checked retention discriminator
+and aligns each of at most eight complete records to a 16 KiB boundary.
+Both physical and logical cumulative bytes are limited to 1 MiB. The
+newest acknowledged generation has fully synchronized home after-images
+and parity anchor. WAL retirement is decoupled from each small commit,
+but remains synchronized at explicit checkpoint or capacity pressure.
+Recovery validates the consecutive records, zero padding, exact base
+binding and credit authority before applying the newest complete record.
+See [ADR 0081](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0081-v3-retained-redo-prefix.md).
 
 ### Inductive invariant in the mirrored profile
 

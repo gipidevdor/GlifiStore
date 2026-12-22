@@ -584,7 +584,7 @@ struct SegmentFixture {
         };
     }
 
-    [[nodiscard]] static paged::BigintSegmentBlockSource data_source() {
+    [[nodiscard]] static paged::ColumnSegmentBlockSource data_source() {
         return [](std::uint64_t first, std::uint32_t column, std::span<std::int64_t> values,
                   std::span<std::uint64_t> validity) -> glifistore::Result<void> {
             for (std::size_t lane = 0; lane < values.size(); ++lane) {
@@ -605,6 +605,184 @@ struct SegmentFixture {
     std::size_t data_reads = 0;
 };
 
+/// Exercise exact typed coordinates, NULLs, type-tag binding and later malformed lanes.
+void durable_typed_coordinate_segment() {
+    using namespace glifistore;
+    const std::array columns{
+        Column{"id", SqlType::bigint, true, false},
+        Column{"flag", SqlType::boolean},
+        Column{"day", SqlType::date, false, false},
+        Column{.name = "instant",
+               .type = SqlType::timestamp,
+               .nullable = false,
+               .fractional_seconds_precision = 3},
+        Column{.name = "amount", .type = SqlType::decimal, .decimal_precision = 6, .decimal_scale = 2},
+        Column{.name = "clock", .type = SqlType::time, .nullable = false, .fractional_seconds_precision = 0},
+        Column{"zone_time", SqlType::time_with_zone, false, false},
+        Column{"zone_stamp", SqlType::timestamp_with_zone, false, false},
+        Column{"months", SqlType::year_month_interval, false, false},
+        Column{"duration", SqlType::day_time_interval, false, false}};
+    const auto coordinate = [](std::uint64_t ordinal, std::size_t column) -> std::int64_t {
+        const auto row = static_cast<std::int64_t>(ordinal);
+        switch (column) {
+        case 0:
+            return -row;
+        case 1:
+            return row % 2;
+        case 2:
+            return row % 100 - 50;
+        case 3:
+            return -row * 1000;
+        case 4:
+            return row - 500;
+        case 5:
+            return row % 3600 * 1'000'000;
+        case 6:
+            return row * 17;
+        case 7:
+            return row * -37;
+        case 8:
+            return row - 100;
+        default:
+            return row * 999;
+        }
+    };
+    const paged::ColumnSegmentBlockSource source = [&](std::uint64_t first, std::uint32_t column,
+                                                       std::span<std::int64_t> values,
+                                                       std::span<std::uint64_t> validity) -> Result<void> {
+        for (std::size_t lane = 0; lane < values.size(); ++lane) {
+            values[lane] = coordinate(first + lane, column);
+            if (!validity.empty() && (first + lane) % 3 != 1) {
+                validity[lane / 64] |= std::uint64_t{1} << (lane % 64);
+            }
+        }
+        return {};
+    };
+    const auto oracle = [&](std::uint64_t ordinal) -> std::vector<Value> {
+        return {Value{coordinate(ordinal, 0)},
+                ordinal % 3 == 1 ? Value{} : Value{coordinate(ordinal, 1) != 0},
+                Value{take(Date::from_days(static_cast<std::int32_t>(coordinate(ordinal, 2))))},
+                Value{take(Timestamp::from_microseconds(coordinate(ordinal, 3)))},
+                ordinal % 3 == 1 ? Value{} : Value{take(Decimal::from_parts(coordinate(ordinal, 4), 2))},
+                Value{take(Time::from_coordinate(coordinate(ordinal, 5)))},
+                Value{take(TimeWithZone::from_coordinate(coordinate(ordinal, 6)))},
+                Value{take(TimestampWithZone::from_coordinate(coordinate(ordinal, 7)))},
+                Value{take(YearMonthInterval::from_coordinate(coordinate(ordinal, 8)))},
+                Value{take(DayTimeInterval::from_coordinate(coordinate(ordinal, 9)))}};
+    };
+    constexpr auto group_rows = 7 * kBigintColumnBlockRows;
+    constexpr std::uint64_t rows = 4 * group_rows + 5;
+    SegmentFixture packed;
+    const auto manifest = take(paged::write_column_segment(packed.identity, packed.owner, rows, columns,
+                                                           packed.row_source(), source, packed.append()));
+    const auto bound = take(paged::column_segment_page_count(rows, columns.size()));
+    require(packed.pages.size() < bound, "typed packed carriers fit fewer than their ordinary frame bound");
+    const auto read = packed.reader();
+    const auto descriptor = packed.table(manifest, rows);
+    auto segment = take(paged::ColumnSegmentReader::open(packed.anchor(), descriptor, columns, read));
+    for (const auto ordinal : std::array<std::uint64_t, 4>{0, 1, group_rows, rows - 1}) {
+        const auto locator = packed.locator(ordinal);
+        const auto row = take(segment.row(locator));
+        const auto point =
+            take(paged::ColumnSegmentReader::read_point(packed.anchor(), descriptor, columns, read, locator));
+        require(row.values == oracle(ordinal) && point.values == row.values,
+                "typed standalone and packed group coordinates reconstruct the exact logical values");
+        if (const auto* decimal = std::get_if<Decimal>(&row.values[4])) {
+            require(decimal->scale() == 2, "DECIMAL retains the exact declared scale");
+        }
+    }
+    Row reused;
+    reused.values.reserve(columns.size());
+    const auto* destination = reused.values.data();
+    for (const auto ordinal :
+         std::array<std::uint64_t, 9>{0, 1, 2, kBigintColumnBlockRows - 1, kBigintColumnBlockRows,
+                                      kBigintColumnBlockRows + 1, group_rows, rows - 1, 0}) {
+        const auto bytes = take(segment.row_into(packed.locator(ordinal), reused));
+        // The two nullable lanes have present widths 2 and 10; NULL has only its one-byte tag.
+        const std::size_t expected_bytes = ordinal % 3 == 1 ? 70 : 80;
+        require(reused.values == oracle(ordinal) && reused.values.data() == destination &&
+                    bytes == expected_bytes,
+                "reused typed row retains exact tagged bytes, values and capacity across checked tiles");
+    }
+    const std::array<std::size_t, 3> projected{1, 4, 9};
+    Row selected;
+    require(segment.project_row_into(packed.locator(1), projected, selected).has_value() &&
+                selected.values ==
+                    std::vector<Value>{Value{}, Value{}, Value{take(DayTimeInterval::from_coordinate(999))}},
+            "a typed projection retains SQL NULL and exact interval coordinates");
+    expect_error(segment.value(packed.locator(0), 1), ErrorCode::invalid_argument,
+                 "a BOOLEAN coordinate cannot escape through a BIGINT API");
+    std::array<std::int64_t, columns.size()> integers{};
+    expect_error(segment.copy_dense_row(packed.locator(0), integers), ErrorCode::invalid_argument,
+                 "a mixed segment does not admit a dense SQL BIGINT row strategy");
+    require(segment.verify_storage().has_value(),
+            "full typed storage verification checks every carrier and block");
+
+    SegmentFixture short_rows;
+    const auto short_manifest =
+        take(paged::write_column_segment(short_rows.identity, short_rows.owner, 3, columns,
+                                         short_rows.row_source(), source, short_rows.append()));
+    const auto short_descriptor = short_rows.table(short_manifest, 3);
+    const auto short_read = short_rows.reader();
+    const auto flag_image = short_rows.pages.at(2);
+    const auto header = take(paged::decode_page(flag_image));
+    const auto body = std::span{flag_image}.subspan(paged::kPageHeaderBytes, header.payload_size);
+    require(body[44] == std::byte{4} && body[45] == std::byte{},
+            "typed group records the stable BOOLEAN schema tag");
+    std::vector<std::byte> malformed_tag(body.begin(), body.end());
+    malformed_tag[44] = std::byte{5};
+    short_rows.pages.at(2) =
+        take(paged::encode_page(header.kind, header.ref, header.identity, malformed_tag));
+    auto wrong_type =
+        take(paged::ColumnSegmentReader::open(short_rows.anchor(), short_descriptor, columns, short_read));
+    expect_error(wrong_type.row(short_rows.locator(0)), ErrorCode::corruption,
+                 "a group with a valid envelope and mismatched type rejects");
+    auto forged = std::vector<std::byte>(body.first(50).begin(), body.first(50).end());
+    const std::array<std::int64_t, 3> wrong{0, 2, 1};
+    const auto bad_block = take(encode_bigint_column_block({wrong, {}}));
+    forged[48] = static_cast<std::byte>(bad_block.size() & 0xffU);
+    forged[49] = static_cast<std::byte>(bad_block.size() >> 8U);
+    forged.insert(forged.end(), bad_block.begin(), bad_block.end());
+    short_rows.pages.at(2) = take(paged::encode_page(header.kind, header.ref, header.identity, forged));
+    auto bad_lane =
+        take(paged::ColumnSegmentReader::open(short_rows.anchor(), short_descriptor, columns, short_read));
+    expect_error(bad_lane.row(short_rows.locator(0)), ErrorCode::corruption,
+                 "typed tile validation rejects a malformed later BOOLEAN lane before exposing row zero");
+    expect_error(bad_lane.row_into(short_rows.locator(0), reused), ErrorCode::corruption,
+                 "a rejected tile cannot publish its previously decoded row or extent");
+    expect_error(paged::ColumnSegmentReader::read_point(short_rows.anchor(), short_descriptor, columns,
+                                                        short_read, short_rows.locator(0)),
+                 ErrorCode::corruption,
+                 "typed point scratch also validates the complete reached lane domain");
+    expect_error(bad_lane.verify_storage(), ErrorCode::corruption,
+                 "typed graph verification rejects the forged lane");
+
+    auto all_bigints = columns;
+    for (auto& column : all_bigints) {
+        column.type = SqlType::bigint;
+    }
+    expect_error(
+        paged::ColumnSegmentReader::open(short_rows.anchor(), short_descriptor, all_bigints, short_read),
+        ErrorCode::corruption, "a typed manifest cannot bind an all-BIGINT schema");
+    SegmentFixture bad_source;
+    const paged::ColumnSegmentBlockSource invalid_source =
+        [&](std::uint64_t first, std::uint32_t column, std::span<std::int64_t> values,
+            std::span<std::uint64_t> validity) -> Result<void> {
+        if (auto result = source(first, column, values, validity); !result) {
+            return result;
+        }
+        if (column == 1) {
+            values[1] = 2;
+            validity.front() |= 2;
+        }
+        return {};
+    };
+    expect_error(paged::write_column_segment(bad_source.identity, bad_source.owner, 3, columns,
+                                             bad_source.row_source(), invalid_source, bad_source.append()),
+                 ErrorCode::invalid_argument,
+                 "private typed preparation rejects malformed present coordinates");
+}
+
 /// Check retained segment identities, projected I/O and an exact short final group.
 void durable_column_segment_round_trip() {
     using glifistore::Column;
@@ -613,17 +791,17 @@ void durable_column_segment_round_trip() {
     const std::array columns{Column{"id", SqlType::bigint, true, false}, Column{"measure", SqlType::bigint}};
     constexpr std::uint64_t rows = 7 * kBigintColumnBlockRows + 5;
     SegmentFixture fixture;
-    const auto expected = take(paged::bigint_segment_page_count(rows, columns.size()));
+    const auto expected = take(paged::column_segment_page_count(rows, columns.size()));
     fixture.pages.reserve(expected);
     const auto manifest =
-        take(paged::write_bigint_segment(fixture.identity, fixture.owner, rows, columns, fixture.row_source(),
+        take(paged::write_column_segment(fixture.identity, fixture.owner, rows, columns, fixture.row_source(),
                                          fixture.data_source(), fixture.append()));
     require(expected == 10 && fixture.pages.size() == expected && manifest.id == expected,
             "four packed witnesses and four grouped column pages lead to directory and manifest");
     const auto read = fixture.reader();
     const auto anchor = fixture.anchor();
     const auto descriptor = fixture.table(manifest, rows);
-    auto segment = take(paged::BigintSegmentReader::open(anchor, descriptor, columns, read));
+    auto segment = take(paged::ColumnSegmentReader::open(anchor, descriptor, columns, read));
     require(segment.segment_id() == fixture.owner.segment && segment.row_count() == rows &&
                 fixture.manifest_reads == 1 && fixture.directory_reads == 0 && fixture.data_reads == 0,
             "bind authenticates the manifest while leaving all descendants unread");
@@ -658,13 +836,13 @@ void durable_column_segment_round_trip() {
                  "ordinal at the end of the segment is outside the owner");
     auto extent_mismatch = descriptor;
     --extent_mismatch.consolidated_rows;
-    expect_error(paged::BigintSegmentReader::open(anchor, extent_mismatch, columns, read),
+    expect_error(paged::ColumnSegmentReader::open(anchor, extent_mismatch, columns, read),
                  ErrorCode::corruption, "manifest and table agree on the exact consolidated extent");
 
     // The durable image contains a checksum-covered page for each projected coordinate.
     fixture.pages[4].back() = std::byte{1};
     auto projected =
-        take(paged::BigintSegmentReader::open(anchor, fixture.table(manifest, rows), columns, read));
+        take(paged::ColumnSegmentReader::open(anchor, fixture.table(manifest, rows), columns, read));
     require(take(projected.value(fixture.locator(0), 0)) == kMin,
             "reading the first column leaves an unrelated corrupt column untouched");
     expect_error(projected.row(fixture.locator(0)), ErrorCode::corruption,
@@ -681,7 +859,7 @@ void durable_column_segment_witness_modes() {
     const std::array columns{Column{"id", SqlType::bigint, true, false}};
     SegmentFixture packed;
     const auto manifest =
-        take(paged::write_bigint_segment(packed.identity, packed.owner, rows, columns, packed.row_source(),
+        take(paged::write_column_segment(packed.identity, packed.owner, rows, columns, packed.row_source(),
                                          packed.data_source(), packed.append()));
     require(packed.pages.size() == 4 && manifest.id == 4,
             "two logical tiles need one packed witness, column group, directory and manifest");
@@ -735,10 +913,10 @@ void durable_column_segment_witness_modes() {
     const paged::PageRef legacy_manifest{legacy.pages.size(), legacy.birth};
     const auto old_read = legacy.reader();
     const auto new_read = packed.reader();
-    auto old_segment = take(paged::BigintSegmentReader::open(
+    auto old_segment = take(paged::ColumnSegmentReader::open(
         legacy.anchor(), legacy.table(legacy_manifest, rows), columns, old_read));
     auto new_segment = take(
-        paged::BigintSegmentReader::open(packed.anchor(), packed.table(manifest, rows), columns, new_read));
+        paged::ColumnSegmentReader::open(packed.anchor(), packed.table(manifest, rows), columns, new_read));
     for (const auto ordinal : std::array<std::uint64_t, 4>{0, 255, 256, 1}) {
         const auto locator = packed.locator(ordinal);
         require(take(old_segment.row(locator)).values == take(new_segment.row(locator)).values,
@@ -753,18 +931,18 @@ void durable_column_segment_witness_modes() {
     packed.pages.front() = take(
         paged::encode_page(paged::PageKind::column_directory, {1, packed.birth}, packed.identity, malformed));
     auto rejected = take(
-        paged::BigintSegmentReader::open(packed.anchor(), packed.table(manifest, rows), columns, new_read));
+        paged::ColumnSegmentReader::open(packed.anchor(), packed.table(manifest, rows), columns, new_read));
     const auto before = packed.data_reads;
     expect_error(rejected.row(packed.locator(0)), ErrorCode::corruption,
                  "a reached packed witness validates all entries before exposing its first lane");
     require(packed.data_reads == before, "the malformed later witness prevents projected reads");
 
     auto unsupported = std::vector<std::byte>(manifest_body.begin(), manifest_body.end());
-    write(unsupported, 4, 3, 4);
+    write(unsupported, 4, 4, 4);
     packed.pages.back() =
         take(paged::encode_page(paged::PageKind::segment_manifest, manifest, packed.identity, unsupported));
     expect_error(
-        paged::BigintSegmentReader::open(packed.anchor(), packed.table(manifest, rows), columns, new_read),
+        paged::ColumnSegmentReader::open(packed.anchor(), packed.table(manifest, rows), columns, new_read),
         ErrorCode::corruption, "an unknown manifest witness mode rejects before traversal");
 }
 
@@ -777,11 +955,11 @@ void durable_column_segment_dense_range() {
     constexpr std::uint64_t rows = kBigintColumnBlockRows + 1;
     SegmentFixture fixture;
     const auto manifest =
-        take(paged::write_bigint_segment(fixture.identity, fixture.owner, rows, columns, fixture.row_source(),
+        take(paged::write_column_segment(fixture.identity, fixture.owner, rows, columns, fixture.row_source(),
                                          fixture.data_source(), fixture.append()));
     const auto read = fixture.reader();
     const auto descriptor = fixture.table(manifest, rows);
-    auto segment = take(paged::BigintSegmentReader::open(fixture.anchor(), descriptor, columns, read));
+    auto segment = take(paged::ColumnSegmentReader::open(fixture.anchor(), descriptor, columns, read));
     const paged::DenseBigintRange match{1, 2, 2};
     std::array<std::int64_t, 2> scratch{};
     require(!take(segment.copy_dense_row(fixture.locator(0), scratch, &match)) && fixture.data_reads == 2,
@@ -814,7 +992,7 @@ void durable_column_segment_dense_range() {
                  "a warmed short tile cannot expose a padded ordinal");
 
     fixture.pages[2].back() = std::byte{1};
-    auto corrupt = take(paged::BigintSegmentReader::open(fixture.anchor(), descriptor, columns, read));
+    auto corrupt = take(paged::ColumnSegmentReader::open(fixture.anchor(), descriptor, columns, read));
     const paged::DenseBigintRange missing_key{0, kMax, kMax};
     expect_error(corrupt.copy_dense_row(fixture.locator(0), scratch, &missing_key), ErrorCode::corruption,
                  "a first range miss still rejects corruption in the nonfilter column");
@@ -827,11 +1005,11 @@ void durable_column_segment_range_view_trace() {
     const std::array columns{Column{"id", SqlType::bigint, true, false},
                              Column{"measure", SqlType::bigint, false, false},
                              Column{"payload", SqlType::bigint, false, false}};
-    const auto boundary = paged::bigint_segment_group_rows();
+    const auto boundary = paged::column_segment_group_rows();
     const auto rows = boundary + kBigintColumnBlockRows + 3;
     SegmentFixture fixture;
     const auto manifest =
-        take(paged::write_bigint_segment(fixture.identity, fixture.owner, rows, columns, fixture.row_source(),
+        take(paged::write_column_segment(fixture.identity, fixture.owner, rows, columns, fixture.row_source(),
                                          fixture.data_source(), fixture.append()));
     const auto original = fixture.reader();
     const auto descriptor = fixture.table(manifest, rows);
@@ -846,9 +1024,9 @@ void durable_column_segment_range_view_trace() {
     std::vector<Request> range_requests;
     const auto full_reader = traced(full_requests);
     const auto range_reader = traced(range_requests);
-    auto full = take(paged::BigintSegmentReader::open(fixture.anchor(), descriptor, columns, full_reader));
+    auto full = take(paged::ColumnSegmentReader::open(fixture.anchor(), descriptor, columns, full_reader));
     auto selected =
-        take(paged::BigintSegmentReader::open(fixture.anchor(), descriptor, columns, range_reader));
+        take(paged::ColumnSegmentReader::open(fixture.anchor(), descriptor, columns, range_reader));
     const auto lower = static_cast<std::int64_t>(boundary);
     const paged::DenseBigintRange range{1, lower, lower + 2};
     std::array<std::int64_t, columns.size()> complete{};
@@ -877,7 +1055,7 @@ void durable_column_segment_range_view_trace() {
             }
             return original(ref, kind, output);
         };
-        auto source = take(paged::BigintSegmentReader::open(fixture.anchor(), descriptor, columns, reader));
+        auto source = take(paged::ColumnSegmentReader::open(fixture.anchor(), descriptor, columns, reader));
         for (std::size_t row = 0; row < rows; ++row) {
             const auto outcome =
                 source.copy_dense_row(fixture.locator(row), scratch, selective ? &range : nullptr);
@@ -901,11 +1079,11 @@ void durable_column_segment_point_trace() {
     using glifistore::SqlType;
     const std::array columns{Column{"id", SqlType::bigint, true, false}, Column{"nullable", SqlType::bigint},
                              Column{"value", SqlType::bigint, false, false}};
-    const auto boundary = paged::bigint_segment_group_rows();
+    const auto boundary = paged::column_segment_group_rows();
     const auto rows = boundary + 3;
     SegmentFixture fixture;
     const auto manifest =
-        take(paged::write_bigint_segment(fixture.identity, fixture.owner, rows, columns, fixture.row_source(),
+        take(paged::write_column_segment(fixture.identity, fixture.owner, rows, columns, fixture.row_source(),
                                          fixture.data_source(), fixture.append()));
     const auto anchor = fixture.anchor();
     const auto descriptor = fixture.table(manifest, rows);
@@ -926,9 +1104,9 @@ void durable_column_segment_point_trace() {
             return original(ref, kind, output);
         };
         if (point) {
-            return paged::BigintSegmentReader::read_point(anchor, descriptor, columns, read, locator);
+            return paged::ColumnSegmentReader::read_point(anchor, descriptor, columns, read, locator);
         }
-        auto ordinary = paged::BigintSegmentReader::open(anchor, descriptor, columns, read);
+        auto ordinary = paged::ColumnSegmentReader::open(anchor, descriptor, columns, read);
         if (!ordinary) {
             return std::unexpected(ordinary.error());
         }
@@ -990,32 +1168,32 @@ void durable_column_segment_radix_and_admission() {
     using glifistore::SqlType;
     SegmentFixture fixture;
     const std::vector columns(1018, Column{"field", SqlType::bigint, false, false});
-    const auto expected = take(paged::bigint_segment_page_count(1, columns.size()));
+    const auto expected = take(paged::column_segment_page_count(1, columns.size()));
     require(expected == 1023, "one wide tile crosses the radix leaf boundary");
     fixture.pages.reserve(expected);
     const auto manifest =
-        take(paged::write_bigint_segment(fixture.identity, fixture.owner, 1, columns, fixture.row_source(),
+        take(paged::write_column_segment(fixture.identity, fixture.owner, 1, columns, fixture.row_source(),
                                          fixture.data_source(), fixture.append()));
     require(fixture.pages.size() == expected, "two leaves, one root and one manifest cover exact slots");
     const auto read = fixture.reader();
     auto segment =
-        take(paged::BigintSegmentReader::open(fixture.anchor(), fixture.table(manifest, 1), columns, read));
+        take(paged::ColumnSegmentReader::open(fixture.anchor(), fixture.table(manifest, 1), columns, read));
     require(take(segment.value(fixture.locator(0), columns.size() - 1)) == 1017 &&
                 fixture.directory_reads == 4 && fixture.data_reads == 1,
             "look up the last column through the second leaf without fetching its neighbors");
-    const auto point = take(paged::BigintSegmentReader::read_point(
+    const auto point = take(paged::ColumnSegmentReader::read_point(
         fixture.anchor(), fixture.table(manifest, 1), columns, read, fixture.locator(0)));
     require(point.values == take(segment.row(fixture.locator(0))).values,
             "single-page point scratch supports a width crossing directory leaves");
-    expect_error(paged::bigint_segment_page_count(0, columns.size()), ErrorCode::invalid_argument,
+    expect_error(paged::column_segment_page_count(0, columns.size()), ErrorCode::invalid_argument,
                  "empty segments have no private pages");
-    expect_error(paged::bigint_segment_page_count(std::numeric_limits<std::uint64_t>::max(), columns.size()),
+    expect_error(paged::column_segment_page_count(std::numeric_limits<std::uint64_t>::max(), columns.size()),
                  ErrorCode::limit, "maximum ordinal rejects before multiplication");
-    require(take(paged::bigint_segment_page_count(1, 10'000)) == 10'013,
+    require(take(paged::column_segment_page_count(1, 10'000)) == 10'013,
             "the widest schema can place all of its columns in bounded directory levels");
     const auto prepared = fixture.pages.size();
     const std::array invalid{Column{"name", SqlType::text}};
-    expect_error(paged::write_bigint_segment(fixture.identity, fixture.owner, 1, invalid,
+    expect_error(paged::write_column_segment(fixture.identity, fixture.owner, 1, invalid,
                                              fixture.row_source(), fixture.data_source(), fixture.append()),
                  ErrorCode::invalid_argument, "only the admitted BIGINT codec reaches a writer");
     require(fixture.pages.size() == prepared, "rejected schema did not stage a page");
@@ -1037,6 +1215,7 @@ int main() {
         nullable_validation_preserves_error_ordinals();
         paged_column_block_binding();
         durable_column_segment_round_trip();
+        durable_typed_coordinate_segment();
         durable_column_segment_witness_modes();
         durable_column_segment_dense_range();
         durable_column_segment_range_view_trace();

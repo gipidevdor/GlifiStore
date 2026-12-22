@@ -48,7 +48,7 @@ using SegmentPageReader = std::function<Result<void>(PageRef, PageKind, std::spa
 using SegmentPageEncoder = std::function<Result<PageImage>(PageRef)>;
 using SegmentPageAppender = std::function<Result<PageRef>(const SegmentPageEncoder&)>;
 using SegmentWitnessReader = std::function<Result<SegmentRowWitness>(std::uint64_t)>;
-using BigintSegmentBlockSource = std::function<Result<void>(
+using ColumnSegmentBlockSource = std::function<Result<void>(
     std::uint64_t, std::uint32_t, std::span<std::int64_t>, std::span<std::uint64_t>)>;
 using BigintSegmentGroupSource = std::function<Result<void>(std::uint64_t, std::span<std::int64_t>)>;
 
@@ -58,37 +58,40 @@ struct BigintSegmentWorkers {
     const BigintSegmentGroupSource& read;
 };
 
+/// Admit the original BIGINT domain or a bounded mixed exact-coordinate schema.
+[[nodiscard]] bool supports_column_segment_schema(std::span<const Column> columns) noexcept;
+
 /// The ordinal width over which a source serves witnesses followed by column tiles.
-[[nodiscard]] std::size_t bigint_segment_group_rows() noexcept;
+[[nodiscard]] std::size_t column_segment_group_rows() noexcept;
 
 /// Bound the manifest, witness and single-lane block requests for an increasing replay.
-[[nodiscard]] std::uint64_t bigint_segment_unary_replay_page_bound(std::uint64_t rows) noexcept;
+[[nodiscard]] std::uint64_t column_segment_unary_replay_page_bound(std::uint64_t rows) noexcept;
 
 /// Bound the opt-in prepared group and amortize worker admission.
 [[nodiscard]] bool supports_parallel_bigint_segment(std::uint64_t row_count, std::size_t columns) noexcept;
 
 /// Bound the full private tail before source traversal. Prepared column carriers may reduce actual pages.
-[[nodiscard]] Result<std::uint64_t> bigint_segment_page_count(std::uint64_t row_count, std::size_t columns);
+[[nodiscard]] Result<std::uint64_t> column_segment_page_count(std::uint64_t row_count, std::size_t columns);
 
 /// Encode one nonempty segment. The appender invokes each encoder once with a distinct admitted
 /// private page reference and retains no callback. A failed operation leaves staged images private.
-/// The sources supply identities and exact column tiles. Nullable tiles start with zeroed bitmap
+/// The sources supply identities and exact typed coordinates for each column tile. Nullable tiles start with zeroed bitmap
 /// words and mark each non-NULL lane. Nonnullable tiles receive no bitmap.
-[[nodiscard]] Result<PageRef> write_bigint_segment(Identity identity, const ColumnSegmentBinding& owner,
+[[nodiscard]] Result<PageRef> write_column_segment(Identity identity, const ColumnSegmentBinding& owner,
                                                    std::uint64_t row_count, std::span<const Column> columns,
                                                    const SegmentWitnessReader& witness,
-                                                   const BigintSegmentBlockSource& source,
+                                                   const ColumnSegmentBlockSource& source,
                                                    const SegmentPageAppender& append,
                                                    const BigintSegmentWorkers* workers = nullptr);
 
 /// One checked column segment under a retained externally serialized file owner.
-class BigintSegmentReader {
+class ColumnSegmentReader {
     struct Impl;
 
   public:
     /// The schema and page reader remain valid for the reader's lifetime. Open accesses
     /// only the manifest. The table descriptor must be from the admitted anchor.
-    [[nodiscard]] static Result<BigintSegmentReader> open(const Anchor& anchor, const TableDescriptor& table,
+    [[nodiscard]] static Result<ColumnSegmentReader> open(const Anchor& anchor, const TableDescriptor& table,
                                                           std::span<const Column> columns,
                                                           const SegmentPageReader& reader);
 
@@ -98,11 +101,11 @@ class BigintSegmentReader {
                                                 const SegmentPageReader& reader,
                                                 const RowDirectoryEntry& entry);
 
-    BigintSegmentReader(BigintSegmentReader&&) noexcept;
-    BigintSegmentReader& operator=(BigintSegmentReader&&) noexcept;
-    BigintSegmentReader(const BigintSegmentReader&) = delete;
-    BigintSegmentReader& operator=(const BigintSegmentReader&) = delete;
-    ~BigintSegmentReader();
+    ColumnSegmentReader(ColumnSegmentReader&&) noexcept;
+    ColumnSegmentReader& operator=(ColumnSegmentReader&&) noexcept;
+    ColumnSegmentReader(const ColumnSegmentReader&) = delete;
+    ColumnSegmentReader& operator=(const ColumnSegmentReader&) = delete;
+    ~ColumnSegmentReader();
 
     [[nodiscard]] std::uint64_t segment_id() const noexcept;
     [[nodiscard]] std::uint64_t row_count() const noexcept;
@@ -115,8 +118,12 @@ class BigintSegmentReader {
     [[nodiscard]] Result<std::optional<std::int64_t>> value(const RowDirectoryEntry& entry,
                                                             std::size_t column);
 
-    /// Resolve every cell in schema order and return an owning SQL row.
+    /// Resolve every typed cell in schema order and return an owning SQL row.
     [[nodiscard]] Result<Row> row(const RowDirectoryEntry& entry);
+
+    /// Reuse a complete owning row destination and return its exact canonical catalog cell bytes.
+    /// The caller discards the destination's contents on error.
+    [[nodiscard]] Result<std::size_t> row_into(const RowDirectoryEntry& entry, Row& result);
 
     /// Resolve every nonnullable BIGINT lane in schema order, or exclude a checked row by range.
     /// On successful exclusion only the verified range key lane is usable.
@@ -132,7 +139,7 @@ class BigintSegmentReader {
     [[nodiscard]] Result<std::int64_t> project_bigint(const RowDirectoryEntry& entry, std::size_t column);
 
   private:
-    explicit BigintSegmentReader(std::unique_ptr<Impl> impl) noexcept;
+    explicit ColumnSegmentReader(std::unique_ptr<Impl> impl) noexcept;
 
     std::unique_ptr<Impl> impl_;
 };

@@ -89,6 +89,218 @@ detail::PagedCatalogVisitor collect_rows(std::vector<Reading>& rows) {
     }};
 }
 
+/// Publish and reopen typed coordinate segments through ordinary SQL, including old logical placement.
+void typed_coordinate_consolidation(const std::filesystem::path& directory) {
+    const auto path = directory / "typed-coordinate-public.gsdb";
+    constexpr auto sql_rows = "SELECT id,flag,day,instant,amount,clock,zone_time,zone_stamp,months,duration "
+                              "FROM ledger ORDER BY id";
+    const auto make_row = [](std::int64_t id) {
+        return Row{{Value{id}, id == 2 ? Value{} : Value{id % 2 != 0},
+                    Value{take(Date::from_days(static_cast<std::int32_t>(id - 2)))},
+                    Value{take(Timestamp::from_microseconds(-id * 1000))},
+                    id == 2 ? Value{} : Value{take(Decimal::from_parts(id * -50, 2))},
+                    Value{take(Time::from_coordinate(id * 1'000'000))},
+                    Value{take(TimeWithZone::from_coordinate(id * 10))},
+                    Value{take(TimestampWithZone::from_coordinate(id * -20))},
+                    Value{take(YearMonthInterval::from_coordinate(id - 2))},
+                    Value{take(DayTimeInterval::from_coordinate(id * -1000))}}};
+    };
+    std::vector<Row> expected{make_row(1), make_row(2), make_row(3)};
+    const auto check = [&](auto& owner, std::span<const Row> rows) {
+        const auto result = take(owner.query(sql_rows));
+        require(std::ranges::equal(result.rows, rows, {}, &Row::values, &Row::values),
+                "typed SELECT preserves every value and null alternative");
+        for (const auto& row : result.rows) {
+            if (const auto* decimal = std::get_if<Decimal>(&row.values[4])) {
+                require(decimal->scale() == 2, "typed DECIMAL retains its declared scale");
+            }
+        }
+    };
+    {
+        const auto db = take(Database::open(path));
+        take(db.execute(
+            "CREATE TABLE ledger (id BIGINT PRIMARY KEY, flag BOOLEAN, day DATE NOT NULL, "
+            "instant TIMESTAMP(3) NOT NULL, amount DECIMAL(6,2), clock TIME(0) NOT NULL, "
+            "zone_time TIME WITH TIME ZONE NOT NULL, zone_stamp TIMESTAMP WITH TIME ZONE NOT NULL, "
+            "months INTERVAL YEAR TO MONTH NOT NULL, duration INTERVAL DAY TO SECOND NOT NULL) "
+            "STORAGE COLUMN"));
+        auto tx = take(db.begin_transaction());
+        for (const auto& row : expected) {
+            take(tx.execute("INSERT INTO ledger VALUES (?,?,?,?,?,?,?,?,?,?)",
+                            std::span<const Value>{row.values}));
+        }
+        success(tx.commit());
+    }
+    // A checked earlier logical-only V3 placement still used its original row directory.
+    // Reconstruct that admitted descriptor image without adding another user-visible format.
+    {
+        auto file = take(paged::File::open(path));
+        const auto anchor = take(file->anchor());
+        const auto reference = take(detail::read_paged_catalog_metadata(*file)).tables.front();
+        auto old_descriptor = reference.table;
+        require(old_descriptor.consolidated_rows == 0 && old_descriptor.segment_manifest.is_null(),
+                "the seeded ledger begins with ordinary row placement");
+        old_descriptor.consolidated_rows = expected.size();
+        const auto image =
+            take(paged::encode_table_descriptor(reference.descriptor, anchor.identity, old_descriptor));
+        const auto offset = take(paged::page_offset(reference.descriptor.id));
+        file.reset();
+        std::string bytes;
+        bytes.reserve(image.size());
+        for (const auto byte : image) {
+            bytes.push_back(static_cast<char>(std::to_integer<unsigned char>(byte)));
+        }
+        std::fstream main(path, std::ios::in | std::ios::out | std::ios::binary);
+        main.seekp(static_cast<std::streamoff>(offset));
+        main.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        require(main.good(), "construct the checked earlier metadata-only descriptor");
+    }
+    const auto inspect = [&](bool typed, std::uint64_t rows) {
+        const auto file = take(paged::File::open(path));
+        const auto descriptor = take(detail::read_paged_catalog_metadata(*file)).tables.front().table;
+        require(descriptor.consolidated_rows == rows && descriptor.segment_manifest.is_null() != typed,
+                "the observed physical segment and logical prefix agree");
+        if (typed) {
+            paged::PageImage image;
+            success(file->read_page(descriptor.segment_manifest, paged::PageKind::segment_manifest, image));
+            require(image.at(paged::kPageHeaderBytes + 4) == std::byte{3},
+                    "normal catalog publication chooses the distinct typed coordinate mode");
+        }
+        return descriptor;
+    };
+    const auto old = inspect(false, expected.size());
+    {
+        const auto db = take(Database::open(path, {.enable_paged_consolidation = true}));
+        auto pinned = take(db.begin_transaction());
+        check(pinned, expected);
+        success(db.consolidate());
+        check(db, expected);
+        check(pinned, expected);
+        const auto bytes = std::filesystem::file_size(path);
+        success(db.consolidate());
+        require(std::filesystem::file_size(path) == bytes, "second complete typed consolidation is a no-op");
+        const std::array parameters{Value{2}};
+        const auto point = take(db.query("SELECT flag,amount,day FROM ledger WHERE id = ?", parameters));
+        require(point.rows.front().values == std::vector<Value>{Value{}, Value{}, expected[1].values[2]},
+                "typed primary point preserves NULL and DATE alternatives");
+    }
+    const auto placed = inspect(true, expected.size());
+    require(placed.primary_index == old.primary_index && placed.data_revision() == old.data_revision() &&
+                placed.revision > old.revision && placed.row_id_high_water == old.row_id_high_water,
+            "typed physical upgrade retains exact key and logical revision authority");
+    {
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        const auto before = expected;
+        auto inserted = make_row(4);
+        take(db.execute("INSERT INTO ledger VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        std::span<const Value>{inserted.values}));
+        expected.push_back(std::move(inserted));
+        check(db, expected);
+        check(pinned, before);
+        take(db.execute("UPDATE ledger SET flag = FALSE WHERE id = 1"));
+        expected[0].values[1] = Value{false};
+        take(db.execute("DELETE FROM ledger WHERE id = 2"));
+        expected.erase(expected.begin() + 1);
+        check(db, expected);
+        check(pinned, before);
+        pinned.rollback();
+        success(db.consolidate());
+        check(db, expected);
+    }
+    const auto rebuilt = inspect(true, expected.size());
+    require(rebuilt.row_id_high_water == 4 && rebuilt.data_revision() > old.data_revision(),
+            "typed consolidation after logical mutation preserves the gapped stable identities");
+    {
+        const auto db = take(Database::open(path));
+        check(db, expected);
+        take(db.execute("CREATE TABLE precise (id DECIMAL(8,2) PRIMARY KEY, flag BOOLEAN) STORAGE COLUMN"));
+        take(db.execute("INSERT INTO precise VALUES (CAST('1.20' AS DECIMAL(8,2)),TRUE),"
+                        "(CAST('2.30' AS DECIMAL(8,2)),NULL)"));
+        success(db.consolidate());
+        const std::array parameters{Value{take(Decimal::from_parts(230, 2))}};
+        const auto point = take(db.query("SELECT id,flag FROM precise WHERE id = ?", parameters));
+        require(point.rows.front().values == std::vector<Value>{parameters.front(), Value{}} &&
+                    std::get<Decimal>(point.rows.front().values.front()).scale() == 2,
+                "a DECIMAL primary index resolves a typed segment's exact key scale");
+        take(db.execute(
+            "CREATE TABLE textual (id BIGINT PRIMARY KEY, body TEXT, real_value REAL) STORAGE COLUMN"));
+        take(db.execute("INSERT INTO textual VALUES (1,'ordinary',1.25)"));
+        success(db.consolidate());
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto& text = metadata.tables.back();
+        require(text.name == "textual" && text.table.segment_manifest.is_null() &&
+                    text.table.consolidated_rows == 1,
+                "unsupported variable and REAL schemas retain ordinary row-backed placement");
+    }
+    const auto reopened = take(Database::open(path));
+    check(reopened, expected);
+}
+
+/// The optional large-tail profile selects a fresh root only when its exact final extent fits.
+void tail_intent_catalog_root(const std::filesystem::path& directory) {
+    const auto first =
+        catalog({"CREATE TABLE alpha (id BIGINT PRIMARY KEY)", "INSERT INTO alpha VALUES (1)"});
+    const auto second = catalog({"CREATE TABLE beta (id BIGINT PRIMARY KEY)", "INSERT INTO beta VALUES (2)"});
+    const auto third =
+        catalog({"CREATE TABLE gamma (id BIGINT PRIMARY KEY)", "INSERT INTO gamma VALUES (3)"});
+    const auto run = [&](std::string_view name, bool enabled, std::optional<std::uint64_t> maximum,
+                         bool expect_fresh) {
+        const auto path = directory / name;
+        paged::Limits limits;
+        limits.enable_tail_intent = enabled;
+        limits.tail_intent_min_frames = 4;
+        if (maximum) {
+            limits.main_bytes = *maximum;
+        }
+        paged::Anchor target;
+        {
+            const auto file = take(paged::File::create(path, kDatabase, limits));
+            auto initial = take(detail::plan_catalog_additions(*file, first));
+            success(detail::publish_paged_catalog(*file, initial));
+            auto next = take(detail::plan_catalog_additions(*file, second));
+            success(detail::publish_paged_catalog(*file, next));
+            const auto base = take(file->anchor());
+            const auto reusable = file->reusable_root_destination();
+            require(reusable.has_value() && reusable->id <= base.high_water,
+                    "the third addition has exact ordinary root-reuse authority");
+            const auto plan = take(detail::plan_catalog_additions(*file, third));
+            target = plan.target();
+            require(plan.page_count() >= limits.tail_intent_min_frames && plan.base() == base &&
+                        target.generation == base.generation + 1,
+                    "the final complete catalog plan reaches the optional threshold");
+            if (expect_fresh) {
+                require(target.root.id == target.high_water &&
+                            target.high_water == base.high_water + plan.page_count(),
+                        "the exact catalog plan admits one entirely fresh consecutive tail");
+            } else {
+                require(target.root == *reusable &&
+                            target.high_water + 1 == base.high_water + plan.page_count(),
+                        "ordinary root reuse survives disabled intent or insufficient fresh extent");
+            }
+            success(detail::publish_paged_catalog(*file, plan));
+            require(take(file->anchor()) == target, "the admitted catalog root is published");
+        }
+        const auto file = take(paged::File::open(path));
+        std::vector<Reading> rows;
+        const auto summary = take(detail::read_paged_catalog(*file, {}, collect_rows(rows)));
+        require(summary.live_rows == 3 &&
+                    rows == std::vector<Reading>{{1, {Value{1}}}, {2, {Value{2}}}, {3, {Value{3}}}} &&
+                    take(file->anchor()) == target,
+                "complete catalog oracles agree on reopen for either root placement");
+        return take(paged::main_extent(target.high_water));
+    };
+    const auto ordinary = run("tail-intent-ordinary.gsdb", false, std::nullopt, false);
+    const auto fresh = run("tail-intent-fresh.gsdb", true, std::nullopt, true);
+    require(fresh == ordinary + paged::kPageBytes,
+            "fresh root preference consumes exactly one additional page");
+    require(run("tail-intent-bounded.gsdb", true, ordinary, false) == ordinary,
+            "a precise main extent cap keeps the previously admitted root reuse");
+}
+
 /// Add populated tables exactly once while retaining the previous rooted graph.
 void publish_and_reopen(const std::filesystem::path& directory) {
     auto first = catalog({"CREATE TABLE zebra (id BIGINT PRIMARY KEY, payload TEXT) STORAGE ROW"});
@@ -694,6 +906,30 @@ void stage_sql_successors(const std::filesystem::path& directory) {
     zebra.delta = detail::DeltaRows{detail::DeltaRows::Format::bigints};
     candidate.generation = 3;
     zebra.revision = candidate.generation;
+    const auto original_anchor = take(file->anchor());
+    const auto plan = [&] {
+        return detail::plan_catalog_publication(*file, candidate, {"zebra"},
+                                                detail::PagedCatalogChange::consolidation);
+    };
+    cells.front() = 19;
+    rejects(plan(), ErrorCode::invalid_argument,
+            "raw consolidation cannot retain an index for an altered key");
+    cells.front() = 17;
+    cells.pop_back();
+    rejects(plan(), ErrorCode::invalid_argument,
+            "raw consolidation rejects a malformed cell owner before access");
+    cells.push_back(39);
+    const auto original_ids = zebra.row_ids;
+    detail::SqlRowIds other_ids;
+    success(other_ids.append_recovered(2));
+    success(other_ids.append_recovered(3));
+    success(other_ids.finish_recovery(3));
+    zebra.row_ids = std::move(other_ids);
+    rejects(plan(), ErrorCode::invalid_argument,
+            "raw consolidation cannot change stable RowIds at equal high water");
+    zebra.row_ids = original_ids;
+    require(take(file->anchor()) == original_anchor,
+            "rejected raw candidates leave their predecessor unchanged");
     const auto layout = take(detail::plan_catalog_publication(*file, candidate, {"zebra"},
                                                               detail::PagedCatalogChange::consolidation));
     require(layout.page_count() > 4, "consolidation includes physical BIGINT and directory pages");
@@ -704,6 +940,64 @@ void stage_sql_successors(const std::filesystem::path& directory) {
                 third.tables[1].table.row_directory != second.tables[1].table.row_directory &&
                 third.tables[1].table.primary_index == second.tables[1].table.primary_index,
             "consolidation replaces the row owner and preserves the exact index root");
+}
+
+/// A raw metadata-only consolidation must preserve exact non-key representations as well.
+void raw_consolidation_exact_content(const std::filesystem::path& directory) {
+    auto candidate =
+        catalog({"CREATE TABLE mixed (id BIGINT PRIMARY KEY, amount DECIMAL(8,2), real_value REAL, body "
+                 "TEXT) STORAGE COLUMN",
+                 "INSERT INTO mixed VALUES (1, CAST('1.20' AS DECIMAL(8,2)), 0.0, 'unchanged')"});
+    auto& table = candidate.tables.at("mixed");
+    success(table.row_ids.finish_recovery(0));
+    success(table.row_ids.append(table.delta.size()));
+    candidate.generation = 1;
+    table.revision = 1;
+    const auto file = take(paged::File::create(directory / "raw-consolidation-exact.gsdb", kDatabase));
+    success(detail::publish_paged_catalog(
+        *file, take(detail::plan_catalog_publication(*file, candidate, {"mixed"}))));
+    const auto original_anchor = take(file->anchor());
+    const auto before = take(detail::read_paged_catalog_metadata(*file)).tables.front().table;
+    auto segment = std::make_shared<detail::ColumnSegment>();
+    segment->row_count = table.delta.size();
+    segment->prepare_columns(table.columns);
+    segment->build_bigint_column(0).push_back(std::get<std::int64_t>(table.delta[0][0]));
+    for (std::size_t column = 1; column < table.columns.size(); ++column) {
+        segment->columns[column].push_back(table.delta[0][column]);
+    }
+    table.base = segment;
+    table.delta = {};
+    candidate.generation = 2;
+    table.revision = 2;
+    const auto plan = [&] {
+        return detail::plan_catalog_publication(*file, candidate, {"mixed"},
+                                                detail::PagedCatalogChange::consolidation);
+    };
+    auto& amount = segment->columns[1].front();
+    const auto original_amount = amount;
+    amount = Value{take(Decimal::from_parts(12, 1))};
+    require(amount == original_amount, "numeric DECIMAL equality can hide a changed physical scale");
+    rejects(plan(), ErrorCode::invalid_argument, "raw consolidation rejects a different DECIMAL scale");
+    amount = original_amount;
+    auto& real = segment->columns[2].front();
+    const auto original_real = real;
+    real = Value{-std::get<double>(real)};
+    require(real == original_real, "REAL numeric equality can hide the sign of zero");
+    rejects(plan(), ErrorCode::invalid_argument, "raw consolidation rejects a changed REAL representation");
+    real = original_real;
+    auto& body = segment->columns[3].front();
+    const auto original_body = body;
+    body = Value{std::string("changed")};
+    rejects(plan(), ErrorCode::invalid_argument, "raw consolidation rejects an altered non-key row payload");
+    body = original_body;
+    require(take(file->anchor()) == original_anchor, "no rejected raw row image can advance publication");
+    success(detail::publish_paged_catalog(*file, take(plan())));
+    const auto after = take(detail::read_paged_catalog_metadata(*file)).tables.front().table;
+    require(
+        after.row_directory == before.row_directory && after.primary_index == before.primary_index &&
+            after.consolidated_rows == 1 && after.segment_manifest.is_null() &&
+            after.data_revision() > before.data_revision(),
+        "exact raw metadata-only placement retains its graph and conservatively advances logical authority");
 }
 
 /// Exact SQL point deletion chooses the tombstone publisher without copying survivors.
@@ -1269,6 +1563,10 @@ void checked_consolidation(const std::filesystem::path& directory) {
             rejects(detail::prepare_paged_consolidation(*file, epoch, &other), ErrorCode::corruption,
                     "the same-anchor proof still needs the exact table identity sequence");
         }
+        const auto unrelated = std::make_shared<int>(0);
+        const std::shared_ptr<const paged::RootEpoch> alias(unrelated, epoch.get());
+        rejects(detail::prepare_paged_consolidation(*file, alias, checked ? &extent : nullptr),
+                ErrorCode::conflict, "an aliased epoch address cannot authorize pure placement");
         const auto staged =
             take(detail::prepare_paged_consolidation(*file, epoch, checked ? &extent : nullptr));
         require(staged && !staged->has_parallel_work(), "both routes admit the short scalar tail");
@@ -1298,7 +1596,7 @@ void checked_consolidation(const std::filesystem::path& directory) {
 /// Exercise the worker admission boundary without revalidating three large file catalogs.
 void checked_parallel_segment() {
     constexpr std::size_t width = 8;
-    const auto group_rows = paged::bigint_segment_group_rows();
+    const auto group_rows = paged::column_segment_group_rows();
     const auto rows = 4 * group_rows + 1;
     const std::vector<Column> columns(width, Column{"n", SqlType::bigint, false, false});
     const auto value = [](std::uint64_t row, std::size_t column) {
@@ -1310,7 +1608,7 @@ void checked_parallel_segment() {
         return paged::SegmentRowWitness{ordinal + 1, 1};
     };
     std::vector<std::pair<std::uint64_t, std::uint32_t>> scalar_trace;
-    const paged::BigintSegmentBlockSource scalar = [&](std::uint64_t ordinal, std::uint32_t column,
+    const paged::ColumnSegmentBlockSource scalar = [&](std::uint64_t ordinal, std::uint32_t column,
                                                        std::span<std::int64_t> output,
                                                        std::span<std::uint64_t>) -> Result<void> {
         scalar_trace.emplace_back(ordinal, column);
@@ -1319,7 +1617,7 @@ void checked_parallel_segment() {
         }
         return {};
     };
-    const auto encode = [&](std::uint64_t count, const paged::BigintSegmentBlockSource& source,
+    const auto encode = [&](std::uint64_t count, const paged::ColumnSegmentBlockSource& source,
                             const paged::BigintSegmentWorkers* workers) {
         std::vector<paged::PageImage> pages;
         const paged::SegmentPageAppender append =
@@ -1328,7 +1626,7 @@ void checked_parallel_segment() {
             pages.push_back(take(encode_page(ref)));
             return ref;
         };
-        const auto manifest = take(paged::write_bigint_segment(kDatabase, {1, 1, 1}, count, columns, witness,
+        const auto manifest = take(paged::write_column_segment(kDatabase, {1, 1, 1}, count, columns, witness,
                                                                source, append, workers));
         require(manifest.id == pages.size(), "segment manifest is emitted after its canonical pages");
         return pages;
@@ -1362,7 +1660,7 @@ void checked_parallel_segment() {
     scalar_trace.clear();
     const auto packed = encode(rows, scalar, &workers);
     require(serial == packed && groups == 4 &&
-                packed.size() < take(paged::bigint_segment_page_count(rows, width)),
+                packed.size() < take(paged::column_segment_page_count(rows, width)),
             "scalar and parallel packing produce the same canonical bytes within the page bound");
     require(scalar_trace.size() == width && scalar_trace.front().first == rows - 1,
             "the short tail uses the ordinary checked scalar source");
@@ -1383,7 +1681,7 @@ void checked_parallel_segment() {
     require(fallback == serial && groups == 5 && scalar_trace == expected_trace,
             "declined worker admission retains exact scalar callbacks and canonical pages");
 
-    const paged::BigintSegmentBlockSource full_width = [](std::uint64_t, std::uint32_t,
+    const paged::ColumnSegmentBlockSource full_width = [](std::uint64_t, std::uint32_t,
                                                           std::span<std::int64_t> output,
                                                           std::span<std::uint64_t>) -> Result<void> {
         for (std::size_t lane = 0; lane < output.size(); ++lane) {
@@ -1393,7 +1691,7 @@ void checked_parallel_segment() {
         return {};
     };
     const auto standalone = encode(4 * group_rows, full_width, nullptr);
-    require(standalone.size() == take(paged::bigint_segment_page_count(4 * group_rows, width)) &&
+    require(standalone.size() == take(paged::column_segment_page_count(4 * group_rows, width)) &&
                 payload(standalone.back())[4] == std::byte{2},
             "full-range values retain one physical page per column and exact conservative admission");
 
@@ -1421,12 +1719,12 @@ void checked_parallel_segment() {
     std::size_t packed_reads = 0;
     const auto old_read = reader(serial, ordinary_reads);
     const auto new_read = reader(packed, packed_reads);
-    auto old = take(paged::BigintSegmentReader::open(anchor(serial), table(serial), columns, old_read));
-    auto current = take(paged::BigintSegmentReader::open(anchor(packed), table(packed), columns, new_read));
+    auto old = take(paged::ColumnSegmentReader::open(anchor(serial), table(serial), columns, old_read));
+    auto current = take(paged::ColumnSegmentReader::open(anchor(packed), table(packed), columns, new_read));
     for (const auto ordinal : std::array<std::uint64_t, 4>{0, group_rows, 2 * group_rows - 1, rows - 1}) {
         require(take(old.row(locate(ordinal))).values == take(current.row(locate(ordinal))).values,
                 "packed groups resolve the same exact rows at full and short group boundaries");
-        const auto point = take(paged::BigintSegmentReader::read_point(anchor(packed), table(packed), columns,
+        const auto point = take(paged::ColumnSegmentReader::read_point(anchor(packed), table(packed), columns,
                                                                        new_read, locate(ordinal)));
         require(point.values == take(old.row(locate(ordinal))).values,
                 "point scratch and retained packed group views match");
@@ -1458,7 +1756,7 @@ void checked_parallel_segment() {
     std::size_t damaged_reads = 0;
     const auto damaged_read = reader(damaged, damaged_reads);
     auto changed =
-        take(paged::BigintSegmentReader::open(anchor(damaged), table(damaged), columns, damaged_read));
+        take(paged::ColumnSegmentReader::open(anchor(damaged), table(damaged), columns, damaged_read));
     require(take(changed.value(locate(0), 0)) == value(0, 0),
             "a later malformed inner group does not reject the first projected column");
     rejects(changed.row(locate(0)), ErrorCode::corruption,
@@ -1475,7 +1773,7 @@ void checked_parallel_segment() {
     damaged[damaged.size() - 2] =
         take(paged::encode_page(directory_header.kind, directory_header.ref, kDatabase, body));
     auto mismapped =
-        take(paged::BigintSegmentReader::open(anchor(damaged), table(damaged), columns, damaged_read));
+        take(paged::ColumnSegmentReader::open(anchor(damaged), table(damaged), columns, damaged_read));
     rejects(mismapped.value(locate(0), 0), ErrorCode::corruption,
             "a reached carrier requires its declared exact qualified reference span");
 
@@ -1493,7 +1791,7 @@ void checked_parallel_segment() {
         ++staged;
         return ref;
     };
-    const auto failed = paged::write_bigint_segment(kDatabase, {1, 1, 1}, rows, columns, witness, scalar,
+    const auto failed = paged::write_column_segment(kDatabase, {1, 1, 1}, rows, columns, witness, scalar,
                                                     interrupt, &workers);
     rejects(failed, ErrorCode::io, "failed first carrier transfer leaves only its preceding witnesses");
     require(staged == 3 && groups == 6, "a failed append does not expose a carrier or reach another group");
@@ -1502,7 +1800,7 @@ void checked_parallel_segment() {
     // transfer and the next physical destination's admission.
     bool allocation_failure = false;
     std::size_t failed_columns = 0;
-    const paged::BigintSegmentBlockSource later_error = [&](std::uint64_t ordinal, std::uint32_t column,
+    const paged::ColumnSegmentBlockSource later_error = [&](std::uint64_t ordinal, std::uint32_t column,
                                                             std::span<std::int64_t> output,
                                                             std::span<std::uint64_t>) -> Result<void> {
         require(column <= 2, "no scalar source follows the failing column");
@@ -1543,7 +1841,7 @@ void checked_parallel_segment() {
     const auto write_failed = [&] {
         staged = 0;
         failed_columns = 0;
-        return paged::write_bigint_segment(kDatabase, {1, 1, 1}, rows, columns, witness, later_error,
+        return paged::write_column_segment(kDatabase, {1, 1, 1}, rows, columns, witness, later_error,
                                            pending);
     };
     rejects(write_failed(), ErrorCode::corruption, "a later scalar failure follows its valid prefix");
@@ -1656,9 +1954,11 @@ void update_through_public_sql(const std::filesystem::path& directory) {
 int main() try {
     const glifistore::test::ScratchDirectory scratch;
     publish_and_reopen(scratch.path());
+    tail_intent_catalog_root(scratch.path());
+    typed_coordinate_consolidation(scratch.path());
     publish_streamed_replacements(scratch.path());
     checked_private_bigint_stream(scratch.path(), 30, 600, StorageMode::row);
-    checked_private_bigint_stream(scratch.path(), 3, paged::bigint_segment_group_rows() + 5,
+    checked_private_bigint_stream(scratch.path(), 3, paged::column_segment_group_rows() + 5,
                                   StorageMode::column);
     restore_private_append_prefix();
     restore_buffered_row_frames();
@@ -1666,6 +1966,7 @@ int main() try {
     erase_and_reopen(scratch.path());
     erase_at_full_name_probe_budget(scratch.path());
     stage_sql_successors(scratch.path());
+    raw_consolidation_exact_content(scratch.path());
     erase_through_public_sql(scratch.path());
     packed_directory_runs(scratch.path());
     relative_record_runs(scratch.path());

@@ -46,6 +46,9 @@ segments remain a separate refinement with the same SQL layout.
 When the base prefix is empty, the table descriptor has the existing
 104-byte version 1 body. With a positive prefix in a column or hybrid table,
 version 2 appends the unsigned 64-bit little-endian prefix at offset 104.
+Version 3 appends the distinct older logical revision at offset 112 for a
+checked pure placement successor. Version 1 or 2 represents equal logical
+and physical revisions.
 A prefix must fit the RowId high water and be no greater than the checked
 live row count. The stored count is independent of RowId gaps. The decoder
 requires exact lengths and canonical version choice.

@@ -9,14 +9,21 @@ One `DatabaseState` owns immutable catalog publication, the commit mutex and the
 optional snapshot file/WAL. Each thread-confined transaction owns its pinned
 catalog `S`, optional private candidate `W`, and bounded sets of table names `R`
 (observed) and `X` (written). Initialization is active with `S` retained, `W`
-absent and both sets empty. Memory and file modes use the same validation rule;
-file acknowledgement continues to follow the existing persistence boundary.
+absent and both sets empty. Memory and file modes use the same ordinary
+validation rule. File-backed exact-hit sparse updates can refine this rule
+under the additional [row-version guards](v3-row-version-validation.md).
+File acknowledgement continues to follow the admitted persistence boundary.
 
-Each published table has an in-memory revision `v`, initialized to zero on open.
+Each published resident table has an in-memory revision `v`, initialized to zero on open.
 Every commit that writes that table sets `v` to the new catalog generation. The
 revision is transient concurrency metadata; it is not added to catalog encoding
 and is meaningful only within one live authority. Tables cannot be dropped in
 the current SQL subset. Creation is validated against absence in `S`.
+
+The durable catalog separately encodes physical revision and, when they
+differ, logical revision. Checked pure consolidation preserves the latter.
+The [logical revisions](v3-logical-table-revisions.md) model refines
+observed-only dependencies and exact-hit placement rebase.
 
 ## States and guarded transitions
 
@@ -91,8 +98,9 @@ to a nested read. See [ADR 0041](../../adr/0041-relational-read-dependencies.md)
 3. Every successful or failed database-dependent observation is validated when a
    writing transaction commits. Read/write dependency cycles across tables must
    cause at least one conflict. Revision comparison catches change-and-revert.
-4. Two writers of the same table conflict even when touching different rows.
-   This increment makes no per-row MVCC or general serializability claim.
+4. Two ordinary writers of the same table conflict even when touching different
+   rows. The exact-hit row-version refinement has its own narrower dependency
+   and rebase proof. General record and predicate validation remains open.
 5. Candidate validation includes the merged catalog's global size/table/cell
    bounds before persistence. Individually admissible writers may jointly exceed
    a limit; the later commit must reject without losing the earlier commit.

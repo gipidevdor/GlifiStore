@@ -39,7 +39,8 @@ class PagedWorkingCatalog {
 
     [[nodiscard]] Result<QueryResult> stage(const sql::Statement& statement,
                                             std::span<const Value> parameters,
-                                            PagedTableBindingCache& bindings);
+                                            PagedTableBindingCache& bindings,
+                                            bool* exact_hit_update = nullptr);
 
     [[nodiscard]] Result<void> stage_consolidation(std::set<std::string, std::less<>>& observed);
 
@@ -52,7 +53,8 @@ class PagedWorkingCatalog {
     [[nodiscard]] Result<PreparedPagedWrite> plan_commit(const storage::paged::RootEpoch& latest,
                                                          const std::set<std::string, std::less<>>& observed,
                                                          const PagedCatalogExtent* checked = nullptr,
-                                                         PagedCheckpointCache* cache = nullptr) const;
+                                                         PagedCheckpointCache* cache = nullptr,
+                                                         bool allow_row_rebase = false) const;
 
   private:
     std::unique_ptr<State> state_;

@@ -1,0 +1,8 @@
+candidate-source-sha256.txt cad0479de3be8c8f68fb798027a8ddf314024215370670ebfb8c35d2357d5cec 203 unchanged paths 2 intentional changed paths
+  CMakeLists.txt
+  cmake/QualityChecks.cmake
+verification-source-sha256.txt f62a4b5ec8cb00829d0067e1fc1cd655ddc5fa639cbff6da5257b6fa8f38cd84 263 unchanged paths 3 intentional changed paths
+  CMakeLists.txt
+  cmake/QualityChecks.cmake
+  tests/engine_tests.cpp
+verification-final-source-sha256.txt f22c33c5e41e0d492b7ba70f09413bb3c7765963f9690669bc8b27f72238a071 266 unchanged paths 0 intentional changed paths

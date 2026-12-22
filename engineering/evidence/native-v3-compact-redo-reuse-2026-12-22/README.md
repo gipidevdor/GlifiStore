@@ -14,22 +14,38 @@ macOS 27.3.1 (26C91), APFS e Apple Clang 21.0.0.
 Il [manifesto candidato](candidate-source-sha256.txt) identifica
 `7e996cf1d037825ef6c1045fb31673bd5136d343c6686d86b61848047cee7e53`. I due bracci sono costruiti dalla medesima revisione con
 configurazione Release e dipendenze equivalenti. Il
-[rapporto completo](results.md) comprende le mediane per braccio, rapporti
+[rapporto completo](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/results.md) comprende le mediane per braccio, rapporti
 appaiati, intervalli osservati, CPU, RSS, energia, tempi, I/O e distribuzioni.
 Il monitor campiona i processi nativi di costruzione durante la misura.
 
 ## Rapporto e riproducibilità
 
-- [Rapporto completo](results.md), [CSV completo](paired-summary.csv),
-  [osservazioni grezze](paired-raw.jsonl.gz), [validatore](validator.log),
+I risultati originali sono conservati nel commit pubblico immutabile
+`b8a1b470f6a4288131d9521fc84cdfb6b6864d5b`. Il [manifesto originale](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/SHA256SUMS)
+verifica l'identità delle osservazioni appaiate e dei due probe BIGINT
+prima della rimozione dal checkout. Le prove di correttezza, i sorgenti,
+i comandi e i log restano nel record corrente.
+
+Recupero locale mediante Git.
+
+```sh
+archive_dir=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-compact-redo.XXXXXX")
+git show b8a1b470f6a4288131d9521fc84cdfb6b6864d5b:engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/paired-raw.jsonl.gz > "$archive_dir/paired-raw.jsonl.gz"
+git show b8a1b470f6a4288131d9521fc84cdfb6b6864d5b:engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/paired-summary.csv > "$archive_dir/paired-summary.csv"
+git show b8a1b470f6a4288131d9521fc84cdfb6b6864d5b:engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/primary-bigint-encoder-probe.csv > "$archive_dir/primary-bigint-encoder-probe.csv"
+git show b8a1b470f6a4288131d9521fc84cdfb6b6864d5b:engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/primary-bigint-slot-probe.csv > "$archive_dir/primary-bigint-slot-probe.csv"
+```
+
+- [Rapporto completo](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/results.md), [CSV completo](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/paired-summary.csv),
+  [osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/paired-raw.jsonl.gz), [validatore](validator.log),
   [esito](outcome.json) e [ambiente](environment.json).
 - [Manifesto precedente](prior-source-sha256.txt), [manifesto candidato](candidate-source-sha256.txt),
   [patch esatta](candidate-source.patch.gz), [comandi](commands.txt),
   [comandi effettivi](commands.jsonl), [strumenti](tooling-sha256.txt),
   [compilazione precedente](prior-compile-commands.json.gz) e
   [compilazione candidata](candidate-compile-commands.json.gz).
-- [Slot BIGINT, sorgente](primary-bigint-slot-probe.cpp) e [CSV](primary-bigint-slot-probe.csv),
-  [encoder BIGINT, sorgente](primary-bigint-encoder-probe.cpp) e [CSV](primary-bigint-encoder-probe.csv),
+- [Slot BIGINT, sorgente](primary-bigint-slot-probe.cpp) e [CSV](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/primary-bigint-slot-probe.csv),
+  [encoder BIGINT, sorgente](primary-bigint-encoder-probe.cpp) e [CSV](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/primary-bigint-encoder-probe.csv),
   [comandi dei probe](primary-bigint-probes-commands.txt) e [impronte](primary-bigint-probes-sha256.txt).
 - [Pilot WAL](root-pilot-validator.log), [test isolati](root-pilot-tests.log),
   [identità pilot](root-pilot-source-sha256.txt), [patch produttiva isolata](root-pilot-source.patch.gz), [smoke finale](smoke-validator.log),
@@ -135,7 +151,7 @@ Il microbenchmark confronta la strategia diretta con il codec BIGINT generico co
 
 Sulle pagine piene il guadagno isolato è di circa 5,7× per la foglia e 3,7× per il ramo. Le misure con due elementi includono il costo fisso della codifica di pagina e danno un controllo delle cardinalità ridotte. Le prove del codec confrontano inoltre i byte e il primo diagnostico su chiavi estreme, duplicati, inversioni, target non validi, altezze e capienza concorrenti. Il confronto end-to-end tra sorgenti effettivi resta affidato alla campagna nativa accoppiata, separando gli effetti di scansione, mutazione e durabilità.
 
-**Riproducibilità.** `primary-bigint-slot-probe.cpp` e `primary-bigint-slot-probe.csv` contengono l'oracolo e le osservazioni finali della validazione. `primary-bigint-encoder-probe.cpp` e `primary-bigint-encoder-probe.csv` contengono l'oracolo esatto e le osservazioni finali di codifica. La compilazione utilizza `xcrun clang++`, C++23, `-O3 -DNDEBUG` e i warning del profilo nativo. Il probe di codifica compila il codec corrente e collega le librerie storage/foundation del sorgente prior per condividere esattamente il motore di pagina sottostante. Comandi e impronte di sorgenti, librerie, eseguibili e risultati sono in `primary-bigint-probes-commands.txt` e `primary-bigint-probes-sha256.txt`. Nessuna misurazione di questo kernel stabilisce una qualifica fisica di durabilità.
+**Riproducibilità.** `primary-bigint-slot-probe.cpp` e il [CSV archiviato](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/primary-bigint-slot-probe.csv) contengono l'oracolo e le osservazioni finali della validazione. `primary-bigint-encoder-probe.cpp` e il [CSV archiviato](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/primary-bigint-encoder-probe.csv) contengono l'oracolo esatto e le osservazioni finali di codifica. La compilazione utilizza `xcrun clang++`, C++23, `-O3 -DNDEBUG` e i warning del profilo nativo. Il probe di codifica compila il codec corrente e collega le librerie storage/foundation del sorgente prior per condividere esattamente il motore di pagina sottostante. Comandi e impronte di sorgenti, librerie, eseguibili e risultati sono in `primary-bigint-probes-commands.txt` e `primary-bigint-probes-sha256.txt`. Nessuna misurazione di questo kernel stabilisce una qualifica fisica di durabilità.
 
 ### Predicati TEXT su record inline multi-colonna
 

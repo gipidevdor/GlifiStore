@@ -16,8 +16,10 @@ namespace {
 constexpr std::array kMagic{std::byte{'G'}, std::byte{'V'}, std::byte{'T'}, std::byte{'3'}};
 constexpr std::size_t kBodyBytes = 104;
 constexpr std::size_t kConsolidatedBodyBytes = kBodyBytes + sizeof(std::uint64_t);
+constexpr std::size_t kLayoutRevisionBodyBytes = kConsolidatedBodyBytes + sizeof(std::uint64_t);
 constexpr std::uint16_t kVersion = 1;
 constexpr std::uint16_t kConsolidatedVersion = 2;
+constexpr std::uint16_t kLayoutRevisionVersion = 3;
 
 using wire_fields::get;
 using wire_fields::get_ref;
@@ -64,6 +66,11 @@ bool valid_body(PageRef page, const TableDescriptor& table) noexcept {
         (table.row_directory.is_null() || table.requested_layout == StorageMode::row)) {
         return false;
     }
+    if (table.logical_revision != 0 &&
+        (table.logical_revision >= table.revision || table.logical_revision < table.schema.birth ||
+         table.consolidated_rows == 0)) {
+        return false;
+    }
     if ((table.row_directory.is_null() &&
          (!table.primary_index.is_null() || !table.segment_manifest.is_null())) ||
         (!table.row_directory.is_null() && table.row_id_high_water == 0)) {
@@ -99,11 +106,15 @@ bool valid_body(PageRef page, const TableDescriptor& table) noexcept {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged table descriptor"});
     }
 
-    std::array<std::byte, kConsolidatedBodyBytes> buffer{};
+    std::array<std::byte, kLayoutRevisionBodyBytes> buffer{};
     const bool consolidated = table.consolidated_rows != 0;
-    const auto body = std::span(buffer).first(consolidated ? kConsolidatedBodyBytes : kBodyBytes);
+    const bool separated = table.logical_revision != 0;
+    const auto extent = separated      ? kLayoutRevisionBodyBytes
+                        : consolidated ? kConsolidatedBodyBytes
+                                       : kBodyBytes;
+    const auto body = std::span(buffer).first(extent);
     std::ranges::copy(kMagic, body.begin());
-    put(body, 4, consolidated ? kConsolidatedVersion : kVersion);
+    put(body, 4, separated ? kLayoutRevisionVersion : consolidated ? kConsolidatedVersion : kVersion);
     body[6] = *tag;
     put(body, 8, table.table_id);
     put(body, 16, table.schema_version);
@@ -115,6 +126,9 @@ bool valid_body(PageRef page, const TableDescriptor& table) noexcept {
     put_ref(body, 88, table.segment_manifest);
     if (consolidated) {
         put(body, kBodyBytes, table.consolidated_rows);
+    }
+    if (separated) {
+        put(body, kConsolidatedBodyBytes, table.logical_revision);
     }
     return encode_page(PageKind::catalog, ref, identity, body);
 }
@@ -130,7 +144,8 @@ bool valid_body(PageRef page, const TableDescriptor& table) noexcept {
     if (!header) {
         return std::unexpected(header.error());
     }
-    const bool consolidated = header->payload_size == kConsolidatedBodyBytes;
+    const bool separated = header->payload_size == kLayoutRevisionBodyBytes;
+    const bool consolidated = separated || header->payload_size == kConsolidatedBodyBytes;
     if (header->ref != ref || header->identity != identity || header->kind != PageKind::catalog ||
         (!consolidated && header->payload_size != kBodyBytes)) {
         return std::unexpected(
@@ -140,7 +155,7 @@ bool valid_body(PageRef page, const TableDescriptor& table) noexcept {
     const auto body = page.subspan(kPageHeaderBytes, header->payload_size);
     const auto layout = layout_from(body[6]);
     const auto table_id = get<std::uint64_t>(body, 8);
-    const auto version = consolidated ? kConsolidatedVersion : kVersion;
+    const auto version = separated ? kLayoutRevisionVersion : consolidated ? kConsolidatedVersion : kVersion;
     if (!std::ranges::equal(body.first(4), kMagic) || get<std::uint16_t>(body, 4) != version ||
         body[7] != std::byte{} || !layout || table_id != expected_table_id) {
         return std::unexpected(
@@ -155,8 +170,10 @@ bool valid_body(PageRef page, const TableDescriptor& table) noexcept {
                                 get_ref(body, 56),
                                 get_ref(body, 72),
                                 get_ref(body, 88),
-                                consolidated ? get<std::uint64_t>(body, kBodyBytes) : 0};
-    if ((consolidated && table.consolidated_rows == 0) || !valid_body(ref, table)) {
+                                consolidated ? get<std::uint64_t>(body, kBodyBytes) : 0,
+                                separated ? get<std::uint64_t>(body, kConsolidatedBodyBytes) : 0};
+    if ((consolidated && table.consolidated_rows == 0) || (separated && table.logical_revision == 0) ||
+        !valid_body(ref, table)) {
         return std::unexpected(
             Error{ErrorCode::corruption, "invalid paged table metadata or child references"});
     }

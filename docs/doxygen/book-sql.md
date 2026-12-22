@@ -598,6 +598,17 @@ with checked frame coordinates. The stage model allows a resident prefix of
 128 KiB. Promotion writes that prefix once, and the stage remains paged
 thereafter. A reached row frame can contain owning TEXT values. Row and cell
 borrows expire at their stipulated access boundary before scratch advances.
+Optional owned resident rows across admitted durable relational queries
+share a 4 MiB database pool, with up to 1 MiB per live statement. A claim
+can be empty, in which case the same checked paged stage receives the
+rows. The claim retires after all the associated row owners.
+
+Eligible fixed-width named-source staging can retain signed cells in typed
+private page spans. Compound BIGINT USING and NATURAL keys can use bounded
+typed tuples with the same comparison and equality-run encounter order.
+The admitted pure nonnullable equality-AND INNER JOIN checks the complete
+ordinary predicate debit and exact emitted shape before choosing a sorted
+tuple match. Declined shapes retain the ordinary evaluator.
 
 Optional pair-coordinate storage for eligible independent named BIGINT joins
 replaces `O(MC)` copied intermediate cells with `O(M)` packed coordinates.

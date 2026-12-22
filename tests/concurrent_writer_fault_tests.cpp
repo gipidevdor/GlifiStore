@@ -338,6 +338,110 @@ std::size_t run_scenario(const glifistore::test::ScratchDirectory& scratch, std:
     return baseline.count;
 }
 
+/// A same-table rebase must preserve the first acknowledged row across every armed failure.
+void row_version_rebase_faults(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    const Rows first{{Value{1}, Value{11}}, {Value{2}, Value{20}}};
+    const Rows both{{Value{1}, Value{11}}, {Value{2}, Value{21}}};
+    const auto run = [&](const std::filesystem::path& path, Trace& trace) {
+        const auto db = take(Database::open(path, {.max_workers = 1}));
+        take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
+        take(db.execute("INSERT INTO edits VALUES (1, 10), (2, 20)"));
+        auto left = take(db.begin_transaction());
+        auto right = take(db.begin_transaction());
+        take(left.execute("UPDATE edits SET amount = amount + 1 WHERE id = 1"));
+        take(right.execute("UPDATE edits SET amount = amount + 1 WHERE id = 2"));
+        success(left.commit());
+        require(query_rows(db, "edits", "id, amount") == first, "first row is acknowledged");
+        fault::Observer observer{&trace, Trace::observe};
+        Result<void> committed;
+        {
+            const fault::ObserverScope scope(observer);
+            committed = right.commit();
+        }
+        require(!trace.overflow, "rebased commit has a bounded fault trace");
+        if (trace.target == kNoTarget) {
+            success(std::move(committed));
+            require(query_rows(db, "edits", "id, amount") == both, "complete rebase preserves both writes");
+        } else {
+            require(trace.fired && !committed && committed.error().code == ErrorCode::indeterminate,
+                    "armed row-rebase fault poisons the authority");
+            const auto retry = right.commit();
+            require(!retry && retry.error().code == ErrorCode::closed, "indeterminate rebase is terminal");
+        }
+    };
+    const auto verify = [&](const std::filesystem::path& path, bool baseline) {
+        const auto db = take(Database::open(path));
+        const auto recovered = query_rows(db, "edits", "id, amount");
+        require(recovered == both || (!baseline && recovered == first),
+                "recovery never rolls back the first acknowledged row");
+    };
+    Trace baseline;
+    {
+        current_case = "row version rebase baseline";
+        const Directory fixture(scratch.path() / "row-rebase-baseline");
+        const auto path = fixture.path / "database.gsdb";
+        run(path, baseline);
+        verify(path, true);
+    }
+    require(baseline.count > 0, "row version rebase reaches durable I/O");
+    for (std::size_t ordinal = 0; ordinal < baseline.count; ++ordinal) {
+        current_case = "row version rebase boundary " + std::to_string(ordinal);
+        const Directory fixture(scratch.path() / ("row-rebase-" + std::to_string(ordinal)));
+        const auto path = fixture.path / "database.gsdb";
+        Trace injected;
+        injected.target = ordinal;
+        run(path, injected);
+        require(injected.events[ordinal] == baseline.events[ordinal], "fault reaches the exact baseline cut");
+        verify(path, false);
+    }
+    std::cout << "same-table row-version rebase commit boundary events=" << baseline.count << '\n';
+}
+
+/// Independent thread-confined transactions stage and publish exact hits on the same table.
+void row_version_writer_overlap(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    current_case = "same-table row-version writer overlap";
+    const Directory fixture(scratch.path() / "row-version-overlap");
+    const auto path = fixture.path / "database.gsdb";
+    const auto db = take(Database::open(path, {.max_workers = 2}));
+    take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
+    take(db.execute("INSERT INTO edits VALUES (1, 10), (2, 20)"));
+    auto pinned = take(db.begin_transaction());
+    auto left = take(db.begin_transaction());
+    take(left.execute("UPDATE edits SET amount = amount + 1 WHERE id = 1"));
+    std::binary_semaphore staged(0);
+    std::binary_semaphore publish(0);
+    Result<void> right_result;
+    std::jthread right([&] {
+        auto transaction = db.begin_transaction();
+        if (!transaction) {
+            right_result = std::unexpected(std::move(transaction.error()));
+            staged.release();
+            return;
+        }
+        auto prepared = transaction->execute("UPDATE edits SET amount = amount + 1 WHERE id = 2");
+        if (!prepared) {
+            right_result = std::unexpected(std::move(prepared.error()));
+            staged.release();
+            return;
+        }
+        staged.release();
+        publish.acquire();
+        right_result = transaction->commit();
+    });
+    staged.acquire();
+    publish.release();
+    auto left_result = left.commit();
+    right.join();
+    success(std::move(left_result));
+    success(std::move(right_result));
+    require(query_rows(db, "edits", "id, amount") == Rows{{Value{1}, Value{11}}, {Value{2}, Value{21}}} &&
+                query_rows(pinned, "edits", "id, amount") ==
+                    Rows{{Value{1}, Value{10}}, {Value{2}, Value{20}}},
+            "both exact-hit writers acknowledge while the earlier snapshot remains immutable");
+}
+
 /// A checked miss writes only the generation but still conflicts with an older writer.
 void delete_miss_commit(const glifistore::test::ScratchDirectory& scratch) {
     using namespace glifistore;
@@ -505,6 +609,84 @@ void point_append_commit(const glifistore::test::ScratchDirectory& scratch) {
                 "fault reaches the same append boundary");
     }
     std::cout << current_case << " verified " << baseline.count << " returned-error boundaries\n";
+}
+
+/// Replay a complete structural path union interrupted before its first home image.
+void structural_batch_fault(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace paged = storage::paged;
+    current_case = "bounded structural batch recovery";
+    const Directory fixture(scratch.path() / "sparse-structural-batch");
+    const auto path = fixture.path / "database.gsdb";
+    const auto wal = std::filesystem::path(path.string() + ".wal");
+    const Rows base{{Value{1}, Value{10}},
+                    {Value{2}, Value{20}},
+                    {Value{3}, Value{30}},
+                    {Value{4}, Value{40}},
+                    {Value{5}, Value{50}}};
+    const Rows successor{{Value{-2}, Value{82}},
+                         {Value{1}, Value{10}},
+                         {Value{4}, Value{41}},
+                         {Value{5}, Value{50}},
+                         {Value{8}, Value{80}}};
+    {
+        const auto db = take(Database::open(path));
+        take(db.execute("CREATE TABLE items (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+        take(db.execute("INSERT INTO items VALUES (1,10),(2,20),(3,30),(4,40),(5,50)"));
+    }
+    const auto inspect = [&](std::uint64_t id) {
+        const auto file = take(paged::File::open(path));
+        const auto anchor = take(file->anchor());
+        const auto table = take(detail::read_paged_catalog_metadata(*file)).tables.front().table;
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        auto entry =
+            take(paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, id, read));
+        require(entry.has_value(), "the expected assigned identity is present");
+        return std::pair{table, *entry};
+    };
+    const auto original = inspect(1);
+    {
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        auto edit = take(db.begin_transaction());
+        take(edit.execute("UPDATE items SET amount = 41 WHERE id = 4"));
+        take(edit.execute("DELETE FROM items WHERE id = 5"));
+        take(edit.execute("INSERT INTO items VALUES (5,50)"));
+        require(take(edit.execute("DELETE FROM items WHERE id >= 2 AND id < 4")).affected_rows == 2 &&
+                    take(edit.execute("INSERT INTO items VALUES (8,80),(-2,82)")).affected_rows == 2 &&
+                    query_rows(edit, "items", "id, amount") == successor &&
+                    query_rows(pinned, "items", "id, amount") == base,
+                "complete verified private mixed edit and earlier snapshot");
+        PrivateOrHomeWriteCut cut{path, false};
+        fault::Observer observer{&cut, PrivateOrHomeWriteCut::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto outcome = edit.commit();
+            require(cut.fired && !outcome && outcome.error().code == ErrorCode::indeterminate &&
+                        std::filesystem::file_size(wal) != 0,
+                    "an interrupted home write retains the complete synchronized structural redo");
+        }
+    }
+    const auto retained = inspect(1);
+    const auto erased = inspect(2);
+    const auto reinserted = inspect(6);
+    const auto erased_original = inspect(5);
+    const auto updated = inspect(4);
+    const auto inserted = inspect(8);
+    require(retained.second == original.second && retained.first.revision == original.first.revision + 1 &&
+                retained.first.row_id_high_water == 8 &&
+                std::holds_alternative<paged::RowTombstone>(erased_original.second.location) &&
+                std::holds_alternative<paged::RowRecordLocation>(reinserted.second.location) &&
+                updated.second.version == retained.first.revision &&
+                std::holds_alternative<paged::RowTombstone>(erased.second.location) &&
+                std::holds_alternative<paged::RowRecordLocation>(inserted.second.location) &&
+                inserted.second.version == retained.first.revision && std::filesystem::file_size(wal) == 0,
+            "replay preserves the exact untouched row and publishes every erased and inserted identity");
+    const auto db = take(Database::open(path));
+    require(query_rows(db, "items", "id, amount") == successor,
+            "recovered primary mappings agree with every logical row in the structural batch");
 }
 
 /// Cut an unlinked row spool and the armed WAL's first home write on an actual keyless append.
@@ -1051,7 +1233,7 @@ void run_retained_placement_fault(const glifistore::test::ScratchDirectory& scra
     }
     const auto [after, current] = inspect();
     auto target = previous;
-    target.revision = after.generation;
+    target.advance_layout_revision(after.generation);
     target.consolidated_rows = 2;
     require(after.generation == before.generation + 1 && current == target &&
                 std::filesystem::file_size(wal) == 0,
@@ -1377,6 +1559,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--durable-read-overlap") {
             run_private_preparation_overlap(scratch, false);
             run_private_preparation_overlap(scratch, true);
+            row_version_writer_overlap(scratch);
             for (const auto scenario :
                  std::array{ReadOverlapCase{"tail-wal", true, false, true, false},
                             ReadOverlapCase{"predecessor-main", false, true, false, false},
@@ -1390,8 +1573,10 @@ int main(int argc, char** argv) {
         buffered_row_partial_write();
         const auto stale = run_scenario(scratch, "stale-disjoint", true);
         const auto unchanged = run_scenario(scratch, "unchanged-generation", false);
+        row_version_rebase_faults(scratch);
         delete_miss_commit(scratch);
         point_append_commit(scratch);
+        structural_batch_fault(scratch);
         keyless_paged_append_commit(scratch);
         column_overlay_commit(scratch);
         std::cout << "concurrent writer returned-error recovery cases=" << stale + unchanged << '\n';

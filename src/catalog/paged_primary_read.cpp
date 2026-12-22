@@ -83,7 +83,7 @@ struct ResolvedRow {
     }
     const auto* location = std::get_if<paged::RowRecordLocation>(&(**entry).location);
     if (!location) {
-        auto row = paged::BigintSegmentReader::read_point(anchor, table, schema.columns, reader, **entry);
+        auto row = paged::ColumnSegmentReader::read_point(anchor, table, schema.columns, reader, **entry);
         if (!row) {
             return std::unexpected(std::move(row.error()));
         }

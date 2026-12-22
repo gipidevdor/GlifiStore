@@ -7,6 +7,7 @@
 #include "execution/paged_ordinal_range.hpp"
 #include "execution/paged_row_offsets.hpp"
 #include "execution/paged_sql_cells.hpp"
+#include "execution/resident_operator_rows.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
 #include "glifistore/sql/parser.hpp"
@@ -25,6 +26,7 @@
 #include <future>
 #include <initializer_list>
 #include <iostream>
+#include <latch>
 #include <limits>
 #include <locale.h>
 #include <map>
@@ -7421,6 +7423,107 @@ void paged_ordinal_comparison_trace() {
 void paged_record_comparison_trace() {
     using namespace glifistore;
     using namespace glifistore::detail;
+    const auto single = [] { return Row{{std::int64_t{-16}}}; };
+    const auto single_payload = single().values.capacity() * sizeof(Value);
+    const auto first_lease = sizeof(Row) + single_payload;
+    const auto complete_growth = first_lease + 2 * sizeof(Row) + single_payload;
+    {
+        ResidentOperatorBudget budget(2 * first_lease);
+        ResidentOperatorRows first(&budget);
+        ResidentOperatorRows second(&budget);
+        auto a = single();
+        auto b = single();
+        auto declined = single();
+        require(first.try_append(a) && second.try_append(b) && budget.available() == 0,
+                "two competing row owners reserve exactly the shared admitted capacity");
+        require(!first.try_append(declined) && declined.values == single().values && first.size() == 1,
+                "exhausted resident authority preserves the preceding owner and an incoming row");
+        auto moved = std::move(first);
+        require(moved.size() == 1 && budget.available() == 0,
+                "moving a resident owner transfers exactly its existing lease");
+        second.clear();
+        require(budget.available() == first_lease && second.try_append(declined) && budget.available() == 0,
+                "retiring a complete owner makes the exact admission reusable");
+        moved.clear();
+        second.clear();
+        require(budget.available() == budget.capacity(), "all retired row leases restore the initial credit");
+    }
+    for (const bool admitted : {false, true}) {
+        ResidentOperatorBudget budget(complete_growth - static_cast<std::size_t>(!admitted));
+        ResidentOperatorRows rows(&budget);
+        auto a = single();
+        auto b = single();
+        require(rows.try_append(a), "admit the initial exact resident descriptor");
+        require(rows.try_append(b) == admitted,
+                "descriptor growth charges both old and replacement arrays until retirement");
+        if (admitted) {
+            require(rows.size() == 2 && budget.available() == sizeof(Row) &&
+                        rows[1].values == single().values,
+                    "successful growth retires only the preceding descriptor array");
+        } else {
+            require(rows.size() == 1 && b.values == single().values &&
+                        budget.available() == complete_growth - 1 - first_lease,
+                    "failed growth changes neither admitted nor unadmitted ownership");
+        }
+    }
+    {
+        ResidentOperatorBudget budget;
+        ResidentOperatorRows rows(&budget);
+        auto row = single();
+        const auto admitted = [&] {
+            const glifistore::test::AllocationFailure exhausted;
+            return rows.try_append(row);
+        }();
+        require(!admitted && budget.available() == ResidentOperatorBudget::kStatementBytes &&
+                    row.values == single().values && rows.size() == 0,
+                "descriptor allocation failure releases private credit before ordinary spill");
+    }
+    {
+        ResidentOperatorPool pool;
+        constexpr std::size_t participants = 6;
+        std::latch claimed(static_cast<std::ptrdiff_t>(participants));
+        std::latch retire(1);
+        std::array<std::size_t, participants> amounts{};
+        std::array<bool, participants> retained{};
+        std::array<std::future<void>, participants> jobs;
+        try {
+            for (std::size_t index = 0; index < participants; ++index) {
+                jobs[index] = std::async(std::launch::async, [&, index] {
+                    try {
+                        const auto claim = pool.claim();
+                        ResidentOperatorBudget budget(claim.bytes());
+                        ResidentOperatorRows rows(&budget);
+                        amounts[index] = claim.bytes();
+                        auto row = single();
+                        retained[index] = rows.try_append(row);
+                        claimed.count_down();
+                        retire.wait();
+                    } catch (...) {
+                        claimed.count_down();
+                        throw;
+                    }
+                });
+            }
+        } catch (...) {
+            // Release every started claim before joining its owning thread on test setup failure.
+            retire.count_down();
+            throw;
+        }
+        claimed.wait();
+        const auto exhausted = pool.available() == 0;
+        retire.count_down();
+        for (auto& job : jobs) {
+            job.get();
+        }
+        constexpr auto full = ResidentOperatorBudget::kStatementBytes;
+        require(exhausted && std::ranges::count(amounts, full) == 4 && std::ranges::count(amounts, 0) == 2 &&
+                    std::ranges::count(retained, true) == 4,
+                "six simultaneous claims bound active residency and permit zero-capacity paging admission");
+        require(pool.available() == pool.capacity(), "all concurrent statement claims release their credit");
+        const auto next = pool.claim();
+        require(next.bytes() == full && pool.available() == pool.capacity() - full,
+                "retired statement credit is immediately reusable");
+    }
     using Record = std::array<std::int64_t, 3>;
     using Pair = std::pair<std::int64_t, std::int64_t>;
     constexpr Record extrema{std::numeric_limits<std::int64_t>::min(),
@@ -7433,6 +7536,41 @@ void paged_record_comparison_trace() {
     require(!short_read && !short_write && short_read.error().code == ErrorCode::corruption &&
                 short_write.error().code == ErrorCode::corruption,
             "a partial final record cannot be read or changed");
+    // Runtime record widths may split between checked pages and cross their eviction horizon.
+    constexpr auto page = PagedSqlCells::kEntriesPerPage;
+    constexpr auto span_extent = 3 * page + 13;
+    std::vector<std::int64_t> expected_cells(span_extent);
+    for (std::size_t cell = 0; cell < expected_cells.size(); ++cell) {
+        expected_cells[cell] = extrema[cell % extrema.size()];
+    }
+    for (const auto windows : std::array<std::size_t, 2>{1, 2}) {
+        auto source = take(PagedSqlCells::open_dense(span_extent, windows));
+        success(source.write_range(0, expected_cells));
+        std::array<std::int64_t, 7> crossing{};
+        success(source.read_range(page - 3, crossing));
+        require(std::ranges::equal(crossing, std::span{expected_cells}.subspan(page - 3, crossing.size())),
+                "runtime typed records retain their signed cells across page boundaries");
+        std::vector<std::int64_t> observed(span_extent);
+        success(source.read_range(0, observed));
+        require(observed == expected_cells, "runtime typed spans replay their complete evicted pages");
+        require(!source.write_range(span_extent - 1, extrema) &&
+                    !source.read_range(span_extent - 1, crossing) &&
+                    take(source.read(span_extent - 1)) == expected_cells.back(),
+                "an out-of-extent span rejects before changing an admitted cell");
+        success(source.write_range(span_extent, {}));
+        success(source.read_range(span_extent, {}));
+    }
+    require(!PagedSqlCells::open(PagedSqlCells::kMaxDenseEntries) &&
+                !PagedSqlCells::open_dense(PagedSqlCells::kMaxDenseEntries + 1),
+            "scalar and dense scratch authorities have separate checked capacities");
+    auto wide = take(PagedSqlCells::open_dense(PagedSqlCells::kMaxDenseEntries, 1));
+    const auto suffix = PagedSqlCells::kMaxDenseEntries - extrema.size();
+    success(wide.write_range(suffix, extrema));
+    // Force the last sparse page out of its one window before revisiting it.
+    success(wide.write(0, 7));
+    Record wide_tail{};
+    success(wide.read_range(suffix, wide_tail));
+    require(wide_tail == extrema, "large typed scratch extents resolve the exact admitted final page");
     if (!platform::has_qualified_comparison_work()) {
         return;
     }
@@ -7524,8 +7662,8 @@ void paged_record_comparison_trace() {
 template <typename AppendRow>
     requires std::invocable<const AppendRow&, std::string&, std::int64_t>
 void seed_paged_operator_rows(const glifistore::Database& database, std::string_view prefix,
-                              std::int64_t count, const AppendRow& append) {
-    constexpr std::int64_t batch_rows = 2'000;
+                              std::int64_t count, const AppendRow& append, std::int64_t batch_rows = 2'000) {
+    require(batch_rows > 0 && batch_rows <= 2'000, "bounded operator fixture batch");
     auto transaction = take(database.begin_transaction());
     for (std::int64_t first = 0; first < count; first += batch_rows) {
         std::string insert(prefix);
@@ -7958,6 +8096,200 @@ void paged_dense_ranked_ranges(const Scratch& scratch) {
     compare(reopened, sparse);
 }
 
+/// Several simultaneously retained named sources cross the statement's shared resident allowance.
+void paged_resident_operator_pressure(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr std::size_t sources = 14;
+    constexpr std::size_t row_bytes = 80 * 1024;
+    static_assert(sources * row_bytes > detail::ResidentOperatorBudget::kStatementBytes);
+    static_assert(row_bytes < detail::ResidentOperatorRows::kMaxBytes);
+    const auto memory = take(Database::open(":memory:", {.max_workers = 1}));
+    const auto durable = take(Database::open(scratch.path() / "operator-pressure.gsdb", {.max_workers = 1}));
+    for (const auto* database : {&memory, &durable}) {
+        auto transaction = take(database->begin_transaction());
+        for (std::size_t index = 0; index < sources; ++index) {
+            const auto table = "pressure_" + std::to_string(index);
+            take(transaction.execute("CREATE TABLE " + table +
+                                     " (id BIGINT NOT NULL, payload TEXT NOT NULL) STORAGE ROW"));
+            const std::array<Value, 2> row{std::int64_t{7}, std::string(row_bytes, 'x')};
+            take(transaction.execute("INSERT INTO " + table + " VALUES (?, ?)", row));
+        }
+        success(transaction.commit());
+    }
+
+    std::string from = " FROM pressure_0 p0";
+    for (std::size_t index = 1; index < sources; ++index) {
+        const auto suffix = std::to_string(index);
+        from += " JOIN pressure_" + suffix + " p" + suffix + " ON p0.id=p" + suffix + ".id";
+    }
+    const auto query = "SELECT p0.id,p13.payload,p3.payload" + from;
+    const auto expected = take(memory.query(query));
+    const auto actual = take(durable.query(query));
+    require(actual.columns == expected.columns && actual.rows.size() == 1 &&
+                std::ranges::equal(actual.rows, expected.rows, {}, &Row::values, &Row::values),
+            "shared resident pressure spills competing owners with unchanged joined values");
+    const auto failing = "SELECT 1 / (p0.id-p13.id)" + from;
+    const auto first_error = memory.query(failing);
+    const auto spilled_error = durable.query(failing);
+    require(!first_error && !spilled_error && first_error.error().code == spilled_error.error().code &&
+                first_error.error().message == spilled_error.error().message,
+            "resident credit pressure preserves the ordinary first logical failure");
+    const auto repeated = take(durable.query("SELECT COUNT(*) FROM pressure_13"));
+    require(repeated.rows.size() == 1 && repeated.rows.front().values == std::vector<Value>{std::int64_t{1}},
+            "retiring spilled owners leaves subsequent statements readable");
+}
+
+/// Settle a separately computed JOIN debit exactly to the ordinary statement work cap.
+void verify_exact_join_work(const glifistore::Database& database, std::string_view suffix, std::size_t debit,
+                            std::size_t matches) {
+    using namespace glifistore;
+    constexpr std::size_t budget = 10'000'000;
+    require(debit < budget && matches != 0, "compound key reference comparison remains admitted");
+    const auto counts = (budget - debit) / (matches + 1);
+    const auto literals = (budget - debit) % (matches + 1);
+    require(counts > 1 && 2 * counts + literals + 1 <= 8'192,
+            "compound matcher work-limit oracle remains inside the parser's expression allowance");
+    std::string sql = "SELECT COUNT(*)";
+    for (std::size_t projection = 1; projection < counts; ++projection) {
+        sql += ", COUNT(*)";
+    }
+    for (std::size_t projection = 0; projection < literals; ++projection) {
+        sql += ", 0";
+    }
+    auto expected = std::vector<Value>(counts, static_cast<std::int64_t>(matches));
+    expected.resize(counts + literals, std::int64_t{0});
+    const auto result = take(database.query(sql + std::string(suffix)));
+    require(result.rows.size() == 1 && result.rows.front().values == expected,
+            "compound tuple matching preserves the reference comparison and exact work boundary");
+    const auto rejected = database.query(sql + ", 0" + std::string(suffix));
+    require(!rejected && rejected.error().code == ErrorCode::limit &&
+                rejected.error().message == "statement exceeds 10 million execution steps",
+            "one additional compound query projection exceeds the exact reference charge");
+}
+
+/// Reproduce the ordinary compound matcher debit independently of its cached right tuples.
+void paged_compound_join_work(const Scratch& scratch) {
+    using namespace glifistore;
+    using Key = std::array<std::int64_t, 2>;
+    constexpr std::array<Key, 8> right_keys{
+        {{-3, 0},
+         {-3, 0},
+         {-3, 1},
+         {0, 0},
+         {0, 1},
+         {4, -2},
+         {4, 3},
+         {std::numeric_limits<std::int64_t>::max(), std::numeric_limits<std::int64_t>::min()}}};
+    constexpr std::size_t left_count = 4'200;
+    std::vector<std::size_t> permutation;
+    permutation.reserve(right_keys.size());
+    for (std::size_t row = 0; row < right_keys.size(); ++row) {
+        permutation.push_back(row);
+    }
+    // Both complete components are present. The original visitor charges two units per right tuple.
+    std::size_t debit = 2 * right_keys.size();
+    const auto compare = [&](const Key& lhs, const Key& rhs) {
+        for (std::size_t lane = 0; lane < lhs.size(); ++lane) {
+            ++debit;
+            if (lhs[lane] != rhs[lane]) {
+                return lhs[lane] < rhs[lane] ? -1 : 1;
+            }
+        }
+        return 0;
+    };
+    std::ranges::sort(permutation, [&](std::size_t lhs, std::size_t rhs) {
+        const auto order = compare(right_keys[lhs], right_keys[rhs]);
+        return order == 0 ? lhs < rhs : order < 0;
+    });
+    std::size_t matches = 0;
+    for (std::size_t row = 0; row < left_count; ++row) {
+        debit += 2;
+        const auto& key = right_keys[row % right_keys.size()];
+        const auto first = std::lower_bound(
+            permutation.cbegin(), permutation.cend(), key,
+            [&](std::size_t ordinal, const Key& probe) { return compare(right_keys[ordinal], probe) < 0; });
+        for (auto item = first; item != permutation.cend(); ++item) {
+            if (compare(right_keys[*item], key) != 0) {
+                break;
+            }
+            ++matches;
+            debit += 4;
+        }
+    }
+    constexpr auto suffix = " FROM tuple_left JOIN tuple_right USING (k,q)";
+    const auto memory = take(Database::open(":memory:", {.max_workers = 1}));
+    const auto durable = take(Database::open(scratch.path() / "compound-work.gsdb", {.max_workers = 1}));
+    for (const auto* database : {&memory, &durable}) {
+        take(database->execute("CREATE TABLE tuple_left (k BIGINT NOT NULL,q BIGINT NOT NULL) STORAGE ROW"));
+        take(database->execute("CREATE TABLE tuple_right (k BIGINT NOT NULL,q BIGINT NOT NULL) STORAGE ROW"));
+        const auto append = [&](std::string& insert, std::int64_t row) {
+            const auto& key = right_keys[static_cast<std::size_t>(row) % right_keys.size()];
+            insert += '(' + std::to_string(key[0]) + ',' + std::to_string(key[1]) + ')';
+        };
+        seed_paged_operator_rows(*database, "INSERT INTO tuple_left VALUES ",
+                                 static_cast<std::int64_t>(left_count), append, 1'024);
+        seed_paged_operator_rows(*database, "INSERT INTO tuple_right VALUES ",
+                                 static_cast<std::int64_t>(right_keys.size()), append);
+        verify_exact_join_work(*database, suffix, debit, matches);
+    }
+}
+
+/// Verify that the total ON preview preserves eager expression debit and ordered duplicate pairs.
+void paged_total_join_conjunction(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr std::int64_t count = 256;
+    constexpr std::size_t matches = static_cast<std::size_t>(count) * static_cast<std::size_t>(count / 8);
+    constexpr std::size_t debit =
+        static_cast<std::size_t>(count) + 7 * static_cast<std::size_t>(count * count) + 6 * matches;
+    const auto memory = take(Database::open(":memory:", {.max_workers = 1}));
+    const auto durable = take(Database::open(scratch.path() / "total-on.gsdb", {.max_workers = 1}));
+    constexpr std::string_view from = " FROM on_left a JOIN on_right b ON ";
+    constexpr std::string_view equality = "a.k=b.k AND a.q=b.q";
+    for (const auto* database : {&memory, &durable}) {
+        take(
+            database->execute("CREATE TABLE on_left (id BIGINT NOT NULL,k BIGINT NOT NULL,q BIGINT NOT NULL) "
+                              "STORAGE ROW"));
+        take(database->execute(
+            "CREATE TABLE on_right (id BIGINT NOT NULL,k BIGINT NOT NULL,q BIGINT NOT NULL) "
+            "STORAGE ROW"));
+        const auto append = [](std::string& insert, std::int64_t row) {
+            const auto group = row % 8;
+            const auto k = group == 0 ? std::numeric_limits<std::int64_t>::min() : group / 2;
+            const auto q = group == 7 ? std::numeric_limits<std::int64_t>::max() : group;
+            insert += '(' + std::to_string(row) + ',' + std::to_string(k) + ',' + std::to_string(q) + ')';
+        };
+        seed_paged_operator_rows(*database, "INSERT INTO on_left VALUES ", count, append);
+        seed_paged_operator_rows(*database, "INSERT INTO on_right VALUES ", count, append);
+        const auto suffix = std::string(from) + std::string(equality);
+        const auto typed = take(database->query("SELECT a.id,b.id" + suffix));
+        const auto ordinary = take(database->query("SELECT a.id,b.id" + suffix + " AND TRUE"));
+        require(typed.rows.size() == matches && typed.columns == ordinary.columns &&
+                    std::ranges::equal(typed.rows, ordinary.rows, {}, &Row::values, &Row::values),
+                "pure ON tuple planning emits duplicates in the original nested candidate order");
+        const auto associated = take(
+            database->query("SELECT a.id,b.id" + std::string(from) + "a.k=b.k AND (a.q=b.q AND b.k=a.k)"));
+        require(std::ranges::equal(typed.rows, associated.rows, {}, &Row::values, &Row::values),
+                "total eager conjunction planning admits both tree associations and reflected columns");
+        verify_exact_join_work(*database, suffix, debit, matches);
+
+        const auto skew = [](std::string& insert, std::int64_t row) {
+            insert += '(' + std::to_string(-row - 1) + ", 0, 0)";
+        };
+        seed_paged_operator_rows(*database, "INSERT INTO on_left VALUES ", 512, skew);
+        seed_paged_operator_rows(*database, "INSERT INTO on_right VALUES ", 512, skew);
+        const auto reject = [&] {
+            const auto capped = database->query("SELECT 1 / 0" + suffix);
+            require(!capped && capped.error().code == ErrorCode::limit &&
+                        capped.error().message == "JOIN intermediate exceeds row or cell limit",
+                    "skewed pure ON candidates retain intermediate-limit precedence before projection");
+        };
+        reject();
+        seed_paged_operator_rows(*database, "INSERT INTO on_left VALUES ", 768, skew);
+        seed_paged_operator_rows(*database, "INSERT INTO on_right VALUES ", 256, skew);
+        reject();
+    }
+}
+
 bool run_paged_operator_test(std::string_view mode) {
     using TestCase = std::pair<std::string_view, std::string_view>;
     constexpr std::array cases{
@@ -8017,6 +8349,16 @@ void paged_join_parity(const Scratch& scratch) {
         take(database.execute("CREATE TABLE paged_empty_fixed (id BIGINT NOT NULL)"));
         take(database.execute("CREATE TABLE paged_product (id BIGINT PRIMARY KEY, qty BIGINT NOT NULL) "
                               "STORAGE COLUMN"));
+        take(database.execute("CREATE TABLE paged_typed (id BIGINT PRIMARY KEY, k BIGINT NOT NULL, "
+                              "x BIGINT NOT NULL, y BIGINT NOT NULL, z BIGINT NOT NULL, lo BIGINT NOT NULL, "
+                              "hi BIGINT NOT NULL) STORAGE COLUMN"));
+        seed_paged_operator_rows(
+            database, "INSERT INTO paged_typed VALUES ", 1'700,
+            [](std::string& insert, std::int64_t row) {
+                insert += '(' + std::to_string(row) + ',' + std::to_string(row % 5) +
+                          ", -11, 12, 0, -9223372036854775808, 9223372036854775807)";
+            },
+            512);
         take(database.execute("CREATE TABLE paged_copies (k BIGINT NOT NULL, position BIGINT NOT NULL)"));
         take(database.execute("INSERT INTO paged_copies VALUES "
                               "(1,-16),(1,-15),(1,-14),(1,-13),(1,-12),(1,-11),(1,-10),(1,-9),(0,0),(4,16)"));
@@ -8047,6 +8389,25 @@ void paged_join_parity(const Scratch& scratch) {
                               "(9223372036854775807,1),(9223372036854775805,2),"
                               "(9223372036854775806,3),(NULL,4)"));
         take(database.execute("CREATE TABLE paged_dense_right (k BIGINT, payload BIGINT NOT NULL)"));
+        take(database.execute("CREATE TABLE paged_tuple_left (id BIGINT NOT NULL,k BIGINT,q BIGINT)"));
+        take(database.execute("CREATE TABLE paged_tuple_right (k BIGINT,q BIGINT,payload BIGINT NOT NULL)"));
+        take(database.execute("INSERT INTO paged_tuple_right VALUES "
+                              "(-9223372036854775808,0,1),(-9223372036854775808,0,2),"
+                              "(0,9223372036854775807,3),(0,NULL,4),(NULL,0,5),(16,-16,6),"
+                              "(9223372036854775807,-9223372036854775808,7),(15,1,8)"));
+        seed_paged_operator_rows(
+            database, "INSERT INTO paged_tuple_left VALUES ", 256, [](std::string& insert, std::int64_t row) {
+                constexpr std::array<std::string_view, 8> tuples{"-9223372036854775808,0",
+                                                                 "0,9223372036854775807",
+                                                                 "0,NULL",
+                                                                 "NULL,0",
+                                                                 "16,-16",
+                                                                 "9223372036854775807,-9223372036854775808",
+                                                                 "17,1",
+                                                                 "-1,-1"};
+                insert += '(' + std::to_string(row) + ',' +
+                          std::string(tuples[static_cast<std::size_t>(row) % tuples.size()]) + ')';
+            });
         seed_paged_operator_rows(database, "INSERT INTO paged_dense_right VALUES ", 67,
                                  [](std::string& insert, std::int64_t row) {
                                      const auto key = row == 32 ? 1 : 32 - row;
@@ -8072,6 +8433,8 @@ void paged_join_parity(const Scratch& scratch) {
         success(database.consolidate());
         take(database.execute("DELETE FROM paged_product WHERE id = 1"));
         take(database.execute("INSERT INTO paged_product VALUES (4000, 4)"));
+        take(database.execute("DELETE FROM paged_typed WHERE id = 501"));
+        take(database.execute("INSERT INTO paged_typed VALUES (4000, 4, -11, 12, 0, -1, 1)"));
     };
     const auto memory = take(Database::open(":memory:", options));
     seed(memory);
@@ -8103,6 +8466,28 @@ void paged_join_parity(const Scratch& scratch) {
                   "FROM paged_left l FULL JOIN paged_right r ON l.k = r.k "
                   "ORDER BY l.id DESC, n OFFSET 2 ROWS FETCH NEXT 3 ROWS ONLY");
     verify(paged, "SELECT COUNT(*) FROM paged_product a JOIN paged_product b ON a.id = b.id");
+    verify(paged, "SELECT a.id,b.x,a.lo,b.hi FROM paged_typed a JOIN paged_typed b ON a.id=b.id "
+                  "ORDER BY a.id DESC");
+    verify(paged, "SELECT a.id,b.label,a.x,a.lo,a.hi FROM paged_typed a LEFT JOIN paged_left b ON a.k=b.k");
+    // Both the promoted right source and the short inline tuple owner must preserve ordinary pair order.
+    const auto compare_tuples = [&](const std::string& projection, const std::string& sources,
+                                    const std::string& predicate) {
+        const auto sql = projection + sources + " USING (k,q)";
+        verify(paged, sql);
+        const auto typed = take(paged.query(sql));
+        const auto ordinary = take(paged.query(projection + sources + " ON " + predicate + " AND TRUE"));
+        require(typed.columns == ordinary.columns &&
+                    std::ranges::equal(typed.rows, ordinary.rows, {}, &Row::values, &Row::values),
+                "compound typed tuples retain the ordinary complete-key NULL and duplicate output order");
+    };
+    compare_tuples("SELECT a.id,b.payload", " FROM paged_tuple_left a FULL JOIN paged_tuple_right b",
+                   "a.k=b.k AND a.q=b.q");
+    verify(paged, "SELECT a.id,b.payload FROM paged_tuple_left a NATURAL FULL JOIN paged_tuple_right b");
+    const auto selective = " FROM (SELECT id AS q,k FROM paged_typed WHERE id<32) a "
+                           "FULL JOIN (SELECT id AS q,k,x FROM paged_typed) b";
+    compare_tuples("SELECT a.q,b.q,b.x", selective, "a.k=b.k AND a.q=b.q");
+    verify(paged, "SELECT a.id,b.x,a.lo,b.hi FROM paged_typed a NATURAL FULL JOIN paged_typed b "
+                  "ORDER BY a.id DESC");
     verify(paged, "SELECT * FROM paged_product a JOIN paged_product b ON a.id = b.id "
                   "WHERE (a.id,b.qty) = (4000,4)");
     // The repeated right keys force pair cells beyond their resident page windows,
@@ -9317,7 +9702,6 @@ int main(int argc, char** argv) {
             paged_transaction_overlay_queries(scratch);
             paged_ordinal_comparison_trace();
             paged_record_comparison_trace();
-            paged_join_parity(scratch);
             paged_unordered_primary_work(scratch);
             paged_select_scalar_parity(scratch);
             paged_insert_diagnostics(scratch);
@@ -9330,6 +9714,25 @@ int main(int argc, char** argv) {
             observed_text_intervals(scratch);
             cached_grouping_comparison_budget(scratch);
             std::cout << "paged execution tests passed\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view{argv[1]} == "--paged-join-parity") {
+            Scratch scratch;
+            paged_join_parity(scratch);
+            std::cout << "paged JOIN parity tests passed\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view{argv[1]} == "--paged-compound-keys") {
+            Scratch scratch;
+            paged_resident_operator_pressure(scratch);
+            paged_compound_join_work(scratch);
+            std::cout << "paged compound JOIN key tests passed\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view{argv[1]} == "--paged-compound-on") {
+            Scratch scratch;
+            paged_total_join_conjunction(scratch);
+            std::cout << "paged compound JOIN ON tests passed\n";
             return 0;
         }
         if (argc == 2 && std::string_view{argv[1]} == "--paged-filtered-sum") {

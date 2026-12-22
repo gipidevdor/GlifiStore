@@ -301,7 +301,7 @@ void seal_footer(std::span<std::byte> bytes) {
 
 /// Assembles a redo header, ordered page frames and sealed footer.
 std::vector<std::byte> redo(TestIdentity identity, TestRoot base, TestRoot target,
-                            std::span<const TestImage> pages) {
+                            std::span<const TestImage> pages, bool retained = false) {
     std::vector<std::byte> bytes(kWalHeaderBytes + pages.size() * kFrameBytes + kFooterBytes);
     auto header = std::span(bytes).first(kWalHeaderBytes);
     store_text(header, "GLIFW003");
@@ -319,6 +319,7 @@ std::vector<std::byte> redo(TestIdentity identity, TestRoot base, TestRoot targe
     std::ranges::copy(identity, header.begin() + 88);
     store(header, 108, base.mode, 1);
     store(header, 109, target.mode, 1);
+    store(header, 111, static_cast<std::uint8_t>(retained), 1);
     store(header, 104, checksum(header), 4);
     for (std::size_t index = 0; index < pages.size(); ++index) {
         auto frame = std::span(bytes).subspan(kWalHeaderBytes + index * kFrameBytes, kFrameBytes);
@@ -337,8 +338,8 @@ std::vector<std::byte> redo(TestIdentity identity, TestRoot base, TestRoot targe
 
 /// Build compact bytes independently, sealing the footer over the complete reconstructed frames.
 std::vector<std::byte> compact_redo(TestIdentity identity, TestRoot base, TestRoot target,
-                                    std::span<const TestImage> pages) {
-    auto logical = redo(identity, base, target, pages);
+                                    std::span<const TestImage> pages, bool retained = false) {
+    auto logical = redo(identity, base, target, pages, retained);
     std::size_t extent = 0;
     for (const auto& image : pages) {
         extent += kFramePrefixBytes + kPageHeaderBytes + static_cast<std::size_t>(load(image, 40, 4));
@@ -1735,6 +1736,337 @@ struct AlternatingFixture {
     }
 };
 
+/// Retained records have an independently derived aligned zero extension after their complete footer.
+std::vector<std::byte> aligned_redo(std::vector<std::byte> record) {
+    const auto remainder = record.size() % kPageBytes;
+    if (remainder != 0) {
+        record.resize(record.size() + kPageBytes - remainder);
+    }
+    return record;
+}
+
+/// Full and compact successive archives have exact aligned geometry and recover the same installed root.
+void retained_redo_prefix(const Scratch& scratch) {
+    const AlternatingFixture fixture;
+    const auto path = scratch.path("retained-redo");
+    const auto log = wal_path(path);
+    const auto base = fixture.base_main();
+    const auto first =
+        aligned_redo(redo(fixture.identity, fixture.base, fixture.target, fixture.successor, true));
+    const TestRoot fourth{4, 2, 2, 1};
+    const std::array<TestImage, 1> fourth_images{
+        alternating_root_set(fixture.identity, fourth, fixture.target)};
+    const auto second_record = redo(fixture.identity, fixture.target, fourth, fourth_images, true);
+    auto complete = first;
+    complete.append_range(aligned_redo(second_record));
+    const std::array fourth_pages{fixture.successor.front(), fourth_images.front()};
+    const auto fourth_main = alternating_checkpoint(fixture.identity, fourth, fixture.target, fourth_pages);
+    const auto fourth_recovered = checkpoint(fixture.identity, fourth, fourth_pages);
+    const paged::Limits limits{.retain_small_redo = true};
+
+    write_file(path, base);
+    write_file(log, {});
+    auto file = take(paged::File::open(path, limits));
+    success(file->commit(fixture.descriptor(fixture.target), fixture.successor));
+    expect_pair(path, fixture.target_main(false), first);
+    auto staged = take(paged::StagedPageImages::create(1));
+    success(staged.append(fourth_images.front()));
+    success(file->commit(fixture.descriptor(fourth), staged));
+    expect_pair(path, fourth_main, complete);
+    // Expensive home installation is already durable and visible before retirement.
+    TestImage observed;
+    success(file->read_page(fixture.descriptor(fourth).root, paged::PageKind::root_set, observed));
+    require(observed == fourth_images.front(), "retained redo still resolves the installed page");
+    file.reset();
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == fixture.descriptor(fourth), "latest retained record governs reopen");
+    file.reset();
+    expect_pair(path, fourth_recovered, {});
+
+    for (const auto size : {std::size_t{0}, std::size_t{17}, kWalHeaderBytes, second_record.size() - 1}) {
+        auto interrupted = first;
+        interrupted.append_range(std::span{second_record}.first(size));
+        write_file(path, fixture.target_main(false));
+        write_file(log, interrupted);
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) == fixture.descriptor(fixture.target),
+                "a short suffix keeps the preceding complete retained record");
+        file.reset();
+        expect_pair(path, fixture.target_main(true), {});
+    }
+    // A previous record's completed footer is authoritative even when its zero extension was interrupted.
+    write_file(path, fixture.target_main(false));
+    write_file(log, std::span{first}.first(kWalHeaderBytes + kFrameBytes + kFooterBytes));
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == fixture.descriptor(fixture.target), "complete footer precedes padding");
+    file.reset();
+    expect_pair(path, fixture.target_main(true), {});
+
+    const auto rejects = [&](const std::vector<std::byte>& main, const std::vector<std::byte>& archive) {
+        write_file(path, main);
+        write_file(log, archive);
+        const auto opened = paged::File::open(path);
+        require(!opened && opened.error().code == ErrorCode::corruption,
+                "malformed retained chain rejects before changing either file");
+        expect_pair(path, main, archive);
+    };
+    auto damaged = complete;
+    damaged[kWalHeaderBytes + kFramePrefixBytes + 42] ^= std::byte{1};
+    rejects(fourth_main, damaged);
+    damaged = complete;
+    damaged[first.size() - 1] = std::byte{1};
+    rejects(fourth_main, damaged);
+    damaged = complete;
+    damaged[first.size() + second_record.size() - 1] ^= std::byte{1};
+    rejects(fourth_main, damaged);
+    // Even a checksummed complete root witness in an earlier record must agree with its own base.
+    auto false_base = fixture.base;
+    false_base.mode = 0;
+    const std::array<TestImage, 1> wrong_witness{
+        alternating_root_set(fixture.identity, fixture.target, false_base)};
+    damaged = aligned_redo(redo(fixture.identity, fixture.base, fixture.target, wrong_witness, true));
+    damaged.append_range(aligned_redo(second_record));
+    rejects(fourth_main, damaged);
+    damaged = first;
+    auto wrong_header = second_record;
+    store(wrong_header, 48, 2);
+    store(wrong_header, 104, 0, 4);
+    store(wrong_header, 104, checksum(std::span{wrong_header}.first(kWalHeaderBytes)), 4);
+    seal_footer(wrong_header);
+    damaged.append_range(aligned_redo(wrong_header));
+    rejects(fourth_main, damaged);
+    damaged = first;
+    damaged.push_back(std::byte{0x41});
+    rejects(fixture.target_main(false), damaged);
+    rejects(fourth_main, first); // A retained older footer cannot roll back a newer home anchor.
+
+    // A second record with compact geometry uses its own relative offsets at a nonzero record start.
+    const TestRoot extended{4, 4, 4, 1};
+    const std::array extended_images{
+        page(fixture.identity, 3, 3, 4, std::array{std::byte{0x73}}),
+        alternating_root_set(fixture.identity, extended, fixture.target, {3, 4})};
+    const std::array extended_pages{fixture.successor.front(), fixture.migrated.front(), extended_images[0],
+                                    extended_images[1]};
+    auto extended_wal = first;
+    extended_wal.append_range(
+        aligned_redo(compact_redo(fixture.identity, fixture.target, extended, extended_images, true)));
+    write_file(path, base);
+    write_file(log, {});
+    file = take(paged::File::open(path, limits));
+    success(file->commit(fixture.descriptor(fixture.target), fixture.successor));
+    success(file->commit(fixture.descriptor(extended), extended_images));
+    expect_pair(path, alternating_checkpoint(fixture.identity, extended, fixture.target, extended_pages),
+                extended_wal);
+    file.reset();
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == fixture.descriptor(extended),
+            "compact suffix replays at admitted offset");
+    file.reset();
+    expect_pair(path, checkpoint(fixture.identity, extended, extended_pages), {});
+
+    // A wide successor retires the installed small prefix, then uses ordinary byte geometry.
+    const TestRoot wide{4, 68, 68, 1};
+    std::vector<TestImage> many;
+    for (std::uint64_t id = 3; id < wide.root; ++id) {
+        many.push_back(page(fixture.identity, 7, id, 4, std::array{std::byte{0x75}}));
+    }
+    many.push_back(alternating_root_set(fixture.identity, wide, fixture.target));
+    write_file(path, base);
+    write_file(log, {});
+    file = take(paged::File::open(path, limits));
+    success(file->commit(fixture.descriptor(fixture.target), fixture.successor));
+    success(file->commit(fixture.descriptor(wide), many));
+    require(read_file(log).empty() && take(file->anchor()) == fixture.descriptor(wide),
+            "large ordinary successor drains the retained prefix and retires its own redo");
+    file.reset();
+
+    // Explicit checkpoint and record-count/byte-cap drain retain a bounded prefix.
+    for (const auto quota : {limits.wal_bytes, static_cast<std::uint64_t>(2 * second_record.size())}) {
+        write_file(path, base);
+        write_file(log, {});
+        file = take(paged::File::open(path, {.wal_bytes = quota, .retain_small_redo = true}));
+        auto prior = fixture.base;
+        const auto count_cap = quota == limits.wal_bytes ? paged::kRetainedWalRecords : std::size_t{1};
+        for (std::size_t i = 0; i <= count_cap; ++i) {
+            const TestRoot next{prior.generation + 1, 2, 3 - prior.root, 1};
+            const std::array<TestImage, 1> images{alternating_root_set(fixture.identity, next, prior)};
+            success(file->commit(fixture.descriptor(next), images));
+            const auto records = i == count_cap ? 1 : i + 1;
+            require(read_file(log).size() == records * first.size(), "retained prefix drains at its bound");
+            prior = next;
+        }
+        success(file->checkpoint());
+        require(take(file->anchor()) == fixture.descriptor(prior) && read_file(log).empty(),
+                "explicit retirement preserves the installed anchor and empties the log");
+        file.reset();
+    }
+}
+
+/// Construct the aligned intent and complete seal from independent canonical full-image frames.
+std::vector<std::byte> tail_intent_archive(TestIdentity identity, TestRoot base, TestRoot target,
+                                           std::span<const TestImage> pages) {
+    auto logical = redo(identity, base, target, pages);
+    auto header = std::span{logical}.first(kWalHeaderBytes);
+    store(header, 111, 2, 1);
+    store(header, 104, 0, 4);
+    store(header, 104, checksum(header), 4);
+    seal_footer(logical);
+    const auto footer = std::span{logical}.last(kFooterBytes);
+    std::vector<std::byte> result;
+    result.append_range(header);
+    result.append_range(footer);
+    const auto prepared_crc = checksum(result);
+    result.resize(kPageBytes);
+    std::array<std::byte, 48> seal{};
+    store_text(seal, "GLIFCOM3");
+    store(seal, 8, target.generation);
+    store(seal, 16, pages.size());
+    store(seal, 24, target.high_water);
+    store(seal, 32, load(footer, 24, 4), 4);
+    store(seal, 36, prepared_crc, 4);
+    store(seal, 40, checksum(seal), 4);
+    result.append_range(seal);
+    return result;
+}
+
+struct TailIntentFixture {
+    AlternatingFixture original;
+    TestRoot target{3, 5, 5, 1};
+    std::array<TestImage, 3> images{page(original.identity, 7, 3, 3, std::array{std::byte{0x76}}),
+                                    page(original.identity, 3, 4, 3, std::array{std::byte{0x64}}),
+                                    alternating_root_set(original.identity, target, original.base, {4, 3})};
+
+    [[nodiscard]] std::vector<std::byte> base_main() const {
+        return original.base_main();
+    }
+
+    [[nodiscard]] std::vector<std::byte> target_main(bool mirrored) const {
+        const std::array pages{original.original.front(), original.migrated.front(), images[0], images[1],
+                               images[2]};
+        return mirrored ? checkpoint(original.identity, target, pages)
+                        : alternating_checkpoint(original.identity, target, original.base, pages);
+    }
+
+    [[nodiscard]] std::vector<std::byte> provisional_main() const {
+        auto result = base_main();
+        result.append_range(std::as_bytes(std::span{images}));
+        return result;
+    }
+
+    [[nodiscard]] std::vector<std::byte> sealed_wal() const {
+        return tail_intent_archive(original.identity, original.base, target, images);
+    }
+
+    [[nodiscard]] paged::Anchor descriptor() const {
+        return original.descriptor(target);
+    }
+};
+
+/// Independently check rollback, sealed repair, exact rejection, quota and ordinary fallback.
+void tail_intent_recovery(const Scratch& scratch) {
+    const TailIntentFixture fixture;
+    const auto path = scratch.path("tail-intent-recovery");
+    const auto log = wal_path(path);
+    const auto base = fixture.base_main();
+    const auto provisional = fixture.provisional_main();
+    const auto sealed = fixture.sealed_wal();
+    const auto prepared = std::span{sealed}.first(kPageBytes);
+    const paged::Limits limits{.enable_tail_intent = true, .tail_intent_min_frames = 3};
+
+    write_file(path, base);
+    write_file(log, {});
+    auto file = take(paged::File::open(path, limits));
+    auto staged = take(paged::StagedPageImages::create(fixture.images.size()));
+    success(staged.append(std::span{fixture.images}));
+    success(file->commit(fixture.descriptor(), staged));
+    require(take(file->anchor()) == fixture.descriptor(), "live tail intent installs its exact target");
+    file.reset();
+    expect_pair(path, fixture.target_main(false), {});
+
+    // All exact short seal prefixes retain the old base, even after the full data transfer.
+    for (std::size_t count = 0; count < paged::kTailCommitSealBytes; ++count) {
+        write_file(path, provisional);
+        write_file(log, std::span{sealed}.first(kPageBytes + count));
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) == fixture.original.descriptor(fixture.original.base),
+                "an unsealed complete tail remains provisional");
+        file.reset();
+        expect_pair(path, base, {});
+    }
+    write_file(path, std::span{provisional}.first(base.size() + kPageBytes + 49));
+    write_file(log, prepared);
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == fixture.original.descriptor(fixture.original.base),
+            "an exact prepared intent rolls back only its partially transferred fresh extent");
+    file.reset();
+    expect_pair(path, base, {});
+    for (const auto count : {kWalHeaderBytes + 17, kWalHeaderBytes + kFooterBytes + 17, kPageBytes - 1}) {
+        write_file(path, base);
+        write_file(log, std::span{sealed}.first(count));
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) == fixture.original.descriptor(fixture.original.base),
+                "short prepared metadata or padding admits only the unchanged base extent");
+        file.reset();
+        expect_pair(path, base, {});
+    }
+    for (const auto& main : {provisional, fixture.target_main(false), fixture.target_main(true)}) {
+        write_file(path, main);
+        write_file(log, sealed);
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) == fixture.descriptor(),
+                "complete sealed intent repairs its durable target");
+        file.reset();
+        expect_pair(path, fixture.target_main(true), {});
+    }
+    const auto rejects = [&](const std::vector<std::byte>& main, std::span<const std::byte> archive) {
+        write_file(path, main);
+        write_file(log, archive);
+        const auto opened = paged::File::open(path);
+        require(!opened && opened.error().code == ErrorCode::corruption,
+                "contradictory intent rejects before any file mutation");
+        require(read_file(path) == main && std::ranges::equal(read_file(log), archive),
+                "rejected tail intent preserves the exact main and archive bytes");
+    };
+    rejects(fixture.target_main(false), prepared);
+    rejects(base, sealed);
+    rejects(provisional, prepared.first(kPageBytes - 1));
+    auto damaged = sealed;
+    damaged[kWalHeaderBytes + kFooterBytes] = std::byte{1};
+    rejects(base, damaged);
+    damaged = sealed;
+    damaged[kPageBytes + 1] ^= std::byte{1};
+    rejects(provisional, std::span{damaged}.first(kPageBytes + 2));
+    rejects(provisional, damaged);
+    damaged = sealed;
+    damaged.push_back(std::byte{});
+    rejects(provisional, damaged);
+    auto wrong_data = provisional;
+    const auto another = page(fixture.original.identity, 7, 3, 3, std::array{std::byte{0x41}});
+    std::ranges::copy(another, std::span{wrong_data}.subspan(base.size()).begin());
+    rejects(wrong_data, sealed); // Valid independent page CRC, mismatched ordered intent digest.
+    wrong_data = provisional;
+    wrong_data[kDataStart + kPageBytes + 12] ^= std::byte{1};
+    rejects(wrong_data, prepared); // The actual committed base RootSet is damaged.
+    wrong_data = provisional;
+    wrong_data.resize(provisional.size() + 1);
+    rejects(wrong_data, prepared);
+
+    write_file(path, provisional);
+    write_file(log, sealed);
+    const auto logical_quota = kWalHeaderBytes + fixture.images.size() * kFrameBytes + kFooterBytes - 1;
+    const auto limited = paged::File::open(path, {.wal_bytes = logical_quota});
+    require(!limited && limited.error().code == ErrorCode::limit,
+            "the small physical intent does not bypass complete logical quota");
+    expect_pair(path, provisional, sealed);
+
+    write_file(path, base);
+    write_file(log, {});
+    file = take(paged::File::open(path, {.enable_tail_intent = true, .tail_intent_min_frames = 4}));
+    success(file->commit(fixture.descriptor(), fixture.images));
+    file.reset();
+    expect_pair(path, fixture.target_main(false), {});
+}
+
 struct CompactWalFixture {
     TestIdentity identity{std::byte{0x82}, std::byte{0x16}};
     TestRoot base{1, 1, 1};
@@ -3023,6 +3355,269 @@ void interrupted_alternating_commit(const Scratch& scratch) {
     expect_pair(path, fixture.target_main(false), {});
 }
 
+/// Cut a second retained append at each native boundary and retry a failed retirement before arm.
+void interrupted_retained_redo(const Scratch& scratch) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const AlternatingFixture fixture;
+    const TestRoot fourth{4, 2, 2, 1};
+    const std::array<TestImage, 1> images{alternating_root_set(fixture.identity, fourth, fixture.target)};
+    const std::array pages{fixture.successor.front(), images.front()};
+    const auto first =
+        aligned_redo(redo(fixture.identity, fixture.base, fixture.target, fixture.successor, true));
+    const auto record = redo(fixture.identity, fixture.target, fourth, images, true);
+    const auto start = static_cast<std::uint64_t>(first.size());
+    const auto end = start + record.size();
+    const auto path = scratch.path("retained-redo-cuts");
+    const auto log = wal_path(path);
+    const paged::Limits limits{.retain_small_redo = true};
+    const auto prepare = [&] {
+        write_file(path, fixture.base_main());
+        write_file(log, {});
+        auto file = take(paged::File::open(path, limits));
+        success(file->commit(fixture.descriptor(fixture.target), fixture.successor));
+        expect_pair(path, fixture.target_main(false), first);
+        return file;
+    };
+
+    const std::array cuts{
+        CutPoint{"retained-header", true, write, before, start, 1, 21, false},
+        CutPoint{"retained-frame", true, write, before, start + kWalHeaderBytes, 1, 67, false},
+        CutPoint{"retained-footer", true, write, before, end - kFooterBytes, 1, 19, false},
+        CutPoint{"retained-padding-before", true, resize, before, 0, 1, 0, true},
+        CutPoint{"retained-padding-after", true, resize, after, 0, 1, 0, true},
+        CutPoint{"retained-wal-sync-before", true, sync, before, 0, 1, 0, true},
+        CutPoint{"retained-wal-sync-after", true, sync, after, 0, 1, 0, true},
+        CutPoint{"retained-home-page", false, write, before, kDataStart + kPageBytes, 1, 51, true},
+        CutPoint{"retained-home-anchor", false, write, before, 0, 1, 51, true},
+        CutPoint{"retained-home-sync-before", false, sync, before, 0, 1, 0, true},
+        CutPoint{"retained-home-sync-after", false, sync, after, 0, 1, 0, true}};
+    for (const auto& cut : cuts) {
+        auto file = prepare();
+        Injection injection{cut, cut.wal ? log : path};
+        fault::Observer observer{&injection, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto outcome = file->commit(fixture.descriptor(fourth), images);
+            require(injection.fired && !outcome && outcome.error().code == ErrorCode::indeterminate,
+                    "an armed retained append failure poisons the owner");
+        }
+        const auto archived = read_file(log);
+        require(archived.size() >= first.size() &&
+                    std::ranges::equal(first, std::span{archived}.first(first.size())),
+                "a later retained append never modifies the synchronized earlier record");
+        file.reset();
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) == fixture.descriptor(cut.recovers_target ? fourth : fixture.target),
+                "retained append interruption recovers the exact complete prefix");
+        file.reset();
+        expect_pair(path,
+                    cut.recovers_target ? checkpoint(fixture.identity, fourth, pages)
+                                        : fixture.target_main(true),
+                    {});
+    }
+
+    // All acknowledged data is already home-durable. Retirement failure leaves a definite outcome,
+    // and a later write cannot reuse bytes until that same retirement obligation completes.
+    for (const auto& cut : {CutPoint{"retire-before", true, resize, before, 0, 1, 0, false},
+                            CutPoint{"retire-after", true, resize, after, 0, 1, 0, false},
+                            CutPoint{"retire-sync-before", true, sync, before, 0, 1, 0, false},
+                            CutPoint{"retire-sync-after", true, sync, after, 0, 1, 0, false}}) {
+        auto file = prepare();
+        Injection injection{cut, log};
+        fault::Observer observer{&injection, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto retired = file->checkpoint();
+            require(injection.fired && !retired && retired.error().code == ErrorCode::io,
+                    "retained retirement failure is a definite I/O rejection");
+        }
+        require(take(file->anchor()) == fixture.descriptor(fixture.target),
+                "checkpoint failure does not invalidate the durable current anchor");
+        success(file->commit(fixture.descriptor(fourth), images));
+        expect_pair(path, alternating_checkpoint(fixture.identity, fourth, fixture.target, pages),
+                    aligned_redo(record));
+        success(file->checkpoint());
+        require(read_file(log).empty(), "retry retires the exact complete record");
+        file.reset();
+    }
+
+    auto file = prepare();
+
+    struct SyncTrace {
+        const std::filesystem::path& path;
+        const std::filesystem::path& log;
+        std::size_t main_syncs = 0;
+        std::size_t wal_syncs = 0;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& trace = *static_cast<SyncTrace*>(context);
+            if (event.operation == sync && event.boundary == before) {
+                trace.main_syncs += static_cast<std::size_t>(event.path == trace.path);
+                trace.wal_syncs += static_cast<std::size_t>(event.path == trace.log);
+            }
+            return {};
+        }
+    } trace{path, log};
+
+    fault::Observer observer{&trace, SyncTrace::observe};
+    {
+        const fault::ObserverScope scope(observer);
+        success(file->commit(fixture.descriptor(fourth), images));
+        require(trace.main_syncs == 1 && trace.wal_syncs == 1, "retained append needs two full syncs");
+        success(file->checkpoint());
+    }
+    require(trace.main_syncs == 1 && trace.wal_syncs == 2, "one full sync retires the installed prefix");
+}
+
+/// Cut every authority boundary of the live tail-intent protocol and retry interrupted recovery.
+void interrupted_tail_intent(const Scratch& scratch) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const TailIntentFixture fixture;
+    const auto base = fixture.base_main();
+    const auto sealed = fixture.sealed_wal();
+    const auto begin = static_cast<std::uint64_t>(base.size());
+    const paged::Limits limits{.enable_tail_intent = true, .tail_intent_min_frames = 3};
+    const auto path = scratch.path("tail-intent-cuts");
+    const auto log = wal_path(path);
+    const auto prepare = [&] {
+        write_file(path, base);
+        write_file(log, {});
+        return take(paged::File::open(path, limits));
+    };
+    const std::array cuts{
+        CutPoint{"intent-header", true, write, before, 0, 1, 21, false},
+        CutPoint{"intent-footer", true, write, before, kWalHeaderBytes, 1, 19, false},
+        CutPoint{"intent-pad-before", true, resize, before, 0, 2, 0, false},
+        CutPoint{"intent-pad-after", true, resize, after, 0, 2, 0, false},
+        CutPoint{"intent-sync-before", true, sync, before, 0, 1, 0, false},
+        CutPoint{"intent-sync-after", true, sync, after, 0, 1, 0, false},
+        CutPoint{"intent-home-prefix", false, write, before, begin, 1, kPageBytes + 19, false},
+        CutPoint{"intent-home-write-after", false, write, after, begin, 1, 0, false},
+        CutPoint{"intent-data-sync-before", false, sync, before, 0, 1, 0, false},
+        CutPoint{"intent-data-sync-after", false, sync, after, 0, 1, 0, false},
+        CutPoint{"intent-seal-prefix", true, write, before, kPageBytes, 1, 23, false},
+        CutPoint{"intent-seal-complete", true, write, after, kPageBytes, 1, 0, true},
+        CutPoint{"intent-seal-sync-before", true, sync, before, 0, 2, 0, true},
+        CutPoint{"intent-seal-sync-after", true, sync, after, 0, 2, 0, true},
+        CutPoint{"intent-anchor-prefix", false, write, before, kPageBytes, 1, 51, true},
+        CutPoint{"intent-anchor-sync-before", false, sync, before, 0, 2, 0, true},
+        CutPoint{"intent-anchor-sync-after", false, sync, after, 0, 2, 0, true},
+        CutPoint{"intent-retire-before", true, resize, before, 0, 3, 0, true},
+        CutPoint{"intent-retire-after", true, resize, after, 0, 3, 0, true},
+        CutPoint{"intent-retire-sync", true, sync, before, 0, 3, 0, true}};
+    auto staged = take(paged::StagedPageImages::create(fixture.images.size()));
+    success(staged.append(std::span{fixture.images}));
+    for (const auto& cut : cuts) {
+        auto file = prepare();
+        Injection injection{cut, cut.wal ? log : path};
+        injection.after_wal_arm = cut.wal;
+        fault::Observer observer{&injection, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto outcome = file->commit(fixture.descriptor(), staged);
+            require(injection.fired && !outcome && outcome.error().code == ErrorCode::indeterminate,
+                    "an armed tail intent failure poisons the owner");
+        }
+        const auto archive = read_file(log);
+        require(archive.size() <= sealed.size() &&
+                    std::ranges::equal(archive, std::span{sealed}.first(archive.size())),
+                "tail-intent fault leaves only the exact independently checked WAL prefix");
+        const auto retired = archive.empty() && cut.recovers_target;
+        file.reset();
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) == (cut.recovers_target
+                                             ? fixture.descriptor()
+                                             : fixture.original.descriptor(fixture.original.base)),
+                "tail intent seal is the exact rollback/roll-forward boundary");
+        file.reset();
+        expect_pair(path, cut.recovers_target ? fixture.target_main(!retired) : base, {});
+    }
+
+    // Interrupted rollback always retains exact base authority and the prepared intent until sync.
+    const auto prepared = std::span{sealed}.first(kPageBytes);
+    for (const auto& cut : {CutPoint{"rollback-truncate", false, resize, after, 0, 1, 0, false},
+                            CutPoint{"rollback-data-sync", false, sync, before, 0, 1, 0, false},
+                            CutPoint{"rollback-retire", true, resize, before, 0, 1, 0, false}}) {
+        write_file(path, fixture.provisional_main());
+        write_file(log, prepared);
+        Injection injection{cut, cut.wal ? log : path};
+        fault::Observer observer{&injection, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto reopened = paged::File::open(path);
+            require(injection.fired && !reopened && reopened.error().code == ErrorCode::indeterminate,
+                    "interrupted provisional truncation requires retry through its exact prepared authority");
+        }
+        auto file = take(paged::File::open(path));
+        require(take(file->anchor()) == fixture.original.descriptor(fixture.original.base),
+                "rollback recovery retries to the exact durable base");
+        file.reset();
+        expect_pair(path, base, {});
+    }
+
+    // Sealed anchor repair retries without rewriting a single data image.
+    write_file(path, fixture.provisional_main());
+    write_file(log, sealed);
+    const CutPoint repair{"sealed-anchor-repair", false, write, before, kPageBytes, 1, 51, true};
+    Injection recovery{repair, path};
+    fault::Observer recovery_observer{&recovery, Injection::observe};
+    {
+        const fault::ObserverScope scope(recovery_observer);
+        const auto reopened = paged::File::open(path);
+        require(recovery.fired && !reopened && reopened.error().code == ErrorCode::indeterminate,
+                "sealed intent retains authority across torn recovery anchors");
+    }
+    auto file = take(paged::File::open(path));
+    require(take(file->anchor()) == fixture.descriptor(), "sealed intent repairs a torn target slot");
+    file.reset();
+    expect_pair(path, fixture.target_main(true), {});
+
+    file = prepare();
+
+    struct SyncTrace {
+        const std::filesystem::path& path;
+        const std::filesystem::path& log;
+        bool armed = false;
+        std::size_t main_syncs = 0;
+        std::size_t wal_syncs = 0;
+        std::uint64_t wal_written = 0;
+        std::uint64_t main_written = 0;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& trace = *static_cast<SyncTrace*>(context);
+            if (event.boundary != before) {
+                return {};
+            }
+            if (event.operation == write && event.path == trace.log) {
+                trace.armed = true;
+                trace.wal_written += event.requested;
+            } else if (event.operation == write && event.path == trace.path) {
+                trace.main_written += event.requested;
+            }
+            if (trace.armed && event.operation == sync) {
+                trace.main_syncs += static_cast<std::size_t>(event.path == trace.path);
+                trace.wal_syncs += static_cast<std::size_t>(event.path == trace.log);
+            }
+            return {};
+        }
+    } trace{path, log};
+
+    fault::Observer observer{&trace, SyncTrace::observe};
+    {
+        const fault::ObserverScope scope(observer);
+        success(file->commit(fixture.descriptor(), staged));
+    }
+    require(
+        trace.main_syncs == 2 && trace.wal_syncs == 3 &&
+            trace.wal_written == kWalHeaderBytes + kFooterBytes + paged::kTailCommitSealBytes &&
+            trace.main_written == (fixture.images.size() + 1) * kPageBytes,
+        "tail intent writes each full home page exactly once with five full syncs and bounded WAL metadata");
+    file.reset();
+    expect_pair(path, fixture.target_main(false), {});
+}
+
 /// Observe exact compact stream prefixes, complete recovery and ordinary framing fallback.
 void interrupted_compact_wal(const Scratch& scratch) {
     using enum fault::Boundary;
@@ -3418,6 +4013,8 @@ int main() {
         alternating_anchor_protocol(scratch);
         alternating_anchor_recovery(scratch);
         compact_wal_recovery(scratch);
+        retained_redo_prefix(scratch);
+        tail_intent_recovery(scratch);
         compact_wal_alternating_peer(scratch);
         recover_reclaimed_pages(scratch);
         live_reclamation_selection(scratch);
@@ -3428,6 +4025,8 @@ int main() {
         deferred_empty_wal_sync(scratch, fixture);
         interrupted_native_commit(scratch, fixture);
         interrupted_alternating_commit(scratch);
+        interrupted_retained_redo(scratch);
+        interrupted_tail_intent(scratch);
         interrupted_compact_wal(scratch);
         interrupted_staged_commit(scratch, fixture);
         interrupted_large_staged_commit(scratch, fixture);

@@ -30,6 +30,20 @@ inline constexpr std::size_t kCompactWalMaxFrames = 32;
 inline constexpr std::size_t kCompactWalMinimumSaving = kPageBytes;
 inline constexpr std::size_t kCompactWalFrameHeaderBytes = kWalFramePrefixBytes + kPageHeaderBytes;
 inline constexpr std::size_t kRootCreditLimit = 256;
+inline constexpr std::size_t kRetainedWalRecords = 8;
+inline constexpr std::uint64_t kRetainedWalBytes = std::uint64_t{1} << 20;
+inline constexpr std::uint64_t kTailIntentMinFrames = 4096;
+inline constexpr std::size_t kTailIntentMetadataBytes = kWalHeaderBytes + kWalFooterBytes;
+inline constexpr std::size_t kTailIntentPreparedBytes = kPageBytes;
+inline constexpr std::size_t kTailCommitSealBytes = 48;
+inline constexpr std::size_t kTailIntentSealedBytes = kTailIntentPreparedBytes + kTailCommitSealBytes;
+
+/// Round an already bounded retained record extent to its canonical padded length.
+[[nodiscard]] constexpr std::uint64_t retained_wal_extent(std::uint64_t bytes) noexcept {
+    // The admitted prefix cap is a small multiple of the page size.
+    return ((bytes + kPageBytes - 1) / kPageBytes) * kPageBytes;
+}
+
 inline constexpr auto kMaxFileOffset = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
 inline constexpr auto kMaxPageId = (kMaxFileOffset - kDataOffset) / kPageBytes;
 inline constexpr auto kMaxWalFrames = (kMaxFileOffset - kWalHeaderBytes - kWalFooterBytes) / kWalFrameBytes;
@@ -39,6 +53,7 @@ using WalHeaderImage = std::array<std::byte, kWalHeaderBytes>;
 using WalFrameImage = std::array<std::byte, kWalFrameBytes>;
 using WalFramePrefix = std::array<std::byte, kWalFramePrefixBytes>;
 using WalFooterImage = std::array<std::byte, kWalFooterBytes>;
+using TailCommitSealImage = std::array<std::byte, kTailCommitSealBytes>;
 
 struct Identity {
     std::uint64_t low{};
@@ -141,13 +156,26 @@ struct RootSet {
     PageRef previous_root{};
     std::uint64_t previous_high_water{};
     AnchorMode previous_mode = AnchorMode::mirrored;
+    [[nodiscard]] bool operator==(const RootSet&) const = default;
 };
+
+enum class WalPublication : std::uint8_t { ordinary = 0, retained = 1, tail_intent = 2 };
 
 struct WalHeader {
     Anchor base;
     Anchor target;
     std::uint64_t frame_count{};
     std::uint64_t compact_frame_bytes{};
+    WalPublication publication = WalPublication::ordinary;
+
+    [[nodiscard]] bool retained() const noexcept {
+        return publication == WalPublication::retained;
+    }
+
+    [[nodiscard]] bool tail_intent() const noexcept {
+        return publication == WalPublication::tail_intent;
+    }
+
     [[nodiscard]] bool operator==(const WalHeader&) const = default;
 };
 
@@ -181,6 +209,8 @@ compact_wal_frame_extent(std::span<const std::byte, kPageHeaderBytes> page_heade
 
 [[nodiscard]] Result<WalHeaderImage> encode_wal_header(const WalHeader& header);
 [[nodiscard]] Result<WalHeader> decode_wal_header(std::span<const std::byte> bytes);
+/// Verify the reached fixed bytes of an interrupted next retained header against its exact base.
+[[nodiscard]] bool matches_retained_wal_prefix(std::span<const std::byte> bytes, const Anchor& base) noexcept;
 [[nodiscard]] Result<WalFrameImage> encode_wal_frame(std::span<const std::byte> image, const Anchor& target);
 /// Encode the checksum over the current image after admitting its target reference.
 [[nodiscard]] WalFramePrefix encode_prepared_wal_prefix(std::span<const std::byte, kPageBytes> image,
@@ -196,5 +226,10 @@ append_checked_wal_frame_crc(std::uint32_t ordered_crc,
 [[nodiscard]] Result<PageHeader> decode_wal_frame(std::span<const std::byte> bytes, const Anchor& target);
 [[nodiscard]] Result<WalFooterImage> encode_wal_footer(const WalFooter& footer);
 [[nodiscard]] Result<WalFooter> decode_wal_footer(std::span<const std::byte> bytes);
+/// Canonical seal for these exact checked prepared intent bytes. Compare its entire reached prefix.
+[[nodiscard]] TailCommitSealImage encode_tail_commit_seal(const WalHeader& header,
+                                                          const WalHeaderImage& prepared_header,
+                                                          const WalFooterImage& prepared_footer,
+                                                          std::uint32_t image_crc) noexcept;
 
 } // namespace glifistore::storage::paged

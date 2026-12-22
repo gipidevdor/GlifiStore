@@ -6,6 +6,7 @@
 #include "glifistore/concurrency/parallel_executor.hpp"
 #include "storage/column/bigint_column_block.hpp"
 #include "storage/paged/schema.hpp"
+#include "storage/paged/segment_coordinate.hpp"
 #include "storage/paged/wire_fields.hpp"
 
 #include <algorithm>
@@ -46,6 +47,7 @@ constexpr std::size_t kPackedWitnessTiles = 3;
 constexpr std::size_t kPackedWitnessRows = kPackedWitnessTiles * kTileRows;
 constexpr std::uint32_t kPackedWitnessMode = 1;
 constexpr std::uint32_t kPackedGroupMode = 2;
+constexpr std::uint32_t kTypedCoordinateMode = 3;
 constexpr std::size_t kMinParallelColumns = 8;
 constexpr std::size_t kMaxParallelColumns = 32;
 constexpr std::size_t kRadix = (kPagePayloadBytes - kDirectoryPrefix) / kRefBytes;
@@ -84,6 +86,7 @@ struct SegmentShape {
     std::size_t witness_page_rows;
     std::size_t full_group_witnesses;
     bool packed_groups;
+    bool typed_coordinates;
 
     [[nodiscard]] std::size_t group_stride() const noexcept {
         return full_group_witnesses + columns;
@@ -122,7 +125,8 @@ struct SegmentShape {
 };
 
 [[nodiscard]] Result<SegmentShape> segment_shape(std::uint64_t rows, std::size_t columns,
-                                                 std::size_t witness_tiles, bool packed_groups = false) {
+                                                 std::size_t witness_tiles, bool packed_groups = false,
+                                                 bool typed_coordinates = false) {
     if (rows == 0 || columns == 0 || columns > kMaxSchemaColumns) {
         return page_error(ErrorCode::invalid_argument, "invalid paged column segment dimensions");
     }
@@ -156,7 +160,8 @@ struct SegmentShape {
                                 root_level,
                                 witness_tiles * kTileRows,
                                 static_cast<std::size_t>(full_witnesses),
-                                packed_groups};
+                                packed_groups,
+                                typed_coordinates};
         }
         ++root_level;
     }
@@ -202,12 +207,13 @@ struct ColumnGroup {
 
 [[nodiscard]] Result<ColumnGroup> open_group_body(std::span<const std::byte> body,
                                                   const ColumnSegmentBinding& owner, std::uint64_t first,
-                                                  std::size_t rows, std::size_t column) {
+                                                  std::size_t rows, std::size_t column,
+                                                  std::uint32_t type_tag) {
     const auto count = static_cast<std::size_t>(rounded_count(rows, kTileRows));
     if (body.size() < kGroupPrefix + count * 2 || !std::ranges::equal(body.first(4), kGroupTag) ||
         get<std::uint16_t>(body, 4) != rows || get<std::uint16_t>(body, 6) != count ||
         read_owner(body) != owner || get<std::uint64_t>(body, 32) != first ||
-        get<std::uint32_t>(body, 40) != column || get<std::uint32_t>(body, 44) != 0) {
+        get<std::uint32_t>(body, 40) != column || get<std::uint32_t>(body, 44) != type_tag) {
         return page_error(ErrorCode::corruption, "paged BIGINT column group owner or extent differs");
     }
     ColumnGroup result{};
@@ -228,12 +234,12 @@ struct ColumnGroup {
 
 [[nodiscard]] Result<ColumnGroup> open_group(const PageImage& page, const Anchor& anchor, PageRef ref,
                                              const ColumnSegmentBinding& owner, std::uint64_t first,
-                                             std::size_t rows, std::size_t column) {
+                                             std::size_t rows, std::size_t column, std::uint32_t type_tag) {
     auto body = checked_body(page, anchor, ref, PageKind::column_block);
     if (!body) {
         return std::unexpected(std::move(body.error()));
     }
-    return open_group_body(*body, owner, first, rows, column);
+    return open_group_body(*body, owner, first, rows, column, type_tag);
 }
 
 /// A checked immutable physical carrier, or one ordinary payload in mode two.
@@ -288,7 +294,7 @@ class SegmentWriter {
   public:
     SegmentWriter(Identity file_identity, const ColumnSegmentBinding& binding, SegmentShape extent,
                   std::span<const Column> columns, const SegmentWitnessReader& witness,
-                  const BigintSegmentBlockSource& source, const SegmentPageAppender& append,
+                  const ColumnSegmentBlockSource& source, const SegmentPageAppender& append,
                   const BigintSegmentWorkers* workers) noexcept
         : identity_(file_identity), owner_(binding), shape_(extent), columns_(columns), witness_(witness),
           source_(source), append_(append), workers_(workers) {}
@@ -304,7 +310,8 @@ class SegmentWriter {
             }
             std::array<std::byte, kManifestBytes> bytes{};
             std::ranges::copy(kManifestTag, bytes.begin());
-            const auto mode = shape_.packed_groups                             ? kPackedGroupMode
+            const auto mode = shape_.typed_coordinates                         ? kTypedCoordinateMode
+                              : shape_.packed_groups                           ? kPackedGroupMode
                               : shape_.witness_page_rows == kPackedWitnessRows ? kPackedWitnessMode
                                                                                : 0U;
             put(bytes, 4, mode);
@@ -417,9 +424,12 @@ class SegmentWriter {
         put_owner(body, owner_);
         put(body, 32, first);
         put(body, 40, static_cast<std::uint32_t>(column));
-        put(body, 44, std::uint32_t{0});
+        const auto& schema = columns_[column];
+        const auto type_tag =
+            shape_.typed_coordinates ? std::uint32_t{*detail::sql_type_tag(schema.type)} : 0U;
+        put(body, 44, type_tag);
 
-        const auto nullable = columns_[column].nullable;
+        const auto nullable = schema.nullable;
         auto offset = kGroupPrefix + tiles * 2;
         for (std::size_t tile = 0; tile < tiles; ++tile) {
             const auto ordinal = first + tile * kTileRows;
@@ -430,6 +440,17 @@ class SegmentWriter {
             auto bytes = detail::encode_bigint_column_block(*input, nullable);
             if (!bytes) {
                 return std::unexpected(std::move(bytes.error()));
+            }
+            // The common block encoder has admitted bitmap shape, nullability and lane count.
+            if (shape_.typed_coordinates && schema.type != SqlType::bigint) {
+                for (std::size_t lane = 0; lane < input->values.size(); ++lane) {
+                    if ((input->validity.empty() ||
+                         ((input->validity[lane / 64] >> (lane % 64)) & 1U) != 0) &&
+                        !decode_segment_coordinate(schema, input->values[lane])) {
+                        return page_error(ErrorCode::invalid_argument,
+                                          "invalid private typed segment coordinate");
+                    }
+                }
             }
             put(body, kGroupPrefix + tile * 2, static_cast<std::uint16_t>(bytes->size()));
             std::ranges::copy(*bytes, body.subspan(offset).begin());
@@ -598,7 +619,7 @@ class SegmentWriter {
     const SegmentShape shape_;
     const std::span<const Column> columns_;
     const SegmentWitnessReader& witness_;
-    const BigintSegmentBlockSource& source_;
+    const ColumnSegmentBlockSource& source_;
     const SegmentPageAppender& append_;
     const BigintSegmentWorkers* workers_;
     std::optional<PreparedGroup> prepared_;
@@ -611,11 +632,20 @@ class SegmentWriter {
 
 } // namespace
 
-std::size_t bigint_segment_group_rows() noexcept {
+bool supports_column_segment_schema(std::span<const Column> columns) noexcept {
+    return !columns.empty() &&
+           (bigint_schema(columns) ||
+            (columns.size() <= kMaxParallelColumns && std::ranges::all_of(columns, [](const Column& column) {
+                 return supports_segment_coordinate(column.type) && detail::valid_column_attribute(column) &&
+                        (!column.primary_key || !column.nullable);
+             })));
+}
+
+std::size_t column_segment_group_rows() noexcept {
     return kGroupRows;
 }
 
-std::uint64_t bigint_segment_unary_replay_page_bound(std::uint64_t rows) noexcept {
+std::uint64_t column_segment_unary_replay_page_bound(std::uint64_t rows) noexcept {
     constexpr auto requests_per_tile = 2 * (kDirectoryLevels + 1);
     constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
     static_assert(rounded_count(maximum, kTileRows) <= (maximum - 1) / requests_per_tile);
@@ -626,38 +656,40 @@ bool supports_parallel_bigint_segment(std::uint64_t row_count, std::size_t colum
     return row_count >= 4 * kGroupRows && columns >= kMinParallelColumns && columns <= kMaxParallelColumns;
 }
 
-Result<std::uint64_t> bigint_segment_page_count(std::uint64_t row_count, std::size_t columns) {
+Result<std::uint64_t> column_segment_page_count(std::uint64_t row_count, std::size_t columns) {
     return segment_shape(row_count, columns, preferred_witness_tiles(row_count))
         .transform([](const SegmentShape& shape) { return shape.pages; });
 }
 
-Result<PageRef> write_bigint_segment(Identity identity, const ColumnSegmentBinding& owner,
+Result<PageRef> write_column_segment(Identity identity, const ColumnSegmentBinding& owner,
                                      std::uint64_t row_count, std::span<const Column> columns,
                                      const SegmentWitnessReader& witness,
-                                     const BigintSegmentBlockSource& source,
+                                     const ColumnSegmentBlockSource& source,
                                      const SegmentPageAppender& append,
                                      const BigintSegmentWorkers* workers) try {
     auto shape = segment_shape(row_count, columns.size(), preferred_witness_tiles(row_count));
     if (!shape) {
         return std::unexpected(std::move(shape.error()));
     }
-    if (!valid_owner(identity, owner) || !bigint_schema(columns) || !witness || !source || !append) {
-        return page_error(ErrorCode::invalid_argument, "invalid private BIGINT column segment owner");
+    if (!valid_owner(identity, owner) || !supports_column_segment_schema(columns) || !witness || !source ||
+        !append) {
+        return page_error(ErrorCode::invalid_argument, "invalid private column segment owner");
     }
-    if (workers && (!workers->read || workers->executor.worker_count() < 2 ||
+    shape->typed_coordinates = !bigint_schema(columns);
+    if (workers && (!workers->read || workers->executor.worker_count() < 2 || shape->typed_coordinates ||
                     !supports_parallel_bigint_segment(row_count, columns.size()) ||
                     std::ranges::any_of(columns, &Column::nullable))) {
         workers = nullptr;
     }
     shape->packed_groups = supports_parallel_bigint_segment(row_count, columns.size()) &&
-                           std::ranges::none_of(columns, &Column::nullable);
+                           (shape->typed_coordinates || std::ranges::none_of(columns, &Column::nullable));
     return SegmentWriter{identity, owner, *shape, columns, witness, source, append, workers}.run();
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot prepare paged BIGINT column segment");
 }
 
-struct BigintSegmentReader::Impl {
+struct ColumnSegmentReader::Impl {
     struct DirectoryFrame {
         PageRef ref;
         PageImage page;
@@ -674,6 +706,10 @@ struct BigintSegmentReader::Impl {
     };
 
     struct ColumnFrame {
+        explicit ColumnFrame(std::size_t bytes) noexcept : cell_bytes(bytes) {
+            assert(bytes != 0 && bytes <= 10);
+        }
+
         std::uint64_t first_tile = kUnreadOrdinal;
         std::uint64_t first_group = kUnreadOrdinal;
         std::unique_ptr<PageImage> raw;
@@ -682,13 +718,16 @@ struct BigintSegmentReader::Impl {
         std::optional<detail::BigintColumnBlockView> checked;
         std::array<std::int64_t, kTileRows> values{};
         detail::BigintBlockSelection validity{};
+        const std::size_t cell_bytes;
+        std::unique_ptr<std::array<Value, kTileRows>> typed_values;
+        bool typed_cache_attempted = false;
     };
 
     Impl(Anchor pinned, TableDescriptor descriptor, ColumnSegmentBinding binding, SegmentShape extent,
          PageRef root, std::span<const Column> schema, const SegmentPageReader& reader)
         : anchor(pinned), table(descriptor), owner(binding), shape(extent), directory_root(root),
           columns(schema), read(reader), frames(schema.size()),
-          raw_dense_range(schema.size() <= kMaxRawCacheColumns &&
+          raw_dense_range(!extent.typed_coordinates && schema.size() <= kMaxRawCacheColumns &&
                           std::ranges::none_of(schema, &Column::nullable)) {}
 
     [[nodiscard]] Result<void> load_directory(std::size_t level, std::uint64_t first, PageRef ref,
@@ -827,13 +866,17 @@ struct BigintSegmentReader::Impl {
         return {};
     }
 
+    [[nodiscard]] std::uint32_t group_type_tag(std::size_t column) const noexcept {
+        return shape.typed_coordinates ? std::uint32_t{*detail::sql_type_tag(columns[column].type)} : 0U;
+    }
+
     [[nodiscard]] Result<ColumnGroup> carrier_group(const CarrierView& view, std::uint64_t first,
                                                     std::size_t column) const {
         if (view.first != first || column < view.first_column || column - view.first_column >= view.count) {
             return page_error(ErrorCode::corruption, "paged BIGINT column carrier coordinate differs");
         }
         return open_group_body(view.payloads[column - view.first_column], owner, first,
-                               shape.group_rows(first), column);
+                               shape.group_rows(first), column, group_type_tag(column));
     }
 
     /// A memo's borrowed spans expire before reusing its exact scratch image.
@@ -878,7 +921,8 @@ struct BigintSegmentReader::Impl {
         if (auto loaded = read(*ref, PageKind::column_block, page); !loaded) {
             return std::unexpected(std::move(loaded.error()));
         }
-        return open_group(page, anchor, *ref, owner, first, shape.group_rows(first), column);
+        return open_group(page, anchor, *ref, owner, first, shape.group_rows(first), column,
+                          group_type_tag(column));
     }
 
     /// Share the immutable carrier only after following this column's own qualified edge.
@@ -920,18 +964,69 @@ struct BigintSegmentReader::Impl {
         return block;
     }
 
+    /// A reached typed tile certifies every present lane before point access.
+    [[nodiscard]] Result<detail::BigintColumnBlockView>
+    checked_coordinate_block(std::span<const std::byte> bytes, std::uint64_t first,
+                             std::size_t column) const {
+        auto block = checked_block(bytes, first, columns[column].nullable);
+        if (!block) {
+            return std::unexpected(std::move(block.error()));
+        }
+        if (columns[column].type != SqlType::bigint) {
+            for (std::size_t lane = 0; lane < block->size(); ++lane) {
+                const auto cell = block->value_at(lane);
+                if (!cell) {
+                    return std::unexpected(std::move(cell.error()));
+                }
+                if (*cell) {
+                    auto value = decode_segment_coordinate(columns[column], **cell);
+                    if (!value) {
+                        return std::unexpected(std::move(value.error()));
+                    }
+                }
+            }
+        }
+        return block;
+    }
+
     [[nodiscard]] Result<void> unpack_tile(ColumnFrame& frame, std::span<const std::byte> bytes,
-                                           std::uint64_t first, bool nullable) {
-        const auto block = checked_block(bytes, first, nullable);
+                                           std::uint64_t first, std::size_t column) {
+        const auto& schema = columns[column];
+        frame.first_tile = kUnreadOrdinal;
+        const auto block = checked_block(bytes, first, schema.nullable);
         if (!block) {
             return std::unexpected(block.error());
         }
-        frame.first_tile = kUnreadOrdinal;
+        if (schema.type != SqlType::bigint && !frame.typed_cache_attempted) {
+            frame.typed_cache_attempted = true;
+            try {
+                frame.typed_values = std::make_unique<std::array<Value, kTileRows>>();
+            } catch (const std::bad_alloc&) {
+                // Optional typed retention declines once; the complete coordinate check still owns the tile.
+            }
+        }
+        const auto admit_coordinate = [&](std::size_t lane, std::int64_t coordinate) -> Result<void> {
+            auto value = decode_segment_coordinate(schema, coordinate);
+            if (!value) {
+                return std::unexpected(std::move(value.error()));
+            }
+            if (frame.typed_values) {
+                (*frame.typed_values)[lane] = std::move(*value);
+            }
+            return {};
+        };
         frame.validity = {};
         if (!block->has_nulls()) {
             if (auto copied = block->copy_dense_values(std::span{frame.values}.first(block->size()));
                 !copied) {
                 return copied;
+            }
+            if (schema.type != SqlType::bigint) {
+                for (std::size_t lane = 0; lane < block->size(); ++lane) {
+                    if (auto admitted = admit_coordinate(lane, frame.values[lane]); !admitted) {
+                        return admitted;
+                    }
+                }
             }
             frame.validity = block->select_inclusive(std::numeric_limits<std::int64_t>::min(),
                                                      std::numeric_limits<std::int64_t>::max());
@@ -944,6 +1039,11 @@ struct BigintSegmentReader::Impl {
                 return std::unexpected(std::move(cell.error()));
             }
             if (*cell) {
+                if (schema.type != SqlType::bigint) {
+                    if (auto admitted = admit_coordinate(lane, **cell); !admitted) {
+                        return admitted;
+                    }
+                }
                 frame.values[lane] = **cell;
                 frame.validity[lane / 64] |= std::uint64_t{1} << (lane % 64);
             }
@@ -986,7 +1086,7 @@ struct BigintSegmentReader::Impl {
             if (!tile) {
                 return std::unexpected(tile.error());
             }
-            return unpack_tile(frame, *tile, first, columns[column].nullable);
+            return unpack_tile(frame, *tile, first, column);
         }
         const auto group_first = first / kGroupRows * kGroupRows;
         const auto index = static_cast<std::size_t>((first - group_first) / kTileRows);
@@ -995,7 +1095,7 @@ struct BigintSegmentReader::Impl {
         if (!group) {
             return std::unexpected(std::move(group.error()));
         }
-        return unpack_tile(frame, group->blocks[index], first, columns[column].nullable);
+        return unpack_tile(frame, group->blocks[index], first, column);
     }
 
     /// Certify every block in schema order while keeping its checked raw bytes borrowed.
@@ -1005,7 +1105,7 @@ struct BigintSegmentReader::Impl {
         for (std::size_t column = 0; column < frames.size(); ++column) {
             auto& frame = frames[column];
             if (!frame) {
-                frame = std::make_unique<ColumnFrame>();
+                frame = std::make_unique<ColumnFrame>(coordinate_cell_bytes(columns[column].type));
             }
             frame->first_tile = kUnreadOrdinal;
             frame->checked.reset();
@@ -1062,7 +1162,7 @@ struct BigintSegmentReader::Impl {
     [[nodiscard]] Result<ColumnFrame*> value_tile(std::uint64_t ordinal, std::size_t column) {
         auto& frame = frames[column];
         if (!frame) {
-            frame = std::make_unique<ColumnFrame>();
+            frame = std::make_unique<ColumnFrame>(coordinate_cell_bytes(columns[column].type));
         }
         const auto first = ordinal / kTileRows * kTileRows;
         if (frame->first_tile != first) {
@@ -1085,6 +1185,46 @@ struct BigintSegmentReader::Impl {
         return (*frame)->values[lane];
     }
 
+    /// Resolve checked lanes directly from their owning frames and debit their canonical tagged widths.
+    template <std::ranges::sized_range Ordinals>
+    [[nodiscard]] Result<std::size_t> project_cached(const RowDirectoryEntry& entry, const Ordinals& ordinals,
+                                                     Row& result) {
+        static_assert(kMaxSchemaColumns <= std::numeric_limits<std::size_t>::max() / 10);
+        auto ordinal = checked_ordinal(entry);
+        if (!ordinal) {
+            return std::unexpected(std::move(ordinal.error()));
+        }
+        result.values.clear();
+        result.values.reserve(std::ranges::size(ordinals));
+        const auto lane = static_cast<std::size_t>(*ordinal % kTileRows);
+        std::size_t bytes = 0;
+        for (const auto column : ordinals) {
+            const auto checked = value_tile(*ordinal, column);
+            if (!checked) {
+                return std::unexpected(std::move(checked.error()));
+            }
+            const auto& frame = **checked;
+            if (((frame.validity[lane / 64] >> (lane % 64)) & 1U) == 0) {
+                result.values.emplace_back(std::monostate{});
+                bytes += sizeof(std::uint8_t);
+                continue;
+            }
+            bytes += frame.cell_bytes;
+            if (columns[column].type == SqlType::bigint) {
+                result.values.emplace_back(frame.values[lane]);
+            } else if (frame.typed_values) {
+                result.values.push_back((*frame.typed_values)[lane]);
+            } else {
+                auto typed = decode_segment_coordinate(columns[column], frame.values[lane]);
+                if (!typed) {
+                    return std::unexpected(std::move(typed.error()));
+                }
+                result.values.push_back(std::move(*typed));
+            }
+        }
+        return bytes;
+    }
+
     /// Check the entire reached tile before reconstructing its single requested lane.
     [[nodiscard]] Result<std::optional<std::int64_t>> point_value(std::uint64_t ordinal, std::size_t column,
                                                                   PageImage& scratch, CarrierMemo& memo) {
@@ -1095,7 +1235,7 @@ struct BigintSegmentReader::Impl {
             return std::unexpected(group.error());
         }
         const auto block =
-            checked_block(group->blocks[(first - group_first) / kTileRows], first, columns[column].nullable);
+            checked_coordinate_block(group->blocks[(first - group_first) / kTileRows], first, column);
         if (!block) {
             return std::unexpected(block.error());
         }
@@ -1117,10 +1257,16 @@ struct BigintSegmentReader::Impl {
             if (!value) {
                 return std::unexpected(std::move(value.error()));
             }
-            if (*value) {
+            if (!*value) {
+                result.values.emplace_back(std::monostate{});
+            } else if (columns[column].type == SqlType::bigint) {
                 result.values.emplace_back(**value);
             } else {
-                result.values.emplace_back(std::monostate{});
+                auto typed = decode_segment_coordinate(columns[column], **value);
+                if (!typed) {
+                    return std::unexpected(std::move(typed.error()));
+                }
+                result.values.push_back(std::move(*typed));
             }
         }
         return {};
@@ -1153,13 +1299,13 @@ struct BigintSegmentReader::Impl {
     const bool raw_dense_range;
 };
 
-BigintSegmentReader::BigintSegmentReader(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
+ColumnSegmentReader::ColumnSegmentReader(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
 
-BigintSegmentReader::BigintSegmentReader(BigintSegmentReader&&) noexcept = default;
-BigintSegmentReader& BigintSegmentReader::operator=(BigintSegmentReader&&) noexcept = default;
-BigintSegmentReader::~BigintSegmentReader() = default;
+ColumnSegmentReader::ColumnSegmentReader(ColumnSegmentReader&&) noexcept = default;
+ColumnSegmentReader& ColumnSegmentReader::operator=(ColumnSegmentReader&&) noexcept = default;
+ColumnSegmentReader::~ColumnSegmentReader() = default;
 
-Result<BigintSegmentReader> BigintSegmentReader::open(const Anchor& anchor, const TableDescriptor& table,
+Result<ColumnSegmentReader> ColumnSegmentReader::open(const Anchor& anchor, const TableDescriptor& table,
                                                       std::span<const Column> columns,
                                                       const SegmentPageReader& reader) try {
     const auto ref = table.segment_manifest;
@@ -1177,17 +1323,20 @@ Result<BigintSegmentReader> BigintSegmentReader::open(const Anchor& anchor, cons
         return std::unexpected(std::move(body.error()));
     }
     if (body->size() != kManifestBytes || !std::ranges::equal(body->first(4), kManifestTag) ||
-        get<std::uint32_t>(*body, 4) > kPackedGroupMode || get<std::uint32_t>(*body, 44) != 0 ||
+        get<std::uint32_t>(*body, 4) > kTypedCoordinateMode || get<std::uint32_t>(*body, 44) != 0 ||
         get<std::uint32_t>(*body, 40) != columns.size()) {
         return page_error(ErrorCode::corruption, "invalid paged column segment manifest");
     }
     const auto owner = read_owner(*body);
     const auto mode = get<std::uint32_t>(*body, 4);
+    const auto typed = mode == kTypedCoordinateMode;
     const auto rows = get<std::uint64_t>(*body, 32);
     const auto directory = get_ref(*body, 48);
     if (owner.table != table.table_id || owner.schema_version != table.schema_version || owner.segment == 0 ||
         rows != table.consolidated_rows || rows > table.row_id_high_water || !valid_edge(ref, directory) ||
-        !valid_content_ref(anchor, directory) || !bigint_schema(columns)) {
+        !valid_content_ref(anchor, directory) ||
+        (typed ? bigint_schema(columns) || !supports_column_segment_schema(columns)
+               : !bigint_schema(columns))) {
         return page_error(ErrorCode::corruption, "paged column segment owner or schema differs");
     }
     if ((mode == kPackedWitnessMode && rows <= kTileRows) ||
@@ -1195,27 +1344,29 @@ Result<BigintSegmentReader> BigintSegmentReader::open(const Anchor& anchor, cons
                                       std::ranges::any_of(columns, &Column::nullable)))) {
         return page_error(ErrorCode::corruption, "invalid paged column segment manifest");
     }
-    const auto shape =
-        segment_shape(rows, columns.size(), mode == 0 ? 1 : kPackedWitnessTiles, mode == kPackedGroupMode);
+    const auto packed =
+        typed ? supports_parallel_bigint_segment(rows, columns.size()) : mode == kPackedGroupMode;
+    const auto witnesses = typed ? preferred_witness_tiles(rows) : mode == 0 ? 1 : kPackedWitnessTiles;
+    const auto shape = segment_shape(rows, columns.size(), witnesses, packed, typed);
     if (!shape) {
         return page_error(ErrorCode::corruption, "invalid paged column segment extent");
     }
-    return BigintSegmentReader{
+    return ColumnSegmentReader{
         std::make_unique<Impl>(anchor, table, owner, *shape, directory, columns, reader)};
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot bind paged BIGINT column segment");
 }
 
-std::uint64_t BigintSegmentReader::segment_id() const noexcept {
+std::uint64_t ColumnSegmentReader::segment_id() const noexcept {
     return impl_ ? impl_->owner.segment : 0;
 }
 
-std::uint64_t BigintSegmentReader::row_count() const noexcept {
+std::uint64_t ColumnSegmentReader::row_count() const noexcept {
     return impl_ ? impl_->shape.rows : 0;
 }
 
-Result<void> BigintSegmentReader::verify_storage() try {
+Result<void> ColumnSegmentReader::verify_storage() try {
     if (!impl_) {
         return page_error(ErrorCode::closed, "paged column segment reader is closed");
     }
@@ -1235,14 +1386,10 @@ Result<void> BigintSegmentReader::verify_storage() try {
                 return std::unexpected(group.error());
             }
             for (std::uint64_t offset = 0; offset < rows; offset += kTileRows) {
-                const auto block = detail::BigintColumnBlockView::open(group->blocks[offset / kTileRows]);
+                const auto block =
+                    owner.checked_coordinate_block(group->blocks[offset / kTileRows], first + offset, column);
                 if (!block) {
                     return std::unexpected(block.error());
-                }
-                if (block->size() != owner.shape.tile_rows(first + offset) ||
-                    (!owner.columns[column].nullable && block->has_nulls())) {
-                    return page_error(ErrorCode::corruption,
-                                      "paged column segment BIGINT tile shape differs");
                 }
             }
         }
@@ -1253,7 +1400,7 @@ Result<void> BigintSegmentReader::verify_storage() try {
     return page_error(ErrorCode::limit, "cannot inspect paged column segment storage");
 }
 
-Result<void> BigintSegmentReader::verify_locator(const RowDirectoryEntry& entry) try {
+Result<void> ColumnSegmentReader::verify_locator(const RowDirectoryEntry& entry) try {
     if (!impl_) {
         return page_error(ErrorCode::closed, "paged column segment reader is closed");
     }
@@ -1266,13 +1413,13 @@ Result<void> BigintSegmentReader::verify_locator(const RowDirectoryEntry& entry)
     return page_error(ErrorCode::limit, "cannot inspect paged column segment locator");
 }
 
-Result<std::optional<std::int64_t>> BigintSegmentReader::value(const RowDirectoryEntry& entry,
+Result<std::optional<std::int64_t>> ColumnSegmentReader::value(const RowDirectoryEntry& entry,
                                                                std::size_t column) try {
     if (!impl_) {
         return page_error(ErrorCode::closed, "paged BIGINT column segment is closed");
     }
-    if (column >= impl_->shape.columns) {
-        return page_error(ErrorCode::invalid_argument, "paged BIGINT column exceeds the segment schema");
+    if (column >= impl_->shape.columns || impl_->columns[column].type != SqlType::bigint) {
+        return page_error(ErrorCode::invalid_argument, "paged BIGINT column differs from the segment schema");
     }
     auto ordinal = impl_->checked_ordinal(entry);
     if (!ordinal) {
@@ -1284,14 +1431,9 @@ Result<std::optional<std::int64_t>> BigintSegmentReader::value(const RowDirector
     return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment value");
 }
 
-Result<Row> BigintSegmentReader::row(const RowDirectoryEntry& entry) try {
-    if (!impl_) {
-        return page_error(ErrorCode::closed, "paged BIGINT column segment is closed");
-    }
+Result<Row> ColumnSegmentReader::row(const RowDirectoryEntry& entry) try {
     Row result;
-    if (auto projected =
-            impl_->project(entry, std::views::iota(std::size_t{0}, impl_->shape.columns), result);
-        !projected) {
+    if (auto projected = row_into(entry, result); !projected) {
         return std::unexpected(std::move(projected.error()));
     }
     return result;
@@ -1300,7 +1442,17 @@ Result<Row> BigintSegmentReader::row(const RowDirectoryEntry& entry) try {
     return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");
 }
 
-Result<Row> BigintSegmentReader::read_point(const Anchor& anchor, const TableDescriptor& table,
+Result<std::size_t> ColumnSegmentReader::row_into(const RowDirectoryEntry& entry, Row& result) try {
+    if (!impl_) {
+        return page_error(ErrorCode::closed, "paged BIGINT column segment is closed");
+    }
+    return impl_->project_cached(entry, std::views::iota(std::size_t{0}, impl_->shape.columns), result);
+} catch (const std::bad_alloc&) {
+
+    return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");
+}
+
+Result<Row> ColumnSegmentReader::read_point(const Anchor& anchor, const TableDescriptor& table,
                                             std::span<const Column> columns, const SegmentPageReader& reader,
                                             const RowDirectoryEntry& entry) try {
     auto segment = open(anchor, table, columns, reader);
@@ -1325,13 +1477,14 @@ Result<Row> BigintSegmentReader::read_point(const Anchor& anchor, const TableDes
     return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");
 }
 
-Result<bool> BigintSegmentReader::copy_dense_row(const RowDirectoryEntry& entry,
+Result<bool> ColumnSegmentReader::copy_dense_row(const RowDirectoryEntry& entry,
                                                  std::span<std::int64_t> output,
                                                  const DenseBigintRange* range) try {
     if (!impl_) {
         return page_error(ErrorCode::closed, "paged BIGINT column segment is closed");
     }
-    if (output.size() != impl_->shape.columns || (range && range->column >= output.size())) {
+    if (impl_->shape.typed_coordinates || output.size() != impl_->shape.columns ||
+        (range && range->column >= output.size())) {
         return page_error(ErrorCode::invalid_argument,
                           "paged dense BIGINT row differs from the segment schema");
     }
@@ -1375,7 +1528,7 @@ Result<bool> BigintSegmentReader::copy_dense_row(const RowDirectoryEntry& entry,
     return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");
 }
 
-Result<void> BigintSegmentReader::project_row_into(const RowDirectoryEntry& entry,
+Result<void> ColumnSegmentReader::project_row_into(const RowDirectoryEntry& entry,
                                                    std::span<const std::size_t> ordinals, Row& result) try {
     if (!impl_) {
         return page_error(ErrorCode::closed, "paged BIGINT column segment is closed");
@@ -1384,18 +1537,22 @@ Result<void> BigintSegmentReader::project_row_into(const RowDirectoryEntry& entr
         std::ranges::any_of(ordinals, [&](std::size_t column) { return column >= impl_->shape.columns; })) {
         return page_error(ErrorCode::invalid_argument, "paged BIGINT column exceeds the segment schema");
     }
+    if (impl_->shape.typed_coordinates) {
+        return impl_->project_cached(entry, ordinals, result).transform([](std::size_t) {});
+    }
     return impl_->project(entry, ordinals, result);
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");
 }
 
-Result<std::int64_t> BigintSegmentReader::project_bigint(const RowDirectoryEntry& entry,
+Result<std::int64_t> ColumnSegmentReader::project_bigint(const RowDirectoryEntry& entry,
                                                          std::size_t column) try {
     if (!impl_) {
         return page_error(ErrorCode::closed, "paged BIGINT column segment is closed");
     }
-    if (column >= impl_->shape.columns || impl_->columns[column].nullable) {
+    if (column >= impl_->shape.columns || impl_->columns[column].nullable ||
+        impl_->columns[column].type != SqlType::bigint) {
         return page_error(ErrorCode::invalid_argument, "paged dense BIGINT lane differs from the schema");
     }
     auto ordinal = impl_->checked_ordinal(entry);

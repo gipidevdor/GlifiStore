@@ -31,6 +31,25 @@ struct TableDescriptor {
     PageRef segment_manifest;
     /// Number of leading visible rows restored to the SQL column owner.
     std::uint64_t consolidated_rows{};
+    /// Zero encodes equality with the physical revision; older forms retain that equality.
+    std::uint64_t logical_revision{};
+
+    [[nodiscard]] std::uint64_t data_revision() const noexcept {
+        return logical_revision == 0 ? revision : logical_revision;
+    }
+
+    /// Every successful logical DML, including a miss, changes the data identity.
+    void advance_logical_revision(std::uint64_t generation) noexcept {
+        revision = generation;
+        logical_revision = 0;
+    }
+
+    /// Only a checked pure placement successor may retain the prior data identity.
+    void advance_layout_revision(std::uint64_t generation) noexcept {
+        const auto data = data_revision();
+        revision = generation;
+        logical_revision = data == generation ? 0 : data;
+    }
 
     /// Schema references use the catalog role and are resolved by the schema stream reader.
     [[nodiscard]] std::array<TableChildRef, 4> children() const noexcept {

@@ -54,11 +54,12 @@ using vfs::detail::NativeFile;
         last - kWalHeaderBytes > header.compact_frame_bytes) {
         return page_error(ErrorCode::corruption, "compact paged WAL frame lies outside the admitted stream");
     }
-    const auto end = read_compact_frame(wal, first, last, frame);
+    const auto end =
+        read_compact_frame(wal, locations.record_offset + first, locations.record_offset + last, frame);
     if (!end) {
         return std::unexpected(std::move(end.error()));
     }
-    if (*end != last) {
+    if (*end != locations.record_offset + last) {
         return page_error(ErrorCode::corruption, "compact paged WAL frame geometry changed");
     }
     return {};
@@ -78,7 +79,7 @@ using vfs::detail::NativeFile;
     if (!offset) {
         return std::unexpected(offset.error());
     }
-    if (auto read = wal.read(*offset, frame); !read) {
+    if (auto read = wal.read(locations.record_offset + *offset, frame); !read) {
         return std::unexpected(std::move(read.error()));
     }
     return decode_wal_frame(frame, header.target);
@@ -89,31 +90,110 @@ using vfs::detail::NativeFile;
     return page.ref == expected && page.identity == anchor.identity;
 }
 
-} // namespace
+/// All reached alignment bytes must be the canonical zero extension of that record.
+[[nodiscard]] Result<void> check_wal_padding(const NativeFile& wal, std::uint64_t first,
+                                             std::uint64_t observed, std::uint64_t padded_end) {
+    const auto count = static_cast<std::size_t>(std::min(observed, padded_end) - first);
+    if (count == 0) {
+        return {};
+    }
+    std::array<std::byte, kPageBytes> scratch;
+    const auto bytes = std::span{scratch}.first(count);
+    if (auto read = wal.read(first, bytes); !read) {
+        return read;
+    }
+    if (!std::ranges::all_of(bytes, [](std::byte value) { return value == std::byte{}; })) {
+        return page_error(ErrorCode::corruption, "paged WAL padding is not canonical");
+    }
+    return {};
+}
 
-/// Inspect ordered redo, its extent, allocation witnesses and footer before replay.
-Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std::uint64_t file_quota) {
-    const auto observed = wal.size();
-    if (!observed) {
-        return std::unexpected(observed.error());
+/// Classify a canonical prepared intent and its separately appended exact seal.
+[[nodiscard]] Result<WalScan> inspect_tail_intent(const NativeFile& wal, std::uint64_t observed,
+                                                  const WalHeader& header,
+                                                  const WalHeaderImage& header_bytes) {
+    if (observed > kTailIntentSealedBytes) {
+        return page_error(ErrorCode::corruption, "trailing bytes after paged tail intent");
     }
-    if (*observed == 0) {
-        return WalScan{WalState::empty, std::nullopt};
+    if (observed < kTailIntentMetadataBytes) {
+        return WalScan{WalState::incomplete, header};
     }
-    if (*observed < kWalHeaderBytes) {
-        if (*observed > wal_quota) {
+    WalFooterImage footer_bytes;
+    if (auto read = wal.read(kWalHeaderBytes, footer_bytes); !read) {
+        return std::unexpected(std::move(read.error()));
+    }
+    const auto footer = decode_wal_footer(footer_bytes);
+    if (!footer) {
+        return std::unexpected(footer.error());
+    }
+    if (footer->generation != header.target.generation || footer->frame_count != header.frame_count) {
+        return page_error(ErrorCode::corruption, "paged tail intent footer does not bind its target");
+    }
+    if (auto checked = check_wal_padding(wal, kTailIntentMetadataBytes, observed, kTailIntentPreparedBytes);
+        !checked) {
+        return std::unexpected(std::move(checked.error()));
+    }
+    if (observed < kTailIntentPreparedBytes) {
+        return WalScan{WalState::incomplete, header};
+    }
+    const auto count = static_cast<std::size_t>(observed - kTailIntentPreparedBytes);
+    if (count != 0) {
+        TailCommitSealImage reached;
+        const auto bytes = std::span{reached}.first(count);
+        if (auto read = wal.read(kTailIntentPreparedBytes, bytes); !read) {
+            return std::unexpected(std::move(read.error()));
+        }
+        const auto expected =
+            encode_tail_commit_seal(header, header_bytes, footer_bytes, footer->ordered_crc);
+        if (!std::ranges::equal(bytes, std::span{expected}.first(count))) {
+            return page_error(ErrorCode::corruption,
+                              "paged tail intent commit seal differs from its authority");
+        }
+    }
+    const auto state = count == kTailCommitSealBytes ? WalState::intent_sealed : WalState::intent_prepared;
+    return WalScan{state, header, {}, {}, {}, footer->ordered_crc};
+}
+
+/// Inspect a single record at a checked coordinate without lending its successor bytes.
+[[nodiscard]] Result<WalScan> inspect_record(const NativeFile& wal, std::uint64_t observed,
+                                             std::uint64_t start, std::uint64_t wal_quota,
+                                             std::uint64_t remaining_logical, std::uint64_t file_quota,
+                                             const WalScan* predecessor) {
+    const auto available = observed - start;
+    if (available < kWalHeaderBytes) {
+        if (available > remaining_logical) {
             return std::unexpected(Error{ErrorCode::limit, "paged WAL exceeds recovery extent quota"});
+        }
+        if (predecessor) {
+            const auto cap = std::min(wal_quota, kRetainedWalBytes);
+            if (remaining_logical < kWalHeaderBytes + kWalFrameBytes + kWalFooterBytes || start > cap ||
+                cap - start < kPageBytes) {
+                return page_error(ErrorCode::limit, "retained paged WAL suffix has no remaining capacity");
+            }
+            WalHeaderImage partial;
+            const auto received = std::span{partial}.first(static_cast<std::size_t>(available));
+            if (auto read = wal.read(start, received); !read) {
+                return std::unexpected(std::move(read.error()));
+            }
+            if (!matches_retained_wal_prefix(received, predecessor->header->target)) {
+                return page_error(ErrorCode::corruption,
+                                  "retained paged WAL short suffix differs from its base");
+            }
         }
         return WalScan{WalState::incomplete, std::nullopt};
     }
 
     WalHeaderImage header_bytes;
-    if (auto read = wal.read(0, header_bytes); !read) {
+    if (auto read = wal.read(start, header_bytes); !read) {
         return std::unexpected(std::move(read.error()));
     }
     const auto header = decode_wal_header(header_bytes);
     if (!header) {
         return std::unexpected(header.error());
+    }
+    if (predecessor && (!header->retained() || header->base != predecessor->header->target)) {
+        return page_error(ErrorCode::corruption,
+                          "retained paged WAL successor does not bind its predecessor");
     }
     const auto logical_end = wal_extent(header->frame_count);
     if (!logical_end) {
@@ -127,13 +207,25 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
     if (!main_end) {
         return std::unexpected(main_end.error());
     }
-    if (*logical_end > wal_quota || *main_end > file_quota) {
+    if (*logical_end > remaining_logical || *main_end > file_quota) {
         return std::unexpected(Error{ErrorCode::limit, "paged WAL exceeds recovery extent quota"});
     }
-    if (*observed < *end) {
+    if (header->tail_intent()) {
+        if (start != 0) {
+            return page_error(ErrorCode::corruption, "paged tail intent cannot follow another WAL record");
+        }
+        return inspect_tail_intent(wal, observed, *header, header_bytes);
+    }
+    if (header->retained()) {
+        const auto cap = std::min(wal_quota, kRetainedWalBytes);
+        if (observed > cap || start > cap || retained_wal_extent(*end) > cap - start) {
+            return page_error(ErrorCode::limit, "retained paged WAL exceeds physical extent quota");
+        }
+    }
+    if (available < *end) {
         return WalScan{WalState::incomplete, *header};
     }
-    if (*observed != *end) {
+    if (!header->retained() && available != *end) {
         return std::unexpected(Error{ErrorCode::corruption, "trailing bytes after paged WAL footer"});
     }
 
@@ -141,7 +233,9 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
     std::uint64_t previous = 0;
     auto covered_tail = header->base.high_water;
     bool found_root = false;
+    std::optional<RootSet> retained_roots;
     WalFrameLocations locations;
+    locations.record_offset = start;
     const auto inspect_frame = [&](std::span<const std::byte, kWalFrameBytes> frame) -> Result<void> {
         auto page = decode_wal_frame(frame, header->target);
         if (!page) {
@@ -179,6 +273,21 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
                 return std::unexpected(
                     Error{ErrorCode::corruption, "paged WAL target frame is not its RootSet"});
             }
+            if (header->retained()) {
+                auto roots = decode_checked_root_set(frame.last<kPageBytes>(), *page, header->target);
+                if (!roots) {
+                    return std::unexpected(std::move(roots.error()));
+                }
+                const Anchor previous_anchor{header->target.generation - 1, roots->previous_high_water,
+                                             header->target.identity, roots->previous_root,
+                                             roots->previous_mode};
+                if (previous_anchor != header->base || !roots->reusable.is_null() ||
+                    !roots->retirement.is_null()) {
+                    return page_error(ErrorCode::corruption,
+                                      "retained paged WAL RootSet differs from its base");
+                }
+                retained_roots = std::move(*roots);
+            }
             found_root = true;
         }
         ordered_crc = append_checked_wal_frame_crc(ordered_crc, frame.first<kWalFramePrefixBytes>());
@@ -191,14 +300,14 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
         const auto limit = *end - kWalFooterBytes;
         locations.compact_offsets.front() = offset;
         for (std::uint64_t ordinal = 0; ordinal < header->frame_count; ++ordinal) {
-            const auto next = read_compact_frame(wal, offset, limit, frame);
+            const auto next = read_compact_frame(wal, start + offset, start + limit, frame);
             if (!next) {
                 return std::unexpected(std::move(next.error()));
             }
             if (auto inspected = inspect_frame(frame); !inspected) {
                 return std::unexpected(std::move(inspected.error()));
             }
-            offset = *next;
+            offset = *next - start;
             locations.compact_offsets[ordinal + 1] = offset;
         }
         if (offset != limit) {
@@ -206,7 +315,7 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
         }
     } else {
         if (auto inspected = detail::inspect_wal_frame_batches<kWalFrameBytes>(
-                wal, kWalHeaderBytes, header->frame_count, inspect_frame);
+                wal, start + kWalHeaderBytes, header->frame_count, inspect_frame);
             !inspected) {
             return std::unexpected(std::move(inspected.error()));
         }
@@ -216,7 +325,7 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
     }
 
     WalFooterImage footer_bytes;
-    if (auto read = wal.read(*end - kWalFooterBytes, footer_bytes); !read) {
+    if (auto read = wal.read(start + *end - kWalFooterBytes, footer_bytes); !read) {
         return std::unexpected(std::move(read.error()));
     }
     const auto footer = decode_wal_footer(footer_bytes);
@@ -228,7 +337,73 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
         return std::unexpected(
             Error{ErrorCode::corruption, "paged WAL footer does not bind the transaction"});
     }
-    return WalScan{WalState::complete, *header, locations};
+    if (header->retained() &&
+        (!locations.reserved().empty() || !locations.reclaimed().empty() || locations.reused_count > 1 ||
+         (locations.reused_count == 1 && locations.reused_ids.front() != header->target.root.id))) {
+        return page_error(ErrorCode::corruption, "retained paged WAL changes ordinary allocation credits");
+    }
+    if (predecessor) {
+        if (!predecessor->retained_roots || !retained_roots) {
+            return page_error(ErrorCode::corruption, "retained paged WAL is missing a checked RootSet");
+        }
+        const auto& prior = *predecessor->retained_roots;
+        const auto& target = *retained_roots;
+        if (target.credit_count != prior.credit_count || target.credits != prior.credits ||
+            (locations.reused_count == 1 && locations.reused_ids.front() != prior.previous_root.id)) {
+            return page_error(ErrorCode::corruption,
+                              "retained paged WAL RootSet changes allocation authority");
+        }
+    }
+    return WalScan{WalState::complete, *header, locations, std::move(retained_roots),
+                   predecessor ? predecessor->retained_roots : std::nullopt};
+}
+
+} // namespace
+
+/// Inspect the ordinary record or a bounded exact chain, keeping its newest complete record.
+Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std::uint64_t file_quota) {
+    const auto observed = wal.size();
+    if (!observed) {
+        return std::unexpected(observed.error());
+    }
+    if (*observed == 0) {
+        return WalScan{WalState::empty, std::nullopt};
+    }
+    const auto cap = std::min(wal_quota, kRetainedWalBytes);
+    auto remaining = wal_quota;
+    auto first = std::uint64_t{0};
+    std::optional<WalScan> previous;
+    for (std::size_t index = 0; index < kRetainedWalRecords; ++index) {
+        const auto* predecessor = previous ? &*previous : nullptr;
+        auto record = inspect_record(wal, *observed, first, wal_quota, remaining, file_quota, predecessor);
+        if (!record) {
+            return record;
+        }
+        if (record->state == WalState::incomplete) {
+            return previous ? std::move(*previous) : std::move(*record);
+        }
+        if (!record->header->retained()) {
+            return record;
+        }
+        const auto logical = wal_extent(record->header->frame_count);
+        const auto stored = wal_stored_extent(*record->header);
+        if (!logical || !stored || *logical > std::min(remaining, cap)) {
+            return page_error(ErrorCode::limit, "retained paged WAL exceeds logical extent quota");
+        }
+        const auto next = first + retained_wal_extent(*stored);
+        if (auto checked = check_wal_padding(wal, first + *stored, *observed, next); !checked) {
+            return std::unexpected(std::move(checked.error()));
+        }
+        if (*observed <= next) {
+            return record;
+        }
+        // Every complete prefix is bounded before inspecting its successor's first frame.
+        // Include full logical page bytes even when physical framing was compact.
+        remaining = std::min(remaining, cap) - *logical;
+        first = next;
+        previous = std::move(*record);
+    }
+    return page_error(ErrorCode::corruption, "retained paged WAL record count exceeds its bound");
 }
 
 /// Check root bounds, then verify the exact page identity and birth after reading.
@@ -390,10 +565,10 @@ Result<void> apply_wal_frames(NativeFile& main, const NativeFile& wal, const Wal
     }
     if (!transport.empty()) {
         return detail::visit_wal_frame_batches_with_scratch<kWalFrameBytes>(
-            wal, kWalHeaderBytes, header.frame_count, apply_batch, transport);
+            wal, locations.record_offset + kWalHeaderBytes, header.frame_count, apply_batch, transport);
     }
-    return detail::visit_wal_frame_batches<kWalFrameBytes>(wal, kWalHeaderBytes, header.frame_count,
-                                                           apply_batch);
+    return detail::visit_wal_frame_batches<kWalFrameBytes>(wal, locations.record_offset + kWalHeaderBytes,
+                                                           header.frame_count, apply_batch);
 }
 
 } // namespace glifistore::storage::paged

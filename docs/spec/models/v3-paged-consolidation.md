@@ -124,6 +124,13 @@ physical representation of the entire table.
 | Encode candidate | For each placement witness, emit one new descriptor with the successor revision and consolidated prefix equal to its complete live count. Retain all other descriptor references and every qualified data edge. Ordinary physical replacements in the same request are prepared normally. | One private combined catalog and root plan. |
 | Commit or reject | Use the same V3 WAL, publication and retained-snapshot transitions. | Acknowledged logical placement, definite pre-arm failure or ordinary post-arm indeterminate outcome. |
 
+The private pure-placement witness retains the preceding logical table
+revision independently of the physical revision. Binding and storage
+validation always use their exact physical owner. A previously metadata-only
+placement may acquire an admitted typed coordinate segment at the next
+explicit consolidation. See [logical revisions](v3-logical-table-revisions.md)
+and [typed coordinate segments](v3-typed-coordinate-segments.md).
+
 The witness can only be constructed by the private catalog owner after
 the original checkpoint admission, while it retains the exact registered
 epoch. A caller-provided row count or a numeric high water alone cannot

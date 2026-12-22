@@ -923,7 +923,7 @@ plan_row_change(const Anchor& owner, PageRef root, std::string_view canonical_na
     } else if (descriptor->row_directory.is_null()) {
         return std::unexpected(Error{ErrorCode::conflict, "paged catalog table has no row directory"});
     }
-    descriptor->revision = generation;
+    descriptor->advance_logical_revision(generation);
     descriptor->row_directory = row_directory;
     auto encoded = encode_table_descriptor(destinations.front(), owner.identity, *descriptor);
     if (!encoded) {

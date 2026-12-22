@@ -281,7 +281,8 @@ struct PreparedPagedGeneration {
         const auto& latest = database.file->published_epoch_for_writer();
         const auto* extent = database.paged_catalog_extent ? &*database.paged_catalog_extent : nullptr;
         auto plan = transaction.paged_working->plan_commit(*latest, transaction.observed_tables, extent,
-                                                           &database.paged_checkpoint);
+                                                           &database.paged_checkpoint,
+                                                           transaction.exact_hit_updates_only);
         if (!plan) {
             if (plan.error().code == ErrorCode::conflict) {
                 context.reset();
@@ -828,7 +829,8 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
             return std::unexpected(std::move(admitted.error()));
         }
         return detail::run_paged_query(*database.file, std::move(snapshot), select, parameters, lane.joins,
-                                       lane.scalar.ranges, lane.scalar.bindings, page_state, overlay);
+                                       lane.scalar.ranges, lane.scalar.bindings, database.relational_rows,
+                                       page_state, overlay);
     });
 }
 
@@ -1137,6 +1139,9 @@ template <typename Mutation>
         return std::unexpected(std::move(statement.error()));
     }
     const auto& parsed = statement->get();
+    const auto exact_hit_updates_only = transaction->exact_hit_updates_only;
+    // Any database-dependent attempt closes the finer validation route until its exact hit is proven.
+    transaction->exact_hit_updates_only = false;
     if (const auto* select = std::get_if<sql::Select>(&parsed)) {
         if (auto observed = observe_select(transaction->observed_tables, *select); !observed) {
             return std::unexpected(std::move(observed.error()));
@@ -1194,7 +1199,13 @@ template <typename Mutation>
                 if (auto observed = observe(transaction->observed_tables, table); !observed) {
                     return std::unexpected(std::move(observed.error()));
                 }
-                return transaction->paged_working->stage(parsed, parameters, lane.scalar.bindings);
+                bool exact_hit = false;
+                auto result =
+                    transaction->paged_working->stage(parsed, parameters, lane.scalar.bindings, &exact_hit);
+                if (result && exact_hit && exact_hit_updates_only) {
+                    transaction->exact_hit_updates_only = true;
+                }
+                return result;
             });
     }
     const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
@@ -1390,7 +1401,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
     state->enable_paged_consolidation = options.enable_paged_consolidation;
     state->parallel_thresholds = thresholds;
     if (path != ":memory:") {
-        auto file = storage::paged::File::open_or_create(path);
+        auto file = storage::paged::File::open_or_create_with_limits(
+            path, {.retain_small_redo = options.retain_small_redo,
+                   .enable_tail_intent = options.enable_tail_intent});
         if (!file) {
             return std::unexpected(std::move(file.error()));
         }
@@ -1963,6 +1976,7 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
         return std::unexpected(std::move(transaction.error()));
     }
     auto& context = *transaction->state_;
+    context.exact_hit_updates_only = false;
     if (context.paged_snapshot) {
         auto staged = with_paged_read<void>(*state_, [&](detail::PagedReadLane&) -> Result<void> {
             if (auto ready = prepare_paged_working(context); !ready) {
@@ -1988,6 +2002,24 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
     detail::consolidation_testing::observe_before_commit();
 #endif
     return transaction->commit();
+}
+
+Result<void> Database::checkpoint() const {
+    if (auto healthy = require_healthy_database(state_.get()); !healthy) {
+        return healthy;
+    }
+    if (!state_->paged_sql) {
+        return {};
+    }
+    PagedWriteAccess access(*state_);
+    if (auto healthy = require_healthy_database(state_.get()); !healthy) {
+        return healthy;
+    }
+    auto retired = state_->file->checkpoint();
+    if (!retired && retired.error().code == ErrorCode::indeterminate) {
+        state_->poisoned.store(true, std::memory_order_release);
+    }
+    return retired;
 }
 
 Result<std::size_t> Database::reclaim_pages() const try {

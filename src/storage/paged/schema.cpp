@@ -36,69 +36,6 @@ using KeyMembers = glifistore::detail::CompositeKeyMembers<kMaxSchemaColumns>;
 using wire_fields::get;
 using wire_fields::put;
 
-/// Map each admitted SQL type to a stable persisted type tag.
-std::optional<std::uint8_t> type_tag(SqlType type) noexcept {
-    switch (type) {
-    case SqlType::bigint:
-        return 1;
-    case SqlType::real:
-        return 2;
-    case SqlType::text:
-        return 3;
-    case SqlType::boolean:
-        return 4;
-    case SqlType::date:
-        return 5;
-    case SqlType::timestamp:
-        return 6;
-    case SqlType::decimal:
-        return 7;
-    case SqlType::time:
-        return 8;
-    case SqlType::time_with_zone:
-        return 9;
-    case SqlType::timestamp_with_zone:
-        return 10;
-    case SqlType::year_month_interval:
-        return 11;
-    case SqlType::day_time_interval:
-        return 12;
-    }
-    return std::nullopt;
-}
-
-/// Decode a supported wire tag before interpreting its attributes.
-std::optional<SqlType> decode_type(std::uint8_t tag) noexcept {
-    switch (tag) {
-    case 1:
-        return SqlType::bigint;
-    case 2:
-        return SqlType::real;
-    case 3:
-        return SqlType::text;
-    case 4:
-        return SqlType::boolean;
-    case 5:
-        return SqlType::date;
-    case 6:
-        return SqlType::timestamp;
-    case 7:
-        return SqlType::decimal;
-    case 8:
-        return SqlType::time;
-    case 9:
-        return SqlType::time_with_zone;
-    case 10:
-        return SqlType::timestamp_with_zone;
-    case 11:
-        return SqlType::year_month_interval;
-    case 12:
-        return SqlType::day_time_interval;
-    default:
-        return std::nullopt;
-    }
-}
-
 /// Require qualified page, database and table schema identities.
 bool valid_owner(PageRef page, Identity identity, SchemaOwner owner) noexcept {
     return page.id > 0 && page.id <= kMaxPageId && page.birth > 0 && identity != Identity{} &&
@@ -256,7 +193,7 @@ encode_schema_definition(std::string_view table, std::span<const Column> columns
                                                      (column.primary_key ? kPrimaryKey : 0U));
         put(output, offset, static_cast<std::uint32_t>(column.name.size()));
         put(output, offset + 4, detail::encoded_column_attribute(column));
-        put(output, offset + 8, *type_tag(column.type));
+        put(output, offset + 8, *detail::sql_type_tag(column.type));
         put(output, offset + 9, flags);
         offset += kColumnPrefixBytes;
         std::ranges::copy(std::as_bytes(std::span(column.name)), output.subspan(offset).begin());
@@ -365,7 +302,7 @@ encode_schema_definition(std::string_view table, std::span<const Column> columns
             return std::unexpected(std::move(result.error()));
         }
         const auto attribute = get<std::uint32_t>(column, 4);
-        const auto type = decode_type(get<std::uint8_t>(column, 8));
+        const auto type = detail::decode_sql_type_tag(get<std::uint8_t>(column, 8));
         const auto flags = get<std::uint8_t>(column, 9);
         const bool nullable = (flags & kNullable) != 0;
         const bool primary_key = (flags & kPrimaryKey) != 0;
