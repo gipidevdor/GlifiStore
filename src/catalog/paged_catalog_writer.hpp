@@ -12,8 +12,10 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
+#include <shared_mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -36,6 +38,7 @@ struct CatalogState;
 struct PagedCatalogExtent;
 struct Table;
 class PagedConsolidationPlan;
+class PagedWorkingCatalog;
 
 inline constexpr std::size_t kMaxPagedPrimaryPointColumns = 32;
 
@@ -55,6 +58,37 @@ struct PagedPointWrite {
     std::size_t ordinal;
 };
 
+/// One checked row-backed logical placement captured by a private catalog checkpoint.
+class PagedRetainedPlacement {
+  public:
+    [[nodiscard]] const std::shared_ptr<const storage::paged::RootEpoch>& epoch() const noexcept {
+        return epoch_;
+    }
+
+    [[nodiscard]] const storage::paged::TableDescriptor& predecessor() const noexcept {
+        return predecessor_;
+    }
+
+    [[nodiscard]] std::size_t rows() const noexcept {
+        return rows_;
+    }
+
+  private:
+    friend class PagedWorkingCatalog;
+
+    PagedRetainedPlacement(std::shared_ptr<const storage::paged::RootEpoch> epoch,
+                           storage::paged::TableDescriptor predecessor, std::size_t rows) noexcept
+        : epoch_(std::move(epoch)), predecessor_(predecessor), rows_(rows) {}
+
+    std::shared_ptr<const storage::paged::RootEpoch> epoch_;
+    storage::paged::TableDescriptor predecessor_;
+    std::size_t rows_;
+};
+
+/// Use the same physical placement rule as the ordinary complete replacement.
+[[nodiscard]] bool retains_row_placement(const storage::paged::TableDescriptor& predecessor,
+                                         std::size_t live_rows, std::span<const Column> columns);
+
 /// Borrows the caller's checked and immutable successor through synchronous planning.
 struct PagedTableWrite {
     std::string_view name;
@@ -71,6 +105,8 @@ struct PagedTableWrite {
     /// Optional sole row owner, in place of the ordinary row callback. It
     /// outlives this planning call and enables checked dense stream borrows.
     const PagedTableBuffer* private_rows = nullptr;
+    /// An admitted placement-only source has neither a row nor a key callback.
+    const PagedRetainedPlacement* retained_placement = nullptr;
 
     [[nodiscard]] Result<PagedWriteRow> read_row(std::size_t ordinal) const {
         return private_rows ? private_rows->read(ordinal) : read(ordinal);
@@ -142,7 +178,7 @@ class PagedCatalogCommitPlan {
     friend Result<std::optional<PagedCatalogCommitPlan>>
     plan_catalog_primary_append(storage::paged::File&, std::string_view, const Table&, const Table&);
     friend Result<void> publish_paged_catalog(storage::paged::File&, const PagedCatalogCommitPlan&,
-                                              PagedTableBindingCache*);
+                                              PagedTableBindingCache*, std::unique_lock<std::shared_mutex>*);
 
     const storage::paged::File* owner_;
     storage::paged::Anchor base_;
@@ -256,6 +292,7 @@ plan_catalog_primary_append(storage::paged::File& file, std::string_view table, 
 /// Under the same exclusive owner, publish a plan whose base is still current.
 [[nodiscard]] Result<void> publish_paged_catalog(storage::paged::File& file,
                                                  const PagedCatalogCommitPlan& plan,
-                                                 PagedTableBindingCache* bindings = nullptr);
+                                                 PagedTableBindingCache* bindings = nullptr,
+                                                 std::unique_lock<std::shared_mutex>* read_gate = nullptr);
 
 } // namespace glifistore::detail

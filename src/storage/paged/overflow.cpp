@@ -53,13 +53,18 @@ template <typename Accessor>
 bool checked_references(PageRef index, std::size_t count, Accessor&& reference) noexcept {
     std::array<std::uint64_t, kMaxOverflowChunks> ids;
     const auto used = std::span(ids).first(count);
+    bool increasing = true;
     for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
         const auto ref = reference(ordinal);
         if (ref.id == 0 || ref.id > kMaxPageId || ref.id == index.id || ref.birth == 0 ||
             ref.birth > index.birth) {
             return false;
         }
+        increasing = increasing && (ordinal == 0 || used[ordinal - 1] < ref.id);
         used[ordinal] = ref.id;
+    }
+    if (increasing) {
+        return true;
     }
     std::ranges::sort(used);
     return std::ranges::adjacent_find(used) == used.end();

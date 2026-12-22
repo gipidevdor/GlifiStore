@@ -65,6 +65,9 @@ struct WalScan {
 /// The caller lends a scratch image. Success binds the bytes to the supplied anchor and birth.
 [[nodiscard]] Result<PageHeader> read_main_page(const vfs::detail::NativeFile& main, const Anchor& anchor,
                                                 PageRef ref, std::span<std::byte, kPageBytes> image);
+/// Validate bytes read at an already admitted main reference. No file or allocation authority is conferred.
+[[nodiscard]] Result<PageHeader> decode_main_page(const Anchor& anchor, PageRef ref,
+                                                  std::span<const std::byte, kPageBytes> image);
 
 // The locations describe a checked ordered frame set for this header.
 // An empty result selects an unchanged old incarnation in the main file.

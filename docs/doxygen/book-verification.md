@@ -1,0 +1,798 @@
+# Chapter 5. Concurrency, native execution and experimental verification {#book_verification}
+
+@ref architecture_book "Contents" · Previous: @ref book_storage · Next: @ref book_tooling
+
+@tableofcontents
+
+GlifiStore executes SQL within the calling process. Its concurrency model
+coordinates transaction visibility, exclusive authority over file mutations,
+and independent computational work. Native macOS interfaces and instruction
+selection are encapsulated within the C++23 platform boundary. The following
+analysis relates the resulting safety properties to controlled execution
+schedules, structural verification and retained native measurements.
+
+## 5.1 Observe a transaction history {#book_verification_histories}
+
+### Visibility, private writes and conflict detection
+
+Let `C(g)` denote the immutable committed catalog at generation `g`. In memory
+mode, a transaction acquires an owning pointer to `C(g)`. In file mode, it
+acquires the corresponding checked root epoch. A transaction `T` owns that pin,
+its private SQL changes, the set `O(T)` of observed table names, and the set
+`W(T)` of written table names. Each transaction is thread-confined. Its
+observations include the table dependencies of nested queries and unsuccessful
+lookups admitted before a subsequent statement error. A write statement stages
+its result privately, so its effects become visible to other transactions only
+upon successful commit.
+
+Write `rev(C, t)` for the existence and revision of table name `t` in catalog
+`C`, with a distinct marker for absence. A stale writer starting at
+`C(g)` can commit against a current `C(h)` only if the following condition
+holds for its observed dependencies.
+
+```
+for every t in O(T): rev(C(g), t) = rev(C(h), t)
+```
+
+The guard also covers the transaction's admitted write dependencies. Under
+serialized writer ownership, a successful stale writer replaces the written
+tables with its validated private versions and retains the remaining current
+tables. Generation and revision advancement follow the checked catalog
+contract. A failed dependency check returns `conflict`, discards the private
+transaction and preserves the current catalog. A read-only commit simply
+releases its original snapshot.
+
+Consider two tables, `accounts` and `audit`, at generation 7. Transactions
+A and B begin at this generation. A updates `accounts`, and B observes
+and inserts exclusively into `audit`. Reader R also pins generation 7.
+
+| Event | Published generation | What can be seen |
+| --- | --- | --- |
+| A and B stage their writes | 7 | R reads the original tables. Each writer sees its own accepted private work. |
+| A commits | 8 | New reads see A's update. B and R still own generation 7. |
+| B commits, `audit` revision still equal | 9 | New reads see both changes, R retains both original tables. |
+| R closes | 9 | Its former snapshot can be reclaimed when all remaining owners release it. |
+
+If B had also queried `accounts`, A's revision advancement would invalidate
+the guard. Even if A subsequently restored a changed value, the revision
+would attest to the intervening mutation. Thus two transactions modifying
+distinct rows of the same table can still conflict. Table names and revisions
+provide conservative conflict detection at table granularity. The concurrent
+writer tests exercise a cross-table read/write cycle and the consequent
+rejection of a stale writer.
+
+The same example establishes a commutativity condition for the logical merge.
+If the two write sets are disjoint and each operation preserves every table
+observed by the other, composing the independent table replacements in either
+order yields identical logical table contents. The authority serializes their
+actual publication. Generation numbers and the resolution of concurrent
+conflicts therefore depend on the execution schedule. Dependency validation
+visits at most 256 distinct table names, with costs determined by the name
+comparisons and catalog lookups. Storage preparation for the replacements is
+a separate cost.
+
+Sources and obligations are in [the client contract](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/client-semantics-v1.md),
+[the concurrent-writer model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/concurrent-table-writers.md),
+[`database.cpp`](https://github.com/gipidevdor/GlifiStore/blob/main/src/core/database.cpp) and
+[`concurrent_writer_tests.cpp`](https://github.com/gipidevdor/GlifiStore/blob/main/tests/concurrent_writer_tests.cpp).
+
+### Acquire an immutable publication safely
+
+The publication node owns a `shared_ptr<const T>` to its payload. The publisher
+prepares a move-only node before persistence, exchanges the current node
+pointer after success and retains retired nodes protected by hazard pointers.
+Concurrent reclamation makes the acquisition of a shared owner a delicate
+operation. The `glifistore::concurrency::ImmutablePublication` class implements
+the following protocol.
+
+1. Claim a hazard slot by an atomic compare-exchange.
+2. Load candidate pointer `p` from the published atomic.
+3. Store `p` in the claimed hazard slot.
+4. Load the published pointer again, obtaining `q`. If `p != q`, retry. If both
+   are null, report `closed`.
+5. On non-null equality, copy the immutable owner through `q`, then clear and
+   release the hazard slot.
+
+All metadata loads, stores and exchanges in this protocol are sequentially
+consistent. Consider a successful validating load at position `v` in that
+order. If the publisher subsequently removes node `q`, the reclamation scan
+occurs after `v`, hence after the reader has stored the hazard pointer. The
+address remains protected until the shared-owner copy is complete. If an
+initial candidate was retired and its address reused before validation, `q`
+denotes the allocation observed by the validating load. Dereferencing is
+permitted only after non-null equality. The acquired strong owner subsequently
+extends the lifetime of the payload independently of the publication node.
+
+With the defaults of `H = 128` hazard slots and `A = 16` validation attempts,
+exhaustion of either allowance yields `busy`. Scanning the hazard slots and
+performing at most `A` validations costs `O(H + A)` metadata operations and
+constant auxiliary space. Let `r` denote the number of retired nodes and `h`
+the number of observed hazards. Reclamation scans the `H` slots and can test
+membership by linear search, giving `O(H + rh)` work. When both the observed
+and retired sets contain at least 64 addresses, it sorts the observed
+addresses and performs binary searches in `O(H + h log h + r log h)` time.
+Destruction of retired payloads adds its own cost, which depends on their size.
+
+The hazard bound also establishes a bound on retirement storage. After
+collection, the `H` observed slots can protect at most `H` distinct nodes.
+The next exchange retires at most one additional node, so induction yields a
+maximum of `H + 1 = 129` entries before collection. Acquired payload owners
+are independent of this bound. A transaction releases its hazard slot after
+acquisition and may subsequently retain a distinct catalog or epoch.
+Publication exchanges an already allocated node, and reclamation can invoke
+payload destructors. Database open checks the native lock-free capability of
+the publication and health atomics. The lifetime argument assumes serialized
+publishers, immutable payloads and quiescence at destruction. Shared ownership,
+SQL execution, allocation and scheduling have independent progress contracts.
+
+The code and controlled tests are in
+[`immutable_publication.hpp`](https://github.com/gipidevdor/GlifiStore/blob/main/include/glifistore/concurrency/immutable_publication.hpp)
+and [`publication_tests.cpp`](https://github.com/gipidevdor/GlifiStore/blob/main/tests/publication_tests.cpp).
+The test cases include retirement during validation, slot exhaustion and
+use of an acquired owner after its publisher has been destroyed.
+
+## 5.2 Read immutable pages during a durable commit {#book_verification_file_gate}
+
+### Locking and retained roots
+
+A durable database contains a writer mutex, a shared/exclusive file gate
+(`commit_mutex`), and a fixed set of SELECT lanes. Let `P` denote the configured
+participant bound. A file SELECT probes at most `P` lane mutexes and waits on
+the first lane if all probes fail. It then acquires shared access through the
+file gate and revalidates the file's health and the admission of its exact
+epoch. Each lane owns its reusable checked bindings and query proofs. A writer
+acquires the writer mutex before obtaining exclusive access through the gate.
+The first lane's writer-related binding state is accessible to the writer
+only under exclusive access. Readers release the shared gate after completing
+query preparation, then release their lane. Each admitted read uses a single
+lane and a shared gate acquisition.
+
+These acquisition rules permit at most `P` concurrent file SELECTs. If each
+query requires at most `S` private bytes and `R` file requests, the corresponding
+aggregate resource demands of admitted queries are bounded by `P S` private
+bytes and `P R` requests, subject to their individual limits. A retained
+per-lane cache of checked extent `K` adds `O(P K)` storage. Waiting callers
+have independent owners, and long-lived pinned epochs influence reclamation.
+The lane bound controls active readers independently of scheduler fairness
+and the total number of callers awaiting admission.
+
+### Nonintersection of admitted transport and readable content
+
+A durable writer prepares validated after-images and a successor epoch, then
+arms and transfers the WAL, installs the main-file images and anchors, and
+retires the WAL. Under a specific transport admission guard, readers can
+continue during this physical work. The writer retains authority over the
+mutation and ownership of the prepared candidate throughout the interval.
+Readers continue to use their previously published roots while the writer
+installs the target images.
+
+Let `H(g)` be the base generation's checked high-water page coordinate, and
+`R(e)` the set of content-page coordinates that a retained epoch `e` can
+read. For the fresh-tail route, every retained readable epoch has high water
+at most `H(g)`. Every freshly allocated content page has a coordinate strictly
+above `H(g)`. Let `F` be this set of freshly written pages. It follows that
+
+```
+R(e) ⊆ {id | id ≤ H(g)}
+F    ⊆ {id | id > H(g)}
+R(e) ∩ F = ∅
+```
+
+The fixed, mutable anchor slots lie outside the SQL content traversal. Readers
+use retained RootSets and validated references. WAL traffic uses a separate
+stable descriptor. Positional main-file I/O and cursor-private scratch avoid
+interference through shared seek positions or buffers. The prepared successor
+remains private throughout the transfer.
+
+The exact checked predecessor RootSet constitutes a further admitted reuse
+case. A retirement proof establishes its identity and incarnation, the absence
+of raw pins, and the absence of live epochs at or below its birth generation.
+A temporary immutable claim over the retired address preserves the original
+envelope diagnostic if a malformed traversal reaches that address during
+transfer. The typed content of admitted readable epochs cannot reach the
+predecessor. If this optional check fails, or if the plan includes other reused
+or reclaimed coordinates or consumes Reserve credits, the writer retains
+exclusive gate ownership throughout transport.
+
+Before adopting the successor anchor, registering and publishing its epoch,
+or settling terminal poison, the writer reacquires exclusive access through
+the gate. Writer ownership lasts until settlement completes. The safety
+argument thus combines page disjointness with an independent invariant over
+publication order. A result returned by an old-root reader during transport
+remains a valid observation of that pinned view. On an armed error, the writer
+settles poison before returning. Subsequent reads that observe poison return
+`indeterminate`, including those with an older retained epoch.
+
+@image html book-verification-concurrency.svg "Figure 5.1. One admitted durable-transport schedule. Exclusive preparation and publication surround an interval of compatible old-root reads."
+
+For `F_count` transported frames of `B` bytes each, the overlap strategy
+preserves `O(F_count B)` transfer work and the synchronization boundaries
+of the underlying mode. The retained native campaigns used mirrored anchors and four
+armed full synchronization requests. The alternating-anchor candidate in
+[ADR 0075](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0075-v3-alternating-durable-anchors.md)
+has three armed requests per ordinary commit and retains the same
+nonintersection and publication guards. Its production-default qualification
+is separate from the retained campaigns.
+The additional synchronization cost is constant, comprising at most one gate
+release and reacquisition, with an optional checked read of the predecessor's
+page envelope. Page-reuse authorization, SQL visibility and durability
+boundaries are preserved. Reader waiting times during exclusive preparation
+and final publication remain dependent on scheduling.
+
+Follow the [concurrent SELECT model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-concurrent-select.md),
+[durable read-overlap model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-durable-read-overlap.md),
+[ADR 0066](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0066-v3-durable-read-overlap.md),
+[`state.hpp`](https://github.com/gipidevdor/GlifiStore/blob/main/src/core/state.hpp) and
+[`file.cpp`](https://github.com/gipidevdor/GlifiStore/blob/main/src/storage/paged/file.cpp).
+The deterministic `durable_read_overlap` fixture in
+[`concurrent_writer_fault_tests.cpp`](https://github.com/gipidevdor/GlifiStore/blob/main/tests/concurrent_writer_fault_tests.cpp)
+pauses the writer at transport boundaries and checks reads, poison and
+recovery. The file format and recovery contract are covered in @ref book_storage.
+
+## 5.3 Bounded parallelism within one operation {#book_verification_parallel}
+
+### Admission, execution and lifetime
+
+Parallel execution of a logical operator requires stable input, independent
+output ownership and a sufficiently large workload. Given the advisory native
+hardware concurrency `N`, a `DatabaseOptions::max_workers` value of zero
+resolves to `max(1, min(N, 8))`. Explicit values from 1 through 16 are accepted,
+with one selecting serial execution. The bound includes the submitting
+caller. Each database creates a single CPU executor on demand. Independent
+file read lanes use the same numeric bound through their own admission
+mechanism.
+
+`ParallelExecutor` admits at most one synchronous batch at a time, with up
+to 1,000,000 task indices per batch. A nonempty batch of `n` indices uses at
+most `min(n, P)` participants. The borrowed callable remains live until
+completion, supports concurrent const invocation and returns `void`. Captured
+mutable state requires disjoint ownership or appropriate synchronization.
+A single-item or single-participant batch executes directly on the caller.
+A busy flag rejects concurrent admission before any callback in the second
+batch begins, permitting an eligible operator to use its ordinary path.
+
+The executor reserves ranges using atomic `fetch_add` operations of width
+`w`. Small batches use `w = 1`, and grouped claims contain at most 32 indices.
+The sequence of claimed starting positions is `0, w, 2w, ...`. Each valid
+starting position defines a half-open range `[kw, min((k+1)w, n))`. These
+ranges are pairwise disjoint, and their union is `[0, n)`. Exhausted claims
+invoke no callback. Consequently, every valid index is invoked exactly once
+in a successful batch, irrespective of its assigned worker. The checked item,
+width and participant bounds also ensure that the final exhausted claims fit
+within the cursor's representable range.
+
+@image html book-verification-parallel.svg "Figure 5.2. Illustrative batch with ten indices and three participants. Claim assignment varies with scheduling, and acknowledged completion precedes ordered consumption."
+
+The worker protocol posts batch pointers before storing the readiness flag
+with release ordering. A worker acquires readiness and uses its batch borrow,
+then stores completion with release ordering after its final access. The
+caller observes completion with acquire ordering. These happens-before
+relations establish the visibility of both the borrowed batch and its
+completed disjoint outputs. Once the relevant worker acknowledgments have
+arrived, the pool can reuse its slots and the caller can release the batch
+storage. Completion notifications refer to state owned by the pool.
+
+A callback exception requests cancellation. Callbacks already executing
+complete, and participants that have yet to observe cancellation may still
+start a callback. The caller waits for every accepted worker before mapping
+`std::bad_alloc` to `limit` or another exception to `execution`. The captured
+exception can depend on the schedule. Each SQL operator remains responsible
+for its prescribed logical error order and consumes or replays prepared
+outputs after completion in accordance with its contract.
+
+The executor uses a fixed set of worker slots and borrows the callable. With
+`n` indices, `P` participants and unit-cost callbacks, claiming and invoking
+indices requires `O(n + P)` work, with `O(P)` worker-control storage. Caller-owned
+results and task scratch carry independent costs. For nonuniform tasks, the
+useful work is the sum of callback costs. Elapsed time also depends on native
+thread parking, wake-up latency and completion scheduling.
+
+### From independent work to SQL-equivalent results
+
+Each default option specifies a supported operator shape, a minimum workload
+and the necessary participant availability. The operator models preserve
+serial execution for small inputs and explicit serial comparison controls.
+
+| Work | Initial default admission condition | Completion obligation |
+| --- | --- | --- |
+| Eligible resident predicate scans, exact count and supported signed reductions | At least 32,768 inspected rows, supported shapes and available workers | Join masks or private summaries, settle ordered logical work and diagnostics on the caller. |
+| Eligible direct result projection | At least 65,536 selected result cells | Disjoint output ranges, final result in admitted encounter order. |
+| Tall-column consolidation by row ranges | At least 32,768 total rows, plus grain and spare-participant guards | Populate independent ranges of privately prepared columns, then install through one commit authority. |
+| Bulk write preparation | Configured row or key-cell threshold and operator guards | Check all prepared rows and publish only through the caller. |
+| Optional full SELECT materialization | Explicit opt-in, base row and cell thresholds of 256 and 4,096 by default | Retain base/delta order, then evaluate SQL using completed inputs. |
+| Optional catalog-wide consolidation scheduling | Explicit opt-in, eligible table columns | Join every accepted output before installing one catalog change. |
+
+The [default admission model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/default-parallel-admission.md)
+specifies exact eligibility with the [engine concurrency model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/engine-concurrency.md).
+Setting `max_workers = 1` provides an explicit serial control. The bound
+applies to participants in an admitted batch. CPU and thread use across the
+process depends on the other callers and database instances. Production
+file-backed SELECTs use independent checked read lanes and their own cursors.
+
+A numerical reduction illustrates the significance of failure order. The
+mathematical sum of `[INT64_MAX, 1, -1]` equals `INT64_MAX`. The checked,
+ordered BIGINT fold nevertheless fails at the second element, a failure that
+grouping the last two terms would conceal. Parallel evaluation of an eligible
+direct BIGINT SUM therefore collects a modular subtotal, the number `m` of
+present values, and the bitwise OR `b` of their unsigned absolute magnitudes
+for each ordered range. NULL contributes no numeric term, and zero counts as
+a present value. If `m = 0`, the range has no numeric terms. For `m > 0`, the
+magnitude of every term is bounded by `b`. The triangle inequality gives the
+following bound for every local prefix of length `k ≤ m`.
+
+```
+|x₁ + ... + xₖ| ≤ |x₁| + ... + |xₖ| ≤ k b ≤ m b.
+```
+
+The product `M = m b` is admitted only if `b ≤ INT64_MAX / m`. For an incoming
+signed total `s`, the guard `INT64_MIN + M ≤ s ≤ INT64_MAX - M` is sufficient
+for every concatenated prefix to remain within the representable signed
+range. The unsigned modular subtotal, interpreted using these bounds and the
+incoming total, then determines the exact checked signed result. The caller
+checks the ranges in their original order. If any range fails the proof,
+the caller discards the speculative summaries after acknowledgment and resumes
+the original ordered fold with the member budget intact. The bound is
+sufficient for safe evaluation and may decline valid sums, including some
+ranges containing `INT64_MIN`.
+
+For example, an incoming total `s = 10` and a range `[-3, 5, 0]` yield
+`m = 3`, `b = 3 OR 5 OR 0 = 7` and `M = 21`. Every concatenated prefix is
+therefore in `[-11, 31]`. The exact terminal sum is `12`, which the subsequent
+range can use as its incoming total. The prefix proof preserves internal
+overflow behavior and the numeric result. A separate condition governs SQL
+work-budget admission. With `R` members and `Q ≤ 64` tasks in the SUM model,
+useful work is `O(R + Q)` plus row-resolution work, and auxiliary storage is
+`O(Q)`. Failed speculation can add one ordered traversal. The resident
+strategy requires zero additional persistent storage or file I/O. Approximate
+arithmetic retains its ordered evaluation contract.
+
+The [BIGINT SUM model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/parallel-bigint-sum.md),
+[`parallel_executor.cpp`](https://github.com/gipidevdor/GlifiStore/blob/main/src/concurrency/parallel_executor.cpp),
+[`parallel_tests.cpp`](https://github.com/gipidevdor/GlifiStore/blob/main/tests/parallel_tests.cpp)
+and [`engine_tests.cpp`](https://github.com/gipidevdor/GlifiStore/blob/main/tests/engine_tests.cpp)
+connect these arguments to the implementation and regression oracles.
+
+### Queue ownership and progress at a primitive boundary
+
+The public `SpscQueue<T, C>` is a fixed-capacity FIFO with one producer and
+one consumer. Its inline optional slots form a circular array of length
+`C + 1`. If `p` is the producer position and `c` the consumer position, the
+logical occupancy is `(p - c) mod (C + 1)` in `0..C`. Empty means `p == c`,
+full means `next(p) == c`. For example, with capacity 3, positions 3 and 0
+encode occupancy 3. The next producer position wraps to 0 and a push fails
+without moving its argument. Only the consumer can release its oldest slot.
+
+Each enqueue constructs a payload before publishing the new producer cursor
+with release ordering. The consumer acquires that cursor, extracts the oldest
+payload, destroys the consumed slot and stores its consumer cursor with
+release ordering. The producer acquires the consumer cursor before reusing
+a freed slot. The two directions establish happens-before relations during
+the transfer of payload ownership. Valid payload types support nonthrowing
+move construction and destruction. Both per-call metadata work and auxiliary
+space are `O(1)`, and total inline storage is `O(C)`. Queue retries and payload
+operations belong to the caller's progress contract. Lock-free capability
+methods describe the index atomics. This FIFO exposes a separate ownership
+primitive. SQL worker execution uses its synchronous batch admission and
+worker-slot protocol described earlier.
+
+See [`spsc_queue.hpp`](https://github.com/gipidevdor/GlifiStore/blob/main/include/glifistore/concurrency/spsc_queue.hpp),
+[`concurrency_tests.cpp`](https://github.com/gipidevdor/GlifiStore/blob/main/tests/concurrency_tests.cpp)
+and @ref api_concurrency.
+
+## 5.4 Native platform and instruction choices {#book_verification_platform}
+
+The implementation isolates platform dependencies under `src/platform/`.
+Build configuration admits native macOS and checks agreement with the compiler
+target. One Darwin backend owns native file resources and supplies checked
+positional I/O, synchronization and locking. The engine's C++23 code defines
+SQL semantics, transaction publication, the catalog and binary codecs.
+Operating-system admission and instruction-feature admission are independent
+conditions.
+
+| Native facility | Architectural role | Semantic witness |
+| --- | --- | --- |
+| Darwin VFS and file boundary | Owned descriptors, regular-file admission, checked positional transfers, file `F_FULLFSYNC`, separate directory `fsync` | Existing error and partial-transfer outcomes, explicit little-endian wire order and durable barriers. |
+| ARM64 CRC and polynomial multiply | Compute page/frame checksum on admitted native compile targets | Equal raw Castagnoli recurrence and final complement on any admitted byte span, including zero substitutions and tails. |
+| ARM64 typed kernels | Checked signed narrowing/widening, packed comparisons, and native token/byte scans under their feature guards | Exact signed values, token boundaries, checked lengths, padding and original first reached error. |
+| Dispatch | Private scheduling experiment with synchronous bounded batches | Exact integer outputs and completion, separately measured setup and caller participation. |
+| Metal | Opt-in private filter, count and ordering experiments | Exact CPU oracles, validated output extents and command success before copy-out. |
+
+Native specialization follows an observational refinement rule. A platform
+operation must preserve the reference result or checked diagnostic for the
+same admitted logical input, together with the persistent representation.
+For example, a compile-time feature guard selects the eligible native CRC
+path. Other admitted builds use the portable reference. The native kernel
+processes copied eight-byte words safely even at unaligned input addresses,
+followed by checked shorter tails. The public incremental CRC remains
+available.
+
+### Checksum concatenation over a finite field
+
+The CRC state is a polynomial remainder over the binary field `GF(2)`. Let
+`Z(n, r)` denote the linear map that advances a raw remainder `r` through `n`
+zero bytes, and let `R₀(X)` denote the raw contribution of byte sequence `X`
+with zero initial state. The raw transition through a second sequence `Y`
+satisfies the concatenation identity
+
+```
+R(r, X || Y) = Z(|Y|, R(r, X)) XOR R₀(Y).
+```
+
+The identity follows from linearity of polynomial shifting and reduction over
+`GF(2)`. For four contiguous lanes `L₁ ... L₄`, initialize the first with the
+incoming remainder and the others with zero. Apply `Z` to each resulting
+remainder with the exact byte length of its succeeding lanes, then combine
+them by XOR. This reconstructs the sequential raw remainder of the four lanes.
+Induction over successive groups and the checked tail yields the same final
+CRC. When both instruction features are admitted, the native implementation
+folds full 1,024-byte and 256-byte groups by carryless multiplication with
+fixed factors and native CRC reduction. Logical zero ranges and their checked
+endpoints satisfy the same recurrence. Work is linear in the byte extent,
+with constant lane state. The independent bitwise checksum oracle tests the
+instruction mapping over alignments, group boundaries and zero ranges.
+
+For the implementation mapping and guard, see
+[`storage_crc32c.cpp`](https://github.com/gipidevdor/GlifiStore/blob/main/src/platform/storage_crc32c.cpp),
+[checksum selection](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/storage-checksum-selection.md)
+and [`paged_wire_tests.cpp`](https://github.com/gipidevdor/GlifiStore/blob/main/tests/paged_wire_tests.cpp).
+
+### Experimental backends and end-to-end admission
+
+Native GPU experiments accept explicitly bounded typed BIGINT or NULL inputs.
+For example, the ordering experiment admits up to 100,000 rows and returns a
+permutation using signed normalization, explicit NULL categories and original
+ordinals as a final tie-breaker. Mapping a signed 64-bit bit pattern `u` to
+`u XOR 0x8000000000000000` gives increasing unsigned order over its signed
+domain, because negative values map into the lower half and nonnegative
+values into the upper half, preserving order within each half. Descending
+order complements the transformed value. An automatic mode can recognize
+already ordered normalized keys while packing. The comparison-network stages
+on admitted unified-memory Apple GPUs use barriers between dependent work.
+The experimental output must match an independent CPU permutation oracle.
+
+End-to-end latency comprises initialization, input packing, command encoding
+and submission, synchronization, copying the result, and kernel execution.
+For `n` independent cells, a simplified linear model gives
+
+```
+T_CPU(n) = t_cpu_setup + n c_cpu
+T_GPU(n) = t_gpu_setup + n(c_pack + c_gpu + c_read)
+```
+
+If device setup is more expensive, the inequality `T_GPU < T_CPU` can hold
+only beyond a workload-dependent crossover, provided that
+`c_cpu - c_pack - c_gpu - c_read` is positive. Actual transfer and sorting
+complexities, as well as native scheduling, may depart from this simplified
+model. This motivates measurement of setup and first use, repeated calls,
+synchronization and result copying. The opt-in experiments are private
+kernel evaluations. Admission as a default SQL strategy requires equivalence
+with the ordinary operator's result, work, diagnostic and resource contracts,
+plus paired native measurements across its admitted range.
+
+The [Apple-only decision](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0029-apple-only-product.md),
+[platform model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/platform-boundary.md),
+[Dispatch experiment](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/darwin-scheduling.md)
+and [Metal ordering experiment](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/metal-bigint-order.md)
+record the guard and resource contracts. File synchronization requests on
+macOS establish the invoked native API and checked outcomes. Physical
+power-loss durability, other Apple OS/SDKs, and separate ISA/device
+qualification remain open.
+
+## 5.5 Design an experiment that can falsify an optimization {#book_verification_empirical_method}
+
+### Work and measured boundaries
+
+An algorithmic lower bound accounts for the information read and the output
+produced. A scan that must inspect `n` fixed-width cells and emit `k` cells
+requires `Ω(n + k)` work. Reusing verified metadata may eliminate a subsequent
+scan if its input, owner and logical work outcomes are preserved. A native
+kernel can reduce the constant factors of a traversal, and parallel execution
+can distribute its work to reduce elapsed time. Each optimization makes a
+distinct empirical prediction and requires measurement at the corresponding
+boundary.
+
+Amdahl's law provides a simplified timing model. If a fraction `f` of serial
+execution time `T₁` admits parallel execution over `P` participants, ideal
+equal sharing yields
+
+```
+T_P ≥ (1 - f) T₁ + f T₁ / P
+speedup = T₁ / T_P ≤ 1 / ((1 - f) + f / P).
+```
+
+The ideal bound assumes a fixed amount of work, zero additional overhead and
+no memory-bandwidth contention. With `f = 0.9` and `P = 8`, the maximum ideal
+speedup is approximately 4.71 before accounting for startup, cache misses and
+synchronization. An optimization that eliminates a complete scan changes the
+amount of work and requires its own complexity analysis and end-to-end
+comparison. The durable transport window changes the duration of exclusive
+file access across eligible I/O. Its hypothesized performance benefit concerns
+read response times during concurrent commits, which requires a concurrent
+workload experiment.
+
+The native qualification workflow has four steps.
+
+1. Fix the accepted predecessor source, candidate source, native host and
+   Release build configuration. Record hashes of the exact source manifests,
+   tools, binaries and experimental plan. Reconstruct the predecessor and
+   candidate in separate native builds. Retain the workload shapes, repetitions,
+   result and failure oracles, and durability configuration.
+2. Rotate the predecessor and candidate process runs for the measured pairs
+   in delta and consolidated layouts, together with the external SQL reference
+   arm. Match the admitted inputs, results and operation boundaries. Measure
+   preparation, cold and first-use operations, and repeated execution separately.
+   Verify the exact results before accepting observations.
+3. Calculate latency, throughput, peak RSS, file lengths and process-attributed
+   I/O independently. Confirm the complete plan, source and binary identities,
+   and outcomes with the offline validator. Retain the raw observations and
+   accepted summaries.
+4. Evaluate protected workload tolerances in the specified qualification
+   environment. Preserve inconclusive outcomes and observed regressions so that
+   subsequent experiments can address their causes.
+
+For matched positive latency or resource observations `b_i` (baseline)
+and `c_i` (candidate), the paired statistic is `median_i(c_i/b_i)`. The
+corresponding percentage reduction is `100 (1 - median_i(c_i/b_i)) %`. The
+minimum and maximum delimit the observed spread of paired ratios and are
+sample extrema with no assigned statistical confidence level. For throughput,
+the percentage improvement is `100 (median_i(c_i/b_i) - 1) %` because higher
+throughput is preferable. A quotient of separately calculated medians can
+differ from the median of paired ratios.
+
+P50, P95 and P99 describe the latency distribution of operations within an
+accepted observation. The recorded validator uses the ordinary sample median
+for P50 and nearest-rank percentiles for P95 and P99 when the respective
+sample-count minima of 20 and 100 are met. For a sorted sample of size `n`,
+the latter percentile selects rank `ceil(p n / 100)`, using one-based ranks.
+Equal throughput can coexist with greater tail latency. Throughput per client
+remains a rate and yields insufficient information to recover individual
+latencies.
+
+The protected [native performance invariants](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/native-performance-invariants.md)
+specify the qualification environment and workload cohorts. Their current
+engineering tolerances are 10% for measured latency and 1% for peak RSS in
+the specified cases. The general system campaign and the protected gate have
+independent admission criteria and outcomes. Qualification against the
+protected thresholds on an incompatible host is inconclusive.
+
+### Paired results retained in the checkout
+
+The two current accepted system campaigns are registered in
+[`engineering/benchmark-retention.json`](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/benchmark-retention.json).
+Both campaigns use native Release builds on an Apple M4 arm64 system
+(Mac16,3), with ten logical processors, 16 GiB RAM, macOS 27.3 build 26C62
+and Apple Clang 21.0.0. Each accepted 355 independent observations across
+25 profiles, and its offline validator independently recalculated 3,386
+summary rows. The retained records identify the exact predecessor revision
+and candidate source manifest.
+
+| Campaign | Measured predecessor | Integrated candidate source manifest SHA-256 |
+| --- | --- | --- |
+| 21 December 2026, compact overlap | `30ca77d2ab483967a78c1526266ab0fe849c64bd` | `e771c3ada4279a97b31f55ea8b410950427aedecebc758875d97dc97cd4a9620` |
+| 22 December 2026, narrow TEXT and durability | `c10331cd26c2d4dcdd9d8b63ac368c1a7a302d6f` | `51e3268ae79d383585a694e017157423fc980a0d1f8ce437b350f2b143b03795` |
+
+[21 December report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-overlap-2026-12-21/README.md) ·
+[22 December report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md)
+
+### Demonstration A. Separate read tails from write throughput
+
+The mixed-client profile of 21 December uses 10,000 rows, eight clients and
+32 attempts per client, with three measured pairs. The selected medians
+below come from `paired-summary.csv` and the full report. GlifiStore writers
+acknowledge each complete durable commit after main-file installation and WAL
+retirement. The matched reference rate includes its final checkpoint, with
+its corresponding operation acknowledgment boundary during WAL operation.
+
+| 21 December, mixed | Delta previous → candidate | Consolidated previous → candidate | External reference |
+| --- | ---: | ---: | ---: |
+| Read completion P99 (µs) | 91,750.417 → 393.333 | 67,618.375 → 634.667 | 134.083 |
+| Paired P99 ratio [min, max] | 0.004287 [0.003389, 0.009506] | 0.009386 [0.005538, 0.009774] | — |
+| Writer throughput including checkpoint (op/s) | 62.06 → 60.90 | 59.49 → 61.49 | 248.31 |
+| Process peak RSS (MiB) | 11.234 → 10.484 | 13.906 → 12.297 | 7.750 |
+
+For the delta layout, the quotient of the reported P99 medians is approximately
+`91,750.417 / 393.333 = 233.3`. The decrease in mixed-workload read-tail latency
+accompanies a writer rate of approximately 61 durable operations per second.
+The consolidated layout exhibits the same direction of improvement in read
+latency, with a similarly modest change in writer throughput. The integrated
+paired experiment is consistent with the hypothesis that read overlap reduces
+waiting during eligible I/O. Estimating the specific contribution of the
+overlap path requires an additional experiment that isolates that change.
+
+The 22 December campaign retains mixed and read-only profiles as controls.
+
+| 22 December, clients | Delta previous → candidate | Consolidated previous → candidate | External reference |
+| --- | ---: | ---: | ---: |
+| Mixed read completion P99 (µs) | 523.959 → 596.500 | 669.541 → 649.375 | 119.292 |
+| Writer throughput including checkpoint (op/s) | 63.40 → 65.35 | 63.69 → 62.57 | 250.72 |
+| Read-only throughput, eight clients (op/s) | 295,149 → 296,781 | 246,818 → 237,739 | 361,859 |
+| Read-only P99 (µs) | 129.750 → 142.667 | 164.208 → 187.125 | 89.208 |
+
+Independent campaigns can sample different native execution schedules even
+on an identical host. In the 22 December campaign, the candidate exhibits a
+higher mixed delta read-tail median and lower read-only consolidated throughput
+than its paired predecessor. Both read-only P99 controls also increase. The
+joint observation of throughput and latency exposes these changes. Fixed
+acknowledgment boundaries and the original client profiles are important to
+subsequent tail-latency and durable writer measurements.
+
+### Demonstration B. Compact layout and reopen at scale
+
+The 22 December 1,000,000-row × 30-column profile separately measures file
+extent, peak process residency, complete commit and clean reopen.
+
+@image html book-verification-empirical.svg "Figure 5.3. Logical main-file extent medians, 22 December 2026 system campaign. Bar lengths are linear in MiB."
+
+| 22 December, 1,000,000 × 30 | Delta previous → candidate | Consolidated previous → candidate | External reference |
+| --- | ---: | ---: | ---: |
+| Main-file logical extent (MiB) | 193.188 → 143.344 | 323.125 → 273.281 | 89.723 |
+| Attributed writes per logical byte | 3.775 → 3.121 | 6.718 → 6.063 | 0.881 |
+| Process peak RSS (MiB) | 14.672 → 14.453 | 15.203 → 15.031 | 11.891 |
+| Commit and checkpoint (ms) | 651.212 → 603.991 | 673.973 → 611.823 | 122.812 |
+| Clean reopen (ms) | 6.020 → 0.349 | 3.892 → 0.401 | 0.998 |
+| Complete prescribed loading (rows/s) | 282,746 → 287,984 | 200,187 → 203,857 | 295,803 |
+
+From the displayed medians, the reduction in the delta main-file extent is
+approximately `100 × (193.188 - 143.344) / 193.188 = 25.8%`. The corresponding
+paired ratio in the retained summary is 0.741993. The reduction in the
+consolidated extent is approximately 15.4%. These measurements represent the
+logical length of the main file. The report separately quantifies allocated
+physical storage and process-attributed writes. These distinctions are relevant
+on APFS when creating, transferring and reclaiming WAL and main-file extents.
+
+The delta clean-reopen duration decreases by a factor of about 17.25 between
+the medians. Paired reopen ratios are 0.061 [0.058, 0.071] for delta and
+0.103 [0.079, 0.140] for consolidated. Admission of an existing empty WAL
+defers synchronization of the handle to the first otherwise-admitted write,
+before the write arms its WAL. Quantifying this deferred cost requires a
+separate end-to-end experiment on the first write after reopen. Commit and
+checkpoint in the million-row delta fixture take approximately 0.60 seconds,
+compared with 0.123 seconds in the reference arm. The integrated candidate
+reduces attributed writes and peak RSS under this profile, with a substantial
+remaining difference in durable commit latency.
+
+### Demonstration C. A specific query and a large-payload control
+
+In the profile with 10,000 TEXT-key rows, twenty attempts and ranges of up to
+32 rows, ordered range P50 falls from 3,022.792 to 70.750 µs in delta and from
+3,076.854 to 71.209 µs in the consolidated layout. The query sequence can
+reuse a validated monotone primary-key order on its exact immutable owner.
+The reference range P50 is 17.604 µs. The initial validation of the monotone
+order retains its own work and diagnostic obligations. For repeated direct
+TEXT lookups, the delta hit P50 is 31.896 µs compared with 7.208 µs in the
+reference arm.
+
+The large-payload control comprises a 1 GiB logical TEXT dataset distributed
+across 32 independent 32 MiB partitions. On 22 December, complete scan time,
+including reopen and verification, decreased from 1.250 to 0.451 seconds in
+delta and from 3.333 to 1.368 seconds in the consolidated layout. The reference
+elapsed time was 0.450 seconds. Consolidated loading increased from 14.605 to
+16.287 seconds, and peak RSS increased from 55.203 to 56.391 MiB. Each arm
+contributes one observation at this scale. The dataset fits within physical
+RAM and operating-system caching remains in effect. Additional repetitions
+are necessary to estimate variability. The full report includes process-attributed
+energy and write bytes. Direct device energy and traffic would require a
+dedicated measurement.
+
+The analytical control samples 100,000 rows. Complete nonindexed ordering
+P50 is 23.312 ms in delta and 25.075 ms in the consolidated layout, compared
+with 33.778 ms in the reference arm. Grouped JOIN P50 is 29.407 ms and
+30.998 ms respectively, compared with 23.481 ms. Consolidated analytical
+peak RSS increases from a predecessor median of 28.781 to 37.312 MiB, with a
+paired ratio of 1.296 [1.003, 1.299]. These differences motivate independent
+operator-level investigations of execution and allocation costs.
+
+The tables in this chapter reproduce selected observations from the two
+retained campaign reports. @ref performance_results provides the full
+statistics, raw records and exact oracles.
+
+## 5.6 Verification as a layered argument {#book_verification_assurance}
+
+GlifiStore adopts an assurance process inspired by DO-178C. Each requirement
+has a stable identifier, authoritative specifications and traceability to
+implementation, tests and evidence. The
+[assurance record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/project.json)
+encodes these relationships and identifies the open gates. The architecture
+models express guarded transitions, invariants, refinement obligations and
+expected errors. Verification combines complementary methods, each addressing
+a defined aspect of those contracts.
+
+| Question | Existing verification approach |
+| --- | --- |
+| Does one primitive preserve its mathematical contract? | Unit and property tests for scalars, checked codecs, row/column blocks, checksum oracles, and ownership primitives. |
+| Do operators return the exact relational result and first checked error? | Native SQL, relational integration, paged operator coordinate tests, SQL logic fixtures and ordinary-versus-accelerated controls. |
+| Can concurrent observers reach inconsistent values? | Controlled publication and writer-conflict schedules, bounded parallel exact-once tests, deterministic durable-overlap and other race fixtures, then ThreadSanitizer. |
+| Are storage failure outcomes consistent? | Dedicated fault-engine tests inject partial writes, synchronization and allocation failures, compare outcomes and recover with the allowed before/after state. The fault implementation is compiled separately from the production owner. |
+| Are memory and arithmetic accesses safe in tested cases? | ASan/UBSan, static analysis, checked size arithmetic and fuzz harnesses for SQL frontend and paged file parsing. |
+| Does the build preserve intended source/tool contracts? | Official grammar provenance/reproducibility checks, mandatory pinned formatting, public-header self-containment, CPP policy, native platform admission, dependency and installed consumer smoke checks. |
+| Does a performance-driven change preserve the baseline? | Exact independent result and mutation oracles, paired Release observations, offline replay and protected workload qualification. |
+
+SQL text and bound values, `.gsdb` and WAL bytes, grammar and workflow inputs
+cross distinct admission boundaries. Safety arguments must identify the owners
+of mutable and immutable state, the authority to perform transitions, the
+checked arithmetic that establishes valid ranges, and how partial progress
+maps to a checked public outcome. The evidence has the scope of its method.
+A successful Doxygen build validates publication generation, and a static
+assurance check validates the record's consistency. A passing fault fixture
+witnesses the allowed state transition at the tested failure cut. Controlled
+race fixtures and dynamic race detectors examine particular instrumented
+executions.
+
+The latest retained campaign records the following integrated checks for its
+measured source identities.
+
+| Verification profile | 22 December 2026 retained outcome |
+| --- | --- |
+| Native Release | 113/113 tests passed. |
+| Native ASan/UBSan | 113/113 tests passed. |
+| ThreadSanitizer | 35 concurrency inventory cases passed in two selections, with an additional repeated native-format fixture. |
+| Deterministic `durable_read_overlap` | Passed in 0.74 s under the recorded race profile. |
+| Native static analysis | All enabled targets passed with LLVM 23.1.7. |
+| Protected native performance admission | Inconclusive, host build 26C62 differs from pinned 26B131. |
+| General paired system campaign | 355 accepted observations, 25 profiles and 3,386 summary rows independently recalculated. |
+
+The exact logs are linked in the
+[retained 22 December correctness and measurement record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md).
+The test count pertains to the recorded configuration and source identity.
+The accepted system campaign and inconclusive protected admission concern
+separate experimental contracts.
+
+### Run the verification workflow
+
+The repository exposes native verification profiles through `scripts/dev.sh`.
+The normal sequence includes the pinned formatter and its check, repository
+verification, race detection and static analysis. Coverage and fuzz profiles
+exercise further bounded verification contracts.
+
+```sh
+scripts/dev.sh format
+scripts/dev.sh format-check
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze
+cmake -P scripts/check-documentation.cmake
+```
+
+Reproduction of the empirical results uses the commands recorded alongside
+the exact candidate patch, predecessor revision and build manifests. The
+following invocation illustrates the paired campaign driver after preparation
+of the two native Release builds with the recorded configuration. Set the
+paths to the controlled checkouts, builds and a new output directory. The
+validator checks the recorded identities, plan and observations before
+accepting the statistics.
+
+```sh
+python3 -B engineering/paired_system_campaign.py run \
+  --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" \
+  --candidate-build "$CANDIDATE_BUILD" --scratch /private/var/tmp \
+  --output "$ITERATION/paired-results" --mode full --large-mib 1024
+python3 -B engineering/paired_system_campaign.py verify \
+  "$ITERATION/paired-results" --prior-source "$PRIOR_SOURCE"
+python3 -B engineering/paired_system_report.py "$ITERATION/paired-results"
+```
+
+For complete reproducibility, see the
+[21 December exact commands](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-compact-overlap-2026-12-21/commands.txt)
+and [22 December exact commands](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/commands.txt),
+including the configurations and protected performance gate. Run latency and
+resource measurements on otherwise quiescent native hardware before the
+instrumented builds. Keep only the two latest accepted benchmark campaigns
+listed in the retention registry, with previous observations linked through
+immutable archive revisions. Correctness/fault evidence has its own retention
+value. Clean bounded scratch fixtures, temporary worktrees and regenerable
+build output after retaining the required evidence.
+
+### What stronger claims would require
+
+The mathematical arguments derive necessary or sufficient conditions for
+specific guards and transitions under the stated assumptions about ownership,
+range bounds, ordered work charges and atomic observations in C++. A proof of
+all implementation paths would require comprehensive refinement and
+interleaving analysis. Native tests and paired observations provide evidence
+for their recorded inputs and execution schedules. Stronger claims concerning
+fairness, wait-freedom, starvation, complete SQL:2023 conformance, physical
+power-loss durability or additional Apple architectures and device families
+require independent qualification within their respective scopes. Tool
+qualification, independent verification, assignment of a software level and
+demonstrated MC/DC coverage remain open in
+[the assurance approach](https://github.com/gipidevdor/GlifiStore/blob/main/docs/assurance.md).

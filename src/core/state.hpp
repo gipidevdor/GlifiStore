@@ -378,17 +378,19 @@ struct PagedReadLane {
 };
 
 struct DatabaseState {
+    // A durable writer retains this ownership even while a checked transfer opens the file gate.
+    std::mutex writer_mutex;
     std::shared_mutex commit_mutex;
     concurrency::ImmutablePublication<CatalogState> current;
     concurrency::ImmutablePublication<PagedSqlGeneration> paged_current;
     std::unique_ptr<storage::paged::File> file;
     // Exactly max_workers lanes for a durable owner, and no allocation for memory-only owners.
-    // The writer uses the first lane's binding cache under exclusive file access.
+    // The writer uses the first lane's binding cache only under exclusive file access.
     std::unique_ptr<PagedReadLane[]> paged_reads;
     // Admission evidence is scoped to the file and exact anchor under commit_mutex.
     std::optional<PagedCatalogExtent> paged_catalog_extent;
     PagedCheckpointCache paged_checkpoint;
-    // Chosen once at open. The file pins roots and excludes mutations from shared SELECT I/O.
+    // Chosen once at open. The file pins roots and excludes metadata mutation from shared SELECT I/O.
     bool paged_sql = false;
     std::atomic<bool> poisoned{false};
     std::size_t max_workers = 1;

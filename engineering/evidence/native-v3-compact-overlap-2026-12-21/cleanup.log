@@ -1,0 +1,13 @@
+Task scratch and disposable native Release/ASan/UBSan/TSan/analyze builds, original smoke and superseded observations, prior detached worktree, and transient verification scripts.
+Before cleanup:
+2701808	/Users/gpicchiarelli/Documents/GlifiStore/build/major-gap-iteration.pSQBczcv
+Filesystem   1024-blocks      Used Available Capacity iused      ifree %iused  Mounted on
+/dev/disk3s5   482797652 182415780 275544800    40% 2671392 2755448000    0%   /System/Volumes/Data
+Removed the exact recorded scratch directory and detached worktree; retained Doxygen preview and accepted evidence.
+
+After cleanup:
+Filesystem   1024-blocks      Used Available Capacity iused      ifree %iused  Mounted on
+/dev/disk3s5   482797652 182404572 275556008    40% 2664958 2755560080    0%   /System/Volumes/Data
+1460	engineering/evidence/native-v3-compact-overlap-2026-12-21
+9692	build/pages
+/Users/gpicchiarelli/Documents/GlifiStore 30ca77d [main]

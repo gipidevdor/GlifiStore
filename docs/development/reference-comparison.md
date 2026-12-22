@@ -172,7 +172,7 @@ strategies use a [bounded fixed-width ordering carrier](../spec/models/v3-paged-
 and [repeated group-key membership](../spec/models/v3-paged-grouping.md#repeated-signed-key-membership),
 with [bounded indexed relational transfers](../spec/models/v3-private-sql-rows.md#indexed-relational-transfer).
 
-The campaign's [complete paired results](../../engineering/evidence/native-v3-analytic-operators-2026-12-20/results.md)
+The campaign's [complete paired results](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-analytic-operators-2026-12-20/results.md)
 contain 130 exact process observations across eight matched profiles and a
 separate 36-process ranking owner control with 180 verified queries. The
 100,000-row analytical delta medians for ordering, grouped JOIN and ranking
@@ -221,10 +221,10 @@ owning result transfer and typed overflow reads documented in the
 [JOIN](../spec/models/v3-paged-joins.md), [statement result](../spec/models/v3-paged-statement-results.md)
 and [overflow](../spec/models/v3-overflow-leaf.md) models.
 
-The [accepted system campaign](../../engineering/evidence/native-v3-concurrent-durable-2026-12-20/README.md)
+The [historical system campaign](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-concurrent-durable-2026-12-20/README.md)
 contains 355 accepted observations and 3,386 independently recalculated
 summary rows across all 25 profiles. The
-[complete results](../../engineering/evidence/native-v3-concurrent-durable-2026-12-20/results.md)
+[complete results](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-concurrent-durable-2026-12-20/results.md)
 retain the latency, throughput, scaling, file residency, CPU and attributed
 I/O and energy measurements. At eight readers, delta throughput increases
 from 28,524 to 276,793 operations/s and consolidated throughput from
@@ -238,6 +238,84 @@ duration and both layouts' process CPU and energy decrease. Release and
 ASan/UBSan each pass 112 cases, and all 34 integrated race-profile cases
 and enabled native static-analysis targets pass. The local protected gate
 remains inconclusive on macOS build 26C62.
+
+### Compact V3 and durable read overlap, 21 December 2026
+
+The [new paired native campaign](../../engineering/evidence/native-v3-compact-overlap-2026-12-21/README.md)
+compares `30ca77d2ab483967a78c1526266ab0fe849c64bd` with the compact V3
+candidate. All 355 observations across 25 profiles passed their exact
+oracles; 3,386 statistical rows were independently recalculated. The
+[complete report](../../engineering/evidence/native-v3-compact-overlap-2026-12-21/results.md)
+retains the input coordinates, source and binary identities, matched
+statistics, resource counters, commands and observed spreads.
+
+The [writer/file admission split](../spec/models/v3-durable-read-overlap.md)
+permits pinned readers during eligible durable transport, maintaining the
+existing four synchronization boundaries. Mixed eight-client read P99 drops
+from 91.750 to 0.393 ms in delta and from 67.618 to 0.635 ms in consolidated
+storage. The corresponding reference is 0.134 ms. Writer service including
+checkpoint remains approximately 61 operations/s, compared with 248 for
+the reference. Read-only throughput rises to 304,907 and 275,203 operations/s.
+
+[Compact BIGINT rows](../spec/models/v3-compact-bigint-rows.md),
+[compact row directories](../spec/models/v3-compact-row-directory.md) and
+[packed column-segment pages](../spec/models/v3-durable-column-segments.md)
+reduce million-row × 30-column main-file length from 354.984 to 193.188 MiB
+in delta and from 743.922 to 323.125 MiB in consolidated storage. Commit and
+checkpoint decline to 666 and 670 ms from 903 and 913 ms. The reference
+uses 89.723 MiB and 108 ms. Grouped JOIN at 100,000 rows improves to 28.266
+and 30.355 ms against 23.701 ms. Complete nonindexed ordering takes 23.437
+and 25.452 ms against 33.856 ms. Initial and recurrent query costs retain
+separate boundaries, including the observed increases in reopen and warm
+point latency.
+
+The full comparison uses `--large-mib 1024` for its 1 GiB partitioned TEXT
+control, with a separate 32 MiB profile. The [historical system campaign](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-concurrent-durable-2026-12-20/results.md)
+preserves the independent 17 GiB dataset. At 1 GiB the single delta scan
+pair takes 1.633 s after 1.280 s, and the consolidated pair takes 1.834 s
+after 1.868 s. These individual measurements do not establish a repeated
+latency distribution. All large-value result checks pass. The local
+protected gate remains inconclusive on macOS build 26C62.
+
+### Narrow rows, TEXT execution and durable I/O, 22 December 2026
+
+The [new paired native campaign](../../engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md)
+compares the exact compact-overlap native source at local archive revision
+`c10331cd26c2d4dcdd9d8b63ac368c1a7a302d6f`. All 355 observations
+across 25 profiles passed their exact workload oracles and the independent
+validator recalculated 3,386 statistical rows. The [complete report](../../engineering/evidence/native-v3-narrow-text-durability-2026-12-22/results.md)
+retains source and binary identities, workloads, matched statistics,
+resource counters and observed spread.
+
+[Deferred empty WAL synchronization](../adr/0071-v3-defer-empty-wal-sync.md)
+reduces the million-row reopen to 0.349 and 0.401 ms from 6.020 and
+3.892 ms, compared with 0.998 ms for the reference. The first subsequent
+write settles the pending synchronization before arming and all four
+armed synchronization boundaries retain their original ordering.
+[Narrow BIGINT rows](../spec/models/v3-narrow-bigint-rows.md) reduce the
+million-row × 30-column main-file length from 193.188 to 143.344 MiB
+and from 323.125 to 273.281 MiB. Commit and checkpoint decrease to 604
+and 612 ms from 651 and 674 ms. The reference measures 89.723 MiB and
+123 ms. The trial to omit zero WAL transfer tails was retired after the
+[rejected design evaluation](../adr/0073-v3-sparse-canonical-wal.md).
+
+The [short TEXT primary-order observation](../spec/models/v3-paged-ordered-and-aggregate-select.md#completed-short-text-primary-order-observation)
+reuses an exact completed checked owner, including row-only logically
+consolidated tables. At 10,000 rows, the ordered range P50 decreases from
+3.023 to 0.071 ms and 3.077 to 0.071 ms, against 0.018 ms for the reference.
+The [bounded overflow read windows](../spec/models/v3-overflow-leaf.md#bounded-native-read-windows)
+and [complete owning ordered TEXT result](../spec/models/v3-paged-statement-results.md#complete-owning-ordered-text-result)
+reduce redundant native transfers and intermediate payload staging. The
+1 GiB partitioned TEXT read including reopen and verification changes
+from 1.250 to 0.451 s in delta and from 3.333 to 1.368 s in consolidated
+storage. The corresponding reference is 0.450 s. The separate 32 MiB
+control and the single 1 GiB observations retain their own boundaries.
+The consolidated 1 GiB load is slower in that pair, and selected concurrent
+latency tails and analytical residency increase. The preceding 17 GiB
+population retains its historical measurement boundaries.
+
+The comparison remains a local performance observation on host build
+26C62. The protected admission requires build 26B131 and remains inconclusive.
 
 ### Contiguous reads, terminal cardinality and typed staging on SDK 27.3
 

@@ -29,7 +29,8 @@ buffers are released on error without transferring any cell.
 ## Canonical bytes
 
 All integers use little endian. A row record begins with the four bytes
-`GRC3`, followed by a mode byte and three reserved zero bytes. In mode 0 the
+`GRC3`, followed by a mode byte and three role bytes. Modes 0 through 2
+require those role bytes to be zero. In mode 0 the
 remainder is the typed stream. In mode 1 the remainder is a 24-byte descriptor
 holding the logical byte count (`u64`) and the overflow index reference
 (`u64` ID and `u64` birth). A row record holds its stream inline when it fits
@@ -39,6 +40,18 @@ This witness is outside the column ordinal space. The stream may use its own
 text descriptors. Each referenced page has positive identity and birth, a
 physical ID distinct from the containing row and stream-index pages, and a
 birth at most the birth of its containing witness.
+
+Mode 2 admits a lossless fixed-width compact signed BIGINT row under the
+[compact carrier model](v3-compact-bigint-rows.md) and
+[ADR 0067](../../adr/0067-v3-compact-bigint-rows.md). Its payload is exactly
+one signed 32-bit little-endian value per admitted nonnullable BIGINT
+ordinal. The ordinary logical cell charge remains nine bytes.
+
+Mode 3 uses a fixed signed 16-bit lane per column and at most one exact
+64-bit exceptional value under the [narrow carrier model](v3-narrow-bigint-rows.md)
+and [ADR 0074](../../adr/0074-v3-narrow-bigint-rows.md). Its role bytes
+contain the checked one-based exceptional ordinal or zero and a final
+reserved zero byte. It retains the same nine-byte logical cell charge.
 
 The stream holds one cell per schema ordinal, in schema order. The tag is
 `u8`. Tag 0 is NULL with no payload, tag 1 is signed BIGINT bits (`u64`), tag

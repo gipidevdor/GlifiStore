@@ -12,14 +12,15 @@ namespace {
 
 /// Match generation and extent and admit only the canonical empty root epoch.
 bool matches_epoch(const Anchor& anchor, const RootSet& roots) noexcept {
-    if (roots.generation != anchor.generation || roots.high_water != anchor.high_water ||
-        anchor.high_water > kMaxPageId || roots.credit_count > roots.credits.size()) {
+    if (!valid_anchor(anchor) || roots.generation != anchor.generation ||
+        roots.high_water != anchor.high_water || roots.credit_count > roots.credits.size()) {
         return false;
     }
     if (anchor.generation == 0) {
         return anchor.high_water == 0 && anchor.root.is_null() && roots.catalog.is_null() &&
                roots.reusable.is_null() && roots.retirement.is_null() && roots.credit_count == 0 &&
-               roots.previous_root.is_null();
+               roots.previous_root.is_null() && roots.previous_high_water == 0 &&
+               roots.previous_mode == AnchorMode::mirrored;
     }
     return valid_ref(anchor, anchor.root) && anchor.root.birth == anchor.generation;
 }

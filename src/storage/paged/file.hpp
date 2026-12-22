@@ -10,8 +10,11 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <span>
 
 namespace glifistore::storage::paged {
@@ -158,13 +161,23 @@ class File {
     [[nodiscard]] Result<std::span<const std::byte>>
     read_snapshot_overflow_chunk(const RootEpoch& epoch, PageRef ref, OverflowOwner owner,
                                  std::uint32_t ordinal, PageImage& scratch) const;
+    /// Copy the requested prefix from an exact retained index with bounded private native read-ahead.
+    /// Page admission is synchronous and invoked once per reached chunk. Failure can change private output.
+    [[nodiscard]] Result<void>
+    read_snapshot_overflow_into(const RootEpoch& epoch, const OverflowIndexView& index,
+                                std::span<std::byte> output, std::uint64_t available_pages,
+                                const std::function<Result<void>(PageRef, std::size_t)>& admission) const;
     /// Pins an immutable page through the owner's bounded clean cache.
     [[nodiscard]] Result<PagePin> pin_page(PageRef ref, PageKind kind);
     /// Ordered images cover the complete new tail and can consume durable Reserve credits.
     /// A consumed credit loses its old cache entry while outstanding pins retain their bytes.
     /// Submitted images must remain immutable until the synchronous call returns.
-    [[nodiscard]] Result<void> commit(const Anchor& target, std::span<const PageImage> images);
-    [[nodiscard]] Result<void> commit(const Anchor& target, const StagedPageImages& images);
+    /// An optional exclusively held read gate may lend access to immutable retained epochs
+    /// during the checked transport. The caller retains independent exclusive writer authority.
+    [[nodiscard]] Result<void> commit(const Anchor& target, std::span<const PageImage> images,
+                                      std::unique_lock<std::shared_mutex>* read_gate = nullptr);
+    [[nodiscard]] Result<void> commit(const Anchor& target, const StagedPageImages& images,
+                                      std::unique_lock<std::shared_mutex>* read_gate = nullptr);
 
   private:
     [[nodiscard]] Result<Anchor> admit_page_read(PageRef ref, PageKind kind, std::size_t extent) const;

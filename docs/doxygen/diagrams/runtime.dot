@@ -23,7 +23,7 @@ digraph runtime {
             color="#0f766e", fillcolor="#f0fdfa"];
     candidate [label="Private write candidate\nMemory catalog or V3 overlay and staged pages",
                color="#a16207", fillcolor="#fffbeb", group="writer"];
-    commit [label="Serialized write commit\nCheck dependencies and prepare publication\nFile mode: commit V3 WAL and main file",
+    commit [label="Serialized write commit\nCheck dependencies and prepare publication\nFile mode: admit V3 transfer, reacquire gate to publish",
             color="#a16207", fillcolor="#fffbeb", group="writer"];
 
     caller -> syntax [label=" SQL bytes"];

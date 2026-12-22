@@ -14,8 +14,15 @@ della fixture concorrente. Entrambe hanno lo stesso manifesto produttivo.
 
 ## Rapporto e riproducibilità
 
-- [Rapporto completo](results.md), [statistiche CSV](paired-summary.csv),
-  [osservazioni grezze](paired-raw.jsonl.gz) e [validazione offline](validator.log).
+Le misure appartengono alla campagna storica. I dati grezzi e la tabella
+statistica originali coincidono byte per byte con il commit pubblicato `30ca77d2ab483967a78c1526266ab0fe849c64bd`.
+Le due copie sono state rimosse dal checkout corrente.
+[Manifesto di integrità originale](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-concurrent-durable-2026-12-20/SHA256SUMS). Il
+[registro delle campagne](../../benchmark-retention.json) identifica le due
+campagne accettate più recenti.
+
+- [Rapporto completo](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-concurrent-durable-2026-12-20/results.md), [statistiche CSV](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-concurrent-durable-2026-12-20/paired-summary.csv),
+  [osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-concurrent-durable-2026-12-20/paired-raw.jsonl.gz) e [validazione offline](validator.log).
 - [Identità sorgenti e binarie](environment.json), [comandi](commands.jsonl),
   [esito](outcome.json), [manifesto precedente](prior-source-sha256.txt).
 - [Riproduzione](commands.txt), [impronte degli strumenti](tooling-sha256.txt),

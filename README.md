@@ -2,7 +2,7 @@
 
 Embedded relational database for macOS, implemented in C++23.
 
-[First SQL and C++ session](docs/doxygen/using-glifistore.md) · [SQL features](docs/spec/sql-conformance.md) · [Architecture](docs/architecture.md) · [Performance](https://gipidevdor.github.io/GlifiStore/api/performance.html) · [Published API](https://gipidevdor.github.io/GlifiStore/api/)
+[Architecture book](docs/doxygen/book.md) · [First SQL and C++ session](docs/doxygen/using-glifistore.md) · [SQL features](docs/spec/sql-conformance.md) · [Architecture](docs/architecture.md) · [Performance](https://gipidevdor.github.io/GlifiStore/api/performance.html) · [Published API](https://gipidevdor.github.io/GlifiStore/api/)
 
 <p align="center">
 <img src="docs/assets/one-gesture-hero.png" width="520" alt="A continuous frame with three inner planes: the GlifiStore visual identity.">
@@ -24,6 +24,8 @@ Disjoint-table transactions can overlap and both commit when their dependencies
 permit. The V3 owner serializes file access and publication of typed pages and
 catalog roots. Reopen validates the root, replays a pending WAL when required,
 and loads table pages on demand.
+Keep the `.gsdb` file and its companion `.gsdb.wal` together when copying
+or moving a closed database, including an empty WAL.
 Explicit reclamation makes eligible unreachable pages available for reuse.
 [File format and recovery](docs/doxygen/storage-format.md)
 

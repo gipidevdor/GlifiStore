@@ -140,9 +140,9 @@ main/WAL bytes before and after every interrupted phase.
 | Event | Guard and outcome |
 | --- | --- |
 | Create | Reserve a new main and WAL namespace. Stage two valid empty anchors in an exclusively owned file in the same directory. The bounded staging basename derives from the database identity, so the final basename can use the space available for main and WAL. Synchronize the stage and install the new main by a no-replace operation while retaining its inode lock. Synchronize the directory and bind the empty WAL. A failure after installation is `indeterminate`; inspect the target before retry. Cleanup removes only staging names owned by the operation. |
-| Open | Open an existing main without creation and acquire its nonblocking exclusive lock. Decode both anchors and claim the existing WAL handle before inspecting it. A missing WAL is created and claimed during binding. An admitted clean or incomplete WAL requires two equal anchors and validation of the selected root boundary. An admitted complete WAL requires exact base or target anchors and valid base and target boundaries before replay. Validate ordered tail coverage and reserve credit authorization before any apply. |
+| Open | Open an existing main without creation and acquire its nonblocking exclusive lock. Decode both anchors and claim the existing WAL handle before inspecting it. A missing WAL is created and claimed during binding only for an admitted equal pair. An admitted clean or incomplete WAL requires the equal or exactly related anchor pair described by [alternating durable anchors](v3-alternating-durable-anchors.md) and validation of the selected root boundary. An admitted complete WAL requires an exact base or target anchor, any additional peer admitted by that model, and valid base and target boundaries before replay. Validate ordered tail coverage and reserve credit authorization before any apply. |
 | Read page | Require a healthy owner, in-generation bounds and a checked requested kind, identity and incarnation. Read one page into private scratch and copy to the caller only after successful validation. |
-| Commit | Require healthy ownership, exact successor descriptor and contiguous target images for the extension. Validate each complete page and the target boundary against a read-through overlay. Arm only after these checks and byte-quota admission. Use the existing WAL sync, apply, dual-anchor sync and WAL-retirement sequence. |
+| Commit | Require healthy ownership, exact successor descriptor and contiguous target images for the extension. Validate each complete page and the target boundary against a read-through overlay. Arm only after these checks and byte-quota admission. Use the WAL sync, apply, anchor installation qualified by the successor mode, and WAL-retirement sequence. |
 | Returned armed error | Preserve the pair for reopen and poison the old owner. New reads and commits return `indeterminate` until reconciliation by a new owner. |
 
 The Darwin backend provides no-replace installation and directory sync. The
@@ -153,6 +153,53 @@ persistence qualification open. SQL uses this owner through the
 Sidecar contention returns `busy` before WAL inspection or mutation. A
 failed v3 create after main installation keeps the existing `indeterminate`
 outcome. Retain both native claims until the admitted owner closes.
+
+## Existing empty WAL read admission
+
+[ADR 0071](../../adr/0071-v3-defer-empty-wal-sync.md) distinguishes a checked
+read owner of an existing empty sidecar from its first write admission.
+The acquired main and WAL descriptors stay exclusively locked throughout
+their owner lifetime. The native directory synchronization still settles
+at open, while the actual empty WAL descriptor's file synchronization may
+remain pending. There is no deferred pathname resolution. The pending
+state is a private boolean of the serialized file writer and grants
+neither page allocation nor content authority.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Opening, existing WAL inspected as empty and admitted anchor pair | Validate exact main extent, selected RootSet and boundary, Reserve credits and predecessor, including the alternating mode's exact peer witness when anchors differ. Synchronize the sidecar's containing directory. | Return the ordinary checked root and existing locked WAL descriptor with a pending empty-file synchronization obligation, or the reached open failure. |
+| Pending, read or close | Use the original admitted read, pin and snapshot transitions. Close releases the native locks. | No new durable state or log bytes. |
+| Pending, first commit has passed the original pre-arm extent, images, allocation, root transition and participant admission | With writer serialization and exclusive file gate retained, synchronize the exact locked empty WAL descriptor. | Success clears the pending obligation before arm. Failure returns its definite I/O or allocation outcome without poisoning the owner, writing the WAL or exposing a successor. Retry can settle the same obligation. |
+| Synchronized or ordinary writable owner | Apply the commit sequence and the four mirrored or three alternating armed synchronization barriers. | Same acknowledged generation, ordered WAL, poisoned failure and recovery authority. |
+| Opening with missing or newly created WAL, incomplete WAL, or complete WAL | Retain the original directory/file synchronization and clear or redo sequence. | No pending empty-file obligation in these cases. |
+
+The empty observed WAL has no redo authority. The selected main still
+has its checked anchor pair and its complete unchanged graph boundary.
+A read-only process performs no home or log mutation. A crash while
+its empty-file synchronization is pending therefore cannot produce an
+unacknowledged new target through this owner. An earlier unretired WAL
+from an interrupted previous owner may reappear after power loss. The
+ordinary checked anchor and complete/incomplete redo admission retains
+its previous authority. The pending synchronization is mandatory before
+the next owner writes any WAL byte, ruling out mixing a new partial log
+with a prior unsynchronized empty-file retirement. A crash after
+synchronization and before arm sees the same empty WAL and unchanged
+selected main as the original writable admission. A crash or I/O error
+after arm uses the original commit and replay rules.
+
+The first write synchronizes only after the existing pre-arm checks and
+any private successor epoch registration. On failure that private epoch
+has no publication authority and its released weak registry entry
+remains eligible for ordinary reclamation. No read can observe a
+transient poison, retired-page claim or provisional target. Successful
+commits clear the obligation once per owner, independent of transaction
+count. Native fault tests must distinguish the deferred pre-arm file
+sync from the armed WAL synchronization after frame writes, including
+failure before and after the sync call, exact empty WAL and prior main,
+retained old-page and root pins, rejection before sync, retry, later
+commit, directory failure, missing/incomplete WAL and complete redo.
+Read-only and reopen performance observations retain the same checked
+boundary and separately account for the first admitted write.
 
 ## Allocation failure reporting [I]
 

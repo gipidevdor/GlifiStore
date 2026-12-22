@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -23,12 +24,14 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <semaphore>
 #include <source_location>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -90,6 +93,7 @@ struct Record {
     std::uint64_t offset;
     std::uint64_t requested;
     std::uint64_t completed;
+    bool pending_empty_wal_sync;
 
     bool operator==(const Record&) const = default;
 };
@@ -100,6 +104,7 @@ struct Trace {
     std::size_t target = kNoTarget;
     bool fired = false;
     bool overflow = false;
+    bool wal_mutation_started = false;
 
     /// Records complete I/O boundaries and injects failure at one selected ordinal.
     static fault::Decision observe(void* context, const fault::Event& event) noexcept {
@@ -111,9 +116,16 @@ struct Trace {
             trace.overflow = true;
             return {};
         }
+        const bool wal = event.path.native().ends_with(".wal");
+        if (wal && event.boundary == fault::Boundary::before &&
+            (event.operation == fault::Operation::resize || event.operation == fault::Operation::write)) {
+            trace.wal_mutation_started = true;
+        }
         const auto ordinal = trace.count;
-        trace.events[trace.count++] = {event.operation, event.boundary, event.offset, event.requested,
-                                       event.completed};
+        trace.events[trace.count++] = {
+            event.operation, event.boundary,
+            event.offset,    event.requested,
+            event.completed, wal && !trace.wal_mutation_started && event.operation == fault::Operation::sync};
         if (!trace.fired && ordinal == trace.target) {
             trace.fired = true;
             return {fault::Effect::fail_io, 0};
@@ -258,7 +270,8 @@ void run_commit(const std::filesystem::path& path, bool stale_merge, Trace& trac
         return;
     }
 
-    require(trace.fired && !committed && committed.error().code == ErrorCode::indeterminate,
+    require(trace.fired && !trace.events[trace.target].pending_empty_wal_sync && !committed &&
+                committed.error().code == ErrorCode::indeterminate,
             "observed commit I/O failure is indeterminate");
     const auto query = database.query("SELECT * FROM left_table");
     const auto begin = database.begin_transaction();
@@ -329,11 +342,20 @@ std::size_t run_scenario(const glifistore::test::ScratchDirectory& scratch, std:
 void delete_miss_commit(const glifistore::test::ScratchDirectory& scratch) {
     using namespace glifistore;
     Trace baseline;
+    const Rows base_rows{{Value{1}, Value{21}}, {Value{2}, Value{22}}};
+    const auto bytes = [](const std::filesystem::path& path) {
+        const std::ifstream input(path, std::ios::binary);
+        require(input.good(), "open the bounded durable fixture for exact bytes");
+        return std::string(std::istreambuf_iterator<char>(input.rdbuf()), std::istreambuf_iterator<char>());
+    };
     const auto run = [&](Trace& trace) {
         const auto successful = trace.target == kNoTarget;
+        bool rolled_back = false;
+        bool retried = false;
         const Directory fixture(scratch.path() /
                                 (successful ? "delete-miss" : "delete-miss-" + std::to_string(trace.target)));
         const auto path = fixture.path / "database.gsdb";
+        const auto wal = std::filesystem::path(path.string() + ".wal");
         {
             const auto database = take(Database::open(path));
             take(database.execute("CREATE TABLE items (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
@@ -352,6 +374,8 @@ void delete_miss_commit(const glifistore::test::ScratchDirectory& scratch) {
             require(take(missing.execute("DELETE FROM items WHERE id = 99")).affected_rows == 0 &&
                         take(missing.execute("DELETE FROM items WHERE NULL = id")).affected_rows == 0,
                     "both keyed misses affect zero rows");
+            const auto stable_main = bytes(path);
+            require(bytes(wal).empty(), "the reopened owner starts with an empty WAL");
             Result<void> committed;
             {
                 fault::Observer observer{&trace, Trace::observe};
@@ -364,6 +388,29 @@ void delete_miss_commit(const glifistore::test::ScratchDirectory& scratch) {
                 const auto conflict = older.commit();
                 require(!conflict && conflict.error().code == ErrorCode::conflict,
                         "a committed miss advances the table revision");
+            } else if (trace.fired && trace.events[trace.target].pending_empty_wal_sync) {
+                require(!committed && committed.error().code == ErrorCode::io &&
+                            !trace.wal_mutation_started && bytes(path) == stable_main && bytes(wal).empty() &&
+                            query_rows(database, "items", "id, amount") == base_rows &&
+                            query_rows(missing, "items", "id, amount") == base_rows &&
+                            query_rows(older, "items", "id, amount") ==
+                                Rows{{Value{1}, Value{99}}, {Value{2}, Value{22}}},
+                        "the deferred pre-arm sync rejection leaves exact durable bytes and healthy private "
+                        "owners");
+                if (trace.events[trace.target].boundary == fault::Boundary::before) {
+                    missing.rollback();
+                    older.rollback();
+                    rolled_back = true;
+                    const auto closed = missing.commit();
+                    require(!closed && closed.error().code == ErrorCode::closed,
+                            "ordinary rollback closes the healthy rejected transaction");
+                } else {
+                    success(missing.commit());
+                    retried = true;
+                    const auto conflict = older.commit();
+                    require(!conflict && conflict.error().code == ErrorCode::conflict,
+                            "retry settles the deferred sync and acknowledges the same miss revision");
+                }
             } else {
                 require(trace.fired && !committed && committed.error().code == ErrorCode::indeterminate,
                         "interrupted V3 publication poisons the live authority");
@@ -378,7 +425,7 @@ void delete_miss_commit(const glifistore::test::ScratchDirectory& scratch) {
         const auto recovered = take(file->anchor());
         const bool changed = recovered.generation == before.generation + 1;
         const bool original = recovered == before;
-        require(changed || (!successful && original),
+        require((!rolled_back && changed) || (!successful && !retried && original),
                 "reopen selects the acknowledged V3 generation or the exact old anchor");
         const auto catalog = take(detail::recover_paged_catalog(*file));
         const auto rows = detail::materialize(catalog.tables.at("items"));
@@ -389,7 +436,9 @@ void delete_miss_commit(const glifistore::test::ScratchDirectory& scratch) {
 
     current_case = "keyed DELETE miss V3 publication";
     run(baseline);
-    require(baseline.count != 0, "baseline records the V3 publication I/O");
+    const auto events = std::span{baseline.events}.first(baseline.count);
+    require(std::ranges::count_if(events, &Record::pending_empty_wal_sync) == 2 && baseline.count > 2,
+            "baseline records both deferred pre-arm sync boundaries and the armed publication I/O");
     for (std::size_t ordinal = 0; ordinal < baseline.count; ++ordinal) {
         Trace injected;
         injected.target = ordinal;
@@ -430,7 +479,8 @@ void point_append_commit(const glifistore::test::ScratchDirectory& scratch) {
                 require(query_rows(database, "items", "id, amount") == successor,
                         "acknowledged append contains the exact inserted row");
             } else {
-                require(trace.fired && !committed && committed.error().code == ErrorCode::indeterminate,
+                require(trace.fired && !trace.events[trace.target].pending_empty_wal_sync && !committed &&
+                            committed.error().code == ErrorCode::indeterminate,
                         "a failed append I/O boundary poisons the live authority");
                 const auto query = database.query("SELECT * FROM items");
                 require(!query && query.error().code == ErrorCode::indeterminate,
@@ -587,6 +637,8 @@ void column_overlay_commit(const glifistore::test::ScratchDirectory& scratch) {
     current_case = "durable BIGINT segment overlay";
     const Directory source(scratch.path() / "column-overlay-seed");
     const auto base_path = source.path / "database.gsdb";
+    auto base_wal = base_path;
+    base_wal += ".wal";
     {
         const auto database = take(Database::open(base_path));
         take(database.execute("CREATE TABLE cells (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL, "
@@ -602,13 +654,23 @@ void column_overlay_commit(const glifistore::test::ScratchDirectory& scratch) {
                                             entry.location);
                                     }),
             "the base owns a real column segment and all three live segment locations");
+    const auto bytes = [](const std::filesystem::path& filename) {
+        const std::ifstream input(filename, std::ios::binary);
+        require(input.good(), "open exact column overlay fixture bytes");
+        return std::string(std::istreambuf_iterator<char>(input.rdbuf()), std::istreambuf_iterator<char>());
+    };
+    const auto stable_main = bytes(base_path);
+    require(bytes(base_wal).empty(), "the copied stable authority includes its empty WAL");
     const auto run = [&](Trace& trace) {
         const auto successful = trace.target == kNoTarget;
         const Directory fixture(scratch.path() / (successful
                                                       ? "column-overlay"
                                                       : "column-overlay-" + std::to_string(trace.target)));
         const auto path = fixture.path / "database.gsdb";
+        auto wal = path;
+        wal += ".wal";
         require(std::filesystem::copy_file(base_path, path), "copy the same durable base for every cut");
+        require(std::filesystem::copy_file(base_wal, wal), "copy the matching empty WAL for every cut");
         {
             const auto database = take(Database::open(path));
             auto pinned = take(database.begin_transaction());
@@ -628,8 +690,25 @@ void column_overlay_commit(const glifistore::test::ScratchDirectory& scratch) {
                 success(std::move(committed));
                 require(overlay_rows(database) == target_rows && overlay_rows(pinned) == base_rows,
                         "the acknowledged overlay preserves the original pinned segment values");
+            } else if (trace.fired && trace.events[trace.target].pending_empty_wal_sync) {
+                require(!committed && committed.error().code == ErrorCode::io &&
+                            !trace.wal_mutation_started && bytes(path) == stable_main && bytes(wal).empty() &&
+                            overlay_rows(database) == base_rows && overlay_rows(pinned) == base_rows &&
+                            overlay_rows(writer) == target_rows,
+                        "pre-arm sync rejection preserves both copied files and private overlay");
+                if (trace.events[trace.target].boundary == fault::Boundary::before) {
+                    writer.rollback();
+                    const auto closed = writer.commit();
+                    require(!closed && closed.error().code == ErrorCode::closed,
+                            "the definite rejection permits ordinary rollback");
+                } else {
+                    success(writer.commit());
+                    require(overlay_rows(database) == target_rows && overlay_rows(pinned) == base_rows,
+                            "retry settles the pending sync and the same overlay");
+                }
             } else {
-                require(trace.fired && !committed && committed.error().code == ErrorCode::indeterminate,
+                require(trace.fired && !trace.events[trace.target].pending_empty_wal_sync && !committed &&
+                            committed.error().code == ErrorCode::indeterminate,
                         "the observed overlay write failure is indeterminate");
                 const auto query = database.query("SELECT * FROM cells");
                 const auto terminal = writer.commit();
@@ -640,8 +719,6 @@ void column_overlay_commit(const glifistore::test::ScratchDirectory& scratch) {
         }
         const auto recovered = placement(path);
         const auto database = take(Database::open(path));
-        auto wal = path;
-        wal += ".wal";
         require(std::filesystem::file_size(wal) == 0 && std::filesystem::file_size(path) < 2 * 1024 * 1024,
                 "recovery retires the WAL within the bounded fixture extent");
         return Outcome{recovered, overlay_rows(database)};
@@ -676,6 +753,11 @@ void column_overlay_commit(const glifistore::test::ScratchDirectory& scratch) {
                 "fault reaches the same column overlay boundary");
         require(recovered == base || recovered == target,
                 "recovery selects the exact old or target root, locations and SQL rows");
+        if (baseline.events[ordinal].pending_empty_wal_sync) {
+            require(recovered ==
+                        (baseline.events[ordinal].boundary == fault::Boundary::before ? base : target),
+                    "the pre-arm cut preserves the rolled-back base or acknowledged retry exactly");
+        }
     }
     std::cout << "durable BIGINT segment overlay verified " << baseline.count
               << " returned-error boundaries\n";
@@ -926,6 +1008,255 @@ void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirecto
             "reopen keeps all acknowledged values across the paged route");
 }
 
+/// A metadata-only placement settles its exact old children through ordinary WAL recovery.
+void run_retained_placement_fault(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace paged = glifistore::storage::paged;
+    current_case = "retained row placement interrupted publication";
+    const Directory fixture(scratch.path() / "retained-placement-fault");
+    const auto path = fixture.path / "database.gsdb";
+    auto wal = path;
+    wal += ".wal";
+    const std::string payload(50'000, 'p');
+    const Rows expected{{Value{1}, payload}, {Value{2}, Value{std::string{"tail"}}}};
+    {
+        const auto db = take(Database::open(path));
+        take(db.execute("CREATE TABLE retained (id BIGINT PRIMARY KEY NOT NULL, payload TEXT NOT NULL) "
+                        "STORAGE HYBRID"));
+        take(db.execute("INSERT INTO retained VALUES (1, ?), (2, 'tail')", payload));
+    }
+    const auto inspect = [&] {
+        const auto file = take(paged::File::open(path));
+        return std::pair{take(file->anchor()),
+                         take(detail::read_paged_catalog_metadata(*file)).tables.front().table};
+    };
+    const auto [before, previous] = inspect();
+    {
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        require(query_rows(pinned, "retained", "id, payload") == expected,
+                "the checked predecessor exposes its original overflow before publication");
+        PrivateOrHomeWriteCut cut{path, false};
+        {
+            fault::Observer observer{&cut, PrivateOrHomeWriteCut::observe};
+            const fault::ObserverScope scope(observer);
+            const auto outcome = db.consolidate();
+            require(cut.fired && !outcome && outcome.error().code == ErrorCode::indeterminate &&
+                        std::filesystem::file_size(wal) != 0,
+                    "interrupted home metadata writes retain the synchronized WAL for recovery");
+        }
+        const auto poisoned = db.query("SELECT id FROM retained");
+        require(!poisoned && poisoned.error().code == ErrorCode::indeterminate,
+                "the interrupted live authority exposes no partially published catalog");
+    }
+    const auto [after, current] = inspect();
+    auto target = previous;
+    target.revision = after.generation;
+    target.consolidated_rows = 2;
+    require(after.generation == before.generation + 1 && current == target &&
+                std::filesystem::file_size(wal) == 0,
+            "redo installs the single logical placement with unchanged physical children");
+    const auto reopened = take(Database::open(path));
+    require(query_rows(reopened, "retained", "id, payload") == expected,
+            "recovered placement preserves all typed values and their external bytes");
+}
+
+struct DurableTransportPause {
+    std::filesystem::path boundary_path;
+    fault::Effect effect;
+    std::binary_semaphore reached{0};
+    std::binary_semaphore resume{0};
+    bool fired = false;
+    bool write_started = false;
+
+    /// Pause the writer only after the selected native synchronization completed.
+    static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+        auto& pause = *static_cast<DurableTransportPause*>(context);
+        if (event.path == pause.boundary_path && event.operation == fault::Operation::write &&
+            event.boundary == fault::Boundary::before) {
+            pause.write_started = true;
+        }
+        if (!pause.fired && pause.write_started && event.path == pause.boundary_path &&
+            event.operation == fault::Operation::sync && event.boundary == fault::Boundary::after) {
+            pause.fired = true;
+            pause.reached.release();
+            pause.resume.acquire();
+            return {pause.effect};
+        }
+        return {};
+    }
+};
+
+/// Release a test-paused writer before any reader or writer thread can unwind and join.
+class ResumeTransport {
+  public:
+    explicit ResumeTransport(DurableTransportPause& pause) noexcept : pause_(pause) {}
+
+    ~ResumeTransport() {
+        release();
+    }
+
+    ResumeTransport(const ResumeTransport&) = delete;
+    ResumeTransport& operator=(const ResumeTransport&) = delete;
+
+    void release() noexcept {
+        if (std::exchange(pending_, false)) {
+            pause_.resume.release();
+        }
+    }
+
+  private:
+    DurableTransportPause& pause_;
+    bool pending_ = true;
+};
+
+struct ReadOverlapCase {
+    std::string_view name;
+    bool older_root;
+    bool consolidated;
+    bool wal_boundary;
+    bool reject;
+};
+
+/// Witness old-root SQL during actual after-arm transport, then ordinary ack or terminal poison.
+void run_durable_read_overlap(const glifistore::test::ScratchDirectory& scratch, ReadOverlapCase scenario) {
+    using namespace glifistore;
+    namespace paged = glifistore::storage::paged;
+    using std::chrono::seconds;
+    current_case = std::string(scenario.name);
+    const Directory fixture(scratch.path() / scenario.name);
+    const auto path = fixture.path / "database.gsdb";
+    const DatabaseOptions options{.max_workers = 2};
+    {
+        const auto db = take(Database::open(path, options));
+        take(db.execute(scenario.consolidated
+                            ? "CREATE TABLE facts (id BIGINT PRIMARY KEY NOT NULL, a BIGINT NOT NULL, "
+                              "b BIGINT NOT NULL) STORAGE COLUMN"
+                            : "CREATE TABLE facts (id BIGINT PRIMARY KEY NOT NULL, a BIGINT NOT NULL, "
+                              "b BIGINT NOT NULL) STORAGE ROW"));
+        take(db.execute("INSERT INTO facts VALUES (1,0,0),(2,2,-2),(3,3,-3)"));
+        if (scenario.consolidated) {
+            success(db.consolidate());
+        }
+    }
+    const auto [initial, previous] = [&] {
+        const auto file = take(paged::File::open(path));
+        const auto roots = take(file->root_set());
+        require(roots.credit_count == 0 && !roots.previous_root.is_null(),
+                "the overlap fixture admits a predecessor and no content credits");
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        require(metadata.tables.size() == 1 &&
+                    metadata.tables.front().table.segment_manifest.is_null() != scenario.consolidated,
+                "the fixture uses its selected record or segment placement");
+        return std::pair{take(file->anchor()), roots.previous_root};
+    }();
+    const auto base_value = scenario.older_root ? std::int64_t{10} : std::int64_t{0};
+    const auto expected = [](std::int64_t a) -> Rows {
+        return {{std::int64_t{1}, a, -a},
+                {std::int64_t{2}, std::int64_t{2}, std::int64_t{-2}},
+                {std::int64_t{3}, std::int64_t{3}, std::int64_t{-3}}};
+    };
+    constexpr auto point_sql = "SELECT id,a,b FROM facts WHERE id=1";
+    const auto check_point = [&](auto& owner, std::int64_t a) {
+        const auto result = take(owner.query(point_sql));
+        require(result.rows.size() == 1 && result.rows.front().values == expected(a).front(),
+                "the reached point belongs to the exact complete visible generation");
+    };
+    {
+        // Reopening retains the actual main and WAL paths in the native fault observer.
+        const auto db = take(Database::open(path, options));
+        auto pinned = take(db.begin_transaction());
+        if (scenario.older_root) {
+            take(db.execute("UPDATE facts SET a=10,b=-10 WHERE id=1"));
+        }
+        check_point(db, base_value);
+        check_point(pinned, 0);
+        DurableTransportPause pause{scenario.wal_boundary ? std::filesystem::path(path.string() + ".wal")
+                                                          : path,
+                                    scenario.reject ? fault::Effect::fail_io : fault::Effect::proceed};
+        std::optional<Result<void>> writer_result;
+        std::exception_ptr writer_failure;
+        std::exception_ptr reader_failure;
+        std::binary_semaphore reader_done{0};
+        std::jthread writer([&] {
+            try {
+                auto transaction = take(db.begin_transaction());
+                take(transaction.execute("UPDATE facts SET a=20,b=-20 WHERE id=1"));
+                fault::Observer observer{&pause, DurableTransportPause::observe};
+                const fault::ObserverScope scope(observer);
+                writer_result.emplace(transaction.commit());
+            } catch (...) {
+                writer_failure = std::current_exception();
+            }
+        });
+        std::jthread reader;
+        ResumeTransport resume(pause);
+        const bool reached = pause.reached.try_acquire_for(seconds(10));
+        if (reached) {
+            reader = std::jthread([&] {
+                try {
+                    check_point(db, base_value);
+                    check_point(pinned, 0);
+                    auto pages = take(db.query_pages("SELECT id,a,b FROM facts ORDER BY id"));
+                    Rows actual;
+                    while (const auto batch = take(pages.next())) {
+                        for (const auto& row : *batch) {
+                            actual.push_back(row.values);
+                        }
+                    }
+                    require(actual == expected(base_value), "paged result delivers the whole published base");
+                } catch (...) {
+                    reader_failure = std::current_exception();
+                }
+                reader_done.release();
+            });
+        }
+        const bool overlapped = reached && reader_done.try_acquire_for(seconds(10));
+        resume.release();
+        writer.join();
+        if (reader.joinable()) {
+            reader.join();
+        }
+        if (writer_failure) {
+            std::rethrow_exception(writer_failure);
+        }
+        if (reader_failure) {
+            std::rethrow_exception(reader_failure);
+        }
+        require(reached && pause.fired && writer_result && overlapped,
+                "checked old-root readers complete while the durable writer remains paused");
+        if (scenario.reject) {
+            require(!*writer_result && writer_result->error().code == ErrorCode::indeterminate,
+                    "a rejected armed transfer keeps the ordinary indeterminate outcome");
+            const auto poisoned = db.query(point_sql);
+            const auto pinned_poisoned = pinned.query(point_sql);
+            require(!poisoned && poisoned.error().code == ErrorCode::indeterminate && !pinned_poisoned &&
+                        pinned_poisoned.error().code == ErrorCode::indeterminate,
+                    "terminal poison applies to new and earlier pinned read calls");
+        } else {
+            success(std::move(*writer_result));
+            check_point(db, 20);
+            check_point(pinned, 0);
+        }
+        pinned.rollback();
+    }
+    // Both chosen failure cuts occur after a complete synchronized WAL. Reopen must install its target.
+    {
+        const auto file = take(paged::File::open(path));
+        const auto target = take(file->anchor());
+        if (scenario.older_root) {
+            require(target.generation == initial.generation + 2 && target.root.id > initial.high_water,
+                    "the older root forces a fresh tail RootSet during the overlap");
+        } else {
+            require(target.generation == initial.generation + 1 && target.root.id == previous.id,
+                    "the admitted predecessor is reused without exposing its new incarnation");
+        }
+    }
+    const auto reopened = take(Database::open(path, options));
+    require(query_rows(reopened, "facts", "id,a,b") == expected(20),
+            "reopened publication retains the exact complete successor");
+}
+
 } // namespace
 
 /// Runs writer fault cuts or the explicit consolidation publication schedules.
@@ -936,9 +1267,20 @@ int main(int argc, char** argv) {
             run_consolidation_interleaving(scratch, false);
             run_consolidation_interleaving(scratch, true);
             run_paged_consolidation_interleaving(scratch);
+            run_retained_placement_fault(scratch);
             return 0;
         }
-        require(argc == 1, "expected no arguments or --consolidation-interleaving");
+        if (argc == 2 && std::string_view(argv[1]) == "--durable-read-overlap") {
+            for (const auto scenario :
+                 std::array{ReadOverlapCase{"tail-wal", true, false, true, false},
+                            ReadOverlapCase{"predecessor-main", false, true, false, false},
+                            ReadOverlapCase{"tail-poison", true, true, true, true},
+                            ReadOverlapCase{"predecessor-poison", false, false, false, true}}) {
+                run_durable_read_overlap(scratch, scenario);
+            }
+            return 0;
+        }
+        require(argc == 1, "expected no arguments, --consolidation-interleaving or --durable-read-overlap");
         buffered_row_partial_write();
         const auto stale = run_scenario(scratch, "stale-disjoint", true);
         const auto unchanged = run_scenario(scratch, "unchanged-generation", false);

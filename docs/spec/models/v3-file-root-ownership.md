@@ -26,7 +26,9 @@ root descriptor and no independent authority over the native handle.
 
 File mutation and cache operations remain externally serialized. Checked
 immutable snapshot reads can overlap under the
-[shared SELECT file authority](v3-concurrent-select.md). Distinct holders can release
+[shared SELECT file authority](v3-concurrent-select.md), including during
+[admitted durable transfer](v3-durable-read-overlap.md) with stable metadata.
+Distinct holders can release
 epochs independently on other threads. The admitted cap is 2 to 4,096
 distinct registered generations. It includes the current owner, earlier
 owners still held and the candidate being prepared. Releasing the last

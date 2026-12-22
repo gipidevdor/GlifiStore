@@ -13,6 +13,7 @@
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
 #include "vfs/fault_hook.hpp"
+
 #endif
 
 #include <algorithm>
@@ -27,6 +28,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <semaphore>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -190,6 +192,7 @@ struct TestRoot {
     std::uint64_t generation;
     std::uint64_t high_water;
     std::uint64_t root;
+    std::uint8_t mode = 0;
 };
 
 /// Assembles and seals the checkpoint anchor independently of the file encoder.
@@ -203,6 +206,7 @@ TestImage anchor(TestIdentity identity, TestRoot root) {
     std::ranges::copy(identity, image.begin() + 32);
     store(image, 48, root.root);
     store(image, 56, root.generation);
+    store(image, 68, root.mode, 1);
     store(image, 64, checksum(image), 4);
     return image;
 }
@@ -240,6 +244,22 @@ TestImage root_set(TestIdentity identity, TestRoot root, std::uint64_t catalog, 
     return page(identity, 1, root.root, root.generation, body);
 }
 
+/// Encode an alternating RootSet with no content roots and an exact predecessor descriptor.
+TestImage alternating_root_set(TestIdentity identity, TestRoot root, TestRoot previous) {
+    std::array<std::byte, 104> body{};
+    store(body, 0, root.generation);
+    store(body, 8, root.high_water);
+    store(body, 66, root.mode, 1);
+    if (previous.generation == 0) {
+        return page(identity, 1, root.root, root.generation, std::span{body}.first<72>());
+    }
+    store(body, 72, previous.root);
+    store(body, 80, previous.generation);
+    store(body, 88, previous.high_water);
+    store(body, 96, previous.mode, 1);
+    return page(identity, 1, root.root, root.generation, body);
+}
+
 /// Builds a checkpoint from two identical root images followed by the supplied pages.
 std::vector<std::byte> checkpoint(TestIdentity identity, TestRoot root, std::span<const TestImage> pages) {
     require(root.high_water == pages.size(), "checkpoint oracle has an image for each page");
@@ -250,6 +270,15 @@ std::vector<std::byte> checkpoint(TestIdentity identity, TestRoot root, std::spa
     for (std::size_t offset = 0; offset < pages.size(); ++offset) {
         std::ranges::copy(pages[offset], std::span(bytes).subspan(kDataStart + offset * kPageBytes).begin());
     }
+    return bytes;
+}
+
+/// Independently produce the stable adjacent anchor pair at the canonical parity slots.
+std::vector<std::byte> alternating_checkpoint(TestIdentity identity, TestRoot root, TestRoot previous,
+                                              std::span<const TestImage> pages) {
+    auto bytes = checkpoint(identity, root, pages);
+    const auto peer = static_cast<std::size_t>(1 - root.generation % 2);
+    std::ranges::copy(anchor(identity, previous), std::span{bytes}.subspan(peer * kPageBytes).begin());
     return bytes;
 }
 
@@ -279,6 +308,8 @@ std::vector<std::byte> redo(TestIdentity identity, TestRoot base, TestRoot targe
     store(header, 72, target.generation);
     store(header, 80, pages.size());
     std::ranges::copy(identity, header.begin() + 88);
+    store(header, 108, base.mode, 1);
+    store(header, 109, target.mode, 1);
     store(header, 104, checksum(header), 4);
     for (std::size_t index = 0; index < pages.size(); ++index) {
         auto frame = std::span(bytes).subspan(kWalHeaderBytes + index * kFrameBytes, kFrameBytes);
@@ -338,8 +369,16 @@ paged::Identity wire_identity(const TestIdentity& identity) {
 }
 
 /// Converts the independent checkpoint values to the checked anchor type.
+paged::Anchor wire_anchor(const TestIdentity& identity, TestRoot root) {
+    return {root.generation,
+            root.high_water,
+            wire_identity(identity),
+            {root.root, root.generation},
+            static_cast<paged::AnchorMode>(root.mode)};
+}
+
 paged::Anchor wire_anchor(const RecoveryFixture& fixture, TestRoot root) {
-    return {root.generation, root.high_water, wire_identity(fixture.identity), {root.root, root.generation}};
+    return wire_anchor(fixture.identity, root);
 }
 
 /// Checks that main and WAL bytes match the independent oracle.
@@ -1632,6 +1671,142 @@ void recover_retired_root(const Scratch& scratch) {
     expect_pair(path, stable, false_wal);
 }
 
+struct AlternatingFixture {
+    TestIdentity identity{std::byte{0x49}, std::byte{0x17}};
+    TestRoot first{1, 1, 1};
+    TestRoot base{2, 2, 2, 1};
+    TestRoot target{3, 2, 1, 1};
+    std::array<TestImage, 1> original{root_set(identity, first, 0, 0)};
+    std::array<TestImage, 1> migrated{alternating_root_set(identity, base, first)};
+    std::array<TestImage, 1> successor{alternating_root_set(identity, target, base)};
+
+    [[nodiscard]] paged::Anchor descriptor(TestRoot root) const {
+        return wire_anchor(identity, root);
+    }
+
+    [[nodiscard]] std::vector<std::byte> base_main() const {
+        const std::array pages{original.front(), migrated.front()};
+        return alternating_checkpoint(identity, base, first, pages);
+    }
+
+    [[nodiscard]] std::vector<std::byte> target_main(bool mirrored) const {
+        const std::array pages{successor.front(), migrated.front()};
+        return mirrored ? checkpoint(identity, target, pages)
+                        : alternating_checkpoint(identity, target, base, pages);
+    }
+
+    [[nodiscard]] std::vector<std::byte> complete_wal() const {
+        return redo(identity, base, target, successor);
+    }
+};
+
+/// Check legacy migration, parity alternation, physical predecessor reuse and exact old owners.
+void alternating_anchor_protocol(const Scratch& scratch) {
+    const AlternatingFixture fixture;
+    const auto path = scratch.path("alternating-anchor-live");
+    auto file = take(paged::File::create(path, wire_identity(fixture.identity)));
+    success(file->commit(fixture.descriptor(fixture.first), fixture.original));
+    auto historical = take(file->pin_root_epoch());
+    success(file->commit(fixture.descriptor(fixture.base), fixture.migrated));
+    expect_pair(path, fixture.base_main(), {});
+    TestImage bytes{};
+    success(
+        file->read_snapshot_page(*historical, historical->anchor().root, paged::PageKind::root_set, bytes));
+    require(bytes == fixture.original.front() && !file->reusable_root_destination(),
+            "alternation retains a pinned mirrored predecessor");
+    const auto busy = file->commit(fixture.descriptor(fixture.target), fixture.successor);
+    require(!busy && busy.error().code == ErrorCode::busy,
+            "alternation cannot overwrite a retained predecessor");
+    expect_pair(path, fixture.base_main(), {});
+    historical.reset();
+    file.reset();
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == fixture.descriptor(fixture.base) &&
+                file->reusable_root_destination() == fixture.descriptor(fixture.target).root,
+            "reopen binds the exact unequal pair and releases the retired address");
+    auto base_epoch = take(file->pin_root_epoch());
+    success(file->commit(fixture.descriptor(fixture.target), fixture.successor));
+    expect_pair(path, fixture.target_main(false), {});
+    success(
+        file->read_snapshot_page(*base_epoch, base_epoch->anchor().root, paged::PageKind::root_set, bytes));
+    require(bytes == fixture.migrated.front(), "a reused predecessor preserves the base RootSet");
+    base_epoch.reset();
+    file.reset();
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == fixture.descriptor(fixture.target),
+            "reopen selects the exact alternate target");
+    const TestRoot fourth{4, fixture.target.high_water, fixture.base.root, 1};
+    const std::array<TestImage, 1> next{alternating_root_set(fixture.identity, fourth, fixture.target)};
+    success(file->commit(fixture.descriptor(fourth), next));
+    const std::array pages{fixture.successor.front(), next.front()};
+    expect_pair(path, alternating_checkpoint(fixture.identity, fourth, fixture.target, pages), {});
+    file.reset();
+    require(take(take(paged::File::open(path))->anchor()) == fixture.descriptor(fourth),
+            "both anchor slots support repeated reuse");
+}
+
+/// A checked stale anchor is admitted only by the exact surviving base RootSet.
+void alternating_anchor_recovery(const Scratch& scratch) {
+    const AlternatingFixture fixture;
+    const auto path = scratch.path("alternating-anchor-recovery");
+    const auto stable = fixture.base_main();
+    const auto complete = fixture.complete_wal();
+    const auto reject = [&](const std::vector<std::byte>& main, const std::vector<std::byte>& wal) {
+        write_file(path, main);
+        write_file(wal_path(path), wal);
+        const auto opened = paged::File::open(path);
+        require(!opened && opened.error().code == ErrorCode::corruption,
+                "contradictory alternate anchor pair is rejected");
+        expect_pair(path, main, wal);
+    };
+    auto forged = stable;
+    auto false_previous = fixture.first;
+    false_previous.high_water = fixture.base.high_water;
+    std::ranges::copy(anchor(fixture.identity, false_previous), forged.begin() + kPageBytes);
+    reject(forged, {});
+    // Even when the predecessor page was replaced by a checked after-image, its anchor must
+    // match the persisted base witness rather than merely the allowed physical reuse address.
+    std::ranges::copy(fixture.successor.front(), forged.begin() + kDataStart);
+    reject(forged, complete);
+    forged = stable;
+    false_previous = fixture.first;
+    false_previous.mode = 1;
+    std::ranges::copy(anchor(fixture.identity, false_previous), forged.begin() + kPageBytes);
+    reject(forged, {});
+    forged = stable;
+    std::ranges::copy(anchor(fixture.identity, fixture.base), forged.begin() + kPageBytes);
+    std::ranges::copy(anchor(fixture.identity, fixture.first), forged.begin());
+    reject(forged, {});
+    forged = stable;
+    forged[kPageBytes + 64] ^= std::byte{1};
+    reject(forged, {});
+    forged = stable;
+    forged[64] ^= std::byte{1};
+    reject(forged, complete);
+    write_file(path, stable);
+    require(std::filesystem::remove(wal_path(path)), "remove only this test fixture's empty sidecar");
+    const auto missing = paged::File::open(path);
+    require(!missing && missing.error().code == ErrorCode::corruption &&
+                !std::filesystem::exists(wal_path(path)) && read_file(path) == stable,
+            "an unequal stable pair requires its existing WAL sidecar");
+
+    write_file(wal_path(path), std::span{complete}.first(complete.size() - 1));
+    require(take(take(paged::File::open(path))->anchor()) == fixture.descriptor(fixture.base),
+            "an incomplete matching WAL retains the exact alternate base");
+    expect_pair(path, stable, {});
+    auto torn = stable;
+    std::ranges::copy(std::span{fixture.successor.front()}.first<40>(), torn.begin() + kDataStart);
+    const auto installed = fixture.target_main(false);
+    const std::array<const std::vector<std::byte>*, 3> mains{&stable, &torn, &installed};
+    for (const auto* main : mains) {
+        write_file(path, *main);
+        write_file(wal_path(path), complete);
+        require(take(take(paged::File::open(path))->anchor()) == fixture.descriptor(fixture.target),
+                "complete WAL repairs the stale peer and any partial predecessor replacement");
+        expect_pair(path, fixture.target_main(true), {});
+    }
+}
+
 /// Checks live reclamation and redo without reading the overwritten dead preimage.
 void recover_reclaimed_pages(const Scratch& scratch) {
     const RetiredRootFixture fixture;
@@ -1937,12 +2112,22 @@ struct Injection {
     bool fired = false;
     bool wrote_prefix = false;
     std::optional<glifistore::test::AllocationFailure> exhausted{};
+    bool after_wal_arm = false;
+    bool log_write_started = false;
 
     /// Matches the file, operation and occurrence before injecting a single I/O cut.
     static fault::Decision observe(void* context, const fault::Event& event) noexcept {
         auto& injection = *static_cast<Injection*>(context);
         const auto& cut = injection.cut;
-        if (event.path != injection.path || event.operation != cut.operation || event.offset != cut.offset) {
+        if (event.path != injection.path) {
+            return {};
+        }
+        if (event.operation == fault::Operation::write && event.boundary == fault::Boundary::before) {
+            injection.log_write_started = true;
+        }
+        if ((injection.after_wal_arm && event.operation == fault::Operation::sync &&
+             !injection.log_write_started) ||
+            event.operation != cut.operation || event.offset != cut.offset) {
             return {};
         }
         if (injection.fired) {
@@ -2219,6 +2404,132 @@ void interrupted_open_or_create(const RecoveryFixture& fixture) {
     expect_pair(path, expected, {});
 }
 
+/// An existing empty WAL needs its file synchronization only before the first admitted writer.
+void deferred_empty_wal_sync(const Scratch& scratch, const RecoveryFixture& fixture) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const auto path = scratch.path("deferred-empty-wal-sync");
+    const auto wal = wal_path(path);
+    const auto stable = fixture.base_main();
+    const auto base = wire_anchor(fixture, fixture.base);
+    const auto target = wire_anchor(fixture, fixture.target);
+    write_file(path, stable);
+    write_file(wal, {});
+    constexpr CutPoint directory_failure{
+        "existing-empty-wal-directory", true, sync_parent, before, 0, 1, 0, false};
+    Injection directory_cut{directory_failure, wal};
+    fault::Observer directory_observer{&directory_cut, Injection::observe};
+    {
+        const fault::ObserverScope scope(directory_observer);
+        const auto rejected = paged::File::open(path);
+        require(directory_cut.fired && !rejected && rejected.error().code == ErrorCode::io,
+                "existing empty WAL open still rejects a directory synchronization failure");
+    }
+    expect_pair(path, stable, {});
+
+    struct ObserveBinding {
+        const std::filesystem::path& wal;
+        std::optional<fault::Boundary> reject;
+        std::size_t directory_syncs = 0;
+        std::size_t empty_file_syncs = 0;
+        std::size_t armed_syncs = 0;
+        bool mutated = false;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& observed = *static_cast<ObserveBinding*>(context);
+            if (event.path != observed.wal) {
+                return {};
+            }
+            if (event.boundary == before) {
+                if (event.operation == sync_parent) {
+                    ++observed.directory_syncs;
+                }
+                if (event.operation == resize || event.operation == write) {
+                    observed.mutated = true;
+                }
+                if (event.operation == sync) {
+                    if (observed.mutated) {
+                        ++observed.armed_syncs;
+                    } else {
+                        ++observed.empty_file_syncs;
+                    }
+                }
+            }
+            if (!observed.mutated && event.operation == sync && observed.reject == event.boundary) {
+                return {fault::Effect::fail_io};
+            }
+            return {};
+        }
+    } opened{wal, before};
+
+    fault::Observer open_observer{&opened, ObserveBinding::observe};
+    auto file = [&] {
+        const fault::ObserverScope scope(open_observer);
+        return take(paged::File::open(path));
+    }();
+    require(opened.directory_syncs == 1 && opened.empty_file_syncs == 0 && !opened.mutated &&
+                take(file->anchor()) == base,
+            "read-only open retains the directory synchronization and defers the empty file sync");
+    const auto pin = take(file->pin_page({3, 1}, paged::PageKind::row));
+    const auto epoch = take(file->pin_root_epoch());
+    require(std::ranges::equal(pin.bytes(), fixture.original[2]) && epoch->anchor() == base,
+            "the admitted read owner retains exact old page and root pins");
+
+    for (const auto cut : {before, after}) {
+        ObserveBinding observed{wal, cut};
+        fault::Observer observer{&observed, ObserveBinding::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto invalid = file->commit(base, fixture.added);
+            require(!invalid && invalid.error().code == ErrorCode::conflict &&
+                        observed.empty_file_syncs == 0 && !observed.mutated,
+                    "the stale target rejects before the pending binding obligation");
+            const auto failed = file->commit(target, fixture.added);
+            require(!failed && failed.error().code == ErrorCode::io && observed.empty_file_syncs == 1 &&
+                        !observed.mutated,
+                    "the failed deferred file sync is a definite pre-arm rejection");
+        }
+        require(take(file->anchor()) == base && take(file->root_set()).generation == base.generation &&
+                    take(file->pin_root_epoch()).get() == epoch.get() &&
+                    std::ranges::equal(pin.bytes(), fixture.original[2]),
+                "failed deferred synchronization retains the same healthy root and borrowed pins");
+        expect_pair(path, stable, {});
+    }
+
+    ObserveBinding retried{wal, std::nullopt};
+    fault::Observer retry_observer{&retried, ObserveBinding::observe};
+    {
+        const fault::ObserverScope scope(retry_observer);
+        success(file->commit(target, fixture.added));
+    }
+    require(retried.empty_file_syncs == 1 && retried.armed_syncs == 2 && take(file->anchor()) == target,
+            "retry settles the pending sync once before the ordinary armed WAL and retirement syncs");
+    expect_pair(path, fixture.target_main(), {});
+    const TestRoot third{3, 7, 7};
+    const std::array<TestImage, 1> next{root_set(fixture.identity, third, 5, 2)};
+    ObserveBinding later{wal, std::nullopt};
+    fault::Observer later_observer{&later, ObserveBinding::observe};
+    {
+        const fault::ObserverScope scope(later_observer);
+        success(file->commit(wire_anchor(fixture, third), next));
+    }
+    require(later.empty_file_syncs == 0 && later.armed_syncs == 2 &&
+                take(file->anchor()) == wire_anchor(fixture, third) &&
+                std::ranges::equal(pin.bytes(), fixture.original[2]) && epoch->anchor() == base,
+            "later commits keep their original barriers and older retained owners");
+    file.reset();
+    ObserveBinding read_only{wal, before};
+    fault::Observer read_only_observer{&read_only, ObserveBinding::observe};
+    {
+        const fault::ObserverScope scope(read_only_observer);
+        const auto reopened = take(paged::File::open(path));
+        require(take(reopened->anchor()) == wire_anchor(fixture, third) && read_file(wal).empty(),
+                "reopening the successor retains exact acknowledged generation and empty WAL");
+    }
+    require(read_only.empty_file_syncs == 0 && read_only.directory_syncs == 1 && !read_only.mutated,
+            "closing a read-only reopened owner performs no deferred file synchronization");
+}
+
 /// Injects commit cuts and checks the exact old or target state while existing pins retain their bytes.
 void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fixture) {
     using enum fault::Boundary;
@@ -2261,6 +2572,7 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
         const auto pinned = take(file->pin_page({3, 1}, paged::PageKind::row));
         const auto snapshot = take(file->pin_root_epoch());
         Injection injection{cut, cut.wal ? log_path : path};
+        injection.after_wal_arm = cut.wal;
         fault::Observer observer{&injection, Injection::observe};
         const auto interrupted = [&] {
             const fault::ObserverScope scope(observer);
@@ -2338,6 +2650,131 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
         }
     }
     std::cout << "Paged exact old or target recovery passed at " << cuts.size() << " native failure points\n";
+}
+
+/// Cut an alternating commit at its actual three synchronization boundaries and ordered writes.
+void interrupted_alternating_commit(const Scratch& scratch) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const AlternatingFixture fixture;
+    constexpr std::array<CutPoint, 13> cuts{{
+        {"alternate-arm", true, resize, before, 0, 1, 0, false},
+        {"alternate-header", true, write, before, 0, 1, 79, false},
+        {"alternate-frame", true, write, before, kWalHeaderBytes, 1, 105, false},
+        {"alternate-footer", true, write, before, kWalHeaderBytes + kFrameBytes, 1, 19, false},
+        {"alternate-wal-sync-before", true, sync, before, 0, 1, 0, true},
+        {"alternate-wal-sync-after", true, sync, after, 0, 1, 0, true},
+        {"alternate-home", false, write, before, kDataStart, 1, 101, true},
+        {"alternate-anchor", false, write, before, kPageBytes, 1, 51, true},
+        {"alternate-main-sync", false, sync, after, 0, 1, 0, true},
+        {"alternate-retire-before", true, resize, before, 0, 2, 0, true},
+        {"alternate-retire-after", true, resize, after, 0, 2, 0, true},
+        {"alternate-retire-sync-before", true, sync, before, 0, 2, 0, true},
+        {"alternate-retire-sync-after", true, sync, after, 0, 2, 0, true},
+    }};
+    const auto base = fixture.base_main();
+    const auto complete = fixture.complete_wal();
+    const auto target = fixture.descriptor(fixture.target);
+    for (const auto& cut : cuts) {
+        const auto path = scratch.path(cut.name);
+        const auto log = wal_path(path);
+        write_file(path, base);
+        write_file(log, {});
+        auto file = take(paged::File::open(path));
+        auto pinned = take(file->pin_root_epoch());
+        Injection injection{cut, cut.wal ? log : path};
+        injection.after_wal_arm = cut.wal;
+        fault::Observer observer{&injection, Injection::observe};
+        const auto interrupted = [&] {
+            const fault::ObserverScope scope(observer);
+            return file->commit(target, fixture.successor);
+        }();
+        require(injection.fired && injection.wrote_prefix == (cut.prefix_bytes != 0) && !interrupted &&
+                    interrupted.error().code == ErrorCode::indeterminate,
+                cut.name);
+        const auto poisoned = file->anchor();
+        require(!poisoned && poisoned.error().code == ErrorCode::indeterminate &&
+                    pinned->anchor() == fixture.descriptor(fixture.base),
+                "an armed alternate failure poisons live access and retains its issued owner");
+        file.reset();
+        pinned.reset();
+        const bool retired = cut.wal && cut.occurrence == 2 &&
+                             (cut.operation == sync || (cut.operation == resize && cut.boundary == after));
+        if (cut.recovers_target) {
+            require(read_file(log) == (retired ? std::vector<std::byte>{} : complete),
+                    "the armed alternate archive is complete or already retired");
+        } else {
+            const auto prefix =
+                std::span{complete}.first(static_cast<std::size_t>(cut.offset) + cut.prefix_bytes);
+            require(read_file(path) == base && std::ranges::equal(read_file(log), prefix),
+                    "incomplete alternate archive is an exact ordered prefix of redo");
+        }
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) == (cut.recovers_target ? target : fixture.descriptor(fixture.base)),
+                "native alternate recovery selects the exact expected owner");
+        expect_pair(path, cut.recovers_target ? fixture.target_main(!retired) : base, {});
+    }
+
+    // Interrupt recovery while the stale parity slot is replaced. Its only exact base anchor
+    // cannot be touched until the target is durable.
+    const auto path = scratch.path("alternate-repair-cut");
+    const auto log = wal_path(path);
+    write_file(path, base);
+    write_file(log, complete);
+    const CutPoint repair{"alternate-repair-cut", false, write, before, kPageBytes, 1, 51, true};
+    Injection injection{repair, path};
+    fault::Observer observer{&injection, Injection::observe};
+    const auto interrupted = [&] {
+        const fault::ObserverScope scope(observer);
+        return paged::File::open(path);
+    }();
+    const auto interrupted_main = read_file(path);
+    require(injection.fired && !interrupted && interrupted.error().code == ErrorCode::indeterminate &&
+                std::ranges::equal(std::span{interrupted_main}.first(kPageBytes),
+                                   std::span{base}.first(kPageBytes)) &&
+                read_file(log) == complete,
+            "recovery cuts leave the exact base anchor and redo intact");
+    require(take(take(paged::File::open(path))->anchor()) == target,
+            "recovery retries without needing the stale peer");
+    expect_pair(path, fixture.target_main(true), {});
+
+    // The setup sync at reopen remains outside the armed transport. Count actual synchronization
+    // calls after the first WAL write, with native durability enabled.
+    write_file(path, base);
+    write_file(log, {});
+    auto file = take(paged::File::open(path));
+
+    struct SyncTrace {
+        const std::filesystem::path& main;
+        const std::filesystem::path& wal;
+        bool armed = false;
+        std::size_t main_syncs = 0;
+        std::size_t wal_syncs = 0;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& trace = *static_cast<SyncTrace*>(context);
+            if (event.boundary != before) {
+                return {};
+            }
+            if (event.path == trace.wal && event.operation == write) {
+                trace.armed = true;
+            }
+            if (trace.armed && event.operation == sync) {
+                trace.main_syncs += static_cast<std::size_t>(event.path == trace.main);
+                trace.wal_syncs += static_cast<std::size_t>(event.path == trace.wal);
+            }
+            return {};
+        }
+    } trace{path, log};
+
+    fault::Observer trace_observer{&trace, SyncTrace::observe};
+    {
+        const fault::ObserverScope scope(trace_observer);
+        success(file->commit(target, fixture.successor));
+    }
+    require(trace.main_syncs == 1 && trace.wal_syncs == 2,
+            "successful alternate transport has three armed syncs");
+    expect_pair(path, fixture.target_main(false), {});
 }
 
 /// Cut inside multi-page live transfers and compare both durable states with independent bytes.
@@ -2489,6 +2926,126 @@ void interrupted_reclamation(const Scratch& scratch) {
         expect_pair(path, cut.recovers_target ? expected : stable, {});
     }
 }
+
+/// Check the transport gate on a reused predecessor and a consumed Reserve.
+void durable_read_gate_admission(const Scratch& scratch) {
+    using enum fault::Boundary;
+
+    using enum fault::Operation;
+    {
+        const CreditFixture fixture;
+        const auto path = scratch.path("credit-exclusive-gate");
+        write_file(path, fixture.base_main());
+        write_file(wal_path(path), {});
+        auto file = take(paged::File::open(path));
+        const auto epoch = take(file->pin_root_epoch());
+        require(epoch->anchor() == fixture.as_anchor(fixture.base),
+                "Reserve fallback retains a registered base epoch");
+        std::shared_mutex gate;
+        std::unique_lock lock(gate);
+
+        struct ObserveGate {
+            const std::unique_lock<std::shared_mutex>& lock;
+            bool reached{};
+            bool retained = true;
+
+            static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+                auto& state = *static_cast<ObserveGate*>(context);
+                if (event.operation == sync && event.boundary == before) {
+                    state.reached = true;
+                    state.retained = state.retained && state.lock.owns_lock();
+                }
+
+                return {};
+            }
+        } observed{lock};
+
+        fault::Observer observer{&observed, ObserveGate::observe};
+        const fault::ObserverScope scope(observer);
+        success(file->commit(fixture.as_anchor(fixture.target), fixture.target_frames, &lock));
+        require(observed.reached && observed.retained && lock.owns_lock(),
+                "consuming a non-root Reserve retains exclusive gate ownership");
+    }
+
+    const RetiredRootFixture fixture;
+    const auto path = scratch.path("retired-overlap-gate");
+    const auto base = fixture.descriptor(fixture.base);
+    const auto target = fixture.descriptor(fixture.target);
+    const auto retired = fixture.descriptor(fixture.first).root;
+    write_file(path, checkpoint(fixture.identity, fixture.base, fixture.original));
+    write_file(wal_path(path), {});
+    auto file = take(paged::File::open(path));
+    const auto epoch = take(file->pin_root_epoch());
+    std::shared_mutex gate;
+    std::unique_lock lock(gate);
+    TestImage untouched{};
+    const auto wrong_kind = file->read_snapshot_page(*epoch, retired, paged::PageKind::row, untouched);
+    const auto wrong_birth =
+        file->read_snapshot_page(*epoch, {retired.id, base.generation}, paged::PageKind::row, untouched);
+    require(!wrong_kind && !wrong_birth, "the intact predecessor has no content authority");
+
+    struct PausedTransport {
+        const std::filesystem::path& path;
+        std::binary_semaphore reached{0};
+        std::binary_semaphore checked{0};
+        bool fired{};
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& pause = *static_cast<PausedTransport*>(context);
+            if (!pause.fired && event.path == pause.path && event.operation == write &&
+                event.boundary == after && event.offset == kDataStart) {
+                pause.fired = true;
+                pause.reached.release();
+                pause.checked.acquire();
+                return {fault::Effect::fail_io};
+            }
+            return {};
+        }
+    } pause{path};
+
+    bool reader_ok = false;
+    std::jthread reader([&] {
+        pause.reached.acquire();
+        try {
+            const std::shared_lock shared(gate, std::try_to_lock);
+            if (pause.fired && shared.owns_lock()) {
+                TestImage scratch{};
+                const auto kind = file->read_snapshot_page(*epoch, retired, paged::PageKind::row, scratch);
+                const auto birth = file->read_snapshot_page(*epoch, {retired.id, base.generation},
+                                                            paged::PageKind::row, scratch);
+                reader_ok = !kind && !birth && kind.error().code == wrong_kind.error().code &&
+                            kind.error().message == wrong_kind.error().message &&
+                            birth.error().code == wrong_birth.error().code &&
+                            birth.error().message == wrong_birth.error().message && scratch == untouched &&
+                            file->read_snapshot_page(*epoch, base.root, paged::PageKind::root_set, scratch) &&
+                            scratch == fixture.original.back();
+            }
+        } catch (...) {
+            reader_ok = false;
+        }
+        pause.checked.release();
+    });
+    fault::Observer observer{&pause, PausedTransport::observe};
+    const auto result = [&] {
+        const fault::ObserverScope scope(observer);
+        return file->commit(target, fixture.successor, &lock);
+    }();
+    if (!pause.fired) {
+        pause.reached.release();
+    }
+    reader.join();
+    require(pause.fired && reader_ok && lock.owns_lock() && !result &&
+                result.error().code == ErrorCode::indeterminate,
+            "retired predecessor overlap preserves old reads and exact errors, then settles armed failure");
+    require(!file->anchor(), "the relocked owner rejects reads after terminal poison");
+    lock.unlock();
+    file.reset();
+    expect_file_exact(wal_path(path),
+                      redo(fixture.identity, fixture.base, fixture.target, fixture.successor));
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == target, "the ordinary complete WAL recovers the overlapping commit");
+    expect_pair(path, fixture.target_main(), {});
+}
 #endif
 
 } // namespace
@@ -2521,17 +3078,22 @@ int main() {
         interleaved_reserve_credits(scratch);
         reuse_retired_root(scratch);
         recover_retired_root(scratch);
+        alternating_anchor_protocol(scratch);
+        alternating_anchor_recovery(scratch);
         recover_reclaimed_pages(scratch);
         reclamation_census_windows();
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         interrupted_native_create(fixture);
         interrupted_open_or_create(fixture);
+        deferred_empty_wal_sync(scratch, fixture);
         interrupted_native_commit(scratch, fixture);
+        interrupted_alternating_commit(scratch);
         interrupted_staged_commit(scratch, fixture);
         interrupted_large_staged_commit(scratch, fixture);
         interrupted_live_windows(scratch, fixture);
         interrupted_reserve_consumption(scratch);
         interrupted_reclamation(scratch);
+        durable_read_gate_admission(scratch);
         interrupted_reclamation_census();
         interrupted_relational_row_window();
 #endif

@@ -3,7 +3,7 @@
 Osservazioni accettate **130** in **8** profili completi.
 Revisione di base `42b34392ded75e1e10c3a2fac1613ef4fefd003d`. Manifesto candidato `b917a9e5a1edef8c3953f8c2e6a6bfb5a94b7553e512b8896583538f84eaa249`.
 
-[Tabella completa](paired-summary.csv) · [Dati grezzi](paired-raw.jsonl.gz) · [Ambiente](environment.json) · [Esito](outcome.json)
+[Tabella completa](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-analytic-operators-2026-12-20/paired-summary.csv) · [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-analytic-operators-2026-12-20/paired-raw.jsonl.gz) · [Ambiente](environment.json) · [Esito](outcome.json)
 
 Le fasi analitiche mantengono le query e la sequenza della campagna precedente. I rapporti C/P sono mediane dei rapporti delle singole coppie candidato/prior, con intervallo osservato. La colonna riferimento mostra la mediana delle osservazioni indipendenti. Per tempi, memoria ed energia un rapporto C/P inferiore a 1 indica una riduzione. Per le operazioni al secondo un rapporto superiore a 1 indica un incremento. L'energia e il traffico I/O sono attribuzioni del processo.
 
@@ -295,7 +295,7 @@ Le fasi analitiche mantengono le query e la sequenza della campagna precedente. 
 36 osservazioni indipendenti e 180 query verificate integralmente.
 Ogni prova prepara la stessa relazione, esegue il primo ranking sul proprietario appena pubblicato, chiude e riapre il file, poi esegue la prima lettura e tre ripetizioni. I picchi RSS comprendono la vita del processo sino alla lettura. La cache fisica resta gestita dal sistema operativo.
 
-[Riepiloghi](rank-owner/rank-owner-summary.csv) · [Dati grezzi](rank-owner/rank-owner-raw.jsonl) · [Ambiente](rank-owner/environment.json) · [Esito](rank-owner/outcome.json)
+[Riepiloghi](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-analytic-operators-2026-12-20/rank-owner/rank-owner-summary.csv) · [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-analytic-operators-2026-12-20/rank-owner/rank-owner-raw.jsonl) · [Ambiente](rank-owner/environment.json) · [Esito](rank-owner/outcome.json)
 
 | Righe | Layout | Fase | Prima (ms) | Dopo (ms) | C/P [min, max] | Picco RSS prima → dopo (MiB) |
 | ---: | --- | --- | ---: | ---: | ---: | ---: |

@@ -298,6 +298,70 @@ cell materialization and the checked matching payload bytes. Additional
 strategy state is constant and does not retain record views between steps.
 Actual allocation failure remains possible on paths that allocate.
 
+### Completed short TEXT primary-order observation
+
+A native immutable table with a unary nonnullable TEXT primary key and
+no segment manifest may retain a complete encounter-order witness in its
+exact checked binding. This includes a logically consolidated table still
+owning only row records. Its descriptor's consolidated count alone does
+not determine physical placement. Ordinary locator admission rejects every
+segment locator without a manifest, and end-of-directory admission verifies
+that the consolidated count fits the observed live extent. The ordinary
+negative-primary verification or
+an admitted blocking direct ascending TEXT range scan already traverses
+the complete source. On this traversal, observe each admitted primary
+key of fewer than 64 bytes, the first live RowId, and the number of
+reached rows. Require strictly increasing binary TEXT order and adjacent
+live RowIds. A duplicate, inversion, long key or gap declines the witness.
+Row versions can differ because each reached record is checked against
+its own locator. A complete traversal covers every row, including all
+unprojected fields and byte/row/page admissions. Retain two bounded key
+copies (first and last), exact live count, first identity and the reached
+read and row allowances, only after the final locator checks succeed.
+No observation performs a source read of its own.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Fresh native binding and qualifying full-source traversal | Observe checked key bytes and RowId only after the original row admission, retaining no view into a record page. | Provisional witness, or retire the observation on the first declined key or identity. |
+| Complete successful traversal under the registered epoch | Require all reached rows and physical budgets, and the original end-of-directory checks. | One fixed witness for this exact weak epoch and binding. Failure, rewind, partial traversal or changed ownership cannot publish a witness. |
+| A later blocked scalar direct ascending range on the same primary column | Check the binding's exact owner, absent segment manifest, proved live count covering the descriptor's consolidated extent, full-source page, visit and row-byte allowances, keys and endpoints under the short-key bound. Attempt boundary resolution under an independent bounded private read allowance. Known first/last keys certify exterior bounds. An exact checked primary index hit certifies an interior endpoint only after confirming the actual source record's key and identity. An absent interior endpoint uses binary search over the witnessed dense live RowIds. | Exact lower and upper encounter coordinates, or decline the private attempt into the unchanged ordinary cursor. |
+| Selected interval fits the bounded candidate cap and selectivity | Seek the first RowId once using the existing checked directory cursor and read each consecutive requested complete record. Check identity, key inclusion, strict order and a separate bounded candidate byte allowance. | Owned candidates in original encounter order, with no change to the ordinary cursor or SQL work. |
+| Complete candidate and original SQL admission | Use the direct window plan to admit the complete original predicate, projection and native ascending sort work and row/cell limits. Verify projected byte charges over every candidate, including skipped output. Because all primary keys are short, both TEXT comparison length surcharges are zero. Transfer only the original window of the bound direct projections. | Exact sorted owning or paged result. The ordinary comparator schedule and full-source predicate work still govern logical acceptance. |
+| Decline, speculative read or admission failure | Release private candidates and execute the ordinary scan with its unchanged cursor and SQL budget. | Original first reached source, predicate, result or sort failure. A partial candidate never escapes. |
+
+The witness belongs to the exact lane binding, including the registered
+epoch and table descriptor. Overwritten bindings and changed generations
+cannot lend it to a new snapshot. A native reopened owner must first
+perform its own complete traversal. Pinned old owners may reuse only
+their own matching witnesses. Current row checks continue to use the exact
+qualified page reference, record version and complete declared schema.
+The reference primary lookup suggests an endpoint. Its absence or
+an independently malformed index cannot cause an ordinary range to reject
+at a new diagnostic point. A reached speculative error declines the
+private attempt. Successful byte and work pre-admission proves no logical
+failure can occur in an omitted predicate, projection or comparison.
+Repeated physical transfers of bytes already observed under the exact
+immutable owner may disappear, as for the other completed-read witnesses.
+
+For N live rows and directory height H, witness preparation adds O(NK)
+short-key comparisons and copies on the existing ordinary scan, where
+K < 64 bounds key bytes, plus constant retained state. An interior exact
+index hit requires one index traversal and a source record check. The
+general boundary resolver uses at most O(log(N+1)) checked directory
+lookups per endpoint, each O(H) page visits. Following the first seek,
+the interval visits only its M consecutive admitted records, with
+M <= 128 and a fixed candidate byte cap. Total speculative page reads
+and visited candidate coordinates are bounded independently of ordinary
+allowances. The extra cost of a declined attempt is at most that bounded
+prefix before the ordinary complete scan. There is no retained row or
+key vector proportional to N, and no new persistent index or owner.
+
+Verify exact and absent endpoint bounds, reflected predicates, empty and
+exclusive intervals, offsets and fetch, owning and paginated output,
+work-limit rejection, wide values and unsorted or fragmented identities.
+Check stale witness rejection after update and erasure, mixed record
+versions, pinned old epochs, a reopened file and tighter read limits.
+
 The cache is serialized with the file under its commit mutex. It keeps
 at most four sets of values and projection ordinals, with at most 64 KiB
 of BIGINTs and 256 projection ordinals per entry. It does not pin roots

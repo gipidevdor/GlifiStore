@@ -27,6 +27,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -745,8 +746,8 @@ void packed_directory_runs(const std::filesystem::path& directory) {
     constexpr auto rows = 2 * leaf + 5;
     constexpr auto normal_bytes = std::size_t{33};
     constexpr auto record_bytes = 8 + 9 + 5 + normal_bytes;
-    constexpr auto slots =
-        (paged::kPagePayloadBytes - paged::kRowPageHeaderBytes) / (paged::kRowPageSlotBytes + record_bytes);
+    constexpr auto slots = (paged::kPagePayloadBytes - paged::kRelativeRowPageHeaderBytes) /
+                           (paged::kRelativeRowPageSlotBytes + record_bytes);
     constexpr auto overflow = slots + 5;
     const std::string normal(normal_bytes, 'a');
     const std::string large(paged::kInlineTextBytes + 1, 'b');
@@ -797,9 +798,90 @@ void packed_directory_runs(const std::filesystem::path& directory) {
             "the final partial leaf consumes exactly its remaining identities");
 }
 
+/// A checked wide RowId gap either converts private geometry or flushes a complete relative prefix.
+void relative_record_runs(const std::filesystem::path& directory) {
+    constexpr auto record_bytes = 8 + 2 * paged::kInlineBigintCellBytes;
+    constexpr auto relative_slots = (paged::kPagePayloadBytes - paged::kRelativeRowPageHeaderBytes) /
+                                    (paged::kRelativeRowPageSlotBytes + record_bytes);
+    constexpr auto ordinary_slots =
+        (paged::kPagePayloadBytes - paged::kRowPageHeaderBytes) / (paged::kRowPageSlotBytes + record_bytes);
+    static_assert(relative_slots - 1 > ordinary_slots);
+    for (const auto prefix : {std::size_t{2}, relative_slots - 1}) {
+        auto candidate =
+            catalog({"CREATE TABLE relative_rows (a BIGINT NOT NULL,b BIGINT NOT NULL) STORAGE ROW"});
+        constexpr auto distant = std::uint64_t{1} + std::numeric_limits<std::uint16_t>::max() + 1;
+        const auto count = prefix + 2;
+        auto& table = candidate.tables.at("relative_rows");
+        std::string insert = "INSERT INTO relative_rows VALUES ";
+        std::vector<Value> values;
+        std::vector<std::uint64_t> ids;
+        values.reserve(count * 2);
+        ids.reserve(count);
+        for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+            const auto id = ordinal < prefix ? ordinal + 1 : distant + ordinal - prefix;
+            ids.push_back(id);
+            success(table.row_ids.append_recovered(id));
+            insert += ordinal == 0 ? "(?,?)" : ",(?,?)";
+            values.emplace_back(static_cast<std::int64_t>(ordinal));
+            values.emplace_back(-static_cast<std::int64_t>(ordinal));
+        }
+        success(table.row_ids.finish_recovery(ids.back()));
+        take(detail::run_statement(candidate, take(sql::parse(insert)), values));
+        const auto path = directory / ("relative-" + std::to_string(prefix) + ".gsdb");
+        const auto file = take(paged::File::create(path, kDatabase));
+        const auto plan = take(detail::plan_catalog_additions(*file, candidate));
+        success(detail::publish_paged_catalog(*file, plan));
+        const auto definition = take(detail::read_paged_catalog_metadata(*file)).tables.front().table;
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        const auto location = [&](std::uint64_t id) {
+            const auto entry = take(paged::lookup_row_directory(definition.row_directory, kDatabase,
+                                                                definition.table_id, id, read));
+            require(entry.has_value(), "relative or sparse identity retains its checked locator");
+            return std::get<paged::RowRecordLocation>(entry->location);
+        };
+        const auto first = location(ids.front());
+        const auto next = location(distant);
+        paged::PageImage image;
+        success(read(first.page, paged::PageKind::row, image));
+        const auto first_slots =
+            take(paged::RowPageView::open(image, first.page, kDatabase, definition.table_id,
+                                          definition.schema_version))
+                .size();
+        if (prefix == 2) {
+            require(first.page == next.page && next.slot == 3 && first_slots == count &&
+                        image[paged::kPageHeaderBytes + 6] == std::byte{0},
+                    "a short relative prefix converts to the ordinary full-identity geometry");
+        } else {
+            require(first.page != next.page && next.slot == 1 && first_slots == prefix &&
+                        image[paged::kPageHeaderBytes + 6] == std::byte{1},
+                    "a prefix that cannot fit ordinary geometry flushes as a complete relative page");
+            success(read(next.page, paged::PageKind::row, image));
+            const auto tail = take(paged::RowPageView::open(image, next.page, kDatabase, definition.table_id,
+                                                            definition.schema_version));
+            require(tail.size() == 2 && tail.record(1)->row_id == distant &&
+                        image[paged::kPageHeaderBytes + 6] == std::byte{1},
+                    "the next page safely binds its own absolute RowId base");
+        }
+        std::size_t ordinal = 0;
+        const detail::PagedCatalogVisitor visitor{.row = [&](const paged::TableDescriptor&, std::uint64_t id,
+                                                             std::uint64_t version,
+                                                             const Row& row) -> Result<void> {
+            require(ordinal < count && id == ids[ordinal] && version == plan.target().generation &&
+                        row.values == std::vector<Value>{values[2 * ordinal], values[2 * ordinal + 1]},
+                    "every sparse or relative row retains exact values, identity and version in order");
+            ++ordinal;
+            return {};
+        }};
+        require(take(detail::read_paged_catalog(*file, {}, visitor)).live_rows == count && ordinal == count,
+                "the complete mixed record geometry agrees with the directory traversal");
+    }
+}
+
 /// A completed dense native construction supplies only its exact registered table extent.
 void checked_dense_construction(const std::filesystem::path& directory, StorageMode layout) {
-    constexpr std::size_t count = 480;
+    constexpr auto count = std::max(std::size_t{480}, paged::kMaxRowDirectoryLeafEntries + 2);
     constexpr std::uint64_t first_id = 20;
     constexpr std::int64_t first_key = -400;
     constexpr auto high_water = first_id + count - 1;
@@ -876,14 +958,15 @@ void checked_dense_construction(const std::filesystem::path& directory, StorageM
                     "direct coordinates return exact signed cells in encounter order");
         }
         const detail::PagedTableCursor::DenseBigintRange denser{
-            1, range.lower, range.lower + static_cast<std::int64_t>(count / 4)};
-        const detail::PagedTableCursor::DenseBigintRange admitted_fraction{1, range.lower, denser.upper - 1};
+            1, first_key, first_key + static_cast<std::int64_t>(count / 4)};
+        const detail::PagedTableCursor::DenseBigintRange admitted_fraction{1, first_key, denser.upper - 1};
         const auto quarter = direct.constructed_range(admitted_fraction);
         require(quarter && quarter->end - quarter->begin == count / 4,
                 "the selected extent exactly one quarter of the source is admitted");
         require(!direct.constructed_range(denser),
                 "an intersection greater than one quarter exceeds the direct cost allowance");
-        const detail::PagedTableCursor::DenseBigintRange outside{1, 200, 201};
+        constexpr auto beyond = first_key + static_cast<std::int64_t>(count);
+        const detail::PagedTableCursor::DenseBigintRange outside{1, beyond, beyond + 1};
         const auto empty = direct.constructed_range(outside);
         require(empty && empty->live == count && empty->begin == empty->end,
                 "an empty interval retains the complete live count");
@@ -1039,8 +1122,8 @@ void checked_dense_construction(const std::filesystem::path& directory, StorageM
 void hybrid_segment_and_record_pages(const std::filesystem::path& directory) {
     constexpr std::size_t width = 2;
     constexpr std::size_t record_bytes = 8 + 9 * width;
-    constexpr auto slots =
-        (paged::kPagePayloadBytes - paged::kRowPageHeaderBytes) / (paged::kRowPageSlotBytes + record_bytes);
+    constexpr auto slots = (paged::kPagePayloadBytes - paged::kRelativeRowPageHeaderBytes) /
+                           (paged::kRelativeRowPageSlotBytes + record_bytes);
     constexpr auto prefix = slots / 2;
     constexpr auto rows = prefix + slots + 1;
     auto candidate = catalog({"CREATE TABLE ledger (a BIGINT NOT NULL, b BIGINT NOT NULL) STORAGE HYBRID"});
@@ -1226,15 +1309,18 @@ void checked_parallel_segment() {
         [](std::uint64_t ordinal) -> Result<paged::SegmentRowWitness> {
         return paged::SegmentRowWitness{ordinal + 1, 1};
     };
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> scalar_trace;
     const paged::BigintSegmentBlockSource scalar = [&](std::uint64_t ordinal, std::uint32_t column,
                                                        std::span<std::int64_t> output,
                                                        std::span<std::uint64_t>) -> Result<void> {
+        scalar_trace.emplace_back(ordinal, column);
         for (auto& cell : output) {
             cell = value(ordinal++, column);
         }
         return {};
     };
-    const auto encode = [&](const paged::BigintSegmentWorkers* workers) {
+    const auto encode = [&](std::uint64_t count, const paged::BigintSegmentBlockSource& source,
+                            const paged::BigintSegmentWorkers* workers) {
         std::vector<paged::PageImage> pages;
         const paged::SegmentPageAppender append =
             [&](const paged::SegmentPageEncoder& encode_page) -> Result<paged::PageRef> {
@@ -1242,8 +1328,8 @@ void checked_parallel_segment() {
             pages.push_back(take(encode_page(ref)));
             return ref;
         };
-        const auto manifest = take(paged::write_bigint_segment(kDatabase, {1, 1, 1}, rows, columns, witness,
-                                                               scalar, append, workers));
+        const auto manifest = take(paged::write_bigint_segment(kDatabase, {1, 1, 1}, count, columns, witness,
+                                                               source, append, workers));
         require(manifest.id == pages.size(), "segment manifest is emitted after its canonical pages");
         return pages;
     };
@@ -1262,9 +1348,217 @@ void checked_parallel_segment() {
     };
     auto executor = take(concurrency::ParallelExecutor::create(4));
     const paged::BigintSegmentWorkers workers{*executor, group};
-    const auto ordinary = encode(nullptr);
-    require(encode(&workers) == ordinary && groups == 4,
-            "four parallel groups and their scalar tail preserve all canonical page bytes");
+    const auto serial = encode(rows, scalar, nullptr);
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> expected_trace;
+    for (std::uint64_t first = 0; first < rows; first += group_rows) {
+        for (std::uint32_t column = 0; column < width; ++column) {
+            for (auto tile = first; tile < std::min<std::uint64_t>(rows, first + group_rows);
+                 tile += storage::detail::kBigintColumnBlockRows) {
+                expected_trace.emplace_back(tile, column);
+            }
+        }
+    }
+    require(scalar_trace == expected_trace, "serial packing retains every exact ordered source callback");
+    scalar_trace.clear();
+    const auto packed = encode(rows, scalar, &workers);
+    require(serial == packed && groups == 4 &&
+                packed.size() < take(paged::bigint_segment_page_count(rows, width)),
+            "scalar and parallel packing produce the same canonical bytes within the page bound");
+    require(scalar_trace.size() == width && scalar_trace.front().first == rows - 1,
+            "the short tail uses the ordinary checked scalar source");
+    const auto payload = [](const paged::PageImage& image) {
+        const auto header = take(paged::decode_page(image));
+        return std::span{image}.subspan(paged::kPageHeaderBytes, header.payload_size);
+    };
+    const auto u16 = [](std::span<const std::byte> bytes, std::size_t offset) {
+        return std::to_integer<std::size_t>(bytes[offset]) |
+               (std::to_integer<std::size_t>(bytes[offset + 1]) << 8U);
+    };
+    require(payload(serial.back())[4] == std::byte{2}, "the default manifest selects packed group geometry");
+
+    // Busy worker admission falls back to the same scalar pages under the new manifest.
+    scalar_trace.clear();
+    std::vector<paged::PageImage> fallback;
+    success(executor->parallel_for(1, [&](std::size_t) { fallback = encode(rows, scalar, &workers); }));
+    require(fallback == serial && groups == 5 && scalar_trace == expected_trace,
+            "declined worker admission retains exact scalar callbacks and canonical pages");
+
+    const paged::BigintSegmentBlockSource full_width = [](std::uint64_t, std::uint32_t,
+                                                          std::span<std::int64_t> output,
+                                                          std::span<std::uint64_t>) -> Result<void> {
+        for (std::size_t lane = 0; lane < output.size(); ++lane) {
+            output[lane] = lane % 2 == 0 ? std::numeric_limits<std::int64_t>::min()
+                                         : std::numeric_limits<std::int64_t>::max();
+        }
+        return {};
+    };
+    const auto standalone = encode(4 * group_rows, full_width, nullptr);
+    require(standalone.size() == take(paged::bigint_segment_page_count(4 * group_rows, width)) &&
+                payload(standalone.back())[4] == std::byte{2},
+            "full-range values retain one physical page per column and exact conservative admission");
+
+    const auto reader = [](const std::vector<paged::PageImage>& pages, std::size_t& reads) {
+        return paged::SegmentPageReader{[&pages, &reads](paged::PageRef ref, paged::PageKind kind,
+                                                         std::span<std::byte> output) -> Result<void> {
+            require(ref.id != 0 && ref.id <= pages.size() && ref.birth == 1,
+                    "segment callback uses an admitted reference");
+            reads += static_cast<std::size_t>(kind == paged::PageKind::column_block);
+            std::ranges::copy(pages[ref.id - 1], output.begin());
+            return {};
+        }};
+    };
+    const auto anchor = [](const auto& pages) {
+        return paged::Anchor{1, pages.size() + 1, kDatabase, {pages.size() + 1, 1}};
+    };
+    const auto table = [&](const auto& pages) {
+        return paged::TableDescriptor{1,   1, 1, rows, StorageMode::column, {}, {}, {}, {pages.size(), 1},
+                                      rows};
+    };
+    const auto locate = [](std::uint64_t ordinal) {
+        return paged::RowDirectoryEntry{ordinal + 1, 1, paged::SegmentRowLocation{1, ordinal}};
+    };
+    std::size_t ordinary_reads = 0;
+    std::size_t packed_reads = 0;
+    const auto old_read = reader(serial, ordinary_reads);
+    const auto new_read = reader(packed, packed_reads);
+    auto old = take(paged::BigintSegmentReader::open(anchor(serial), table(serial), columns, old_read));
+    auto current = take(paged::BigintSegmentReader::open(anchor(packed), table(packed), columns, new_read));
+    for (const auto ordinal : std::array<std::uint64_t, 4>{0, group_rows, 2 * group_rows - 1, rows - 1}) {
+        require(take(old.row(locate(ordinal))).values == take(current.row(locate(ordinal))).values,
+                "packed groups resolve the same exact rows at full and short group boundaries");
+        const auto point = take(paged::BigintSegmentReader::read_point(anchor(packed), table(packed), columns,
+                                                                       new_read, locate(ordinal)));
+        require(point.values == take(old.row(locate(ordinal))).values,
+                "point scratch and retained packed group views match");
+    }
+    ordinary_reads = 0;
+    packed_reads = 0;
+    success(old.verify_storage());
+    success(current.verify_storage());
+    require(packed_reads == ordinary_reads && packed_reads < 5 * width,
+            "graph verification reads each adjacent packed carrier once");
+
+    const auto found = std::ranges::find_if(packed, [&](const auto& page) {
+        return take(paged::decode_page(page)).kind == paged::PageKind::column_block &&
+               payload(page)[2] == std::byte{'S'};
+    });
+    require(found != packed.end(), "at least one full group has two adjacent prepared columns");
+    const auto carrier_index = static_cast<std::size_t>(found - packed.begin());
+    const auto carrier_header = take(paged::decode_page(*found));
+    const auto carrier = payload(*found);
+    const auto count = u16(carrier, 4);
+    const auto second = 48 + count * 2 + u16(carrier, 48);
+    require(carrier[40] == std::byte{0} && carrier[32] == std::byte{0},
+            "first carrier begins at the first group's first column");
+    auto damaged = packed;
+    auto body = std::vector<std::byte>(carrier.begin(), carrier.end());
+    body[second + 8] = std::byte{2};
+    damaged[carrier_index] =
+        take(paged::encode_page(carrier_header.kind, carrier_header.ref, kDatabase, body));
+    std::size_t damaged_reads = 0;
+    const auto damaged_read = reader(damaged, damaged_reads);
+    auto changed =
+        take(paged::BigintSegmentReader::open(anchor(damaged), table(damaged), columns, damaged_read));
+    require(take(changed.value(locate(0), 0)) == value(0, 0),
+            "a later malformed inner group does not reject the first projected column");
+    rejects(changed.row(locate(0)), ErrorCode::corruption,
+            "a malformed later inner owner rejects at its reached schema coordinate");
+
+    damaged = packed;
+    const auto directory_header = take(paged::decode_page(damaged[damaged.size() - 2]));
+    const auto directory = payload(damaged[damaged.size() - 2]);
+    body.assign(directory.begin(), directory.end());
+    // The first three slots are witnesses. Retarget the second column to a distinct valid PageRef.
+    auto foreign = std::span{body}.subspan(40 + 4 * 16, 8);
+    std::ranges::fill(foreign, std::byte{0});
+    foreign.front() = std::byte{1};
+    damaged[damaged.size() - 2] =
+        take(paged::encode_page(directory_header.kind, directory_header.ref, kDatabase, body));
+    auto mismapped =
+        take(paged::BigintSegmentReader::open(anchor(damaged), table(damaged), columns, damaged_read));
+    rejects(mismapped.value(locate(0), 0), ErrorCode::corruption,
+            "a reached carrier requires its declared exact qualified reference span");
+
+    std::size_t staged = 0;
+    const paged::SegmentPageAppender interrupt =
+        [&](const paged::SegmentPageEncoder& encoder) -> Result<paged::PageRef> {
+        const paged::PageRef ref{staged + 1, 1};
+        auto page = encoder(ref);
+        if (!page) {
+            return std::unexpected(std::move(page.error()));
+        }
+        if (staged == 3) {
+            return paged::page_error(ErrorCode::io, "test carrier transfer failure");
+        }
+        ++staged;
+        return ref;
+    };
+    const auto failed = paged::write_bigint_segment(kDatabase, {1, 1, 1}, rows, columns, witness, scalar,
+                                                    interrupt, &workers);
+    rejects(failed, ErrorCode::io, "failed first carrier transfer leaves only its preceding witnesses");
+    require(staged == 3 && groups == 6, "a failed append does not expose a carrier or reach another group");
+
+    // A later scalar lookahead error stays pending behind both the successful prefix
+    // transfer and the next physical destination's admission.
+    bool allocation_failure = false;
+    std::size_t failed_columns = 0;
+    const paged::BigintSegmentBlockSource later_error = [&](std::uint64_t ordinal, std::uint32_t column,
+                                                            std::span<std::int64_t> output,
+                                                            std::span<std::uint64_t>) -> Result<void> {
+        require(column <= 2, "no scalar source follows the failing column");
+        if (column == 2) {
+            ++failed_columns;
+            if (allocation_failure) {
+                throw std::bad_alloc{};
+            }
+            return paged::page_error(ErrorCode::corruption, "test later column rejection");
+        }
+        for (auto& cell : output) {
+            cell = value(ordinal++, column);
+        }
+        return {};
+    };
+    bool reject_next = false;
+    bool fail_prefix = false;
+    const paged::SegmentPageAppender pending =
+        [&](const paged::SegmentPageEncoder& encoder) -> Result<paged::PageRef> {
+        if (reject_next && staged == 4) {
+            return paged::page_error(ErrorCode::limit, "test next carrier admission limit");
+        }
+        const paged::PageRef ref{staged + 1, 1};
+        auto page = encoder(ref);
+        if (!page) {
+            return std::unexpected(std::move(page.error()));
+        }
+        if (staged == 3) {
+            require(payload(*page)[2] == std::byte{'S'} && u16(payload(*page), 4) == 2,
+                    "the successful prefix precedes the pending third column error");
+            if (fail_prefix) {
+                return paged::page_error(ErrorCode::io, "test preceding carrier transfer failure");
+            }
+        }
+        ++staged;
+        return ref;
+    };
+    const auto write_failed = [&] {
+        staged = 0;
+        failed_columns = 0;
+        return paged::write_bigint_segment(kDatabase, {1, 1, 1}, rows, columns, witness, later_error,
+                                           pending);
+    };
+    rejects(write_failed(), ErrorCode::corruption, "a later scalar failure follows its valid prefix");
+    require(staged == 4 && failed_columns == 1, "the failed lookahead is not read again");
+    reject_next = true;
+    rejects(write_failed(), ErrorCode::limit, "next destination admission precedes its pending error");
+    require(staged == 4 && failed_columns == 1, "admission failure leaves the same private prefix");
+    reject_next = false;
+    fail_prefix = true;
+    rejects(write_failed(), ErrorCode::io, "earlier carrier transfer failure precedes later source error");
+    require(staged == 3 && failed_columns == 1, "a failed prefix transfer emits no carrier");
+    fail_prefix = false;
+    allocation_failure = true;
+    rejects(write_failed(), ErrorCode::limit, "speculative allocation failure follows its valid prefix");
+    require(staged == 4 && failed_columns == 1, "allocation rejection settles the same private prefix");
 }
 
 /// Exact SQL point updates retain the index and untouched record versions across a disjoint rebase.
@@ -1374,6 +1668,7 @@ int main() try {
     stage_sql_successors(scratch.path());
     erase_through_public_sql(scratch.path());
     packed_directory_runs(scratch.path());
+    relative_record_runs(scratch.path());
     checked_dense_construction(scratch.path(), StorageMode::row);
     checked_dense_construction(scratch.path(), StorageMode::column);
     hybrid_segment_and_record_pages(scratch.path());

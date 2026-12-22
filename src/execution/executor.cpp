@@ -1273,10 +1273,144 @@ class PagedJoinRowIds {
 };
 
 /// Own a bounded resident prefix or checked private row frames.
+struct PairFoldColumns {
+    std::size_t group;
+    std::size_t sum;
+};
+
+struct GroupSumProof {
+    std::size_t representative = 0;
+    std::size_t count = 0;
+    std::size_t column = 0;
+    std::int64_t sum = 0;
+    std::size_t first_overflow = 0;
+};
+
+struct TerminalGroupOrder {
+    static constexpr std::size_t kMaxGroups = 16;
+    std::array<const GroupSumProof*, kMaxGroups> groups{};
+    std::size_t size = 0;
+    std::size_t work = 0;
+};
+
 class PagedJoinRows {
     static constexpr unsigned kPairFieldBits = 20;
     static constexpr auto kPairFieldMask = (std::uint64_t{1} << kPairFieldBits) - 1;
     static_assert(kMaxRows <= kPairFieldMask);
+
+    struct PairFold {
+        static constexpr std::size_t kMaxRightRows = TerminalGroupOrder::kMaxGroups;
+        static_assert(std::in_range<std::uint32_t>(kMaxQueryRows));
+
+        struct Bucket {
+            std::int64_t key = 0;
+            GroupSumProof proof;
+        };
+
+        PairFoldColumns columns;
+        std::array<Bucket, kMaxRightRows> buckets{};
+        std::array<std::optional<std::size_t>, kMaxRightRows> by_right{};
+        std::array<std::size_t, kMaxRightRows> insertion_order{};
+        std::array<std::array<std::uint32_t, kMaxRightRows>, kMaxRightRows> repeats{};
+        std::size_t representatives = 0;
+        std::size_t groups = 0;
+        std::size_t count = 0;
+
+        [[nodiscard]] bool record_key(std::size_t right, std::int64_t key) noexcept {
+            if (right >= by_right.size() || by_right[right]) {
+                return false;
+            }
+            std::size_t group = 0;
+            while (group < groups && buckets[group].key != key) {
+                ++group;
+            }
+            if (group == groups) {
+                if (groups == buckets.size()) {
+                    return false;
+                }
+                buckets[group].key = key;
+                buckets[group].proof.column = columns.sum;
+                ++groups;
+            }
+            by_right[right] = group;
+            return true;
+        }
+
+        [[nodiscard]] bool append(std::size_t ordinal, std::size_t right, std::int64_t cell) noexcept {
+            if (right >= by_right.size() || !by_right[right]) {
+                return false;
+            }
+            const auto group = *by_right[right];
+            auto& proof = buckets[group].proof;
+            if (proof.count++ == 0) {
+                assert(representatives < groups);
+                insertion_order[representatives++] = group;
+                proof.representative = ordinal;
+            } else {
+                assert(representatives != 0 && count < kMaxQueryRows);
+                ++repeats[representatives - 1][group];
+            }
+            if (proof.first_overflow == 0) {
+                if (bigint_add_fits(proof.sum, cell)) {
+                    proof.sum += cell;
+                } else {
+                    proof.first_overflow = proof.count;
+                }
+            }
+            ++count;
+            return true;
+        }
+
+        /// Recreate the qualified native map topology only at representative insertions.
+        [[nodiscard]] std::optional<TerminalGroupOrder> ordered_groups(std::size_t budget) const try {
+            TerminalGroupOrder result;
+            const auto less = [&](std::int64_t left, std::int64_t right) {
+                ++result.work;
+                return left < right;
+            };
+            std::map<std::int64_t, const GroupSumProof*, std::remove_cvref_t<decltype(less)>> order(less);
+            std::array<std::size_t, kMaxRightRows> accounted{};
+            for (std::size_t phase = 0; phase < representatives; ++phase) {
+                const auto group = insertion_order[phase];
+                const auto& bucket = buckets[group];
+                auto& inserted = order[bucket.key];
+                if (inserted || bucket.proof.count == 0 || result.work > budget) {
+                    return std::nullopt;
+                }
+                inserted = &bucket.proof;
+                accounted[group] = 1;
+                for (std::size_t repeated = 0; repeated < groups; ++repeated) {
+                    const auto visits = repeats[phase][repeated];
+                    if (visits == 0) {
+                        continue;
+                    }
+                    const auto& existing = buckets[repeated];
+                    const auto before = result.work;
+                    const auto* proof = order[existing.key];
+                    const auto debit = result.work - before;
+                    if (proof != &existing.proof || debit == 0 || result.work > budget ||
+                        visits - 1 > (budget - result.work) / debit ||
+                        visits > proof->count - accounted[repeated]) {
+                        return std::nullopt;
+                    }
+                    result.work += (visits - 1) * debit;
+                    accounted[repeated] += visits;
+                }
+            }
+            for (std::size_t group = 0; group < groups; ++group) {
+                if (accounted[group] != buckets[group].proof.count) {
+                    return std::nullopt;
+                }
+            }
+            for (const auto& entry : order) {
+                result.groups[result.size++] = entry.second;
+            }
+            return result;
+        } catch (const std::bad_alloc&) {
+
+            return std::nullopt;
+        }
+    };
 
     struct PairedRows {
         const PagedJoinRows* left;
@@ -1285,6 +1419,7 @@ class PagedJoinRows {
         std::size_t count = 0;
         mutable std::optional<std::size_t> cached_row{};
         mutable std::pair<std::size_t, std::size_t> cached_pair{};
+        std::optional<PairFold> fold{};
     };
 
   public:
@@ -1328,7 +1463,8 @@ class PagedJoinRows {
     }
 
     /// Borrow completed committed named operands, which outlive this private intermediate.
-    void prefer_pair_storage(const PagedJoinRows& left, const PagedJoinRows& right, std::size_t row_limit) {
+    void prefer_pair_storage(const PagedJoinRows& left, const PagedJoinRows& right, std::size_t row_limit,
+                             std::optional<PairFoldColumns> fold) {
         assert(!override_ && offsets_ && size() == 0 && !point_source_ && !primary_ &&
                row_limit <= max_rows_);
         assert(!left.override_ && !right.override_ && !left.pairs_ && !right.pairs_ &&
@@ -1339,7 +1475,43 @@ class PagedJoinRows {
         }
         if (auto coordinates = PagedSqlCells::open(row_limit)) {
             pairs_.emplace(PairedRows{&left, &right, std::move(*coordinates)});
+            if (fold && right.size() <= PairFold::kMaxRightRows) {
+                pairs_->fold.emplace(PairFold{*fold});
+            }
         }
+    }
+
+    /// Record only keys already checked by the signed resident matcher.
+    void record_fold_key(std::size_t right, std::int64_t key) noexcept {
+        if (pairs_ && pairs_->fold && !pairs_->fold->record_key(right, key)) {
+            pairs_->fold.reset();
+        }
+    }
+
+    [[nodiscard]] bool has_terminal_fold(std::size_t column) const noexcept {
+        return pairs_ && pairs_->fold && pairs_->fold->columns.group == column &&
+               pairs_->fold->count == pairs_->count;
+    }
+
+    [[nodiscard]] std::optional<TerminalGroupOrder> terminal_group_order(std::size_t column,
+                                                                         std::size_t budget) const {
+        if (!platform::has_qualified_comparison_work() || !has_terminal_fold(column)) {
+            return std::nullopt;
+        }
+        return pairs_->fold->ordered_groups(budget);
+    }
+
+    /// Called only after the completed matcher and ordinary group collection.
+    [[nodiscard]] const GroupSumProof& proven_group_sum(std::size_t representative, std::size_t count) const {
+        assert(pairs_ && pairs_->fold && pairs_->fold->count == size());
+        const auto& fold = *pairs_->fold;
+        for (std::size_t group = 0; group < fold.groups; ++group) {
+            const auto& proof = fold.buckets[group].proof;
+            if (proof.count == count && proof.representative == representative) {
+                return proof;
+            }
+        }
+        fail("private JOIN fold differs from group membership", ErrorCode::corruption);
     }
 
     /// Publish an exact pair only after the common JOIN row and cell admission.
@@ -1354,7 +1526,13 @@ class PagedJoinRows {
             !added) {
             throw ExecutionFailure{std::move(added.error())};
         }
-        ++pairs_->count;
+        const auto ordinal = pairs_->count++;
+        if (auto& fold = pairs_->fold) {
+            const auto cell = pairs_->left->cached_bigint(left, fold->columns.sum);
+            if (!cell || !fold->append(ordinal, right, *cell)) {
+                fold.reset();
+            }
+        }
     }
 
     [[nodiscard]] std::optional<std::size_t> ordered_primary() const noexcept {
@@ -1511,6 +1689,27 @@ class PagedJoinRows {
 
   private:
     static constexpr std::size_t kMaxResidentBytes = 128 * 1024;
+
+    /// A matcher may reuse an already checked complete row without faulting any new frame.
+    [[nodiscard]] std::optional<std::int64_t> cached_bigint(std::size_t ordinal,
+                                                            std::size_t column) const noexcept {
+        if (override_ || pairs_ || ordinal >= size() || column >= width_) {
+            return std::nullopt;
+        }
+        if (spool_ && cached_ != ordinal) {
+            return std::nullopt;
+        }
+        if (spool_ && dense_stride_ != 0) {
+            return column < dense_cache_.size() ? std::optional{dense_cache_[column]} : std::nullopt;
+        }
+        const auto& cells = spool_ ? cache_.values : resident_[ordinal].values;
+        if (column < cells.size()) {
+            if (const auto* cell = std::get_if<std::int64_t>(&cells[column])) {
+                return *cell;
+            }
+        }
+        return std::nullopt;
+    }
 
     void admit_row(std::uint64_t row_id) {
         assert(!override_ && !pairs_);
@@ -2366,6 +2565,7 @@ struct GroupRows {
     const PagedGroupRows* paged = nullptr;
     const PagedGroupOrdinals* ordinals = nullptr;
     std::optional<PagedGroupChain> chain{};
+    const GroupSumProof* proven_sum = nullptr;
 
     [[nodiscard]] bool identity() const noexcept {
         return members.empty() && ordinals == nullptr && !chain;
@@ -4300,6 +4500,19 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
             }
             return static_cast<std::int64_t>(context.group->count);
         }
+        if (context.group->proven_sum && node.name == "sum" && operand.kind == Kind::column) {
+            const auto& proof = *context.group->proven_sum;
+            assert(proof.count == context.group->count && proof.count != 0 &&
+                   proof.column == find_column(*context.table, operand.name) &&
+                   proof.first_overflow <= proof.count);
+            static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / kSumWorkPerRow);
+            const auto reached = proof.first_overflow != 0 ? proof.first_overflow : proof.count;
+            consume_work(context, reached * kSumWorkPerRow);
+            if (proof.first_overflow != 0) {
+                fail("BIGINT overflow");
+            }
+            return proof.sum;
+        }
         if (node.name == "count" && operand.kind == Kind::column && context.group->count != 0 &&
             context.group->count <= kMaxRows && depth < kMaxExpressionDepth - 1 &&
             (context.group->identity() ||
@@ -5773,6 +5986,20 @@ class SelectRows {
         }
     }
 
+    /// Consume complete native lanes before the source cursor reuses its scratch.
+    void append(std::span<const std::int64_t> cells, std::size_t bytes) {
+        if (compact_payload_) {
+            compact_payload_->append(cells);
+            return;
+        }
+        Row row;
+        row.values.reserve(cells.size());
+        for (const auto cell : cells) {
+            row.values.emplace_back(cell);
+        }
+        append(std::move(row), bytes);
+    }
+
     /// The two reader slots remain independent while a comparator borrows both spans.
     [[nodiscard]] std::span<const Value> cells(std::size_t ordinal, std::size_t reader) {
         assert(!compact_payload_);
@@ -5901,11 +6128,15 @@ class SelectRows {
               ordinals(std::make_unique_for_overwrite<std::uint32_t[]>(row_capacity)), capacity(row_capacity),
               width(row_width) {}
 
-        void append(const Row& row) {
-            if (size >= capacity || row.values.size() != width) {
+        [[nodiscard]] std::span<std::int64_t> next_cells(std::size_t columns) {
+            if (size >= capacity || columns != width) {
                 fail("compact SQL sort payload exceeds its admitted extent", ErrorCode::corruption);
             }
-            auto output = std::span{values.get(), capacity * width}.subspan(size * width, width);
+            return std::span{values.get(), capacity * width}.subspan(size * width, width);
+        }
+
+        void append(const Row& row) {
+            auto output = next_cells(row.values.size());
             for (std::size_t column = 0; column < width; ++column) {
                 const auto* value = std::get_if<std::int64_t>(&row.values[column]);
                 if (!value) {
@@ -5913,6 +6144,11 @@ class SelectRows {
                 }
                 output[column] = *value;
             }
+            ++size;
+        }
+
+        void append(std::span<const std::int64_t> cells) {
+            std::ranges::copy(cells, next_cells(cells.size()).begin());
             ++size;
         }
 
@@ -6255,6 +6491,14 @@ void copy_base_row(Row& row, const ColumnSegment& base, std::size_t index) {
 
 constexpr auto kDateCellBytes = kCatalogValueTagBytes + sizeof(std::int32_t);
 constexpr auto kDecimalCellBytes = kCatalogBigintCellBytes + 1;
+
+[[nodiscard]] bool is_identity_projection(std::span<const SelectProjection> projections,
+                                          std::size_t width) noexcept {
+    return std::ranges::equal(projections, std::views::iota(std::size_t{0}, width),
+                              [](const SelectProjection& projection, std::size_t column) {
+                                  return !projection.expression && projection.column == column;
+                              });
+}
 
 /// Copy a checked list of direct projection cells through the current input accessor.
 template <typename ReadCell>
@@ -8736,6 +8980,21 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
         const GroupRows group{members, count, scan_workers, nullptr, ordinals};
         const auto representative = count == 0 ? kNoRow : group.row(0);
         append_group(group, representative, statement.where && !ordinals ? &members : nullptr);
+    } else if (const auto order =
+                   input.paged_join && !ranked && group_indices.size() == 1 && !statement.where &&
+                           !statement.having
+                       ? input.paged_join->terminal_group_order(group_indices.front(), work_budget)
+                       : std::nullopt;
+               order) {
+        consume_work(work_budget, order->work);
+        for (const auto* proof : std::span{order->groups}.first(order->size)) {
+            GroupRows group{{}, proof->count};
+            group.proven_sum = proof;
+            append_group(group, proof->representative);
+            if (remaining == std::uint64_t{0}) {
+                break;
+            }
+        }
     } else {
         struct GroupCardinality {
             std::size_t representative = kNoRow;
@@ -8743,15 +9002,17 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
         };
 
         const bool qualified_comparisons = platform::has_qualified_comparison_work();
+        const bool fold_groups = qualified_comparisons && input.paged_join && group_indices.size() == 1 &&
+                                 input.paged_join->has_terminal_fold(group_indices.front());
         const bool summarize_groups =
             qualified_comparisons && !ranked && !statement.having &&
-            std::ranges::all_of(projections, [](const SelectProjection& projection) {
-                if (!projection.expression) {
-                    return true;
-                }
-                const auto* operand = direct_count_operand(*projection.expression);
-                return operand && operand->kind == Kind::star;
-            });
+            (fold_groups || std::ranges::all_of(projections, [](const SelectProjection& projection) {
+                 if (!projection.expression) {
+                     return true;
+                 }
+                 const auto* operand = direct_count_operand(*projection.expression);
+                 return operand && operand->kind == Kind::star;
+             }));
         const auto scan_selected = [&](const auto& accept) {
             if (!statement.where) {
                 for (std::size_t row = first_row; row < *row_count; ++row) {
@@ -8786,7 +9047,11 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
             for (auto& [key, members] : groups) {
                 if constexpr (std::same_as<Membership, GroupCardinality>) {
                     // Bound projections read the first row or the count, so no member span is needed.
-                    const GroupRows group{{}, members.count};
+                    GroupRows group{{}, members.count};
+                    if (fold_groups) {
+                        group.proven_sum =
+                            &input.paged_join->proven_group_sum(members.representative, members.count);
+                    }
                     append_group(group, members.representative);
                 } else {
                     const GroupRows group{members, members.size(), scan_workers};
@@ -8960,6 +9225,9 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
                     GroupRows group{{}, bucket.count};
                     if (!summarize_groups) {
                         group.chain.emplace(paged_groups->chain(bucket.first, bucket.last, bucket.count));
+                    }
+                    if (fold_groups) {
+                        group.proven_sum = &input.paged_join->proven_group_sum(bucket.first, bucket.count);
                     }
                     append_group(group, bucket.first, nullptr, node);
                     return remaining != std::uint64_t{0};
@@ -10025,7 +10293,7 @@ class PreservedRightRows {
 /// Materialize accepted pairs only. All candidate cell reads borrow the retained source tables.
 void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRows& second,
                       SubqueryScope& query, std::size_t* cardinality, PagedJoinRows* paged = nullptr,
-                      bool borrow_named_pairs = false) {
+                      bool borrow_named_pairs = false, std::optional<PairFoldColumns> fold = std::nullopt) {
     const auto& left = stage.left->table();
     const auto& right = stage.right->table();
     const auto kind = stage.source.join.kind;
@@ -10064,9 +10332,16 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
             admit(second, second_count, right.columns.size(), first_count);
         }
     }
+    const auto& keys = stage.keys;
+    constexpr std::size_t kRecentRuns = 16;
+    const bool reuse_small_runs =
+        keys.size() == 1 && second_count != 0 && second_count <= DeltaRows::kRowsPerBlock &&
+        first_count >= DeltaRows::kRowsPerBlock && first_count / second_count >= kRecentRuns &&
+        platform::has_qualified_comparison_work();
     if (borrow_named_pairs) {
         assert(paged && !cardinality && first.paged_join && second.paged_join);
-        paged->prefer_pair_storage(*first.paged_join, *second.paged_join, row_limit);
+        paged->prefer_pair_storage(*first.paged_join, *second.paged_join, row_limit,
+                                   reuse_small_runs ? fold : std::nullopt);
     }
     JoinOutput output{
         stage, left.columns.size() + right.columns.size(), row_limit, work, cardinality, kMaxQueryBytes,
@@ -10075,7 +10350,6 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
     const bool preserve_right = kind == sql::Join::Kind::right || kind == sql::Join::Kind::full;
     PreservedRightRows matched_right{preserve_right ? second_count : 0, second.paged_join != nullptr};
     JoinPair pair{first, second, left.columns.size(), kNoRow, kNoRow};
-    const auto& keys = stage.keys;
     std::vector<std::size_t> sorted;
     std::optional<PagedSqlCells> sorted_pages;
     if (!keys.empty() && first_count != 0) {
@@ -10105,6 +10379,67 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
             }
         };
         const auto match_rows = [&](auto first_right, auto end_right) {
+            // Only the qualified resident signed-key matcher can certify repeated search work.
+            constexpr bool signed_runs =
+                std::same_as<std::invoke_result_t<const FindLeft&, std::size_t>,
+                             std::optional<std::int64_t>> &&
+                std::same_as<decltype(first_right), std::vector<std::size_t>::const_iterator>;
+            struct MatchRun {
+                WorkRange run{};
+                std::size_t lower_work = 0;
+            };
+            struct Lookup {
+                std::optional<std::int64_t> key;
+                MatchRun match;
+            };
+            std::array<Lookup, kRecentRuns> recent{};
+            const auto walk = [&](const auto& probe, const auto& accept) {
+                const auto before_search = work;
+                const auto begin =
+                    std::lower_bound(first_right, end_right, probe, [&](std::size_t other, const auto& key) {
+                        return compare_keys(right_key(other), key) < 0;
+                    });
+                const auto lower_work = before_search - work;
+                auto it = begin;
+                for (; it != end_right; ++it) {
+                    const std::size_t other = *it;
+                    if (compare_keys(right_key(other), probe) != 0) {
+                        break;
+                    }
+                    accept(other);
+                }
+                return MatchRun{{static_cast<std::size_t>(begin - first_right),
+                                 static_cast<std::size_t>(it - first_right)},
+                                lower_work};
+            };
+            const auto match_key = [&](const auto& probe, const auto& accept) {
+                if constexpr (signed_runs) {
+                    if (reuse_small_runs) {
+                        auto& witness = recent[static_cast<std::uint64_t>(probe) % kRecentRuns];
+                        if (witness.key == probe) {
+                            using Difference = std::iter_difference_t<decltype(first_right)>;
+                            const auto& match = witness.match;
+                            assert(match.run.begin <= match.run.end &&
+                                   match.run.end <= static_cast<std::size_t>(end_right - first_right));
+                            auto it = first_right + static_cast<Difference>(match.run.begin);
+                            const auto end = first_right + static_cast<Difference>(match.run.end);
+                            consume_work(work, match.lower_work);
+                            for (; it != end; ++it) {
+                                // Keep the equality debit immediately before the original pair admission.
+                                consume_work(work, 1);
+                                accept(*it);
+                            }
+                            if (end != end_right) {
+                                consume_work(work, 1);
+                            }
+                        } else {
+                            witness = Lookup{probe, walk(probe, accept)};
+                        }
+                        return;
+                    }
+                }
+                static_cast<void>(walk(probe, accept));
+            };
             for (std::size_t row = 0; row < first_count; ++row) {
                 pair.left_row = row;
                 consume_work(work, 1);
@@ -10119,17 +10454,7 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
                 };
                 if (!keys.empty()) {
                     if (const auto probe = find_left(row)) {
-                        const auto begin = std::lower_bound(
-                            first_right, end_right, *probe, [&](std::size_t other, const auto& key) {
-                                return compare_keys(right_key(other), key) < 0;
-                            });
-                        for (auto it = begin; it != end_right; ++it) {
-                            const std::size_t other = *it;
-                            if (compare_keys(right_key(other), *probe) != 0) {
-                                break;
-                            }
-                            accept(other);
-                        }
+                        match_key(*probe, accept);
                     }
                 } else {
                     for (std::size_t other = 0; other < second_count; ++other) {
@@ -10187,7 +10512,8 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
         match_rows(sorted.cbegin(), sorted.cend());
     };
 
-    if (keys.size() == 1 && first_count != 0 && second_count > DeltaRows::kRowsPerBlock &&
+    if (keys.size() == 1 && first_count != 0 &&
+        (second_count > DeltaRows::kRowsPerBlock || reuse_small_runs) &&
         (!cardinality || !admits_parallel_scan(query.scan_workers, first_count)) &&
         stage.types[keys.front().left] == Type::integer &&
         stage.types[pair.left_width + keys.front().right] == Type::integer) {
@@ -10217,6 +10543,18 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
                     return static_cast<int>(lhs > rhs) - static_cast<int>(lhs < rhs);
                 });
         };
+        if (reuse_small_runs) {
+            std::array<std::int64_t, DeltaRows::kRowsPerBlock> right_keys{};
+            enumerate_cached(
+                [&](std::size_t row, std::int64_t value) {
+                    right_keys[row] = value;
+                    if (paged && fold) {
+                        paged->record_fold_key(row, value);
+                    }
+                },
+                [&](std::size_t row) { return right_keys[row]; });
+            return;
+        }
         if (second.paged_join && second_count > PagedSqlCells::kResidentEntries) {
             if (auto right_keys = PagedSqlCells::open(second_count)) {
                 enumerate_cached(
@@ -10351,6 +10689,54 @@ void materialize_relation(RelationPlan& plan, SubqueryScope& query, const Correl
            counts_query_without_rows(plan.statement(), plan.prepared);
 }
 
+/// Bind a direct terminal grouped fold to the original operand lanes before source traversal.
+[[nodiscard]] std::optional<PairFoldColumns> terminal_pair_fold(const PreparedQuery& plan) {
+    using Kind = sql::Expression::Kind;
+    const auto& statement = plan.statement();
+    const auto& prepared = plan.prepared;
+    if (!plan.from || plan.from->source.kind != sql::TableReference::Kind::joined || !plan.captures.empty() ||
+        !plan.dependencies.empty() || !prepared.group_query || prepared.existence ||
+        prepared.group_indices.size() != 1 || !prepared.ranking.slots.empty() || statement.where ||
+        statement.having || statement.distinct || statement.offset || statement.fetch) {
+        return std::nullopt;
+    }
+    const auto& stage = *plan.from;
+    if (!stage.left->base || !stage.right->base || stage.dependent_right || !stage.captures.empty() ||
+        stage.source.join.kind != sql::Join::Kind::inner || stage.keys.size() != 1 || !stage.merges.empty() ||
+        !stage.local.delta.stores_bigints()) {
+        return std::nullopt;
+    }
+    const auto left_width = stage.left->table().columns.size();
+    const auto group = prepared.group_indices.front();
+    if (group != left_width + stage.keys.front().right) {
+        return std::nullopt;
+    }
+    std::optional<std::size_t> sum;
+    for (const auto& projection : prepared.projections) {
+        if (!projection.expression) {
+            if (projection.column != group) {
+                return std::nullopt;
+            }
+            continue;
+        }
+        const auto& expression = *projection.expression;
+        const auto* count = direct_count_operand(expression);
+        if (count && count->kind == Kind::star) {
+            continue;
+        }
+        if (expression->kind != Kind::call || expression->name != "sum" || expression->children.size() != 1 ||
+            expression->children.front()->kind != Kind::column) {
+            return std::nullopt;
+        }
+        const auto column = stage.local.columns.find_ordinal(expression->children.front()->name);
+        if (!column || *column >= left_width || (sum && *column != *sum)) {
+            return std::nullopt;
+        }
+        sum = column;
+    }
+    return sum ? std::optional{PairFoldColumns{group, *sum}} : std::nullopt;
+}
+
 QueryResult execute_query(PreparedQuery& plan, SubqueryScope& query, const CorrelationRow* rows,
                           bool independent_join_operand = false, PagedJoinRows* destination = nullptr);
 
@@ -10358,11 +10744,13 @@ void build_dependent_join(RelationPlan& stage, const InputRows& first, SubqueryS
                           const CorrelationRow* rows, PagedJoinRows* output = nullptr);
 
 void materialize_paged_join(RelationPlan& stage, SubqueryScope& query, const CorrelationRow* rows,
-                            PagedJoinRows* output, std::size_t* cardinality = nullptr);
+                            PagedJoinRows* output, std::size_t* cardinality = nullptr,
+                            std::optional<PairFoldColumns> fold = std::nullopt);
 
 /// Keep named sources available through the statement and scope each private operand result.
 const PagedJoinRows& paged_join_operand(RelationPlan& operand, SubqueryScope& query,
-                                        const CorrelationRow* rows, std::optional<PagedJoinRows>& owner) {
+                                        const CorrelationRow* rows, std::optional<PagedJoinRows>& owner,
+                                        std::optional<PairFoldColumns> fold = std::nullopt) {
     if (operand.base) {
         return query.paged_join->materialize(operand.source.table);
     }
@@ -10371,14 +10759,15 @@ const PagedJoinRows& paged_join_operand(RelationPlan& operand, SubqueryScope& qu
         static_cast<void>(
             execute_query(*operand.derived, query, rows, !rows && !operand.source.lateral, &*owner));
     } else {
-        materialize_paged_join(operand, query, rows, &*owner);
+        materialize_paged_join(operand, query, rows, &*owner, nullptr, fold);
     }
     return *owner;
 }
 
 /// Keep child page owners through the ordinary matcher, then retire temporary stages.
 void materialize_paged_join(RelationPlan& stage, SubqueryScope& query, const CorrelationRow* rows,
-                            PagedJoinRows* output, std::size_t* cardinality) {
+                            PagedJoinRows* output, std::size_t* cardinality,
+                            std::optional<PairFoldColumns> fold) {
     assert(query.paged_join && stage.left && stage.right);
     if (cardinality && stage.left->base && stage.right->base && !stage.condition && stage.keys.empty()) {
         const auto left = query.paged_join->count(stage.left->source.table);
@@ -10403,7 +10792,8 @@ void materialize_paged_join(RelationPlan& stage, SubqueryScope& query, const Cor
                                         stage.merges.empty() && stage.local.delta.stores_bigints() &&
                                         !query.paged_join->overrides(stage.left->source.table) &&
                                         !query.paged_join->overrides(stage.right->source.table);
-        build_join_stage(stage, first, second, query, cardinality, output, borrow_named_pairs);
+        build_join_stage(stage, first, second, query, cardinality, output, borrow_named_pairs,
+                         borrow_named_pairs ? fold : std::nullopt);
     }
 }
 
@@ -10567,32 +10957,34 @@ prepare_complete_join_range(const PagedTableCursor& cursor, const std::string& n
 }
 
 /// Copy the complete selected cells only after exact construction and independent work admission.
-[[nodiscard]] bool collect_constructed_join_range(PagedTableCursor& cursor,
-                                                  const PagedTableCursor::DenseBigintRange& range,
-                                                  PagedTableCursor::ConstructedRange window,
-                                                  std::span<const SelectProjection> projections,
-                                                  std::size_t work, PagedJoinRows& candidates,
-                                                  PagedJoinRange& retained) {
+[[nodiscard]] bool transfer_constructed_join_range(const PagedTableCursor& cursor,
+                                                   const PagedTableCursor::DenseBigintRange& range,
+                                                   PagedTableCursor::ConstructedRange window,
+                                                   std::span<const SelectProjection> projections,
+                                                   std::size_t& work, PagedJoinRows& destination,
+                                                   PagedJoinRange& retained) {
     const WorkRange matches{0, window.end - window.begin};
     if (!DirectWindowPlan::admit(matches, matches, projections.size(), 0,
                                  independent_range_work(window.live, matches.end), work)) {
         return false;
     }
-    const auto selected = cursor.read_constructed_range(range, window);
-    if (!selected) {
+    auto selected = cursor.read_constructed_range(range, window);
+    if (!selected || selected->size() != matches.end ||
+        !charge_projected_join_range(window.live, selected->size(), projections.size(), work)) {
         return false;
     }
     retained.live = window.live;
-    for (const auto& row : *selected) {
-        Row projected;
-        projected.values.reserve(projections.size());
-        for (const auto& projection : projections) {
-            projected.values.push_back(row.values[projection.column]);
-        }
-        candidates.append(std::move(projected));
+    const bool identity = is_identity_projection(projections, cursor.schema().columns.size());
+    for (auto& row : *selected) {
         for (const auto& cell : row.values) {
             assert(retained.values.size() < retained.values.capacity());
             retained.values.push_back(std::get<std::int64_t>(cell));
+        }
+        if (identity) {
+            destination.append(std::move(row));
+        } else {
+            destination.append(gather_direct_projection(
+                projections, [&](std::size_t column) -> const Value& { return row.values[column]; }));
         }
     }
     return true;
@@ -10676,38 +11068,55 @@ bool try_projected_join_range(const PreparedQuery& plan, SubqueryScope& query, P
                                   destination)) {
         return true;
     }
-    auto cursor = query.paged_join->open_projected_operand(name);
     constexpr auto projection_mode = PagedTableCursor::BigintProjection::include_row_records;
+    const auto* source = query.paged_join->projected_source(name);
+    if (!source || !source->supports_projected_bigints(projection_mode) ||
+        !source->schema().primary_key_columns.empty()) {
+        return false;
+    }
+    const auto narrow =
+        bounded_dense_bigint_range(range->column, *bounds, range->lower_inclusive, range->upper_inclusive);
+    const auto transfer = [&](const PagedTableCursor& cursor, PagedTableCursor::ConstructedRange window) {
+        assert(narrow);
+        auto retained =
+            prepare_complete_join_range(cursor, name, epoch, *range, *bounds, *narrow, width, true);
+        if (!retained || !transfer_constructed_join_range(cursor, *narrow, window, prepared.projections,
+                                                          query.work, destination, *retained)) {
+            return false;
+        }
+        cache.entries[cache.next].emplace(std::move(*retained));
+        cache.next = (cache.next + 1) % PagedJoinRangeCache::kMaxEntries;
+        return true;
+    };
+    const auto construction = narrow ? source->constructed_range(*narrow) : std::nullopt;
+    if (construction && transfer(*source, *construction)) {
+        return true;
+    }
+    auto cursor = query.paged_join->open_projected_operand(name);
     if (!cursor || !cursor->supports_projected_bigints(projection_mode) ||
         !cursor->schema().primary_key_columns.empty()) {
         return false;
     }
-    if (const auto narrow = bounded_dense_bigint_range(range->column, *bounds, range->lower_inclusive,
-                                                       range->upper_inclusive)) {
-        const auto construction = cursor->constructed_range(*narrow);
-        auto retained = prepare_complete_join_range(*cursor, name, epoch, *range, *bounds, *narrow, width,
-                                                    construction.has_value());
-        if (retained) {
-            PagedJoinRows candidates{width, kMaxQueryBytes, kMaxQueryRows};
-            const bool constructed =
-                construction &&
-                collect_constructed_join_range(*cursor, *narrow, *construction, prepared.projections,
-                                               query.work, candidates, *retained);
-            if (constructed || cursor->consolidated_rows() == 0) {
-                if (!constructed && !collect_complete_join_range(*cursor, *narrow, prepared.projections,
-                                                                 candidates, *retained)) {
-                    return false;
-                }
-                if (!charge_projected_join_range(retained->live, candidates.size(), width, query.work)) {
-                    return false;
-                }
-                for (std::size_t ordinal = 0; ordinal < candidates.size(); ++ordinal) {
-                    destination.append(candidates.read_row(ordinal));
-                }
-                cache.entries[cache.next].emplace(std::move(*retained));
-                cache.next = (cache.next + 1) % PagedJoinRangeCache::kMaxEntries;
+    if (narrow) {
+        if (!construction) {
+            if (const auto fresh = cursor->constructed_range(*narrow); fresh && transfer(*cursor, *fresh)) {
                 return true;
             }
+        }
+        auto retained = prepare_complete_join_range(*cursor, name, epoch, *range, *bounds, *narrow, width);
+        if (retained) {
+            assert(cursor->consolidated_rows() == 0);
+            PagedJoinRows candidates{width, kMaxQueryBytes, kMaxQueryRows};
+            if (!collect_complete_join_range(*cursor, *narrow, prepared.projections, candidates, *retained) ||
+                !charge_projected_join_range(retained->live, candidates.size(), width, query.work)) {
+                return false;
+            }
+            for (std::size_t ordinal = 0; ordinal < candidates.size(); ++ordinal) {
+                destination.append(candidates.read_row(ordinal));
+            }
+            cache.entries[cache.next].emplace(std::move(*retained));
+            cache.next = (cache.next + 1) % PagedJoinRangeCache::kMaxEntries;
+            return true;
         }
     }
     std::vector<std::size_t> lanes{range->column};
@@ -10992,7 +11401,8 @@ QueryResult execute_query(PreparedQuery& plan, SubqueryScope& query, const Corre
                 materialize_paged_join(*plan.from, query, rows, nullptr, &cardinality);
                 return {.cardinality = cardinality};
             }
-            return {.rows = &paged_join_operand(*plan.from, query, rows, paged_input)};
+            return {.rows = &paged_join_operand(*plan.from, query, rows, paged_input,
+                                                rows ? std::nullopt : terminal_pair_fold(plan))};
         }
         if (!plan.from) {
             return {};
@@ -12509,6 +12919,73 @@ void replay_paged_ordered_window(const PagedOrderedRange& cached, QueryResult& r
     }
 }
 
+/// Settle a direct ascending short-key range only after its complete ordinary SQL admission.
+[[nodiscard]] bool try_observed_text_window(PagedTableCursor& cursor, const PreparedSelect& prepared,
+                                            const Table& table, const sql::Select& statement,
+                                            std::span<const Value> parameters, std::size_t& work,
+                                            QueryResult& result, QueryPageState* page_state) {
+    if (prepared.group_query || !prepared.group_indices.empty() || !prepared.ranking.slots.empty() ||
+        prepared.streaming || prepared.bindings.correlation_rows || statement.distinct ||
+        prepared.sort_keys.size() != 1 || prepared.sort_keys.front().descending ||
+        std::ranges::any_of(prepared.projections, &SelectProjection::expression)) {
+        return false;
+    }
+    const auto primary = cursor.indexed_primary_column();
+    if (!primary || table.columns[*primary].type != SqlType::text ||
+        prepared.projections[prepared.sort_keys.front().index].column != *primary) {
+        return false;
+    }
+    const auto range = bind_select_range(table, statement.where, parameters);
+    const auto* bounds = range ? std::get_if<BoundSelectRange::TextBounds>(&range->endpoints) : nullptr;
+    if (!bounds || range->column != *primary) {
+        return false;
+    }
+    auto selected = cursor.read_observed_text_range(
+        range->column, {*bounds->lower, *bounds->upper, range->lower_inclusive, range->upper_inclusive});
+    if (!selected) {
+        cursor.observe_text_order(range->column);
+        return false;
+    }
+    static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / BoundSelectRange::kWork);
+    const WorkRange candidates{0, selected->rows.size()};
+    const auto output = slice_window(candidates, prepared.offset, prepared.remaining);
+    const auto window = DirectWindowPlan::admit(candidates, output, prepared.projections.size(), 1,
+                                                selected->live * BoundSelectRange::kWork, work);
+    if (!window) {
+        return false;
+    }
+    std::size_t byte_allowance = kMaxQueryBytes;
+    for (const auto& row : selected->rows) {
+        for (const auto& projection : prepared.projections) {
+            const auto bytes = result_cell_bytes(row.values[projection.column]);
+            if (bytes > byte_allowance) {
+                return false;
+            }
+            byte_allowance -= bytes;
+        }
+    }
+    const bool identity_projection = is_identity_projection(prepared.projections, table.columns.size());
+    consume_work(work, window->total_work());
+    auto* destination = page_state ? &page_state->start(prepared.projections.size()) : nullptr;
+    if (!destination) {
+        result.rows.reserve(output.end - output.begin);
+    }
+    for (auto ordinal = output.begin; ordinal < output.end; ++ordinal) {
+        auto& source = selected->rows[ordinal];
+        auto row = identity_projection ? std::move(source)
+                                       : gather_direct_projection(prepared.projections,
+                                                                  [&](std::size_t column) -> const Value& {
+                                                                      return source.values[column];
+                                                                  });
+        if (destination) {
+            destination->append(std::move(row));
+        } else {
+            result.rows.push_back(std::move(row));
+        }
+    }
+    return true;
+}
+
 /// Capture the checked resident slice before a page destination takes its row owners.
 void retain_paged_ordered_window(std::optional<PagedOrderedRange>& pending, const SelectRows& staged,
                                  std::span<const Row> rows, std::size_t work) {
@@ -12568,6 +13045,11 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
     std::optional<PagedTextPrimaryGap> pending_text_gap;
     if (remaining != std::uint64_t{0}) {
         std::size_t work = kStatementWorkBudget;
+        if (parameter_count == parameters.size() &&
+            try_observed_text_window(cursor, prepared, table, statement, parameters, work, result,
+                                     page_state)) {
+            return result;
+        }
         std::optional<PagedOrderedRangeKey> ordered_key;
         if (parameter_count == parameters.size()) {
             ordered_key = bind_paged_ordered_window(cursor, epoch, prepared, table, statement, parameters);
@@ -12596,8 +13078,17 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
         auto offset = prepared.offset;
         auto* destination = page_state ? &page_state->start(result.columns.size()) : nullptr;
         const bool direct = destination && !statement.distinct && prepared.streaming;
-        SelectRows staged_rows{result.rows, statement.distinct || !prepared.streaming, prepared.sort_keys,
-                               destination, direct};
+        const bool complete_identity = !statement.where && !statement.distinct && !prepared.group_query &&
+                                       prepared.group_indices.empty() && !ranked &&
+                                       !prepared.bindings.correlation_rows &&
+                                       is_identity_projection(prepared.projections, table.columns.size());
+        const bool owns_complete_order =
+            complete_identity && !page_state && !prepared.streaming && !statement.offset &&
+            !statement.fetch && platform::has_qualified_comparison_work() &&
+            std::ranges::any_of(table.columns, [](const Column& c) { return c.type == SqlType::text; });
+        SelectRows staged_rows{result.rows,
+                               !owns_complete_order && (statement.distinct || !prepared.streaming),
+                               prepared.sort_keys, destination, direct};
         if (!prepared.streaming && !prepared.sort_keys.empty() && !statement.distinct && !statement.where &&
             !prepared.group_query && prepared.group_indices.empty() && !ranked &&
             cursor.row_id_high_water() > PagedSqlCells::kResidentEntries &&
@@ -12616,9 +13107,13 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
             const auto capacity = std::min(kMaxQueryRows, kMaxQueryCells / prepared.projections.size());
             distinct_rows.emplace(DistinctRowOrder{staged_rows, work}, capacity, true);
         }
-        const auto record_row = [&](Row&& row, std::size_t row_bytes, DistinctIndex::Hint hint) {
+        const auto record_row =
+            [&]<typename Payload>(Payload&& row, std::size_t row_bytes, DistinctIndex::Hint hint)
+            requires(std::same_as<std::remove_cvref_t<Payload>, Row> ||
+                     std::same_as<std::remove_cvref_t<Payload>, std::span<const std::int64_t>>)
+        {
             result_bytes += row_bytes;
-            staged_rows.append(std::move(row), result_bytes);
+            staged_rows.append(std::forward<Payload>(row), result_bytes);
             if (distinct_rows) {
                 distinct_rows->insert(hint, staged_rows.size() - 1);
             }
@@ -12681,13 +13176,12 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
         if (projected && bigint) {
             bigint->column = find_column(table, cursor.schema().columns[bigint->column].name);
         }
-        const bool owns_identity_row =
-            !projected && !statement.where && !statement.distinct && !prepared.group_query &&
-            prepared.group_indices.empty() && !ranked && !prepared.bindings.correlation_rows &&
-            std::ranges::equal(prepared.projections, std::views::iota(std::size_t{0}, table.columns.size()),
-                               [](const SelectProjection& projection, std::size_t column) {
-                                   return !projection.expression && projection.column == column;
-                               });
+        const bool owns_identity_row = !projected && complete_identity;
+        assert(!owns_complete_order || owns_identity_row);
+        const bool dense_identity_row =
+            owns_identity_row && cursor.row_id_high_water() >= DeltaRows::kRowsPerBlock &&
+            table.columns.size() <= storage::paged::kMaxInlineBigintRowColumns &&
+            cursor.supports_projected_bigints(PagedTableCursor::BigintProjection::include_row_records);
         const auto next = paged_row_reader(projected);
         const bool unary_grouping = projected && grouping_column && table.columns.size() == 1 &&
                                     prepared.group_indices.front() == 0 && !statement.where;
@@ -13102,6 +13596,23 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                             project();
                         }
                     }
+                }
+            }
+        } else if (dense_identity_row) {
+            static_assert(kMaxQueryCells <= kMaxQueryBytes / kCatalogBigintCellBytes);
+            std::array<std::int64_t, storage::paged::kMaxInlineBigintRowColumns> scratch{};
+            const auto cells = std::span{scratch}.first(table.columns.size());
+            while (checked_result(cursor.next_dense_bigints(cells))) {
+                if (prepared.streaming && offset != 0) {
+                    --offset;
+                    continue;
+                }
+                admit_select_row(staged_rows.size(), cells.size());
+                // Cell admission proves that all fixed-size result bytes fit before the bulk debit.
+                consume_work(work, cells.size());
+                record_row(std::span<const std::int64_t>{cells}, cells.size() * kCatalogBigintCellBytes, {});
+                if (remaining == std::uint64_t{0}) {
+                    break;
                 }
             }
         } else if (owns_identity_row) {

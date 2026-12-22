@@ -1,0 +1,30 @@
+First integrated campaign rejected by source inventory at completion; no accepted outcome written.
+Every original attested source hash still matches. Added untracked synchronization copies:
+src/catalog/paged_catalog_reader 2.cpp
+src/catalog/paged_catalog_reader 2.hpp
+src/catalog/paged_catalog_writer 2.cpp
+src/execution/executor 2.cpp
+src/platform/inline_bigint_tags 2.cpp
+src/storage/paged/file 2.cpp
+src/storage/paged/file 2.hpp
+src/storage/paged/inline_bigint_tags 2.hpp
+src/storage/paged/overflow 2.cpp
+src/storage/paged/replay 2.cpp
+src/storage/paged/replay 2.hpp
+src/storage/paged/row_values 2.cpp
+src/storage/paged/row_values 2.hpp
+Preintegration observations for diagnosis only. This candidate was also superseded by rejecting sparse WAL and admitting consolidated TEXT with a row-only manifest.
+mixed delta completed_writes_with_checkpoint_per_second 59.7541025686976 60.784437488117234 242.4342667138464 paired_ratio 1.001687647610226
+mixed delta process_cpu_system_ns 31311000 35377000 8663000 paired_ratio 1.1298585161764236
+mixed delta process_disk_write_bytes 8519680 8519680 462848 paired_ratio 1.0
+mixed consolidated completed_writes_with_checkpoint_per_second 63.45189718218096 59.87222432859152 242.4342667138464 paired_ratio 0.9544608775707969
+mixed consolidated process_cpu_system_ns 27436000 34014000 8663000 paired_ratio 1.2534626038781163
+mixed consolidated process_disk_write_bytes 8519680 8519680 462848 paired_ratio 1.0
+crud delta process_cpu_system_ns 1352309000 1387467000 347435000 paired_ratio 1.0271416134391074
+crud delta process_disk_write_bytes 260329472 264486912 12304384 paired_ratio 1.015938448951335
+crud delta single_update_median_ns 18232812.5 18264541.5 11909458.5 paired_ratio 1.020931128550438
+crud consolidated process_cpu_system_ns 1333994000 1429694000 347435000 paired_ratio 1.0415697119552627
+crud consolidated process_disk_write_bytes 260907008 264994816 12304384 paired_ratio 1.0157155192715284
+crud consolidated single_update_median_ns 17516666.5 17536062.5 11909458.5 paired_ratio 0.9952515162051722
+text delta text_range_median_ns 3276458.5 69875.0 17812.5 paired_ratio 0.021326380297507202
+text consolidated text_range_median_ns 3049375.0 2963166.5 17812.5 paired_ratio 0.9769828243492519

@@ -223,6 +223,22 @@ static_assert(catalog_extent_laws());
 
 using PagedPublication = concurrency::ImmutablePublication<detail::PagedSqlGeneration>;
 
+/// Keep one durable writer across preparation, optional shared-read transport and publication.
+class PagedWriteAccess {
+  public:
+    explicit PagedWriteAccess(detail::DatabaseState& database)
+        : writer_(database.writer_mutex), gate_(database.commit_mutex) {}
+
+    /// The file may borrow this gate only through its synchronous checked transport.
+    [[nodiscard]] std::unique_lock<std::shared_mutex>& gate() noexcept {
+        return gate_;
+    }
+
+  private:
+    const std::lock_guard<std::mutex> writer_;
+    std::unique_lock<std::shared_mutex> gate_;
+};
+
 struct PreparedPagedGeneration {
     std::shared_ptr<detail::PagedSqlGeneration> owner;
     PagedPublication::Prepared node;
@@ -248,7 +264,8 @@ struct PreparedPagedGeneration {
 
 /// Publish compatible writes and release the context only after a terminal outcome.
 [[nodiscard]] Result<void> publish_paged_mutation(detail::DatabaseState& database,
-                                                  const detail::PagedCatalogCommitPlan& plan);
+                                                  const detail::PagedCatalogCommitPlan& plan,
+                                                  PagedWriteAccess& access);
 
 [[nodiscard]] Result<void> publish(std::unique_ptr<detail::TransactionState>& context) {
     assert(context);
@@ -257,7 +274,7 @@ struct PreparedPagedGeneration {
     const auto owner = transaction.database;
     auto& database = *owner;
     if (transaction.paged_working && !transaction.paged_working->empty()) {
-        const std::lock_guard lock(database.commit_mutex);
+        PagedWriteAccess access(database);
         if (auto healthy = require_healthy_database(&database); !healthy) {
             return healthy;
         }
@@ -271,7 +288,7 @@ struct PreparedPagedGeneration {
             }
             return std::unexpected(std::move(plan.error()));
         }
-        if (auto committed = publish_paged_mutation(database, plan->plan); !committed) {
+        if (auto committed = publish_paged_mutation(database, plan->plan, access); !committed) {
             if (committed.error().code == ErrorCode::indeterminate) {
                 context.reset();
             }
@@ -856,14 +873,16 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
 
 /// Acknowledge one prepared mutation and publish only its checked durable generation.
 [[nodiscard]] Result<void> publish_paged_mutation(detail::DatabaseState& database,
-                                                  const detail::PagedCatalogCommitPlan& plan) {
+                                                  const detail::PagedCatalogCommitPlan& plan,
+                                                  PagedWriteAccess& access) {
     auto prepared = prepare_paged_generation();
     if (!prepared) {
         return std::unexpected(std::move(prepared.error()));
     }
-    if (auto committed =
-            detail::publish_paged_catalog(*database.file, plan, &database.paged_reads[0].scalar.bindings);
-        !committed) {
+    auto committed = detail::publish_paged_catalog(*database.file, plan,
+                                                   &database.paged_reads[0].scalar.bindings, &access.gate());
+    assert(access.gate().owns_lock());
+    if (!committed) {
         if (committed.error().code == ErrorCode::indeterminate) {
             database.poisoned.store(true, std::memory_order_release);
         }
@@ -900,7 +919,7 @@ current_paged_catalog_extent(detail::DatabaseState& database, const storage::pag
                                                                   const sql::Insert& statement,
                                                                   std::span<const Value> parameters) {
     auto& database = *transaction.database;
-    const std::lock_guard lock(database.commit_mutex);
+    PagedWriteAccess access(database);
     if (auto healthy = require_healthy_database(&database); !healthy) {
         return std::unexpected(std::move(healthy.error()));
     }
@@ -974,7 +993,7 @@ current_paged_catalog_extent(detail::DatabaseState& database, const storage::pag
     if (!plan) {
         return std::unexpected(plan.error());
     }
-    if (auto published = publish_paged_mutation(database, *plan); !published) {
+    if (auto published = publish_paged_mutation(database, *plan, access); !published) {
         return std::unexpected(std::move(published.error()));
     }
     cached.anchor = plan->target();
@@ -995,7 +1014,7 @@ current_paged_catalog_extent(detail::DatabaseState& database, const storage::pag
                                                                   const sql::CreateTable& statement,
                                                                   std::span<const Value> parameters) {
     auto& database = *transaction.database;
-    const std::lock_guard lock(database.commit_mutex);
+    PagedWriteAccess access(database);
     if (auto healthy = require_healthy_database(&database); !healthy) {
         return std::unexpected(std::move(healthy.error()));
     }
@@ -1051,7 +1070,7 @@ current_paged_catalog_extent(detail::DatabaseState& database, const storage::pag
     if (!plan) {
         return std::unexpected(plan.error());
     }
-    if (auto published = publish_paged_mutation(database, *plan); !published) {
+    if (auto published = publish_paged_mutation(database, *plan, access); !published) {
         return std::unexpected(std::move(published.error()));
     }
     cached.tables.insert(cached.tables.begin() + static_cast<std::ptrdiff_t>(index),
@@ -1071,7 +1090,7 @@ template <typename Mutation>
                                                                     const Mutation& statement,
                                                                     std::span<const Value> parameters) {
     auto& database = *transaction.database;
-    const std::lock_guard lock(database.commit_mutex);
+    PagedWriteAccess access(database);
     if (auto healthy = require_healthy_database(&database); !healthy) {
         return std::unexpected(std::move(healthy.error()));
     }
@@ -1091,7 +1110,7 @@ template <typename Mutation>
     if (!*plan) {
         return std::nullopt;
     }
-    if (auto published = publish_paged_mutation(database, **plan); !published) {
+    if (auto published = publish_paged_mutation(database, **plan, access); !published) {
         return std::unexpected(std::move(published.error()));
     }
     static_assert(std::is_nothrow_move_constructible_v<QueryResult>);
@@ -1161,7 +1180,7 @@ template <typename Mutation>
     }
     const auto& table = std::visit([](const auto& ast) -> const std::string& { return ast.table; }, parsed);
     if (transaction->paged_snapshot) {
-        const std::lock_guard lock(transaction->database->commit_mutex);
+        PagedWriteAccess access(*transaction->database);
         if (auto ready = prepare_paged_working(*transaction); !ready) {
             return std::unexpected(std::move(ready.error()));
         }
@@ -1893,7 +1912,7 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
     if (state_ && state_->paged_sql && state_->enable_paged_consolidation) {
         std::optional<detail::PagedConsolidationPlan> staged;
         {
-            const std::lock_guard lock(state_->commit_mutex);
+            PagedWriteAccess access(*state_);
             if (auto healthy = require_healthy_database(state_.get()); !healthy) {
                 return healthy;
             }
@@ -1910,7 +1929,7 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
             detail::consolidation_testing::observe_before_commit();
 #endif
-            const std::lock_guard lock(state_->commit_mutex);
+            PagedWriteAccess access(*state_);
             if (auto healthy = require_healthy_database(state_.get()); !healthy) {
                 return healthy;
             }
@@ -1924,7 +1943,7 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
             if (!plan) {
                 return std::unexpected(std::move(plan.error()));
             }
-            auto committed = publish_paged_mutation(*state_, *plan);
+            auto committed = publish_paged_mutation(*state_, *plan, access);
             auto& extent = state_->paged_catalog_extent;
             if (committed && extent && extent->anchor == plan->base()) {
                 extent->anchor = plan->target();
@@ -1938,7 +1957,7 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
     }
     auto& context = *transaction->state_;
     if (context.paged_snapshot) {
-        const std::lock_guard lock(state_->commit_mutex);
+        PagedWriteAccess access(*state_);
         if (auto ready = prepare_paged_working(context); !ready) {
             return ready;
         }
@@ -1966,7 +1985,7 @@ Result<std::size_t> Database::reclaim_pages() const try {
     if (auto healthy = require_healthy_database(state_.get()); !healthy) {
         return std::unexpected(std::move(healthy.error()));
     }
-    const std::lock_guard lock(state_->commit_mutex);
+    PagedWriteAccess access(*state_);
     if (auto healthy = require_healthy_database(state_.get()); !healthy) {
         return std::unexpected(std::move(healthy.error()));
     }

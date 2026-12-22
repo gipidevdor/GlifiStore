@@ -36,7 +36,7 @@ are separate properties with no current guarantee.
 | `SpscQueue<T, Capacity>` | One producer, one consumer; endpoints quiescent for destruction or reassignment | Fixed payload storage; constant cursor work per attempt; native index atomics checked separately |
 | `ImmutablePublication<T>` | One serialized publisher; concurrent acquisition; immutable shared snapshot values | Database uses 128 acquisition slots and 16 validation attempts; `busy` on exhaustion |
 | Database readers | Shared database state, separate thread-confined transactions | Pin acquisition and in-memory SELECT evaluation proceed without the commit mutex. Durable SELECTs admit a bounded private cache lane and shared file ownership. |
-| Database writers | One commit mutex and private transaction working state | Serialized table-dependency validation, merge, I/O and publication; disjoint-table writers may both commit |
+| Database writers | One writer authority and private transaction working state | Serialized dependency validation, merge and publication. Durable writers can release shared/exclusive file access during an admitted immutable-root transport. |
 | `ParallelExecutor` | One admitted batch; owned workers, borrowed callback batch until completion | Bounded participants; blocking control plane; busy before callbacks |
 
 The 128 publication slots limit simultaneous pin-acquisition handshakes, not active
@@ -107,8 +107,10 @@ operations have no formal lock-free guarantee.
 
 ## Database publication and failures
 
-One commit mutex serializes dependency comparison, preparation, durable
-commit and publication. The owner prepares the successor before committing
+The commit mutex serializes dependency comparison, preparation and publication.
+Durable writers additionally retain a writer mutex throughout the operation,
+including an [admitted transport window](models/v3-durable-read-overlap.md)
+where the file gate can serve shared SELECTs. The owner prepares the successor before committing
 persistence. In memory, a matching generation can use the private catalog
 with a metadata restoration guard. A stale disjoint writer builds a private
 merge. In file mode the writer prepares changed table roots against the
@@ -138,7 +140,8 @@ evaluation begins. A transaction keeps that pin across statements and
 writing transactions validate table dependencies at commit.
 [Concurrent writers](../adr/0013-concurrent-table-writers.md) ·
 [Durable snapshots](models/v3-durable-sql-snapshots.md) ·
-[Concurrent V3 SELECT](models/v3-concurrent-select.md)
+[Concurrent V3 SELECT](models/v3-concurrent-select.md) ·
+[Durable read overlap](models/v3-durable-read-overlap.md)
 
 ## Read and mutation ownership
 
@@ -216,8 +219,8 @@ Caller-side callable construction, error construction and other standard allocat
 are not declared nonthrowing. Complete translation of allocation exceptions at every public boundary
 remains unverified; the Result contract is not an exception-free implementation claim.
 
-Consolidation assigns independent column outputs. Each job copies values from
-its column of the stable base and delta rows.
+Resident column construction assigns independent column outputs.
+Each job copies values from its column of the stable base and delta rows.
 The default admits one eligible table at a time. The optional
 `enable_catalog_wide_consolidation` batches columns from all eligible tables
 and joins every job before installing the segments. The caller commits once.
@@ -225,6 +228,9 @@ See the [catalog-wide consolidation model](models/catalog-wide-consolidation.md)
 The default-enabled `enable_parallel_consolidation_ranges` fills disjoint row ranges
 of tall columns when there are fewer columns than available participants. See
 the [consolidation range model](models/parallel-consolidation-ranges.md).
+The durable [paged consolidation model](models/v3-paged-consolidation.md)
+also admits a logical row-backed placement that retains the checked prior
+data graph without a column construction batch.
 
 Optional `enable_parallel_queries` partitions the materialized input into row
 ranges. The default cutoffs are 256 base rows and 4,096 base cells. An eligible

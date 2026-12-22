@@ -27,8 +27,9 @@ constexpr std::size_t kWalFrameCrcOffset = 16;
 constexpr std::size_t kWalFooterCrcOffset = 28;
 constexpr std::size_t kRootBodyBytes = 72;
 constexpr std::size_t kPreviousRootBytes = 16;
+constexpr std::size_t kPreviousAnchorBytes = 32;
 constexpr std::size_t kMaxRootBodyBytes =
-    kRootBodyBytes + kRootCreditLimit * sizeof(std::uint64_t) + kPreviousRootBytes;
+    kRootBodyBytes + kRootCreditLimit * sizeof(std::uint64_t) + kPreviousAnchorBytes;
 static_assert(kMaxRootBodyBytes <= kPagePayloadBytes);
 static_assert(kPagePayloadBytes <= std::numeric_limits<std::uint32_t>::max());
 
@@ -190,6 +191,15 @@ template <typename Checksum>
         (root.generation == 1 || root.previous_root.birth != root.generation - 1)) {
         return false;
     }
+    if (anchor.mode == AnchorMode::alternating) {
+        const Anchor predecessor{root.generation - 1, root.previous_high_water, anchor.identity,
+                                 root.previous_root, root.previous_mode};
+        if (!valid_anchor(predecessor) || predecessor.high_water > anchor.high_water) {
+            return false;
+        }
+    } else if (root.previous_high_water != 0 || root.previous_mode != AnchorMode::mirrored) {
+        return false;
+    }
     const std::array refs{anchor.root, root.catalog, root.reusable, root.retirement, root.previous_root};
     for (std::size_t index = 1; index < refs.size(); ++index) {
         const auto ref = refs[index];
@@ -219,6 +229,7 @@ template <typename Checksum>
 [[nodiscard]] bool valid_wal_header(const WalHeader& header) noexcept {
     return valid_anchor(header.base) && valid_anchor(header.target) &&
            header.base.identity == header.target.identity &&
+           (header.base.mode == AnchorMode::mirrored || header.target.mode == AnchorMode::alternating) &&
            header.base.generation < std::numeric_limits<std::uint64_t>::max() &&
            header.target.generation == header.base.generation + 1 &&
            header.target.high_water >= header.base.high_water && valid_frame_count(header.frame_count) &&
@@ -292,6 +303,7 @@ Result<PageImage> encode_anchor(const Anchor& anchor) {
     put<std::uint64_t, 32>(out, anchor.identity.low);
     put<std::uint64_t, 40>(out, anchor.identity.high);
     put_ref<48>(out, anchor.root);
+    put<std::uint8_t, 68>(out, std::to_underlying(anchor.mode));
     put<std::uint32_t, kAnchorCrcOffset>(out, detail::storage_crc32c(out));
     return image;
 }
@@ -305,9 +317,10 @@ Result<Anchor> decode_anchor(std::span<const std::byte> bytes) {
     const Anchor anchor{get<std::uint64_t, 16>(in),
                         get<std::uint64_t, 24>(in),
                         {get<std::uint64_t, 32>(in), get<std::uint64_t, 40>(in)},
-                        get_ref<48>(in)};
+                        get_ref<48>(in),
+                        static_cast<AnchorMode>(get<std::uint8_t, 68>(in))};
     if (get<std::uint32_t, 8>(in) != kFormatVersion || get<std::uint32_t, 12>(in) != kPageBytes ||
-        !valid_anchor(anchor) || !detail::padding_is_zero(in.subspan<68>()) ||
+        !valid_anchor(anchor) || !detail::padding_is_zero(in.subspan<69>()) ||
         !checksum_valid(in, kAnchorCrcOffset)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged anchor descriptor"});
     }
@@ -355,6 +368,7 @@ Result<PageImage> encode_root_set(const Anchor& anchor, const RootSet& root) {
     put_ref<32>(out, root.reusable);
     put_ref<48>(out, root.retirement);
     put<std::uint16_t, 64>(out, static_cast<std::uint16_t>(root.credit_count));
+    put<std::uint8_t, 66>(out, std::to_underlying(anchor.mode));
     auto credits = out.subspan(kRootBodyBytes);
     for (const auto credit : std::span{root.credits}.first(root.credit_count)) {
         core::write_le<std::uint64_t>(credits.first<sizeof(credit)>(), credit);
@@ -363,7 +377,14 @@ Result<PageImage> encode_root_set(const Anchor& anchor, const RootSet& root) {
     auto body_size = kRootBodyBytes + root.credit_count * sizeof(std::uint64_t);
     if (!root.previous_root.is_null()) {
         put_ref<0>(credits.first<kPreviousRootBytes>(), root.previous_root);
-        body_size += kPreviousRootBytes;
+        if (anchor.mode == AnchorMode::alternating) {
+            const auto previous = credits.first<kPreviousAnchorBytes>();
+            put<std::uint64_t, 16>(previous, root.previous_high_water);
+            put<std::uint8_t, 24>(previous, std::to_underlying(root.previous_mode));
+            body_size += kPreviousAnchorBytes;
+        } else {
+            body_size += kPreviousRootBytes;
+        }
     }
     return encode_page(PageKind::root_set, anchor.root, anchor.identity, out.first(body_size));
 }
@@ -390,9 +411,11 @@ Result<RootSet> decode_checked_root_set(std::span<const std::byte, kPageBytes> b
                  get_ref<32>(fields),           get_ref<48>(fields),           {},
                  get<std::uint16_t, 64>(fields)};
     const auto body_size = kRootBodyBytes + root.credit_count * sizeof(std::uint64_t);
-    const auto has_previous_root = body.size() == body_size + kPreviousRootBytes;
+    const auto mode = static_cast<AnchorMode>(get<std::uint8_t, 66>(fields));
+    const auto previous_bytes = mode == AnchorMode::alternating ? kPreviousAnchorBytes : kPreviousRootBytes;
+    const auto has_previous_root = body.size() == body_size + previous_bytes;
     if (root.credit_count > kRootCreditLimit || (!has_previous_root && body.size() != body_size) ||
-        !detail::padding_is_zero(fields.subspan<66>())) {
+        !valid_anchor_mode(mode) || mode != anchor.mode || !detail::padding_is_zero(fields.subspan<67>())) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged RootSet body"});
     }
     auto credits = body.subspan(kRootBodyBytes);
@@ -404,6 +427,14 @@ Result<RootSet> decode_checked_root_set(std::span<const std::byte, kPageBytes> b
         root.previous_root = get_ref<0>(credits.first<kPreviousRootBytes>());
         if (root.previous_root.is_null()) {
             return std::unexpected(Error{ErrorCode::corruption, "null paged RootSet predecessor suffix"});
+        }
+        if (mode == AnchorMode::alternating) {
+            const auto previous = credits.first<kPreviousAnchorBytes>();
+            root.previous_high_water = get<std::uint64_t, 16>(previous);
+            root.previous_mode = static_cast<AnchorMode>(get<std::uint8_t, 24>(previous));
+            if (!valid_anchor_mode(root.previous_mode) || !detail::padding_is_zero(previous.subspan<25>())) {
+                return page_error(ErrorCode::corruption, "invalid paged RootSet predecessor descriptor");
+            }
         }
     }
     if (!valid_root_set(anchor, root)) {
@@ -431,6 +462,8 @@ Result<WalHeaderImage> encode_wal_header(const WalHeader& header) {
     put<std::uint64_t, 80>(out, header.frame_count);
     put<std::uint64_t, 88>(out, header.base.identity.low);
     put<std::uint64_t, 96>(out, header.base.identity.high);
+    put<std::uint8_t, 108>(out, std::to_underlying(header.base.mode));
+    put<std::uint8_t, 109>(out, std::to_underlying(header.target.mode));
     put<std::uint32_t, kWalHeaderCrcOffset>(out, detail::storage_crc32c(out));
     return bytes;
 }
@@ -442,12 +475,13 @@ Result<WalHeader> decode_wal_header(std::span<const std::byte> bytes) {
     }
     const auto in = bytes.first<kWalHeaderBytes>();
     const Identity identity{get<std::uint64_t, 88>(in), get<std::uint64_t, 96>(in)};
-    const WalHeader header{
-        {get<std::uint64_t, 16>(in), get<std::uint64_t, 32>(in), identity, get_ref<48>(in)},
-        {get<std::uint64_t, 24>(in), get<std::uint64_t, 40>(in), identity, get_ref<64>(in)},
-        get<std::uint64_t, 80>(in)};
+    const WalHeader header{{get<std::uint64_t, 16>(in), get<std::uint64_t, 32>(in), identity, get_ref<48>(in),
+                            static_cast<AnchorMode>(get<std::uint8_t, 108>(in))},
+                           {get<std::uint64_t, 24>(in), get<std::uint64_t, 40>(in), identity, get_ref<64>(in),
+                            static_cast<AnchorMode>(get<std::uint8_t, 109>(in))},
+                           get<std::uint64_t, 80>(in)};
     if (get<std::uint32_t, 8>(in) != kFormatVersion || get<std::uint32_t, 12>(in) != kPageBytes ||
-        !valid_wal_header(header) || !detail::padding_is_zero(in.subspan<108>()) ||
+        !valid_wal_header(header) || !detail::padding_is_zero(in.subspan<110>()) ||
         !checksum_valid(in, kWalHeaderCrcOffset)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged WAL descriptor"});
     }

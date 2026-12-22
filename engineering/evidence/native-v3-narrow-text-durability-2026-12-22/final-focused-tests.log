@@ -1,0 +1,33 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-release
+      Start 112: native_format
+ 1/10 Test #112: native_format ....................   Passed    3.57 sec
+      Start  22: v3_public_database
+      Start  16: paged_execution
+      Start  35: paged_storage
+ 2/10 Test  #35: paged_storage ....................   Passed    2.32 sec
+      Start  36: paged_catalog_reader
+ 3/10 Test  #36: paged_catalog_reader .............   Passed    2.25 sec
+      Start  39: paged_catalog_writer_values
+ 4/10 Test  #39: paged_catalog_writer_values ......   Passed    0.59 sec
+      Start  51: paged_fault
+ 5/10 Test  #16: paged_execution ..................   Passed    6.19 sec
+      Start  57: durable_read_overlap
+ 6/10 Test  #57: durable_read_overlap .............   Passed    1.02 sec
+      Start  31: paged_row_values
+ 7/10 Test  #31: paged_row_values .................   Passed    0.01 sec
+      Start  55: concurrent_writer_fault
+ 8/10 Test  #22: v3_public_database ...............   Passed    8.40 sec
+ 9/10 Test  #51: paged_fault ......................   Passed    3.63 sec
+10/10 Test  #55: concurrent_writer_fault ..........   Passed   14.01 sec
+
+100% tests passed out of 10
+
+Label Time Summary:
+concurrency    =  20.17 sec*proc (5 tests)
+fault          =  18.66 sec*proc (3 tests)
+integration    =  23.43 sec*proc (3 tests)
+quick          =  23.32 sec*proc (7 tests)
+storage        =  38.41 sec*proc (9 tests)
+tooling        =   3.57 sec*proc (1 test)
+
+Total Test time (real) =  24.83 sec

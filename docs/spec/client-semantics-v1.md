@@ -87,6 +87,9 @@ transaction operations. See [concurrency v1](concurrency-v1.md) for exact owners
 resource and progress bounds.
 
 Database filenames conventionally use `.gsdb`; the separate WAL appends `.wal`.
+Copy or move the main and WAL together after all owners and transactions
+release the file. An unequal alternating-anchor pair requires its existing
+WAL sidecar, including an empty WAL, to reopen.
 
 The active persistence container is [V3](storage-v3.md). A commit
 publishes the transaction's changed table roots together through one WAL.
@@ -175,8 +178,10 @@ manufacture a new write generation.
 Explicit consolidation depends on the `COLUMN` and `HYBRID` tables with a
 nonempty delta in its captured snapshot. It publishes their new layouts
 together. Other tables retain their revisions, so disjoint writers can commit.
+For durable tables with an admitted row-backed placement, consolidation
+retains the prior data graph and advances the logical consolidated prefix.
 If allocation fails during consolidation preparation, it returns `limit` and
-discards the private column segments before entering commit.
+discards its private placement candidate before entering commit.
 Successful commit, conflict rollback and explicit rollback release snapshot and
 database ownership. Keeping an inactive transaction handle alive therefore does
 not by itself retain an old generation or the file lock. Result rows remain owning
@@ -194,9 +199,13 @@ The file admits up to 4096 distinct live generations, including the
 current root and a prepared successor. A commit requiring another slot
 returns `busy` before arming durable publication. Readers of a retained
 root can share file access through bounded independent SELECT cache lanes;
-mutation, reclamation and publication retain exclusive file ownership.
+metadata mutation, reclamation and publication retain exclusive file ownership.
+A prepared durable writer can transfer its admitted pages while SELECTs
+continue on protected immutable roots. A reader still sees its selected
+committed generation throughout a statement or explicit transaction.
 [Concurrent V3 SELECT](models/v3-concurrent-select.md) specifies admission
-and cache lifetime.
+and cache lifetime. [Durable read overlap](models/v3-durable-read-overlap.md)
+specifies the protected transport window.
 
 Indeterminate commit outcomes poison atomic database health. New snapshot acquisition
 checks that state before and after pinning, and an operation observing poison fails
@@ -213,7 +222,7 @@ sixteen are accepted. The same bound determines how many independent durable
 SELECT cache lanes the owning database admits. A greater value returns
 `invalid_argument`.
 
-Explicit consolidation builds independent columns. The following modes are
+Physical column consolidation builds independent columns. The following modes are
 enabled by `Database::open(path)` and by default-initialized options. They use
 one lazy per-database executor.
 
@@ -486,7 +495,8 @@ table expressions, INSERT SELECT, foreign keys, stored ARRAY/JSON/ROW columns
 and full-text indexes open.
 
 ROW, COLUMN and HYBRID record physical intent. Explicit `consolidate()`
-can build column layouts for eligible COLUMN and HYBRID deltas. AUTO returns
+can build column layouts for eligible COLUMN and HYBRID deltas or retain the
+exact checked row-backed layout while advancing its logical prefix. AUTO returns
 `unsupported`. A single statement is atomic. Rejection on a later row
 discards the entire statement's changes and preserves earlier successful
 statements in the transaction.

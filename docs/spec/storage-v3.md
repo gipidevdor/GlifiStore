@@ -73,8 +73,11 @@ extent and is repaired by the complete WAL.
 
 ## Main superblocks
 
-Two identical full-size anchors in a clean checkpoint occupy offsets 0
-and 16384. Each anchor has the following representation.
+Two full-size anchored superblocks occupy offsets 0 and 16384. Mirrored
+mode (0) uses equal stable anchors. Alternating mode (1) can use either an
+equal pair or an adjacent-generation pair, with the current anchor in
+slot `generation % 2` and its exact predecessor in the other slot.
+Each anchor has the following representation.
 
 | Offset | Bytes | Field |
 | --- | ---: | --- |
@@ -86,19 +89,30 @@ and 16384. Each anchor has the following representation.
 | 32 | 16 | Database identity, low word then high word |
 | 48 | 16 | Committed RootSet reference |
 | 64 | 4 | CRC32C of the full anchor |
-| 68 | 16316 | Reserved zero |
+| 68 | 1 | Anchor mode, 0 mirrored or 1 alternating |
+| 69 | 16315 | Reserved zero |
 
-At generation zero, `H` is zero and the RootSet reference is null. At every
+At generation zero, `H` is zero, the RootSet reference is null and mode
+is zero. At every
 positive generation the root reference is nonnull and its birth equals the
 committed generation. A root descriptor in the WAL carries the same generation,
-high-water and RootSet coordinates, with the database identity in the shared
-WAL header. At generation zero there is no RootSet page to read. For a
+high-water, RootSet coordinates and mode, with the database identity in the
+shared WAL header. At generation zero there is no RootSet page to read. For a
 positive generation, validate the RootSet and each nonnull catalog, reusable
-or retirement root page named directly in it. A selected RootSet can also bind
-its immediate predecessor in an optional two-word suffix after the credit list.
-The predecessor is checked independently of the catalog, with its stored
-incarnation and generation. With this additional witness, the root boundary
+or retirement root page named directly in it. The RootSet body has a 72-byte
+prefix, with mode repeated at byte 66 and zero bytes 67 through 71, followed
+by its bounded eight-byte Reserve credit entries. Mode zero retains its
+optional 16-byte immediate predecessor reference. Mode one requires a
+32-byte suffix for generations greater than one: predecessor reference,
+little-endian u64 predecessor high water, one mode byte and seven zero
+bytes. At generation one the absent suffix identifies the canonical empty
+predecessor with the same database identity. An alternating RootSet binds
+the exact predecessor anchor and its extent. The predecessor page is checked
+independently of the catalog and its historical descendants. With this
+additional witness, the root boundary
 uses at most five data pages apart from the two anchors and any necessary WAL replay.
+The mode-zero wire representations and acceptance rules remain compatible.
+[Alternating anchors](models/v3-alternating-durable-anchors.md).
 Deeper validation follows the [operational model](models/final-paged-htap.md).
 An invalid page or graph edge returns `corruption`. The selected generation
 remains the authority for acknowledged SQL state. SQL open also reads and
@@ -153,7 +167,7 @@ any count, length, offset or child ID from the payload.
 | --- | --- |
 | Catalog, table metadata and schema | [Name tree](models/v3-catalog-name-tree.md), [table descriptor](models/v3-table-descriptor.md) and [schema stream](models/v3-schema-stream.md) |
 | Stable RowId and visible version | [Row directory cursor](models/v3-row-cursor.md) and [row records](models/v3-row-pages.md) |
-| SQL scalar values and out-of-row data | [Typed row values](models/v3-row-values.md) and [overflow chunks](models/v3-overflow-leaf.md) |
+| SQL scalar values and out-of-row data | [Typed row values](models/v3-row-values.md), [compact BIGINT rows](models/v3-compact-bigint-rows.md), [narrow BIGINT rows](models/v3-narrow-bigint-rows.md) and [overflow chunks](models/v3-overflow-leaf.md) |
 | Unary physical primary-key index | [Primary index](models/v3_primary_index.md) |
 | Consolidated BIGINT prefix | [Segment, column directory, witness and block codecs](models/v3-durable-column-segments.md) |
 
@@ -199,7 +213,9 @@ WAL arm. The admitted durable redo governs recovery after reopen.
 | 80 | 8 | Frame count |
 | 88 | 16 | Database identity |
 | 104 | 4 | Whole-header CRC32C |
-| 108 | 20 | Reserved zero |
+| 108 | 1 | Base anchor mode |
+| 109 | 1 | Target anchor mode |
+| 110 | 18 | Reserved zero |
 
 Frame `i` starts at `128 + i * (24 + B)`. Its first 24 bytes encode the
 following fields immediately before the full after-image.
@@ -258,13 +274,21 @@ Once armed the owner poisons on a returned write or sync failure and reports
 
 1. Truncate the WAL, write the header, frames and footer, then synchronize it.
 2. Apply the complete page after-images to main. Write the first target
-   anchor and synchronize the main file. Choose slot `target_generation % 2`
-   when both anchors match the base. During replay, write the invalid slot
-   first if only one anchor is valid. With one base and one target anchor,
-   keep the target while replacing the base.
-3. Write and synchronize the other target anchor. After both durable anchors
-   agree, truncate and synchronize the WAL. Publish the acknowledged target
-   to readers only after these operations succeed.
+   anchor to slot `target_generation % 2` and synchronize the main file.
+3. In mirrored mode, write and synchronize the other target anchor. In
+   alternating mode, retain the exact base anchor in the other slot and
+   bind it through the target RootSet's predecessor descriptor.
+4. Truncate and synchronize the WAL, then publish the acknowledged target.
+
+An ordinary SQL successor can migrate a checked mirrored base to
+alternating mode, and an alternating base requires an alternating successor.
+The ordinary alternating commit completes three full native file syncs.
+The mirrored commit completes four. Recovery synchronizes the complete
+WAL, applies its after-images and repairs both target anchors individually
+with the intervening main syncs. Repair the invalid or stale slot first if
+present. With one base and one target, preserve the target while replacing
+the base. The recovered stable pair contains equal target anchors.
+[ADR 0075](../adr/0075-v3-alternating-durable-anchors.md).
 
 ### Checked frame transfers
 
@@ -310,9 +334,9 @@ existing typed outcome for the stage.
 
 | WAL state | Guards and outcome |
 | --- | --- |
-| Empty or absent | Require two equal valid anchors, exact stable main extent and a valid selected RootSet boundary. Open that generation. A writable owner binds the empty WAL before accepting a commit. |
-| Incomplete | A short header or a valid header with a declared extent larger than the file is uncommitted. Require two equal valid anchors, exact stable main extent and a valid selected RootSet boundary. A complete header must bind to those base anchors. Retire the incomplete log only after this admission. |
-| Complete | At least one valid anchor must exactly match the base or target bundle and identity. Every valid anchor must match one of those bundles. Validate the exact WAL extent, all frame and footer bytes, frame legality against the base allocation contract, and the target RootSet boundary through the frame overlay before writing main. The observed main extent must be between base and target ends, and all missing target extension bytes must be covered by frames. Synchronize the complete WAL, replay frames and install both anchors following the publication sequence. Replaying an already applied transaction repeats the exact target safely. |
+| Empty or absent | Require two equal valid anchors or, with an existing WAL, an adjacent alternating pair at its required parity with the exact preceding anchor bound by the selected RootSet. Require exact stable main extent and a valid selected RootSet boundary. Open that generation. A divergent pair requires its existing WAL sidecar. |
+| Incomplete | A short header or a valid header with a declared extent larger than the file is uncommitted. Require the admitted stable pair, exact stable main extent and a valid selected RootSet boundary. A reached complete header must bind to the exact selected base anchor. Retire only after this admission. |
+| Complete | At least one valid anchor must exactly match base or target. The additional admissible valid peer is the alternating base's exact persisted predecessor while that base anchors its parity slot. Validate the complete archive, base and target extent, consumed allocation authority and target RootSet overlay before writes, including the exact predecessor relation for alternating targets. Synchronize the WAL, replay and repair both anchors in the prescribed order. Replaying an applied transaction repeats the exact target safely. |
 
 Two destroyed anchors cannot be reconstructed from WAL alone. A stable
 pair with one damaged anchor and no complete WAL also fails admission in
@@ -326,13 +350,23 @@ boundaries. Power-loss and storage-device persistence require separate
 qualification. [Native I/O admission](models/native-io-admission.md)
 
 An existing WAL obtains a nonblocking exclusive handle lock before inspection.
-If the WAL is absent, a writable owner creates and locks it exclusively,
+An admitted equal-anchor main with absent WAL permits a writable owner to
+create and lock it exclusively,
 synchronizes the file and its parent directory, and binds that handle before
 allowing any commit to arm. If an earlier open left an empty name, verify the
 same binding and synchronize its directory entry before arming. A failure
 denies writable admission and leaves main unchanged. Keep this WAL name and
 both native locks throughout the owner lifetime. Ordinary retirement truncates
 it to zero and synchronizes it under the existing handle. [ADR 0027](../adr/0027-exclusive-wal-handles.md)
+
+Keep the main file and its WAL together when copying or moving a closed
+database with an alternating pair, including its zero-length sidecar.
+
+For an already existing empty WAL and an admitted stable main,
+[ADR 0071](../adr/0071-v3-defer-empty-wal-sync.md) settles the namespace
+synchronization at open and defers the exact handle's empty-file
+synchronization to the first otherwise-admitted write, before arming.
+A failure at that boundary is definite and the healthy owner can retry.
 
 ## File admission and verification
 

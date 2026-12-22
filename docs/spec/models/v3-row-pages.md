@@ -60,9 +60,9 @@ performs no I/O or allocation and retains no shared staging state.
 
 ## Row role
 
-The body begins with `GVR3`, then a positive slot count (`u16`), a zero `u16`,
+The body begins with `GVR3`, then a positive slot count (`u16`), a mode `u16`,
 the positive table ID (`u64`) and the positive schema version (`u64`). The
-24-byte header is followed by 20 bytes per slot, in one-based slot order.
+mode-zero 24-byte header is followed by 20 bytes per slot, in one-based slot order.
 
 | Field | Bytes |
 | --- | ---: |
@@ -80,15 +80,22 @@ and version while assigning another page and slot. The logical reader matches
 the directory witness to the row's table, RowId and version before decoding
 its [typed cell bytes](v3-row-values.md) using the retained schema.
 
+Mode one adds the first RowId to the header and stores each checked relative
+RowId, record offset and length in six bytes. Every record version is the
+exact page birth. The [compact slot model](v3-compact-row-page-slots.md) and
+[ADR 0077](../../adr/0077-v3-compact-row-page-slots.md) retain the original
+slot and record bounds and define the ordinary fallback for wide sparse
+identity spans.
+
 ## Row-directory role
 
 The body begins with `GVD3`, a positive entry count (`u16`), a height (`u8`),
-a zero byte, and a positive table ID (`u64`). The 16-byte header is followed
+a leaf mode (`u8`), and a positive table ID (`u64`). The 16-byte header is followed
 by exactly the declared entries. A null directory root in the table descriptor
 represents an empty tree. Height zero identifies a leaf. Heights 1 through 32 identify an internal
 node with at least two children.
 
-Leaf entries are 48 bytes and use strictly increasing positive RowIds.
+Mode-0 leaf entries are 48 bytes and use strictly increasing positive RowIds.
 
 | Body entry offset | Bytes | Field |
 | ---: | ---: | --- |
@@ -107,6 +114,16 @@ birth at most the containing page's birth. A row slot fits the maximum number
 of records in a page and the referenced incarnation is at least the logical
 row version. The checked reader enforces
 extent, page role and snapshot admission before following the reference.
+
+Mode 1 admits compact 33-byte leaf entries under
+[ADR 0070](../../adr/0070-v3-compact-row-directory.md) and its
+[operational model](v3-compact-row-directory.md). It retains RowId and
+version at offsets 0 and 8, the tag at 16, and two 64-bit fields at 17 and
+25. The record's first field combines its bounded page ID and ten-bit
+slot, with the full birth in the other field. Segment and tombstone
+coordinates retain their complete meaning. New builders emit compact
+leaves of at most 494 entries. Mode-0 leaves of at most 339 entries remain
+readable. Branches admit mode 0 only.
 
 A checked leaf view retains its admission for the entire exact immutable
 role body. Opening it validates every location, including padding,

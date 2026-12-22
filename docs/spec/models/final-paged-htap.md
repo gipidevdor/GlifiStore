@@ -198,17 +198,22 @@ no progress guarantee while the retention horizon is held or maintenance has no 
 
 ## Persistence and recovery transitions
 
+The admitted native [alternating durable anchors](v3-alternating-durable-anchors.md)
+model specifies the exact mode-specific anchor pair, predecessor witness and
+repair ordering. Its narrowly admitted predecessor RootSet reuse is governed
+by [RootSet retirement](v3-root-set-retirement.md).
+
 | Source and event | Guard and effect | Destination and outcome |
 | --- | --- | --- |
 | `Healthy(g)`, write request | Check health, dependencies, next generation and all limits. Freeze a private target and close the full plan. Allocate the publication owner before starting file mutation. | `Preparing`; rejection releases temporary resources and retains the current committed state. |
-| `Preparing`, arm | Both healthy anchors match `g` and WAL is empty. Check root, bytes, ordered distinct frames, bounds and allocation permissions. Establish the armed state before the first WAL mutation. | `Armed`; known admission error precedes arm. |
+| `Preparing`, arm | The admitted healthy anchor pair selects `g` and WAL is empty. Check root, bytes, ordered distinct frames, bounds and allocation permissions. Establish the armed state before the first WAL mutation. | `Armed`; known admission error precedes arm. |
 | `Armed`, redo write | Write the header, sorted full after-images and matching footer, then synchronize WAL. | `WalDurable` on successful sync. |
-| `WalDurable`, install | Apply frames to private destinations admitted from the reusable set, safe reserves or new tail. Write one target anchor and synchronize main. Write and synchronize the second target anchor. Preserve an exact base or target recovery binding throughout. | `RetiringWal`. |
-| `RetiringWal`, acknowledge storage | Both durable anchors contain the same target descriptor. Empty and synchronize WAL. | `Publishing`. |
+| `WalDurable`, install | Apply frames to private destinations admitted from the reusable set, safe reserves or new tail. Write the target anchor and synchronize main. A mirrored successor also writes and synchronizes the peer. An alternating successor uses its canonical parity slot and retains the exact base anchor. Preserve an exact base or target recovery binding throughout. | `RetiringWal`. |
+| `RetiringWal`, acknowledge storage | The durable anchor pair selects the target by its admitted mode. Empty and synchronize WAL. | `Publishing`. |
 | `Publishing`, publish | Transfer the prepared root without allocation or further file I/O. Publish with the existing immutable acquisition contract and release the writer's private ownership. | `Healthy(g+1)` and `ok()`. |
 | Any armed phase, returned failure | Retain disk bytes under the WAL contract, mark the owner indeterminate and terminate this writer. Operations observing poison return `indeterminate`. | `Indeterminate`; reopen is required for reconciliation. |
-| `Opening`, clean or admitted incomplete WAL | Require two healthy equal anchors. Validate the bound current `RootSet` and initial root metadata. Ignore or retire the admitted incomplete WAL only after those checks. | `Healthy(g)`, with descendant checks on demand. |
-| `Opening`, complete WAL | Validate the complete stream and its exact base/target bindings, checksums, extent and frame rules before replay writes. At least one valid anchor exactly matches a declared side, and all valid anchors agree with one of those sides. Inspect the preserved base `RootSet` and its allocation state to admit frame destinations. Validate the target root from the checked frame overlay. Synchronize the complete WAL, apply idempotently, synchronize both target anchors and retire WAL. | `Healthy(g+1)`. A valid complete WAL can roll forward even if its original sync acknowledgement was interrupted. |
+| `Opening`, clean or admitted incomplete WAL | Require two checked healthy anchors, either equal or the exact related alternating pair. Validate the bound current `RootSet` and initial root metadata, and the mode-specific predecessor witness. Ignore or retire the admitted incomplete WAL only after those checks. | `Healthy(g)`, with descendant checks on demand. |
+| `Opening`, complete WAL | Validate the complete stream and its exact base/target bindings, checksums, extent and frame rules before replay writes. At least one valid anchor exactly matches a declared side. Any stale peer must satisfy the exact alternating base witness. Inspect the preserved base `RootSet` and its allocation state to admit frame destinations. Validate the target root from the checked frame overlay. Synchronize the complete WAL, apply idempotently, synchronize both target anchors in the guarded repair order and retire WAL. | `Healthy(g+1)`. A valid complete WAL can roll forward even if its original sync acknowledgement was interrupted. |
 | `Opening`, malformed or divergent durable state | Reject malformed anchors/WAL/roots according to the wire contract. Retain rejected durable bytes. | `corruption` or precise I/O error, with no published owner. |
 
 Writable admission includes the durable WAL name binding in the wire

@@ -280,6 +280,49 @@ and row-limit errors, and short-input control against the scalar route.
 [Native signed-key measurements](../../../engineering/evidence/native-v3-cross-paths-local-2026-12-12/README.md#join-indipendente-su-una-chiave-bigint)
 cover the first admitted size and larger one-participant joins.
 
+### Repeated signed match runs
+
+The same signed equality strategy can admit a short right input on the
+qualified native comparison implementation. Require at most one delta
+block of right rows (64), at least 64 left rows and at least sixteen
+left probes per right row, with the original nonparallel match route.
+Retain the checked signed right keys in a fixed inline array and keep
+the ordinary right ordinal sort. The sorted ordinals and their typed
+keys remain immutable through the match loop.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Complete signed sorting | Initialize sixteen private direct-mapped lookup slots. | No match-run witness is initially present. |
+| Reach a left row | Charge its ordinary visit and read its checked signed key. NULL skips probing. | A present key selects one slot by its unsigned bit pattern modulo sixteen. |
+| Slot miss | Run the ordinary lower bound and matching walk, charging each comparison and pair at its original point. Record the actual lower-bound debit and the accepted ordinal interval only after the whole walk succeeds, including the final unequal comparison if one was reached. | One reusable witness for that exact key against the unchanged right permutation. |
+| Slot hit | Debit the witnessed lower-bound work before the first matching pair. For every ordinal in the witnessed interval, charge its one equality comparison immediately before the common pair emitter. Charge the trailing unequal comparison if the interval ends before the permutation ends. | Identical right ordinal sequence, row/cell limit precedence, work exhaustion and outer match flags. |
+| Retire or reject | Release the private slots with the right keys and permutation. | No cached match or error crosses the stage boundary. |
+
+Equal signed keys have identical comparison results against every right
+key. The witness stores offsets into the one completed permutation and
+never stores a borrowed input cell. A miss can represent an empty interval
+before the first unequal candidate or at the end. Only a completed match
+certifies its search debit; a rejected work charge or pair is never
+reusable. The common emitter still performs the row guard, output-width
+debit, payload checks and matched-right accounting in its ordinary order.
+The lower-bound debit can be settled together since no pair admission
+occurs between its comparisons. A cache hit retains the per-pair
+comparison boundary, including the trailing mismatch after emitted pairs.
+
+For L left rows, R right rows under the inline cap and M accepted pairs,
+right-key acquisition and sorting retain O(R) reads and O(R log(R+1))
+comparison work. A successful repeated lookup takes O(1) physical
+search work plus the demanded matching pairs. The worst-case matching
+bound remains O(L log(R+1) + M), including collisions, unique keys, skew,
+empty input and misses. Logical comparison work is unchanged. The fixed
+right array and sixteen witnesses add constant scratch space; allocation
+of the original ordinal permutation and all output owners remain under
+their ordinary bounds. Short, unqualified, wider-right and parallel
+terminal-count inputs retain the original dispatch. Verify signed
+endpoints, repeated absent and present keys, slot collisions, NULL and
+outer duplicates, exact comparison-budget rejection and the first output
+limit error against the ordinary matcher.
+
 ### Parallel packed key cardinality
 
 The bound packed terminal COUNT qualifies when the independent join has

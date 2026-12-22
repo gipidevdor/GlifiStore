@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "storage/paged/relative_row_slots.hpp"
 #include "storage/paged/row_append.hpp"
 #include "storage/paged/row_update.hpp"
 #include "storage/paged/rows.hpp"
@@ -10,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -131,6 +133,175 @@ void row_pages() {
             "valid envelope with overlapping row slots rejects");
 }
 
+/// Verify relative RowIds, complete birth witnesses and the ordinary slot domain independently.
+void relative_row_pages() {
+    constexpr auto packing = paged::RowPagePacking::relative_birth;
+    constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+    constexpr auto difference = std::numeric_limits<std::uint16_t>::max();
+    constexpr auto first_id = maximum - difference;
+    const std::array records{paged::RowRecordImage{first_id, kRows.birth, kValueA},
+                             paged::RowRecordImage{maximum, kRows.birth, kValueB}};
+    std::array<std::byte, 49> body{};
+    tag(body, "GVR3");
+    write(body, 4, std::uint16_t{2});
+    write(body, 6, std::uint16_t{1});
+    write(body, 8, kTable);
+    write(body, 16, kSchema);
+    write(body, 24, first_id);
+    write(body, 32, std::uint16_t{0});
+    write(body, 34, std::uint16_t{44});
+    write(body, 36, std::uint16_t{3});
+    write(body, 38, difference);
+    write(body, 40, std::uint16_t{47});
+    write(body, 42, std::uint16_t{2});
+    std::ranges::copy(kValueA, body.begin() + 44);
+    std::ranges::copy(kValueB, body.begin() + 47);
+    const auto page = take(paged::encode_row_page(kRows, kIdentity, kTable, kSchema, records, packing));
+    require(page == take(paged::encode_page(paged::PageKind::row, kRows, kIdentity, body)),
+            "relative slots have independent canonical bytes through the maximum absolute identity");
+    const auto view = take(paged::RowPageView::open(page, kRows, kIdentity, kTable, kSchema));
+    const auto first = view.record(1);
+    const auto last = view.record(2);
+    require(first && last && first->row_id == first_id && last->row_id == maximum &&
+                first->version == kRows.birth && last->version == kRows.birth &&
+                std::ranges::equal(first->bytes, kValueA) && std::ranges::equal(last->bytes, kValueB) &&
+                !view.record(0) && !view.record(3),
+            "relative slots reconstruct exact row and birth witnesses without widening the slot domain");
+
+    const auto rejects_body = [&](std::span<const std::byte> bytes, std::string_view message) {
+        const auto malformed = take(paged::encode_page(paged::PageKind::row, kRows, kIdentity, bytes));
+        rejects(paged::RowPageView::open(malformed, kRows, kIdentity, kTable, kSchema), ErrorCode::corruption,
+                message);
+    };
+    auto malformed = body;
+    write(malformed, 32, std::uint16_t{1});
+    rejects_body(malformed, "the first relative coordinate must be canonical zero");
+    malformed = body;
+    write(malformed, 38, std::uint16_t{0});
+    rejects_body(malformed, "duplicate relative identities reject");
+    malformed = body;
+    write(malformed, 24, first_id + 1);
+    rejects_body(malformed, "relative identity cannot overflow the absolute RowId domain");
+    malformed = body;
+    write(malformed, 24, std::uint64_t{0});
+    rejects_body(malformed, "the base must be a positive RowId");
+    malformed = body;
+    write(malformed, 40, std::uint16_t{46});
+    rejects_body(malformed, "relative slot offsets must retain contiguous record geometry");
+    malformed = body;
+    write(malformed, 6, std::uint16_t{2});
+    rejects_body(malformed, "an unassigned row-page packing mode rejects");
+    rejects_body(std::span{body}.first(31), "a short relative header rejects");
+    rejects_body(std::span{body}.first(body.size() - 1), "a short relative payload rejects");
+
+    auto invalid = records;
+    invalid[1].version = kRows.birth - 1;
+    rejects(paged::encode_row_page(kRows, kIdentity, kTable, kSchema, invalid, packing),
+            ErrorCode::invalid_argument, "relative rows require the exact page birth");
+    invalid = records;
+    --invalid[0].row_id;
+    rejects(paged::encode_row_page(kRows, kIdentity, kTable, kSchema, invalid, packing),
+            ErrorCode::invalid_argument, "a wider relative identity span declines before sealing");
+    const auto ordinary = take(paged::encode_row_page(kRows, kIdentity, kTable, kSchema, invalid));
+    require(take(paged::RowPageView::open(ordinary, kRows, kIdentity, kTable, kSchema)).record(2)->row_id ==
+                maximum,
+            "ordinary pages retain the complete sparse identity domain");
+    std::vector<paged::RowRecordImage> slots;
+    slots.reserve(paged::kMaxRowPageSlots + 1);
+    for (std::size_t index = 0; index < paged::kMaxRowPageSlots + 1; ++index) {
+        slots.push_back({index + 1, kRows.birth, kValueA});
+    }
+    const auto complete = take(paged::encode_row_page(
+        kRows, kIdentity, kTable, kSchema, std::span{slots}.first(paged::kMaxRowPageSlots), packing));
+    require(take(paged::RowPageView::open(complete, kRows, kIdentity, kTable, kSchema)).size() ==
+                paged::kMaxRowPageSlots,
+            "the maximum existing locator slot count remains valid");
+    rejects(paged::encode_row_page(kRows, kIdentity, kTable, kSchema, slots, packing), ErrorCode::limit,
+            "a relative page retains the existing slot cap even when physical bytes would fit");
+}
+
+/// Compare native and scalar coordinate checks against independently encoded slot extents.
+void relative_row_slot_kernel() {
+    namespace detail = glifistore::storage::detail;
+    constexpr auto stride = paged::kRelativeRowPageSlotBytes;
+    constexpr auto header = paged::kRelativeRowPageHeaderBytes;
+    constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+    constexpr auto max_difference = std::numeric_limits<std::uint16_t>::max();
+    const auto verify = [&](std::span<const std::byte> slots, std::uint64_t first_row, std::size_t body_size,
+                            std::optional<std::size_t> expected) {
+        require(detail::validate_relative_row_slots_scalar(slots, first_row, body_size) == expected &&
+                    detail::validate_relative_row_slots(slots, first_row, body_size) == expected,
+                "relative coordinate strategies agree with the independent extent or rejection");
+    };
+    const auto encode = [&](std::span<std::byte> slots) {
+        const auto count = slots.size() / stride;
+        auto extent = header + slots.size();
+        for (std::size_t index = 0; index < count; ++index) {
+            const auto difference = index != 0 && index + 1 == count ? max_difference : index * 79;
+            const auto length = 1 + index % 17;
+            write(slots, index * stride, static_cast<std::uint16_t>(difference));
+            write(slots, index * stride + 2, static_cast<std::uint16_t>(extent));
+            write(slots, index * stride + 4, static_cast<std::uint16_t>(length));
+            extent += length;
+        }
+        return extent;
+    };
+    std::array<std::byte, 1 + 26 * stride> storage{};
+    for (std::size_t count = 1; count <= 26; ++count) {
+        // An odd byte displacement exercises the actual unaligned borrowed stream.
+        const auto slots = std::span{storage}.subspan(1, count * stride);
+        const auto extent = encode(slots);
+        const auto first_row = count == 1 ? maximum : maximum - max_difference;
+        verify(slots, first_row, extent, extent);
+        verify(slots, first_row, extent + 1, extent); // The caller handles trailing bytes.
+        verify(slots, first_row, extent - 1, std::nullopt);
+        verify(slots.first(slots.size() - 1), first_row, extent, std::nullopt);
+    }
+    constexpr std::size_t count = 18; // Scalar initial slot, two complete vectors and one tail slot.
+    const auto slots = std::span{storage}.subspan(1, count * stride);
+    const auto extent = encode(slots);
+    const auto first_row = maximum - max_difference;
+    verify(slots, 0, extent, std::nullopt);
+    verify({}, first_row, extent, std::nullopt);
+    verify(slots, first_row, std::numeric_limits<std::size_t>::max(), std::nullopt);
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto difference = index + 1 == count ? max_difference : index * 79;
+        const auto preceding_difference = index == 0 ? 1 : (index - 1) * 79;
+        write(slots, index * stride, static_cast<std::uint16_t>(preceding_difference));
+        verify(slots, first_row, extent, std::nullopt);
+        write(slots, index * stride, static_cast<std::uint16_t>(difference));
+        if (index != 0) {
+            verify(slots, maximum - difference + 1, extent, std::nullopt);
+        }
+        write(slots, index * stride + 2, max_difference);
+        verify(slots, first_row, extent, std::nullopt);
+        require(encode(slots) == extent, "the independent fixture restores the complete slot extent");
+        write(slots, index * stride + 4, std::uint16_t{0});
+        verify(slots, first_row, extent, std::nullopt);
+        write(slots, index * stride + 4, max_difference);
+        verify(slots, first_row, extent, std::nullopt);
+        require(encode(slots) == extent, "the independent fixture restores the complete slot extent");
+        // Positive bounded lengths can still violate adjacency at each vector/tail boundary.
+        write(slots, index * stride + 4, static_cast<std::uint16_t>(2 + index % 17));
+        verify(slots, first_row, extent, std::nullopt);
+        require(encode(slots) == extent, "the independent fixture restores the complete slot extent");
+    }
+    const auto single = slots.first(stride);
+    const auto single_extent = header + stride + paged::kMaxInlineRowBytes;
+    write(single, 0, std::uint16_t{0});
+    write(single, 2, static_cast<std::uint16_t>(header + stride));
+    write(single, 4, static_cast<std::uint16_t>(paged::kMaxInlineRowBytes));
+    verify(single, maximum, single_extent, single_extent);
+    write(single, 4, static_cast<std::uint16_t>(paged::kMaxInlineRowBytes + 1));
+    verify(single, maximum, single_extent + 1, std::nullopt);
+
+    std::vector<std::byte> many((paged::kMaxRowPageSlots + 1) * stride);
+    const auto maximum_slots = std::span{many}.first(paged::kMaxRowPageSlots * stride);
+    const auto maximum_extent = encode(maximum_slots);
+    verify(maximum_slots, first_row, maximum_extent, maximum_extent);
+    verify(many, first_row, paged::kPagePayloadBytes, std::nullopt);
+}
+
 /// Checks that each location variant has independent canonical bytes.
 void directory_pages() {
     const std::array entries{kLeftEntries[0], paged::RowDirectoryEntry{9, 3, paged::RowTombstone{}},
@@ -151,14 +322,108 @@ void directory_pages() {
     write(body, 120, std::uint64_t{6});
     write(body, 128, std::uint8_t{2});
     write(body, 136, std::uint64_t{317});
+    const auto legacy = take(paged::encode_page(paged::PageKind::row_directory, kLeft, kIdentity, body));
+    const auto old_leaf = take(paged::RowDirectoryView::open(legacy, kLeft, kIdentity, kTable));
+    require(old_leaf.size() == entries.size() && old_leaf.entry(0) == entries[0] &&
+                old_leaf.entry(1) == entries[1] && old_leaf.entry(2) == entries[2],
+            "independently encoded mode-zero leaves remain readable");
+    std::array<std::byte, 115> compact{};
+    tag(compact, "GVD3");
+    write(compact, 4, std::uint16_t{3});
+    write(compact, 7, std::uint8_t{1});
+    write(compact, 8, kTable);
+    write(compact, 16, std::uint64_t{5});
+    write(compact, 24, std::uint64_t{2});
+    write(compact, 32, std::uint8_t{1});
+    write(compact, 33, kRows.id * 1024 + 1);
+    write(compact, 41, kRows.birth);
+    write(compact, 49, std::uint64_t{9});
+    write(compact, 57, std::uint64_t{3});
+    write(compact, 82, std::uint64_t{20});
+    write(compact, 90, std::uint64_t{6});
+    write(compact, 98, std::uint8_t{2});
+    write(compact, 99, std::uint64_t{317});
     const auto page = take(paged::encode_row_directory_leaf(kLeft, kIdentity, kTable, entries));
-    require(page == take(paged::encode_page(paged::PageKind::row_directory, kLeft, kIdentity, body)),
-            "each location variant has independent canonical bytes");
+    require(page == take(paged::encode_page(paged::PageKind::row_directory, kLeft, kIdentity, compact)),
+            "each compact location variant has independent canonical bytes");
     const auto leaf = take(paged::RowDirectoryView::open(page, kLeft, kIdentity, kTable));
     require(leaf.size() == 3 && leaf.height() == 0 && leaf.minimum() == 5 && leaf.maximum_fence() == 20 &&
                 leaf.entry(0) == entries[0] && leaf.find(9) == entries[1] && leaf.find(20) == entries[2] &&
                 !leaf.find(19) && !leaf.route(5) && !leaf.entry(3),
             "numeric directory lookups preserve record, tombstone and segment bindings");
+    const auto reject_compact = [&](const auto& malformed, std::string_view message) {
+        const auto sealed =
+            take(paged::encode_page(paged::PageKind::row_directory, kLeft, kIdentity, malformed));
+        rejects(paged::RowDirectoryView::open(sealed, kLeft, kIdentity, kTable), ErrorCode::corruption,
+                message);
+    };
+    auto malformed = compact;
+    write(malformed, 33, kRows.id * 1024);
+    reject_compact(malformed, "compact record slot zero rejects before any location borrow");
+    write(malformed, 33, (paged::kMaxPageId + 1) * 1024 + 1);
+    reject_compact(malformed, "compact page address cannot escape the wire geometry");
+    malformed = compact;
+    write(malformed, 66, std::uint64_t{1});
+    reject_compact(malformed, "compact tombstones require zero fields");
+    malformed = compact;
+    write(malformed, 99, std::uint64_t{0});
+    reject_compact(malformed, "compact segment identity zero rejects");
+    malformed = compact;
+    write(malformed, 7, std::uint8_t{2});
+    reject_compact(malformed, "unknown leaf mode rejects");
+    reject_compact(std::span{compact}.first(compact.size() - 1), "truncated compact slot extent rejects");
+    constexpr auto max_slot =
+        (paged::kPagePayloadBytes - paged::kRowPageHeaderBytes) / (paged::kRowPageSlotBytes + 1);
+    constexpr auto max_word = std::numeric_limits<std::uint64_t>::max();
+    constexpr paged::PageRef highest_birth{kLeft.id, max_word};
+    const std::array extreme{
+        paged::RowDirectoryEntry{
+            5, max_word,
+            paged::RowRecordLocation{{paged::kMaxPageId, max_word}, static_cast<std::uint16_t>(max_slot)}},
+        paged::RowDirectoryEntry{max_word, max_word, paged::SegmentRowLocation{max_word, max_word}}};
+    const auto extreme_page =
+        take(paged::encode_row_directory_leaf(highest_birth, kIdentity, kTable, extreme));
+    const auto extreme_leaf =
+        take(paged::RowDirectoryView::open(extreme_page, highest_birth, kIdentity, kTable));
+    require(extreme_leaf.entry(0) == extreme[0] && extreme_leaf.find(max_word) == extreme[1],
+            "packed record address and slot and full-domain segment coordinates round trip");
+
+    constexpr paged::Anchor base{6, 100, kIdentity, {100, 6}};
+    constexpr paged::RowDirectoryEntry added{21, 7, paged::RowRecordLocation{{101, 7}, 1}};
+    constexpr std::array destinations{paged::PageRef{102, 7}};
+    const auto existing_row = take(paged::encode_row_page(kRows, kIdentity, kTable, kSchema, kRecords));
+    const auto read_legacy = [&](paged::PageRef ref, paged::PageKind kind,
+                                 std::span<std::byte> output) -> Result<void> {
+        if (ref == kRows && kind == paged::PageKind::row) {
+            std::ranges::copy(existing_row, output.begin());
+            return {};
+        }
+        if (ref != kLeft || kind != paged::PageKind::row_directory) {
+            return std::unexpected(Error{ErrorCode::io, "unexpected legacy append read"});
+        }
+        std::ranges::copy(legacy, output.begin());
+        return {};
+    };
+    const auto appended =
+        take(paged::plan_row_directory_append(base, kLeft, kTable, added, destinations, read_legacy));
+    require(appended.images.size() == 1 && appended.directory_root == destinations.front(),
+            "copying an earlier leaf needs just the admitted compact successor");
+    const auto changed_leaf = take(
+        paged::RowDirectoryView::open(appended.images.front(), appended.directory_root, kIdentity, kTable));
+    require(changed_leaf.size() == 4 && changed_leaf.entry(0) == entries[0] &&
+                changed_leaf.entry(1) == entries[1] && changed_leaf.entry(2) == entries[2] &&
+                changed_leaf.entry(3) == added && old_leaf.size() == 3,
+            "append preserves all earlier logical entries while migrating only the copied leaf");
+    constexpr std::array update_destinations{paged::PageRef{101, 7}, paged::PageRef{102, 7}};
+    const auto update = take(paged::plan_row_update(base, kLeft, kTable, kSchema, 5, 2, kValueB,
+                                                    update_destinations, read_legacy));
+    require(update.images.size() == 2 && update.directory_root == update_destinations.back(),
+            "one legacy row update stages the ordinary record and compact leaf");
+    const auto updated =
+        take(paged::RowDirectoryView::open(update.images.back(), update.directory_root, kIdentity, kTable));
+    require(updated.find(5) == update.replacement && updated.entry(1) == entries[1] &&
+                updated.entry(2) == entries[2] && old_leaf.find(5) == entries[0],
+            "point replacement keeps other legacy locations and retained root unchanged");
     write(body, 64 + 24, std::uint64_t{12});
     auto invalid = take(paged::encode_page(paged::PageKind::row_directory, kLeft, kIdentity, body));
     rejects(paged::RowDirectoryView::open(invalid, kLeft, kIdentity, kTable), ErrorCode::corruption,
@@ -204,6 +469,11 @@ void directory_pages() {
     invalid = take(paged::encode_page(paged::PageKind::row_directory, kRoot, kIdentity, branch));
     rejects(paged::RowDirectoryView::open(invalid, kRoot, kIdentity, kTable), ErrorCode::corruption,
             "future child birth rejects after sealing");
+    write(branch, 56, kRight.birth);
+    write(branch, 7, std::uint8_t{1});
+    invalid = take(paged::encode_page(paged::PageKind::row_directory, kRoot, kIdentity, branch));
+    rejects(paged::RowDirectoryView::open(invalid, kRoot, kIdentity, kTable), ErrorCode::corruption,
+            "compact leaf mode cannot change a branch's interpretation");
     const std::vector<paged::RowDirectoryEntry> excess(paged::kMaxRowDirectoryLeafEntries + 1,
                                                        entries.front());
     rejects(paged::encode_row_directory_leaf(kLeft, kIdentity, kTable, excess), ErrorCode::limit,
@@ -596,6 +866,8 @@ void directory_append_height_limit() {
 int main() {
     try {
         row_pages();
+        relative_row_pages();
+        relative_row_slot_kernel();
         directory_pages();
         lookup_and_resolution();
         directory_erase();

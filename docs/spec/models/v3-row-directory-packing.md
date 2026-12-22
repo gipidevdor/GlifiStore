@@ -33,7 +33,9 @@ never uses a synthetic address. No reader follows a run on disk.
 For R live rows, G identity runs, P emitted record pages, U physical
 record runs and L directory leaves, directory preparation takes
 O(R + G + P + L) work including both forward identity traversals.
-The output contains one directory entry per live row. Temporary
+The output contains one directory entry per live row, using the
+[compact leaf geometry](v3-compact-row-directory.md). The pre-existing
+mode-0 leaves remain admitted on traversal. Temporary
 locator storage changes from R complete entries to U run records
 and one bounded leaf. The leaf minima and parent levels still need
 O(L) storage. U is at most P and P is at most R. The usual inline

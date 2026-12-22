@@ -184,6 +184,82 @@ void page_and_root_images() {
              ErrorCode::invalid_argument, "a Reserve page has no payload");
 }
 
+/// Verify each new mode byte and the exact predecessor descriptor independently of the codecs.
+void alternating_anchor_images() {
+    auto target = kTarget;
+    target.mode = paged::AnchorMode::alternating;
+    auto expected_anchor = take(paged::encode_anchor(kTarget));
+    expected_anchor[68] = std::byte{1};
+    repair_crc(expected_anchor, 64);
+    require(take(paged::encode_anchor(target)) == expected_anchor &&
+                take(paged::decode_anchor(expected_anchor)) == target,
+            "alternating anchor mode occupies its exact covered byte");
+    auto malformed = expected_anchor;
+    malformed[68] = std::byte{2};
+    repair_crc(malformed, 64);
+    error_is(paged::decode_anchor(malformed), ErrorCode::corruption, "unknown anchor mode rejects");
+    malformed = expected_anchor;
+    malformed[69] = std::byte{1};
+    repair_crc(malformed, 64);
+    error_is(paged::decode_anchor(malformed), ErrorCode::corruption, "anchor mode padding remains zero");
+    auto initial = kEmpty;
+    initial.mode = paged::AnchorMode::alternating;
+    error_is(paged::encode_anchor(initial), ErrorCode::invalid_argument, "empty anchor remains mirrored");
+
+    auto legacy_root = kRoot;
+    legacy_root.previous_root = kBase.root;
+    auto root = legacy_root;
+    root.previous_high_water = kBase.high_water;
+    auto expected_root = take(paged::encode_root_set(kTarget, legacy_root));
+    expected_root[130] = std::byte{1};
+    rewrite(expected_root, 40, std::uint32_t{136});
+    rewrite(expected_root, 184, kBase.high_water);
+    repair_crc(expected_root, 44);
+    const auto decoded = take(paged::decode_root_set(expected_root, target));
+    require(take(paged::encode_root_set(target, root)) == expected_root &&
+                decoded.previous_root == kBase.root && decoded.previous_high_water == kBase.high_water &&
+                decoded.previous_mode == kBase.mode,
+            "alternating RootSet carries the exact preceding reference, extent and mode");
+    error_is(paged::decode_root_set(expected_root, kTarget), ErrorCode::corruption,
+             "RootSet mode must match its qualified anchor");
+    malformed = expected_root;
+    rewrite(malformed, 184, kBase.root.id - 1);
+    repair_crc(malformed, 44);
+    error_is(paged::decode_root_set(malformed, target), ErrorCode::corruption,
+             "predecessor extent must contain its checked root");
+    malformed = expected_root;
+    malformed[192] = std::byte{2};
+    repair_crc(malformed, 44);
+    error_is(paged::decode_root_set(malformed, target), ErrorCode::corruption,
+             "unknown predecessor mode rejects");
+    malformed = expected_root;
+    malformed[193] = std::byte{1};
+    repair_crc(malformed, 44);
+    error_is(paged::decode_root_set(malformed, target), ErrorCode::corruption,
+             "predecessor padding must remain zero");
+    error_is(paged::encode_root_set(target, kRoot), ErrorCode::invalid_argument,
+             "alternating positive successor must name its predecessor");
+
+    const paged::WalHeader migration{kBase, target, 4};
+    auto expected_wal = take(paged::encode_wal_header({kBase, kTarget, 4}));
+    expected_wal[109] = std::byte{1};
+    repair_crc(expected_wal, 104);
+    require(take(paged::encode_wal_header(migration)) == expected_wal &&
+                take(paged::decode_wal_header(expected_wal)) == migration,
+            "legacy-to-alternating migration binds both exact WAL modes");
+    auto base = kBase;
+    base.mode = paged::AnchorMode::alternating;
+    expected_wal[108] = std::byte{1};
+    repair_crc(expected_wal, 104);
+    require(take(paged::encode_wal_header({base, target, 4})) == expected_wal &&
+                take(paged::decode_wal_header(expected_wal)) == paged::WalHeader{base, target, 4},
+            "subsequent alternating archives retain their exact base mode");
+    expected_wal[109] = std::byte{0};
+    repair_crc(expected_wal, 104);
+    error_is(paged::decode_wal_header(expected_wal), ErrorCode::corruption,
+             "alternating authority cannot downgrade to mirrored mode");
+}
+
 /// Checks the optional trailing predecessor separately from the original RootSet body.
 void previous_root_images() {
     auto root = kRoot;
@@ -339,6 +415,7 @@ int main() {
         address_bounds();
         anchor_images();
         page_and_root_images();
+        alternating_anchor_images();
         previous_root_images();
         page_payload_extents();
         wal_images();

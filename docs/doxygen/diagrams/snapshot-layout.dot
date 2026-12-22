@@ -11,8 +11,8 @@ digraph FilePair {
   main [label=<
     <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="10" COLOR="#1d4ed8">
       <TR><TD BGCOLOR="#dbeafe" ALIGN="LEFT"><B>database.gsdb</B> · main file</TD></TR>
-      <TR><TD BGCOLOR="#eff6ff" ALIGN="LEFT">0 · root slot 0 · 16 KiB<BR ALIGN="LEFT"/>Generation, high water, RootSet, file identity</TD></TR>
-      <TR><TD BGCOLOR="#f8fafc" ALIGN="LEFT">16,384 · root slot 1 · 16 KiB<BR ALIGN="LEFT"/>Second checked anchor for the same committed root</TD></TR>
+      <TR><TD BGCOLOR="#eff6ff" ALIGN="LEFT">0 · root slot 0 · 16 KiB<BR ALIGN="LEFT"/>Generation, high water, RootSet, identity and mode</TD></TR>
+      <TR><TD BGCOLOR="#f8fafc" ALIGN="LEFT">16,384 · root slot 1 · 16 KiB<BR ALIGN="LEFT"/>Equal pair or exact alternating predecessor and current pair</TD></TR>
       <TR><TD BGCOLOR="#eff6ff" ALIGN="LEFT" PORT="pages">32,768 + (id − 1) × 16,384 · page id<BR ALIGN="LEFT"/>Checked kind, birth, extent and checksum</TD></TR>
       <TR><TD BGCOLOR="#f1f5f9" ALIGN="LEFT">Typed records, indexes, catalog and overflow pages</TD></TR>
     </TABLE>

@@ -28,7 +28,7 @@ refinement.
 | Preparing to Armed | Every tail ID has exactly one frame. A Reserve frame may introduce a new credit only in the tail. A consumed old credit has a non-Reserve frame with target birth. Validate the target RootSet and exact successor credit set. |
 | Complete WAL to Recovering | The ordered checked frame prefix contains every old write and consists solely of base credits. The base root and its admitted metadata remain immutable throughout installation. Retained old credits still decode as Reserve. Consumed old credits can already have partially installed after-images. Durable base authorization, rather than their old bytes, bounds those writes. |
 | Recovering to Installing | Target-born refs route through their exact frame, including reused addresses. Older refs cannot select the physical ID of a framed after-image. Missing targets, wrong births and wrong roles reject before a write. |
-| Armed or Installing to Confirmed | The existing WAL sync, both anchor updates and WAL retirement acknowledge the exact target. A post-arm failure is indeterminate and poisons the owner. |
+| Armed or Installing to Confirmed | The existing WAL sync, mode-specific durable anchor installation and WAL retirement acknowledge the exact target. A post-arm failure is indeterminate and poisons the owner. |
 
 Target credits are exactly unconsumed stable base credits plus the Reserve
 frames emitted at new tail IDs. The committed base RootSet reference,

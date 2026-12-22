@@ -54,11 +54,18 @@ struct PageRef {
     }
 };
 
+enum class AnchorMode : std::uint8_t { mirrored = 0, alternating = 1 };
+
+[[nodiscard]] constexpr bool valid_anchor_mode(AnchorMode mode) noexcept {
+    return mode == AnchorMode::mirrored || mode == AnchorMode::alternating;
+}
+
 struct Anchor {
     std::uint64_t generation{};
     std::uint64_t high_water{};
     Identity identity;
     PageRef root;
+    AnchorMode mode = AnchorMode::mirrored;
     [[nodiscard]] bool operator==(const Anchor&) const = default;
 };
 
@@ -75,11 +82,11 @@ struct Anchor {
 
 /// Admit the canonical empty anchor or the root witness for an initialized generation.
 [[nodiscard]] constexpr bool valid_anchor(const Anchor& anchor) noexcept {
-    if (anchor.identity == Identity{} || anchor.high_water > kMaxPageId) {
+    if (anchor.identity == Identity{} || anchor.high_water > kMaxPageId || !valid_anchor_mode(anchor.mode)) {
         return false;
     }
     if (anchor.generation == 0) {
-        return anchor.high_water == 0 && anchor.root.is_null();
+        return anchor.high_water == 0 && anchor.root.is_null() && anchor.mode == AnchorMode::mirrored;
     }
     return valid_ref(anchor, anchor.root) && anchor.root.birth == anchor.generation;
 }
@@ -128,6 +135,8 @@ struct RootSet {
     std::array<std::uint64_t, kRootCreditLimit> credits{};
     std::size_t credit_count{};
     PageRef previous_root{};
+    std::uint64_t previous_high_water{};
+    AnchorMode previous_mode = AnchorMode::mirrored;
 };
 
 struct WalHeader {

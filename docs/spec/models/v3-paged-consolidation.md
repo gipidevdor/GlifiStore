@@ -1,13 +1,14 @@
-# Paged consolidation of durable BIGINT tables
+# Paged consolidation of durable tables
 
-- Status **[I]** for the opt-in profile
+- Status **[I]** for the opt-in BIGINT profile and the retained row-backed placement
 - Requirements `GFS-FINAL-PAGED-HTAP-001` and `GFS-TX-001`
-- Decision [ADR 0061](../../adr/0061-v3-paged-consolidation.md)
+- Decisions [ADR 0061](../../adr/0061-v3-paged-consolidation.md) and
+  [ADR 0076](../../adr/0076-v3-retained-row-placement.md)
 - Composition [V3 column segments](v3-durable-column-segments.md),
   [commit staging](v3-private-commit-staging.md), [root ownership](v3-file-root-ownership.md)
   and [concurrent table writers](concurrent-table-writers.md)
 
-## Authority and state
+## Opt-in BIGINT preparation authority and state
 
 The database owner retains the V3 epoch from which it reads the catalog,
 schema and live row identities. The resident and paged preparation routes
@@ -102,3 +103,77 @@ snapshots, checked staging errors, native WAL failure and reopen. Measure
 latency and peak memory against the ordinary route before enabling a
 default. General column types, incremental multi-segment placement and
 background scheduling remain separate obligations.
+
+## Retained row-backed placement
+
+[ADR 0076](../../adr/0076-v3-retained-row-placement.md) refines the default
+private catalog route for a non-ROW table whose physical placement is
+already row-backed. Its checked descriptor has no segment manifest,
+its live count is positive and larger than its consolidated prefix, and
+the same deterministic segment placement rule for its exact schema and
+live count selects row records. This includes mixed TEXT tables. The
+existing row-directory, row-slot, overflow and index graph remains the
+physical representation of the entire table.
+
+| State and guard | Action | Result |
+| --- | --- | --- |
+| Capture exact current epoch | Read the existing checkpoint metadata and its exact owned extent. If no reusable writer-owned proof exists, perform the ordinary complete checked catalog measurement and compound-key verification. Verify table identity order and checked row count against the captured schema and descriptor. | Exact catalog capacity, live count, key and immutable source authority, or the original first failure. |
+| Selected table, physical row-only placement | Bind the ordinary cursor schema and retain its exact registered epoch, unchanged predecessor descriptor and checkpoint live count. No private row or key staging is needed. | A placement witness with the same logical rows, stable identities, original row versions and catalog footprint. |
+| Selected table needing physical relocation | Retain the ordinary complete row, key and column preparation. | The original segment or replacement plan. |
+| Publish against latest epoch | Apply the existing observed-table dependency and complete catalog capacity checks. Validate the placement witness's exact native epoch owner, predecessor descriptor, schema, row count, high water, requested layout, null manifest and unchanged physical placement decision. | One admitted descriptor-only transition, or definite rejection. |
+| Encode candidate | For each placement witness, emit one new descriptor with the successor revision and consolidated prefix equal to its complete live count. Retain all other descriptor references and every qualified data edge. Ordinary physical replacements in the same request are prepared normally. | One private combined catalog and root plan. |
+| Commit or reject | Use the same V3 WAL, publication and retained-snapshot transitions. | Acknowledged logical placement, definite pre-arm failure or ordinary post-arm indeterminate outcome. |
+
+The witness can only be constructed by the private catalog owner after
+the original checkpoint admission, while it retains the exact registered
+epoch. A caller-provided row count or a numeric high water alone cannot
+authorize the transition. A cold owner performs the same complete value
+and key verification before it can retain any unchanged row-backed
+placement. A reusable exact checkpoint belongs to the same immutable
+physical source, so no additional read of rows or keys is required for
+this logical placement. Its ordinary file and schema checks remain in
+order. A later mutation of a selected table invalidates the descriptor
+and table-revision witness; the existing dependency check rejects that
+consolidation. A disjoint writer can advance the catalog and its extent
+without changing the selected predecessor.
+
+The table revision advances independently of its unchanged logical row
+versions. Every retained row slot and directory location still matches
+its original qualified page, identity and version. The consolidated
+prefix is an existing logical descriptor field. The reader permits
+row-backed locations in that prefix when no physical manifest is
+present. Retaining those original row versions therefore preserves all
+checked locators, primary-key comparisons and stable identities,
+including gapped RowIds and tombstones. A new complete physical
+segment, or a predecessor that already has a segment, requires the
+ordinary checked replacement instead.
+
+For `T` admitted row-backed selected tables, the placement-specific
+preparation and durable images require O(T) descriptor and witness work
+plus the original catalog metadata traversal, schema binding,
+dependency/capacity checks and catalog tree publication. This is the
+lower bound of one changed descriptor per selected table. The retained
+checkpoint may need one complete value and key verification on a cold
+owner. For R reached rows, C columns and B value bytes, the value scan
+requires O(RC + B) decoding work plus checked page traversal. Unary key
+verification retains the existing bounded tree traversal and key
+comparison costs. Nonmonotone compound keys retain the existing
+bounded materialization and comparison-order verification, including
+full key bytes and O(R log R) comparisons in the affected tables.
+No additional row materialization, key permutation, row/overflow/index
+encoding or per-value I/O is needed once that proof exists. Witness
+memory and additional descriptor output are O(T), bounded by the
+existing table and frame limits. Non-admitted shapes incur constant
+placement selection work after schema binding and then the original
+replacement route, including the ordinary costs of physically
+relocated tables in a mixed request. A repeated consolidation of a
+completed prefix remains the original no-op.
+
+Verify exact row-directory, index, schema, row and overflow references
+and prior row versions, including gaps and binary external TEXT.
+Exercise warm construction and cold reopen with malformed reached data,
+mixed physical and row-backed tables in one generation, original pinned
+epochs, repeated no-op, disjoint interleaving and selected-table
+conflict, pre-arm rejection and after-arm redo. Measure load,
+consolidation, extent, scan and RSS independently against the previous
+physical replacement route.

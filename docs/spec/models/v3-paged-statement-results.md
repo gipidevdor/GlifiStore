@@ -104,6 +104,76 @@ ordinary paged ordering owners keep their original bounds and comparisons;
 emitted rows or page delivery still require their existing owning values.
 Declined shapes use the ordinary projector with no speculative traversal.
 
+### Complete owning ordered TEXT result
+
+For a complete identity projection containing at least one TEXT column,
+the owning scalar query API requires every admitted output row. Admit a
+blocking ORDER BY without an OFFSET or FETCH, WHERE, DISTINCT, grouping,
+aggregate, ranking or active correlation on the qualified native
+comparison implementation. The caller requests the ordinary owning
+`QueryResult` and has no page destination. Every candidate must become
+part of that result if the statement succeeds.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Bound complete owning result | Select the ordinary result vector as the single payload owner before visiting any source row. | The ordinary checked cursor and private result owner start empty. |
+| Each checked source row | Apply the same row/cell admission, per-cell work and byte checks, then move the complete row into the final result's private vector. | No separate scratch encoding or retained sort-key copy is needed. The same candidate extent and encounter order are present. |
+| Complete source | Invoke the existing `Row` sort and typed comparator with the original sort keys and work budget. | The qualified schedule of ordinary boxed rows, including equivalent keys, comparison debit and first work rejection. |
+| Rejection or completion | Retire the private vector on failure, or return it as the ordinary result. The final parameter-count check is unchanged. | Exact owning result or existing first logical error. |
+
+For N rows, P projected columns and B payload bytes, source decoding
+and candidate admission remain O(NP + B) work. Sorting moves owning
+row vectors and reads the same keys, retaining the native comparison
+bound and the ordinary sort stack. No payload bytes move during a Row
+vector transfer. The sole retained payload is the output's own storage,
+bounded by the existing row/cell/byte caps and geometric vector growth,
+with at most the ordinary currently reached cursor row. A rejected
+statement can temporarily retain its admitted prefix within those same
+caps. The strategy eliminates O(B + NP) private encode/decode and
+scratch transfer work for promoted payloads and eliminates copied sort
+keys. All source and reached logical diagnostic checks remain in order.
+
+Paged result requests, clipped windows, other projections and fixed-width
+compact ordering retain their existing private staging choices. No result
+page ownership or storage format changes. Verify large binary TEXT,
+equivalent and NULL sort keys, multiple admitted keys, owning/paged order
+equivalence, early result extent and comparison-work rejection, and
+unqualified-library fallback. Qualify end-to-end latency and peak RSS on
+the complete owning output rather than a scratch-only kernel.
+
+For the same complete identity projection with a nonnullable BIGINT
+schema, an admitted canonical inline width and a checked row identity
+high water of at least one delta block (64), the cursor can instead
+decode each complete checked row into one bounded signed scratch span.
+Use the existing dense row decoder, including its ordinary complete
+decode when the reached record declines the inline carrier. Preserve
+source visitation, locator and segment witnesses, row/cell/byte
+admissions and the cursor's first error. After each reached row, apply
+the streaming OFFSET guard and the original result row and cell guard.
+Since each admitted BIGINT result cell costs nine bytes and the
+one-million-cell limit is below the result byte ceiling, no intervening
+cell-byte rejection can compete with the projection work charge. Debit
+the complete row width, then append the signed row to the result owner.
+The blocking compact BIGINT collector copies the native lanes directly
+into its existing initialized prefix. Other collectors construct one
+owning Row from the admitted span and follow their original staging
+and transfer path.
+
+The span is borrowed only within the synchronous append. Its cells are
+fully copied or boxed before the cursor advances. A skipped row keeps
+the complete source checks and incurs no projection debit or result
+allocation. For N reached rows, P columns and O delivered rows, dense
+source decoding and result accounting remain O(NP). A streaming or
+ordinary paged collector needs one owning row per admitted result;
+compact blocking collection needs only its existing fixed-width cells
+until output, constructing O(OP) result values after ordering. The
+additional native scratch is bounded by the maximum canonical inline
+BIGINT width and independent of N, output extent and fragmentation.
+Empty, nullable, mixed-width, projected subsets, predicates, DISTINCT,
+grouping and ranking retain the ordinary source/projector selection. The
+same result labels, sort comparison schedule, streaming and blocking
+window limits, output ownership and final parameter-count check apply.
+
 ## Bounded resident fixed-width ordering
 
 The private payload and comparison allowances may share a single compact

@@ -71,7 +71,7 @@ outcome, not a usable C++ object. `Empty` is a valid moved-from handle.
 The shared authority has
 `Q_D = {Initializing, Healthy, Poisoned, Destroyed}` and starts in `Initializing`.
 Its abstract data are current committed catalog `C_g`, generation `g`, strong
-owners, optional V3 paged file, shared/exclusive commit mutex, bounded
+owners, optional V3 paged file, durable writer mutex, shared/exclusive commit mutex, bounded
 SELECT cache lanes, executor-creation mutex, optional
 executor and atomic health flag `p`. `Healthy` has `p = false`; `Poisoned` has
 `p = true`. Once set, `p` is never cleared in that authority instance.
@@ -352,7 +352,7 @@ read has no later writer dependency, so it carries the pin directly.
 | --- | --- |
 | `Pin` | Check a live handle, acquire the committed snapshot between the two health checks and propagate the existing `closed`, `busy` or `indeterminate` outcome. |
 | `Prepare` | With the pin retained, apply the operation health check, parse SQL and admit only SELECT. Parse failure keeps its syntax outcome and another statement kind yields `invalid_argument`. |
-| `Read` | Borrow the pinned catalog, parameters and optional workers through synchronous evaluation. A current published paged root is eligible under the existing serialized source guard. |
+| `Read` | Borrow the pinned catalog, parameters and optional workers through synchronous evaluation. A published paged root uses shared file ownership, including an admitted immutable-root transport window. |
 | `Complete` | Return the owning result or the existing evaluation error and release the pin. |
 
 Explicit transaction queries still observe their table before evaluation so a
@@ -738,6 +738,11 @@ and a partition with one item per range. These checks cover arithmetic and
 geometry. Worker lifetime and cancellation have separate native witnesses.
 
 ## 7. Catalog, table layout and consolidation [I]
+
+This section models the resident catalog owner and its private column
+construction. The durable owner uses the separate [paged consolidation model](v3-paged-consolidation.md),
+including its checked retained row-backed placement transition. Both settle
+selected-table dependencies and publish one catalog transaction.
 
 A catalog is `(g, tables)` and a table is `(schema, intent, base?, delta)`.
 The modes `ROW`, `COLUMN`, `HYBRID` are persisted intent, not three independent

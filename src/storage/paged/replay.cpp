@@ -165,6 +165,11 @@ Result<PageHeader> read_main_page(const NativeFile& main, const Anchor& anchor, 
     if (auto read = main.read(*offset, image); !read) {
         return std::unexpected(std::move(read.error()));
     }
+    return decode_main_page(anchor, ref, image);
+}
+
+Result<PageHeader> decode_main_page(const Anchor& anchor, PageRef ref,
+                                    std::span<const std::byte, kPageBytes> image) {
     const auto decoded = decode_page(image);
     if (!decoded) {
         return std::unexpected(decoded.error());

@@ -17,7 +17,9 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -176,8 +178,9 @@ struct PagedTextPrimaryGaps {
 /// Bounded binding witnesses owned by one admitted SELECT lane.
 class PagedTableBindingCache {
     friend class PagedTableCursor;
+    friend struct PagedTableBindingCacheTestAccess;
     friend Result<void> publish_paged_catalog(storage::paged::File&, const PagedCatalogCommitPlan&,
-                                              PagedTableBindingCache*);
+                                              PagedTableBindingCache*, std::unique_lock<std::shared_mutex>*);
     struct Entry;
     struct PointPages;
 
@@ -241,6 +244,18 @@ class PagedTableCursor {
     struct TextSelection {
         std::optional<Row> row;
         std::size_t text_bytes;
+    };
+
+    struct TextRange {
+        std::string_view lower;
+        std::string_view upper;
+        bool lower_inclusive;
+        bool upper_inclusive;
+    };
+
+    struct CheckedTextRange {
+        std::size_t live;
+        std::vector<Row> rows;
     };
 
     struct MutationPoint {
@@ -325,6 +340,13 @@ class PagedTableCursor {
     /// Speculate with an independent checked read allowance. Failure leaves the ordinary cursor fresh.
     [[nodiscard]] std::optional<std::vector<Row>> read_constructed_range(const DenseBigintRange& range,
                                                                          ConstructedRange selected) const;
+
+    /// Observe short ascending primary keys during a complete ordinary source scan.
+    void observe_text_order(std::size_t column) noexcept;
+
+    /// Attempt a bounded exact interval read using an already completed immutable observation.
+    [[nodiscard]] std::optional<CheckedTextRange> read_observed_text_range(std::size_t column,
+                                                                           const TextRange& range) const;
 
     /// Identify the single TEXT column supported by the checked inline shape.
     [[nodiscard]] std::optional<std::size_t> inline_text_column() const noexcept;

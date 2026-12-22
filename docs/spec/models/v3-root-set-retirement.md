@@ -15,6 +15,10 @@ A prepared SQL commit borrows the authority while forming its private images.
 Its only new claim is the optional qualified reference `(id, g + 1)` for the
 next RootSet at an existing address. Requests made for an epoch after this
 admission can retain only the currently published generation.
+For an [admitted durable transport window](v3-durable-read-overlap.md), the
+writer additionally checks the retired predecessor envelope before allowing
+shared SELECTs to overlap the physical installation. The existing horizon
+and raw-pin guards remain authoritative.
 
 Let `g` be the selected generation and `A_g` its exact anchor. A positive
 RootSet may record a predecessor `P`. The unique creation transition for
@@ -39,8 +43,8 @@ integrity check, without cryptographic or hostile-writer authentication.
 | Healthy, plan | The witness is nonnull, the next generation is representable, no live epoch is at or below `P.birth`, and the page-pin count is zero. | Private claim of `P.id`. If a guard fails, prepare the ordinary tail RootSet. |
 | Preparing, authorize reused destination | The target RootSet is framed at `P.id`, with the successor birth, the non-RootSet reused destinations are admitted by Reserve credits, the target predecessor equals the base root and the live-owner guards still hold. | Prepared. Invalid coordinates or metadata reject before WAL arm. A live owner blocks reuse with `busy` before arm. |
 | Prepared, arm a commit | The existing WAL size, extent, staged-image, ordered-frame, role and generation checks already hold. | The existing armed commit state and failure rules apply. |
-| Install and publish | A complete WAL has been synchronized. Both anchors are installed and synchronized before WAL retirement. | Publish only the new root and evict reused addresses from the cache. An I/O error after arm is indeterminate. |
-| Opening, stable or incomplete WAL | The existing stable boundary checks hold. A nonnull predecessor still decodes as the exact previous RootSet and its historical extent is within the selected extent. | Open the selected generation. A predecessor read or shape failure preserves an incomplete WAL and rejects open. |
+| Install and publish | A complete WAL has been synchronized. The mode-specific anchor pair is installed and synchronized before WAL retirement. Alternating installation preserves the exact base anchor and mirrored installation writes both target anchors. | Publish only the new root and evict reused addresses from the cache. An I/O error after arm is indeterminate. |
+| Opening, stable or incomplete WAL | The existing stable boundary checks hold. A nonnull predecessor still decodes as the exact previous RootSet and its historical extent is within the selected extent. Alternating mode also verifies the exact persisted predecessor extent and mode, and any unequal anchor peer must match that descriptor. | Open the selected generation. A predecessor read or shape failure preserves an incomplete WAL and rejects open. |
 | Opening, complete WAL | The existing complete-WAL checks hold. Read the base RootSet from main. The predecessor addressed as the target RootSet may still have its old envelope, the target incarnation, or a torn image. Any other valid envelope is inconsistent. A predecessor not being replaced must be intact. Verify the target witness against the exact base anchor. | Replay the one admitted RootSet address and the ordinary checked frames. Failures during validation preserve both files. |
 
 The base RootSet address is never overwritten by the successor, including

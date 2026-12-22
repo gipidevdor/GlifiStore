@@ -95,6 +95,90 @@ dependent shapes preserve the ordinary row stage. The optional
 acquisition either installs an empty owner or leaves the ordinary route,
 without replaying input.
 
+### Terminal SUM proof over a completed pair stage
+
+An independent named INNER equijoin can retain a bounded private fold
+proof while emitting its ordinary pair coordinates. Require the existing
+pair strategy and resident signed right-key matcher, at most 16 right
+rows, and a single equality whose original right column is the sole GROUP
+BY key. Every source lane is nonnullable BIGINT. The consuming SELECT may
+project that key, COUNT(*) and direct SUM of the same original left lane,
+with ordinary result ordering. Reject WHERE, HAVING, DISTINCT, ranking,
+correlation, existence and result windows from this proof. Binding and
+the original operand, matcher and pair admission remain authoritative.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Empty admitted pair stage | Allocate fixed inline proof slots. During the existing checked right-key reads, associate each right ordinal with the slot for its exact signed key. | At most 16 distinct groups; duplicate right keys share a slot. No new read or SQL charge. |
+| Successful ordinary pair append | Inspect the already resident or fully decoded cached left row of the matcher probe. If the required checked lane is unavailable, retire the entire proof. Otherwise update that right key's count, first emitted pair ordinal, and sequential signed subtotal; retain the first one-based overflowing member position without raising an error. | Each slot describes the exact encounter-ordered prefix of accepted matches. The coordinate owner and all original admissions are unchanged. |
+| Complete ordinary matcher | Require complete proof coverage of emitted pairs. If absent, keep the ordinary membership stage. Otherwise the ordinary grouping operator collects the same representative and count using its original comparison strategy and debit. | Group cardinalities and representatives preserve the original sorted group traversal; membership links or spans are unnecessary. |
+| Exact representative and cardinality at group emission | Bind the slot's latent SUM outcome to that group for the duration of its evaluation. Preserve ordinary direct key and COUNT evaluation. | At each direct SUM demand, charge two work units per member through the recorded first overflow (or all members on success); an insufficient budget precedes the overflow. Return the checked total or the original BIGINT overflow. |
+| Reject or retire | Release the private stage, including its proof. | No partially published group, result, or retained source borrow. |
+
+SUM uses the ordinary checked addition sequence, including intermediate
+overflow before a later canceling value. Capture neither spends work nor
+raises a latent arithmetic error ahead of matcher completion, grouping,
+an earlier group or an earlier projection. No speculative scratch read
+or deferred transfer is introduced. Proof capture borrows only the complete
+row decoded by the existing signed probe, or its checked resident row;
+no borrow survives a pair append. Reached physical faults are still
+reported by the original pair stage and grouping traversal. Redundant
+member replay and source lane transfers disappear through this retained
+checked value, as for the pair strategy's physical-transfer contract.
+
+For R right rows (R <= 16) and M accepted pairs, proof preparation does
+at most R squared signed comparisons without I/O, and capture adds O(M)
+constant-time scalar operations. The subtotal witness stores O(R) values, bounded
+independently of M; each group binds its proof with at most R comparisons.
+The pair stage still retains O(M) coordinates and the original bounds.
+Grouping preserves its ordinary comparison schedule and uses cardinality
+storage without O(M) member links; direct SUM demands need no member
+traversal. The unadmitted or retired proof adds at most the reached
+capture prefix, then uses ordinary grouping without repeating the JOIN.
+
+#### Replay only changes of comparison topology
+
+For the same complete terminal SUM proof, at most 16 distinct matched
+keys acquire representatives. The qualified grouping map inserts a new
+representative once, in its observed match encounter order. The topology
+does not change during an existing-key lookup. Every repeated lookup of
+the same signed key within that topology has the same comparison pairs
+against the existing representatives and the same one-unit debit per
+comparison. The existing qualified paged-group trace establishes the
+native map's comparison law on both resident and paged group indexes.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Accepted ordinary pair, terminal proof active | On the first match of a group, retain its bucket ordinal in the fixed insertion sequence and start the next topology interval. Otherwise increment its repeat count in the current interval. | Exact first encounter of every representative and complete multiplicities between successive insertions. All original pair coordinates, caps and match ordering are retained. |
+| Entire ordinary JOIN succeeds | Privately replay the insertion sequence through the qualified signed-key `std::map` using its ordinary indexed lookup. For each topology interval, perform one existing-key lookup per repeated key and multiply its observed comparison debit by the exact repetitions, with checked budget arithmetic. | The original comparison topology and exact total grouping debit, representative identity, count and ordered keys. No source or pair scratch read is needed for this proof. |
+| Complete proof fits the remaining work | Settle the grouped comparison debit before the first group demand, then emit the ordinary group descriptor and representative with the already proved direct SUM outcome in ascending key order. | Same first reached projection, aggregate, overflow, row/cell limit and result-order behavior. |
+| Optional allocation declines, work proof exceeds the allowance, or phase extent is inconsistent | Discard the private replay without touching statement work or output. The original complete pair stage remains available for ordinary collection. | Original prefix replays until its exact first error or ordinary result. |
+
+The interval multiplicities can be consumed in any order only within the
+unchanged comparison topology. No predicate, aggregate, projection or
+output runs during the admitted collection. A successfully admitted total
+proves that every original comparison prefix fits the remaining work; a
+declined proof uses encounter-ordered grouping to settle the exact failing
+prefix. Cumulative capture requires no allocation, source read or SQL
+charge. It records only checked emitted pairs and is discarded with a
+declined terminal proof. Omitted pair-key transfers refer to the immutable
+private stage's previously checked values; reached physical reads at group
+projection retain their ordinary diagnostics. The proof does not replace
+the pair-stage owner, whose complete coordinates remain available for
+fallback and ordinary representative reads.
+
+Let G be the number of matched distinct keys (G <= 16) and M the match
+count. The witness stores one insertion sequence and at most G squared
+repeat counters, fixed within the existing right-key cap. Capture adds
+constant work per match. Successful collection visits at most G squared
+key/interval combinations, with O(G² log(G+1)) comparison work and O(G)
+temporary native map nodes. It avoids O(M) pair-key transfers and bucket
+updates during grouping. A declined attempt is bounded by the same small
+replay, followed by the unchanged ordinary O(M log(G+1)) collection. The
+pair-coordinate retained extent and all original source staging and
+match bounds remain unchanged. The ordinary route remains authoritative
+on unqualified libraries and every unadmitted expression or source shape.
+
 ## Fixed-stride named BIGINT sources
 
 The committed named-source cursor can admit its complete nonnullable BIGINT
@@ -409,6 +493,22 @@ The same projection-coverage rule can reuse a completed ordinary projected
 range when it already contains every subsequently requested lane. It also
 requires the exact native epoch owner, canonical table and bound interval.
 No new columns are assumed checked on a consolidated source.
+
+A checked construction or completed full-range observation can use the
+fresh cursor already bound for the named operand. The independent direct
+range reader borrows that exact owner and uses its own private read
+allowance without advancing the ordinary cursor. A declined direct attempt
+still creates the ordinary independent projected cursor at its original
+position. When the complete selected-row owner and the direct window's
+work, row and cell admission succeed, transfer each bound projection into
+the destination stage once, copying only the checked source lanes needed
+for the existing optional range cache. The temporary duplicate projected
+row stage is unnecessary. The source rows and cache preparation remain
+private until the checked transfer begins. For M selected rows, C source
+columns and W projected columns, this removes one O(MW) projected-row
+copy and second allocation while retaining O(MC + MW) checked selected
+payload and the existing bounded interval and cache extents. A declined
+read or admission consumes no SQL work and exposes no destination row.
 
 A short independent operand can also use the
 [dense native construction witness](v3-paged-ordered-and-aggregate-select.md#dense-native-construction-witness)

@@ -5,7 +5,8 @@
 A table has one logical schema and one visible sequence of rows in each
 catalog generation. Storage mode controls which rows can move from the delta
 to an immutable column base. Queries keep the same schema and constraints
-across both layouts. See @ref usage_guide for a CLI and C++ first session.
+across both layouts. See @ref usage_guide for a CLI and C++ first session and
+@ref book_storage for the mathematical model of physical placement.
 
 ## What the catalog owns {#schema_catalog}
 
@@ -122,7 +123,10 @@ SELECT COUNT(*) FROM readings;
 ```
 
 `.consolidate` calls @ref glifistore::Database::consolidate from the CLI.
-The new base contains the three existing rows and its delta is empty.
+The new logical consolidated prefix contains the three existing rows and its
+delta is empty. The durable mixed-type schema retains its checked row and key
+graph while advancing the consolidated prefix and table revision. Native
+column segments have separate admission criteria.
 The subsequent insert adds one delta row, and the count returns `4`.
 A transaction that pinned the generation before consolidation retains
 its earlier layout and three rows. See @ref runtime_write_publication for
@@ -139,6 +143,13 @@ descriptor define layout after reopen. Page-backed operations resolve the
 reached values on demand, while a resident table owner materializes the
 checked prefix and delta when needed. The @ref storage_format guide
 describes the durable page graph.
+
+New compact directory leaves retain complete row identity and version in
+33-byte entries, increasing the checked capacity from 339 to 494 entries.
+Older 48-byte entries remain readable. Eligible column segments can pack
+adjacent witness tiles and column groups under one physical reference with
+exact owner and ordinal checks. Logical cell charges, key constraints and
+SQL visibility remain governed by the same catalog.
 
 A populated table with a single-column primary key persists a checked
 physical index. A composite key persists its declared ordinal order in the

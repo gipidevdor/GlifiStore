@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph DurableOwnership {
+  graph [rankdir=TB, bgcolor="#f8fafc", pad=0.18, nodesep=0.28, ranksep=0.46,
+         fontname="Helvetica", fontcolor="#0f172a"];
+  node [shape=box, style="rounded,filled", color="#64748b", fillcolor="#f1f5f9",
+        fontname="Helvetica", fontsize=11, fontcolor="#0f172a", margin="0.13,0.08"];
+  edge [color="#64748b", fontcolor="#334155", fontname="Helvetica", fontsize=9, arrowsize=0.72];
+
+  a [label="Anchor\nidentity, generation, high water", color="#1d4ed8", fillcolor="#dbeafe"];
+  r [label="RootSet\nqualified root of one epoch", color="#1d4ed8", fillcolor="#dbeafe"];
+  credits [label="Reserve addresses and\npredecessor witness", fillcolor="#fef3c7", color="#a16207"];
+  cat [label="Catalog name tree\nname → TableId, descriptor"];
+  tab [label="Table descriptor\nschema, revision, RowId high water"];
+  schema [label="Schema stream\ncolumn and key definitions"];
+  dir [label="Row-directory tree\nRowId → version, location", fillcolor="#ccfbf1", color="#0f766e"];
+  pk [label="Unary primary index\nkey → RowId"];
+  row [label="Row page\nqualified reference + slot", fillcolor="#ccfbf1", color="#0f766e"];
+  seg [label="Segment manifest, directory\nsegment + ordinal", fillcolor="#ccfbf1", color="#0f766e"];
+  tomb [label="Tombstone"];
+  col [label="Column groups + row witnesses"];
+  ov [label="Overflow leaf + chunks\n(table, row, column, extent)"];
+
+  a -> r;
+  r -> credits [style=dashed, label="allocator authority"];
+  r -> cat;
+  cat -> tab;
+  tab -> schema;
+  tab -> dir;
+  tab -> pk;
+  tab -> seg;
+  pk -> dir [style=dashed, label="resolve key hit"];
+  dir -> row [label="record"];
+  dir -> seg [label="segment locator"];
+  dir -> tomb [label="deleted"];
+  row -> ov;
+  pk -> ov [style=dashed, label="long TEXT fence"];
+  seg -> col;
+  {rank=same; schema; pk; dir;}
+  {rank=same; row; seg; tomb;}
+}

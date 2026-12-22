@@ -166,15 +166,41 @@ fi
 output=$(cat "$1")
 cp "$(dirname "$1")/README.md" "$output/fixture-mainpage.md"
 cp "$(dirname "$1")/performance-results.md" "$output/fixture-performance.md"
-for page in index usage_guide runtime_architecture database_schema storage_format performance performance_results group__cpp__api; do
+cp "$(dirname "$1")/guides/book.md" "$output/fixture-book.md"
+cp "$(dirname "$1")/guides/nested/module.dox" "$output/fixture-module.dox"
+for page in index usage_guide runtime_architecture database_schema storage_format performance performance_results group__cpp__api architecture_book book_foundations book_client book_sql book_storage book_verification book_tooling; do
+    if [ "${FIXTURE_MISSING_BOOK_CHAPTER:-0}" = 1 ] && [ "$page" = book_storage ]; then
+        continue
+    fi
     printf '%s\n' '<p>Fixture API page</p>' > "$output/$page.html"
+done
+for figure in "$(dirname "$1")"/diagrams/*.svg; do
+    if [ "${FIXTURE_MISSING_BOOK_FIGURE:-0}" = 1 ] && [ "${figure##*/}" = book-storage-graph.svg ]; then
+        continue
+    fi
+    cp "$figure" "$output/"
 done
 ]=])
 file(CHMOD "${dot}" "${doxygen}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 file(WRITE "${fixture}/docs/Doxyfile.in" "@PAGES_API_OUTPUT@\n")
 file(WRITE "${fixture}/docs/assets/logo.svg" "<svg/>\n")
+file(WRITE "${fixture}/docs/doxygen/book.md" [=[# Architecture book {#architecture_book}
+[Source](https://github.com/gipidevdor/GlifiStore/blob/main/src/core/database.cpp#L1)
+[Tree](https://github.com/gipidevdor/GlifiStore/tree/main/docs)
+[Historical](https://github.com/gipidevdor/GlifiStore/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/README.md)
+]=])
+file(WRITE "${fixture}/docs/doxygen/nested/module.dox" "/** @defgroup fixture_module Fixture module */\n")
+file(SHA256 "${fixture}/docs/doxygen/book.md" book_before)
 expect_result(missing_guide 1 "Doxygen did not generate index[.]html"
     "${CMAKE_COMMAND}" "-DDOXYGEN=/usr/bin/true" "-DDOT=${dot}" -P "${publish}")
+expect_prior_output()
+expect_result(missing_book_chapter 1 "Doxygen did not generate book_storage[.]html"
+    "${CMAKE_COMMAND}" -E env FIXTURE_MISSING_BOOK_CHAPTER=1
+    "${CMAKE_COMMAND}" "-DDOXYGEN=${doxygen}" "-DDOT=${dot}" -P "${publish}")
+expect_prior_output()
+expect_result(missing_book_figure 1 "Doxygen did not include book-storage-graph[.]svg"
+    "${CMAKE_COMMAND}" -E env FIXTURE_MISSING_BOOK_FIGURE=1
+    "${CMAKE_COMMAND}" "-DDOXYGEN=${doxygen}" "-DDOT=${dot}" -P "${publish}")
 expect_prior_output()
 expect_result(missing_asset 1 "GlifiStore-Icon-Composer[.]zip"
     "${CMAKE_COMMAND}" "-DDOXYGEN=${doxygen}" "-DDOT=${dot}" -P "${publish}")
@@ -200,22 +226,35 @@ file(GLOB final_stages "${fixture}/build/pages-stage-*")
 file(READ "${fixture}/build/pages/index.html" published_main)
 file(READ "${fixture}/build/pages/api/fixture-mainpage.md" generated_readme)
 file(READ "${fixture}/build/pages/api/fixture-performance.md" generated_performance)
+file(READ "${fixture}/build/pages/api/fixture-book.md" generated_book)
+file(READ "${fixture}/build/pages/api/fixture-module.dox" generated_module)
+file(SHA256 "${fixture}/docs/doxygen/book.md" book_after)
 string(FIND "${generated_readme}" "/blob/${revision}/docs/roadmap.md#gates" roadmap_link)
 string(FIND "${generated_readme}" "[Local](#top)" local_anchor)
 string(FIND "${generated_readme}" "@ref performance" performance_link)
+string(FIND "${generated_readme}" "@ref architecture_book" book_link)
+string(FIND "${generated_book}" "/blob/${revision}/src/core/database.cpp#L1" book_source_link)
+string(FIND "${generated_book}" "/tree/${revision}/docs" book_tree_link)
+string(FIND "${generated_book}" "/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/README.md" book_historical_link)
 string(FIND "${generated_performance}" "{#performance_results}" performance_anchor)
 string(FIND "${generated_performance}" "/blob/${revision}/${performance_directory}/raw.csv#checked" evidence_link)
 string(FIND "${generated_performance}" "[Local detail](#detail)" performance_local_anchor)
 string(FIND "${generated_performance}" "Accepted measurement." accepted_measurement)
 string(FIND "${generated_performance}" "Previous measurement." previous_measurement)
 if(EXISTS "${prior_output}" OR final_stages OR roadmap_link EQUAL -1 OR local_anchor EQUAL -1 OR
-        performance_link EQUAL -1 OR performance_anchor EQUAL -1 OR evidence_link EQUAL -1 OR
+        performance_link EQUAL -1 OR book_link EQUAL -1 OR book_source_link EQUAL -1 OR
+        book_tree_link EQUAL -1 OR book_historical_link EQUAL -1 OR NOT book_before STREQUAL book_after OR
+        NOT generated_module STREQUAL "/** @defgroup fixture_module Fixture module */\n" OR
+        performance_anchor EQUAL -1 OR evidence_link EQUAL -1 OR
         performance_local_anchor EQUAL -1 OR accepted_measurement EQUAL -1 OR NOT previous_measurement EQUAL -1 OR
         NOT published_main STREQUAL "<p>Completed fixture site</p>\n" OR
         NOT EXISTS "${fixture}/build/pages/api/usage_guide.html" OR
         NOT EXISTS "${fixture}/build/pages/api/group__cpp__api.html" OR
         NOT EXISTS "${fixture}/build/pages/api/performance.html" OR
         NOT EXISTS "${fixture}/build/pages/api/performance_results.html" OR
+        NOT EXISTS "${fixture}/build/pages/api/architecture_book.html" OR
+        NOT EXISTS "${fixture}/build/pages/api/book_storage.html" OR
+        NOT EXISTS "${fixture}/build/pages/api/book-storage-graph.svg" OR
         NOT EXISTS "${fixture}/build/pages/assets/GlifiStore-Icon-Composer.zip")
     message(FATAL_ERROR "Complete Pages candidate was not installed cleanly; fixture retained at ${fixture}")
 endif()

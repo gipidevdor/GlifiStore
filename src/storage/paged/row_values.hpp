@@ -37,6 +37,32 @@ static_assert(kMaxRowValueStreamBytes <= kMaxOverflowBytes);
                                                                  : 0;
 }
 
+/// Smallest admitted physical record for a compact signed BIGINT row.
+[[nodiscard]] constexpr std::size_t compact_bigint_row_extent(std::size_t columns) noexcept {
+    constexpr auto prefix = kMaxInlineRowBytes - kMaxInlineRowValueStreamBytes;
+    return columns >= 3 && columns <= kMaxInlineBigintRowColumns ? prefix + sizeof(std::uint32_t) * columns
+                                                                 : 0;
+}
+
+/// A checked narrow record reserves an optional complete exceptional word after its fixed lanes.
+[[nodiscard]] constexpr std::size_t narrow_bigint_row_extent(std::size_t columns, bool exceptional) noexcept {
+    constexpr auto prefix = kMaxInlineRowBytes - kMaxInlineRowValueStreamBytes;
+    return columns >= 8 && columns <= kMaxInlineBigintRowColumns
+               ? prefix + sizeof(std::uint16_t) * columns + (exceptional ? sizeof(std::uint64_t) : 0)
+               : 0;
+}
+
+/// Lower bound for page admission; the actual encoded extent controls the final charge.
+[[nodiscard]] constexpr std::size_t minimum_inline_bigint_row_extent(std::size_t columns) noexcept {
+    if (const auto narrow = narrow_bigint_row_extent(columns, false); narrow != 0) {
+        return narrow;
+    }
+    if (const auto compact = compact_bigint_row_extent(columns); compact != 0) {
+        return compact;
+    }
+    return inline_bigint_row_extent(columns);
+}
+
 struct RowValueOverflow {
     std::uint32_t column;
     PageRef index;
@@ -108,6 +134,25 @@ class CheckedInlineBigintStream {
 /// Copy the already checked stream into the same ordinary inline record framing.
 [[nodiscard]] Result<void> encode_inline_bigint_row(CheckedInlineBigintStream stream,
                                                     std::span<std::byte> record) noexcept;
+
+/// Prepare the optional compact carrier in private exact-size scratch.
+/// Decline leaves no reusable record, and may write part of the scratch.
+[[nodiscard]] bool try_encode_compact_bigint_row(std::span<const std::int64_t> values,
+                                                 std::span<std::byte> record) noexcept;
+[[nodiscard]] bool try_encode_compact_bigint_row(CheckedInlineBigintStream values,
+                                                 std::span<std::byte> record) noexcept;
+
+/// Prepare the optional narrow carrier in scratch of its maximum extent.
+/// Return the exact initialized prefix length or zero on decline.
+[[nodiscard]] std::size_t try_encode_narrow_bigint_row(std::span<const std::int64_t> values,
+                                                       std::span<std::byte> scratch) noexcept;
+[[nodiscard]] std::size_t try_encode_narrow_bigint_row(CheckedInlineBigintStream values,
+                                                       std::span<std::byte> scratch) noexcept;
+
+/// Match a canonical tagged expected row against either its exact bytes or a checked compact carrier.
+[[nodiscard]] bool matches_expected_row_record(std::span<const std::byte> record,
+                                               std::span<const std::byte> expected,
+                                               std::span<const Column> schema) noexcept;
 
 /// Decode the exact inline bytes of a row already bound to this many NOT NULL BIGINT columns.
 /// A false outcome can have written a private prefix. Use the ordinary decoder on that outcome

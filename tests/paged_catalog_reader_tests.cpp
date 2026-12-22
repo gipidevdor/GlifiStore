@@ -39,6 +39,17 @@
 #include <utility>
 #include <vector>
 
+namespace glifistore::detail {
+
+/// Observe optional memo ownership without exposing mutable cache state to callers.
+struct PagedTableBindingCacheTestAccess {
+    [[nodiscard]] static bool has_point_memo(const PagedTableBindingCache& cache) noexcept {
+        return static_cast<bool>(cache.point_pages_);
+    }
+};
+
+} // namespace glifistore::detail
+
 namespace {
 
 using namespace glifistore;
@@ -475,6 +486,142 @@ void verify_native_overflow_reads(paged::File& file) {
             "the exact logical page allowance yields the complete native TEXT value");
 }
 
+/// Compare native overflow windows to the original single-page order, including a failed bulk transfer.
+void verify_overflow_windows(const std::filesystem::path& directory) {
+    constexpr auto kChunks = std::size_t{10};
+    constexpr auto kLength = (kChunks - 1) * paged::kOverflowChunkBytes + 17;
+    const paged::OverflowOwner owner{1, 1, 0, kLength};
+    std::vector<std::byte> input(kLength);
+    for (std::size_t offset = 0; offset < input.size(); ++offset) {
+        input[offset] = static_cast<std::byte>((offset + offset / paged::kOverflowChunkBytes) % 251);
+    }
+
+    struct Scenario {
+        std::string_view name;
+        bool fragmented;
+        std::optional<std::size_t> wrong;
+        bool short_file;
+    };
+
+    const std::array cases{Scenario{"overflow-window-contiguous", false, {}, false},
+                           Scenario{"overflow-window-fragmented", true, {}, false},
+                           Scenario{"overflow-window-late-corruption", false, 8, false},
+                           Scenario{"overflow-window-short-read", false, {}, true},
+                           Scenario{"overflow-window-earlier-corruption", false, 0, true}};
+    for (const auto& test : cases) {
+        Fixture fixture;
+        std::array<paged::PageRef, kChunks> chunks;
+        for (std::size_t ordinal = 0; ordinal < chunks.size(); ++ordinal) {
+            if (test.fragmented && ordinal % 2 == 0 && ordinal != 0) {
+                constexpr std::array padding{std::byte{1}};
+                static_cast<void>(fixture.add(
+                    paged::encode_page(paged::PageKind::row, fixture.next(), kDatabase, padding)));
+            }
+            auto chunk_owner = owner;
+            if (test.wrong == ordinal) {
+                ++chunk_owner.row;
+            }
+            const auto offset = ordinal * paged::kOverflowChunkBytes;
+            const auto bytes =
+                std::span{input}.subspan(offset, std::min(paged::kOverflowChunkBytes, input.size() - offset));
+            chunks[ordinal] = fixture.add(paged::encode_overflow_chunk(
+                fixture.next(), kDatabase, chunk_owner, static_cast<std::uint32_t>(ordinal), bytes));
+        }
+        const auto ref = fixture.add(paged::encode_overflow_index(fixture.next(), kDatabase, owner, chunks));
+        fixture.root({});
+        const auto path = directory / (std::string{test.name} + ".gsdb");
+        const auto file = take(paged::File::create(path, kDatabase));
+        success(file->commit(fixture.anchor, fixture.pages));
+        const auto epoch = take(file->pin_root_epoch());
+        paged::PageImage index_page;
+        const auto index = take(file->read_snapshot_overflow_index(*epoch, ref, owner, index_page));
+        if (test.short_file) {
+            // Simulate an interrupted native transfer while the fixture's anchor and index remain pinned.
+            std::filesystem::resize_file(path, take(paged::main_extent(chunks.front().id)));
+        }
+
+        struct Observation {
+            Result<void> outcome;
+            std::vector<std::byte> bytes;
+            std::vector<paged::PageRef> requests;
+        };
+
+        const auto observe = [&](bool batched, const paged::RootEpoch& snapshot, std::size_t length,
+                                 std::uint64_t budget) {
+            Observation result{
+                .outcome = {}, .bytes = std::vector<std::byte>(length, std::byte{0xff}), .requests = {}};
+            const std::function<Result<void>(paged::PageRef, std::size_t)> admit =
+                [&](paged::PageRef page, std::size_t extent) -> Result<void> {
+                require(extent == paged::kPageBytes, "overflow always charges one complete page");
+                result.requests.push_back(page);
+                if (result.requests.size() > budget) {
+                    return paged::page_error(ErrorCode::limit, "test overflow allowance exhausted");
+                }
+                return {};
+            };
+            if (batched) {
+                result.outcome =
+                    file->read_snapshot_overflow_into(snapshot, index, result.bytes, budget, admit);
+            } else {
+                result.outcome = paged::read_checked_overflow_into(
+                    index, 0, result.bytes,
+                    [&](paged::PageRef page, std::uint32_t ordinal,
+                        paged::PageImage& scratch) -> Result<std::span<const std::byte>> {
+                        if (auto charged = admit(page, scratch.size()); !charged) {
+                            return std::unexpected(std::move(charged.error()));
+                        }
+                        return file->read_snapshot_overflow_chunk(snapshot, page, owner, ordinal, scratch);
+                    });
+            }
+            return result;
+        };
+        const auto compare = [&](const paged::RootEpoch& snapshot, std::size_t length, std::uint64_t budget) {
+            const auto single = observe(false, snapshot, length, budget);
+            auto windowed = observe(true, snapshot, length, budget);
+            require(single.outcome.has_value() == windowed.outcome.has_value() &&
+                        single.bytes == windowed.bytes && single.requests == windowed.requests,
+                    "windowed bytes and ordered page charges equal the original native prefix");
+            if (!single.outcome) {
+                require(single.outcome.error().code == windowed.outcome.error().code &&
+                            single.outcome.error().message == windowed.outcome.error().message &&
+                            single.outcome.error().offset == windowed.outcome.error().offset,
+                        "native window fallback preserves the exact first reached error");
+            }
+            return windowed;
+        };
+        const auto full = compare(*epoch, input.size(), kChunks);
+        if (test.wrong) {
+            rejects(full.outcome, ErrorCode::corruption, "malformed reached chunk rejects in ordinal order");
+            require(full.requests.size() == *test.wrong + 1,
+                    "no logical page is reached after malformed chunk rejection");
+        } else if (test.short_file) {
+            rejects(full.outcome, ErrorCode::corruption,
+                    "a short transfer reaches the original native truncation error");
+            require(full.outcome.error().message == "truncated database file" && full.requests.size() == 2,
+                    "one successful prefix precedes the original missing physical page diagnostic");
+        } else {
+            require(full.outcome.has_value() && full.bytes == input && full.requests.size() == kChunks,
+                    "contiguous and fragmented windows copy every exact value byte");
+            const auto prefix = compare(*epoch, 8 * paged::kOverflowChunkBytes + 5, 9);
+            require(prefix.outcome.has_value() && prefix.requests.size() == 9 &&
+                        std::ranges::equal(prefix.bytes, std::span{input}.first(prefix.bytes.size())),
+                    "a short requested range does not consume an untouched chunk");
+            for (const auto budget : {std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{7}}) {
+                const auto limited = compare(*epoch, input.size(), budget);
+                rejects(limited.outcome, ErrorCode::limit,
+                        "the native window settles the exact page allowance");
+                require(limited.requests.size() == budget + 1,
+                        "the first logical request beyond the allowance is rejected");
+            }
+            const auto foreign_registry = take(paged::EpochRegistry::create(kDatabase, 1));
+            const auto foreign = take(foreign_registry->register_epoch(fixture.anchor, fixture.roots));
+            const auto stale = compare(*foreign, input.size(), kChunks);
+            rejects(stale.outcome, ErrorCode::invalid_argument, "a foreign epoch cannot authorize a window");
+            require(stale.requests.size() == 1, "stale snapshot fails at its first reached chunk");
+        }
+    }
+}
+
 /// A shared binding preserves metadata charges and the exact native snapshot authority.
 void verify_native_binding_cache(const std::filesystem::path& directory) {
     using detail::PagedTableCursor;
@@ -573,6 +720,7 @@ void verify_native_binding_cache(const std::filesystem::path& directory) {
 
 /// Compare owning retained BIGINT hits and a sparse mutation probe with checked point reads.
 void verify_native_bigint_point_cache(const std::filesystem::path& path, bool consolidated) {
+    using detail::PagedTableBindingCacheTestAccess;
     using detail::PagedTableCursor;
     using detail::PagedTableReadLimits;
     {
@@ -609,11 +757,15 @@ void verify_native_bigint_point_cache(const std::filesystem::path& path, bool co
     auto first = cached();
     auto owned = take(first.find_primary(key));
     require(owned && owned->values == expected, "native binding retains a completed checked hit");
+    require(!PagedTableBindingCacheTestAccess::has_point_memo(cache),
+            "one completed cold point has no page memo owner");
     owned->values[0] = std::int64_t{999};
     auto exact = cached({.max_page_reads = full_budget, .row_bytes = 27});
     const auto repeated = take(exact.find_primary(key));
     require(repeated && repeated->values == expected,
             "retained hit returns an independent result at the exact page and row allowance");
+    require(!PagedTableBindingCacheTestAccess::has_point_memo(cache),
+            "a repeated single key does not allocate page memo ownership");
     auto probe = cached();
     const auto staged = take(probe.probe_mutation_point(descriptor, key));
     require(staged && staged->row_id == 2 && staged->values.values == expected,
@@ -636,8 +788,11 @@ void verify_native_bigint_point_cache(const std::filesystem::path& path, bool co
     const auto again_row = take(again.find_primary(key));
     require(again_row && again_row->values == expected,
             "a rejected or absent point preserves the earlier checked hit");
+    require(!PagedTableBindingCacheTestAccess::has_point_memo(cache),
+            "a rejection or absent key cannot establish a second completed hit");
 
     // Alternate the repeatedly used key with two distinct checked keys, then reject a tighter allowance.
+    bool memo_admitted = false;
     for (const auto other_key : {std::int64_t{9}, std::int64_t{1}, std::int64_t{9}}) {
         requests = 0;
         auto reference = take(PagedTableCursor::open(epoch, "points", read));
@@ -648,7 +803,12 @@ void verify_native_bigint_point_cache(const std::filesystem::path& path, bool co
         const auto other_row = take(other_hit.find_primary(Value{other_key}));
         require(other_row && other_row->values == other_expected->values,
                 "the alternate point retains its own checked cells and allowance");
+        require(PagedTableBindingCacheTestAccess::has_point_memo(cache) == memo_admitted,
+                "the initial distinct pair completes before allocating page memo ownership");
         auto hot = cached({.max_page_reads = full_budget, .row_bytes = 27});
+        memo_admitted = true;
+        require(PagedTableBindingCacheTestAccess::has_point_memo(cache),
+                "a later binding can admit the fixed page memo after two distinct checked hits");
         const auto hot_row = take(hot.find_primary(key));
         require(hot_row && hot_row->values == expected,
                 "alternating successful hits preserve the repeated key and its original values");
@@ -667,14 +827,34 @@ void verify_native_bigint_point_cache(const std::filesystem::path& path, bool co
                 "recency and rejected alternate reads preserve the checked mutation identity");
     }
 
+    // A prepared cursor retains its exact binding and optional memo even after the cache handle retires.
+    std::optional<PagedTableCursor> detached;
+    {
+        detail::PagedTableBindingCache transient;
+        for (const auto candidate : {std::int64_t{4}, std::int64_t{9}}) {
+            auto first_hit = take(PagedTableCursor::open(epoch, "points", *file, {}, &transient));
+            require(take(first_hit.find_primary(Value{candidate})).has_value(), "checked distinct point hit");
+        }
+        detached.emplace(take(PagedTableCursor::open(epoch, "points", *file, {}, &transient)));
+        require(PagedTableBindingCacheTestAccess::has_point_memo(transient),
+                "the distinct point pair admits a retained cursor memo");
+    }
+    const auto detached_row = take(detached->find_primary(Value{std::int64_t{1}}));
+    require(detached_row && detached_row->values ==
+                                std::vector<Value>{std::int64_t{13}, std::int64_t{1}, std::int64_t{14}},
+            "the varying point lookup retains checked memo ownership through cursor lifetime");
+
     // The same table coordinates in a successor root require their own page and point admission.
     const auto prior_anchor = epoch->anchor();
     const paged::PageRef next_root{prior_anchor.high_water + 1U, prior_anchor.generation + 1U};
-    const paged::Anchor next{next_root.birth, next_root.id, prior_anchor.identity, next_root};
+    const paged::Anchor next{next_root.birth, next_root.id, prior_anchor.identity, next_root,
+                             prior_anchor.mode};
     auto roots = epoch->roots();
     roots.generation = next.generation;
     roots.high_water = next.high_water;
     roots.previous_root = prior_anchor.root;
+    roots.previous_high_water = prior_anchor.high_water;
+    roots.previous_mode = prior_anchor.mode;
     const std::array<paged::PageImage, 1> images{take(paged::encode_root_set(next, roots))};
     success(file->commit(next, images));
     const auto successor = take(file->pin_root_epoch());
@@ -732,6 +912,164 @@ Fixture text_gap_fixture(const Value& omitted) {
     fixture.catalog_root(fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names)),
                          table);
     return fixture;
+}
+
+/// A checked native record scan can lend a bounded ordered short-key interval in its own epoch.
+void observed_text_ranges(bool consolidated) {
+    constexpr std::size_t count = 264;
+    constexpr std::size_t batch = 128;
+    constexpr std::uint64_t table = 1;
+    const std::array columns{Column{"key", SqlType::text, true, false},
+                             Column{"payload", SqlType::text, false, false}};
+    Fixture fixture;
+    std::vector<Row> values;
+    values.reserve(count);
+    for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+        values.push_back(
+            Row{{std::string{"k"} + std::to_string(1000 + ordinal * 2), std::to_string(ordinal)}});
+    }
+    std::vector<paged::RowDirectoryEntry> entries;
+    std::vector<paged::PrimaryIndexEntry> keys;
+    entries.reserve(count);
+    keys.reserve(count);
+    for (std::size_t first = 0; first < count; first += batch) {
+        const auto page = fixture.next();
+        std::vector<paged::EncodedRowValues> encoded;
+        std::vector<paged::RowRecordImage> records;
+        encoded.reserve(batch);
+        records.reserve(batch);
+        for (auto ordinal = first; ordinal < std::min(first + batch, count); ++ordinal) {
+            encoded.push_back(take(
+                paged::encode_row_values(values[ordinal].values, columns, page, {}, std::nullopt, kBytes)));
+            const auto row_id = static_cast<std::uint64_t>(ordinal + 1);
+            records.push_back({row_id, kGeneration, encoded.back().record});
+            entries.push_back({row_id, kGeneration,
+                               paged::RowRecordLocation{page, static_cast<std::uint16_t>(records.size())}});
+            keys.push_back({std::cref(values[ordinal].values.front()), row_id});
+        }
+        require(fixture.add(paged::encode_row_page(page, kDatabase, table, kSchemaVersion, records)) == page,
+                "the short TEXT fixture keeps its checked record coordinates");
+    }
+    const auto directory =
+        fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, table, entries));
+    const paged::PrimaryIndexBinding index_binding{table, kSchemaVersion, SqlType::text, 0};
+    const auto index =
+        fixture.add(paged::encode_primary_index_leaf(fixture.next(), kDatabase, index_binding, keys));
+    const auto definition = schema(fixture, "text_order", columns, table);
+    const auto descriptor = fixture.add(paged::encode_table_descriptor(fixture.next(), kDatabase,
+                                                                       {table,
+                                                                        kSchemaVersion,
+                                                                        kGeneration,
+                                                                        count,
+                                                                        StorageMode::hybrid,
+                                                                        definition,
+                                                                        directory,
+                                                                        index,
+                                                                        {},
+                                                                        consolidated ? count : 0}));
+    const std::array names{paged::CatalogNameEntry{"text_order", table, descriptor}};
+    fixture.catalog_root(fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names)),
+                         table);
+
+    struct Scratch {
+        std::filesystem::path root;
+
+        ~Scratch() {
+            std::error_code ignored;
+            std::filesystem::remove_all(root, ignored);
+        }
+    } scratch{take(platform::create_private_scratch(std::filesystem::temp_directory_path()))};
+
+    const auto path = scratch.root / "text-order.gsdb";
+    const auto file = take(paged::File::create(path, kDatabase));
+    success(file->commit(fixture.anchor, fixture.pages));
+    const auto epoch = take(file->pin_root_epoch());
+    detail::PagedTableBindingCache bindings;
+    using Cursor = detail::PagedTableCursor;
+    const Cursor::TextRange exact{"k1100", "k1110", true, false};
+    const auto open = [&](detail::PagedTableReadLimits limits = {}) {
+        return take(Cursor::open(epoch, "text_order", *file, limits, &bindings));
+    };
+    {
+        auto cursor = open();
+        require(!cursor.read_observed_text_range(0, exact),
+                "a cold binding has no complete text observation");
+        cursor.observe_text_order(0);
+        require(take(cursor.next()).has_value(), "one row alone cannot qualify a complete source");
+    }
+    require(!open().read_observed_text_range(0, exact), "a partial observation never becomes reusable");
+    {
+        auto miss = open();
+        require(!take(miss.find_primary(Value{std::string{"missing"}})),
+                "the ordinary miss checks every row");
+    }
+    const auto verify = [&](const Cursor::TextRange& range, std::size_t first, std::size_t size) {
+        auto cursor = open();
+        const auto selected = cursor.read_observed_text_range(0, range);
+        require(selected && selected->live == count && selected->rows.size() == size &&
+                    std::ranges::equal(selected->rows, std::span{values}.subspan(first, size), {},
+                                       &Row::values, &Row::values),
+                "the admitted TEXT range agrees with checked encounter keys and complete selected rows");
+        const auto next = take(cursor.next());
+        require(next && next->values == values.front().values,
+                "a bounded read leaves the ordinary cursor fresh");
+    };
+    verify(exact, 50, 5);
+    verify({"k1101", "k1111", true, true}, 51, 5);
+    verify({"a", "k1000", true, true}, 0, 1);
+    verify({"k1524", "z", false, false}, count - 1, 1);
+    verify({"z", "zz", true, true}, 0, 0);
+    require(!open().read_observed_text_range(0, {"a", "z", true, true}),
+            "a broad interval declines before collection");
+    require(!open({.max_row_visits = count - 1}).read_observed_text_range(0, exact) &&
+                !open({.row_bytes = 1}).read_observed_text_range(0, exact),
+            "a complete old observation cannot skip a tighter visit or row-byte allowance");
+    std::uint64_t requests = 0;
+    const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+        ++requests;
+        return file->read_snapshot_page(*epoch, ref, kind, bytes);
+    };
+    auto ordinary = take(Cursor::open(epoch, "text_order", read));
+    while (take(ordinary.next())) {
+    }
+    require(requests > 1, "the ordinary oracle observes the full-source page allowance");
+    auto limited = open({.max_page_reads = requests - 1});
+    require(!limited.read_observed_text_range(0, exact),
+            "an interval does not bypass the ordinary first page limit");
+    auto limited_reference = take(Cursor::open(epoch, "text_order", read, {.max_page_reads = requests - 1}));
+    const auto first_error = [](Cursor& cursor) {
+        auto row = cursor.next();
+        while (row && *row) {
+            row = cursor.next();
+        }
+        return row;
+    };
+    const auto a = first_error(limited);
+    const auto b = first_error(limited_reference);
+    rejects(a, ErrorCode::limit, "the original native scan reaches its ordinary page limit");
+    rejects(b, ErrorCode::limit, "the callback scan reaches the same page limit");
+    require(a.error().message == b.error().message,
+            "the declined interval preserves the original first error");
+
+    const paged::PageRef next_root{fixture.anchor.high_water + 1U, kGeneration + 1U};
+    const paged::Anchor next{next_root.birth, next_root.id, kDatabase, next_root};
+    auto roots = fixture.roots;
+    roots.generation = next.generation;
+    roots.high_water = next.high_water;
+    roots.previous_root = fixture.anchor.root;
+    const std::array<paged::PageImage, 1> images{take(paged::encode_root_set(next, roots))};
+    success(file->commit(next, images));
+    const auto current = take(file->pin_root_epoch());
+    auto changed = take(Cursor::open(current, "text_order", *file, {}, &bindings));
+    require(!changed.read_observed_text_range(0, exact), "a successor needs its own complete observation");
+    changed.observe_text_order(0);
+    while (take(changed.next())) {
+    }
+    require(take(Cursor::open(current, "text_order", *file, {}, &bindings))
+                .read_observed_text_range(0, exact)
+                .has_value(),
+            "a complete ordinary ascending scan provides its owner's interval proof");
+    verify(exact, 50, 5);
 }
 
 /// A completed native unary projection can conservatively certify its remaining replay allowance.
@@ -933,6 +1271,7 @@ void local_and_persisted() {
             "reopen and read the complete typed row through the V3 page cache");
     verify_native_point_binding(*file);
     verify_native_overflow_reads(*file);
+    verify_overflow_windows(scratch.root);
     verify_native_binding_cache(scratch.root);
     verify_native_bigint_point_cache(scratch.root / "point-cache-rows.gsdb", false);
     verify_native_bigint_point_cache(scratch.root / "point-cache-columns.gsdb", true);
@@ -2397,6 +2736,8 @@ int main() try {
     inline_text_cursor();
     local_and_persisted();
     verify_text_primary_gaps();
+    observed_text_ranges(false);
+    observed_text_ranges(true);
     recover_sql_catalog();
     read_table_cursor();
     recover_dense_column_tiles();

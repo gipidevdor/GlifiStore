@@ -14,12 +14,20 @@ manifesto dei sorgenti produttivi continua a coincidere byte per byte.
 
 ## Rapporto e riproducibilità
 
-- [Rapporto completo](results.md), [1.150 righe statistiche CSV](paired-summary.csv),
-  [130 osservazioni grezze](paired-raw.jsonl.gz) e [validazione offline](validator.log).
+Le misure appartengono alla campagna storica. I quattro file originali delle
+osservazioni e delle statistiche sono conservati nel commit pubblicato `30ca77d2ab483967a78c1526266ab0fe849c64bd`.
+Tutti coincidono byte per byte con le impronte originali e con il commit
+immutabile. Le copie grezze e i CSV sono stati rimossi dal checkout corrente.
+[Manifesto di integrità originale](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-analytic-operators-2026-12-20/SHA256SUMS). Il
+[registro delle campagne](../../benchmark-retention.json) identifica le due
+campagne accettate più recenti.
+
+- [Rapporto completo](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-analytic-operators-2026-12-20/results.md), [1.150 righe statistiche CSV](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-analytic-operators-2026-12-20/paired-summary.csv),
+  [130 osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-analytic-operators-2026-12-20/paired-raw.jsonl.gz) e [validazione offline](validator.log).
 - [Identità sorgenti e binarie](environment.json), [comandi](commands.jsonl),
   [esito](outcome.json) e [manifesto precedente](prior-source-sha256.txt).
-- [Controllo ranking per proprietario](rank-owner/rank-owner-summary.csv),
-  [36 osservazioni grezze](rank-owner/rank-owner-raw.jsonl),
+- [Controllo ranking per proprietario](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-analytic-operators-2026-12-20/rank-owner/rank-owner-summary.csv),
+  [36 osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-analytic-operators-2026-12-20/rank-owner/rank-owner-raw.jsonl),
   [oracolo e validazione](rank-owner/validator.log), [ambiente](rank-owner/environment.json),
   [comandi](rank-owner/commands.jsonl), [probe](rank-owner/rank_owner_probe.cpp) e
   [driver](rank-owner/paired_rank_owner.py).

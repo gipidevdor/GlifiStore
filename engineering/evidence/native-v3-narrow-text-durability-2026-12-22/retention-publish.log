@@ -1,0 +1,9 @@
+Verified 49 old and 44 preceding campaign checksums
+Verified exact archived checksum manifest, README, report and both original result blobs at 30ca77d2ab483967a78c1526266ab0fe849c64bd
+Retire only 818724 logical bytes, 823296 allocated bytes
+Preserve all 47 other checked old artifacts and the full compact-overlap campaign
+Validated candidate 51e3268ae79d383585a694e017157423fc980a0d1f8ce437b350f2b143b03795: 355 observations, 25 profiles and 3386 recomputed statistics
+Verified private prior manifest at c10331cd26c2d4dcdd9d8b63ac368c1a7a302d6f against the accepted compact source
+Accepted campaign registry: GFS-EVID-NATIVE-V3-NARROW-TEXT-DURABILITY-20261222, GFS-EVID-NATIVE-V3-COMPACT-OVERLAP-20261221
+All historical retirement guards passed before any old result removal
+Verified every retained historical and compact-overlap checksum after removing the two archived result copies

@@ -82,6 +82,8 @@ if(TARGET glifistore_fault_engine)
     add_test(NAME consolidation_interleaving COMMAND glifistore_concurrent_writer_fault_tests
         --consolidation-interleaving)
     set_tests_properties(consolidation_interleaving PROPERTIES LABELS "concurrency;integration;storage" TIMEOUT 60)
+    add_test(NAME durable_read_overlap COMMAND glifistore_concurrent_writer_fault_tests --durable-read-overlap)
+    set_tests_properties(durable_read_overlap PROPERTIES LABELS "concurrency;integration;storage;fault" TIMEOUT 90)
 endif()
 add_test(NAME sql_logic_runner COMMAND glifistore_sqllogictest --self-test)
 set_tests_properties(sql_logic_runner PROPERTIES LABELS "quick;tooling;sql_logic" TIMEOUT 30)

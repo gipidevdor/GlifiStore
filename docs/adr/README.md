@@ -58,6 +58,18 @@ work required to adopt the paged HTAP design in live SQL.
 - [0063 Paged CREATE TABLE](0063-v3-paged-create.md)
 - [0064 Page private durable SQL transactions](0064-v3-private-paged-sql.md)
 - [0065 Publish streamed V3 table replacements](0065-v3-streamed-table-replacement.md)
+- [0066 Concurrent reads during durable V3 transport](0066-v3-durable-read-overlap.md)
+- [0067 Compact lossless BIGINT row records](0067-v3-compact-bigint-rows.md)
+- [0068 Packed V3 column witnesses](0068-v3-packed-column-witnesses.md)
+- [0069 Packed V3 column groups](0069-v3-packed-column-group-pages.md)
+- [0070 Compact V3 row directory](0070-v3-compact-row-directory.md)
+- [0071 Defer the existing empty WAL file synchronization](0071-v3-defer-empty-wal-sync.md)
+- [0072 Bounded checked overflow read windows](0072-v3-bounded-overflow-read-windows.md)
+- [0073 Sparse canonical resident WAL transfers (rejected)](0073-v3-sparse-canonical-wal.md)
+- [0074 Narrow BIGINT rows with one exceptional lane](0074-v3-narrow-bigint-rows.md)
+- [0075 Alternate durable V3 anchor installations](0075-v3-alternating-durable-anchors.md)
+- [0076 Retain row-backed physical ownership during consolidation](0076-v3-retained-row-placement.md)
+- [0077 Compact row-page slots with relative RowIds](0077-v3-compact-row-page-slots.md)
 
 The [decision archive](https://github.com/gipidevdor/GlifiStore/tree/8a004c20f530151a4fdf59fbe01f997856e1c95d/docs/adr)
 preserves the original records for retired components.

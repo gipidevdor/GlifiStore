@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph ImmutableTransfer {
+  graph [rankdir=TB, bgcolor="#f8fafc", pad=0.2, nodesep=0.35, ranksep=0.4,
+         fontname="Helvetica", fontcolor="#0f172a"];
+  node [shape=plain, fontname="Helvetica", fontsize=11, fontcolor="#0f172a"];
+  edge [color="#64748b", fontcolor="#334155", fontname="Helvetica", fontsize=9, arrowsize=0.72];
+
+  timeline [label=<
+    <TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="9" COLOR="#64748b">
+      <TR><TD BGCOLOR="#e2e8f0"><B>Operation</B></TD><TD BGCOLOR="#e2e8f0"><B>Preparation</B></TD><TD BGCOLOR="#e2e8f0"><B>Admitted transport window</B></TD><TD BGCOLOR="#e2e8f0"><B>Publication</B></TD></TR>
+      <TR><TD>Writer authority</TD><TD COLSPAN="3" BGCOLOR="#fef3c7">One writer mutex, retained throughout</TD></TR>
+      <TR><TD>File gate</TD><TD BGCOLOR="#fee2e2">Exclusive</TD><TD BGCOLOR="#ccfbf1">Shared access for readers</TD><TD BGCOLOR="#fee2e2">Exclusive</TD></TR>
+      <TR><TD>Writer</TD><TD>Check target<BR/>and allocation</TD><TD>WAL + main images + syncs<BR/>target remains private</TD><TD>Publish target<BR/>or terminal poison</TD></TR>
+      <TR><TD>Reader epoch</TD><TD>Pin g</TD><TD BGCOLOR="#dbeafe">Read immutable g<BR/>using private scratch</TD><TD>Retain g<BR/>new pins may see g + 1</TD></TR>
+    </TABLE>>];
+
+  pages [label=<
+    <TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="9" COLOR="#64748b">
+      <TR><TD COLSPAN="3" BGCOLOR="#e2e8f0"><B>Physical addresses during transfer</B></TD></TR>
+      <TR><TD BGCOLOR="#dbeafe">Base and retained<BR/>readable content</TD><TD BGCOLOR="#fef3c7">Admitted retired RootSet<BR/>only when horizon permits</TD><TD BGCOLOR="#ccfbf1">Fresh tail<BR/>id &gt; base high water</TD></TR>
+      <TR><TD>Reader content</TD><TD COLSPAN="2">Eligible write destinations</TD></TR>
+    </TABLE>>];
+  timeline -> pages [label="allocation nonintersection"];
+}

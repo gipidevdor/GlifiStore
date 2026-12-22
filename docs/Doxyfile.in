@@ -1,16 +1,16 @@
 # SPDX-FileCopyrightText: 2026 GlifiStore contributors
 # SPDX-License-Identifier: BSD-3-Clause
 
-# Configured by scripts/build-pages.cmake. Publish the runtime guide and public headers.
+# Configured by scripts/build-pages.cmake. Publish the book, companion guides and public headers.
 PROJECT_NAME           = GlifiStore
 PROJECT_BRIEF          = "Apple-native data engine · C++23 · Architectural prototype"
 OUTPUT_DIRECTORY       = "@PAGES_API_OUTPUT@"
-INPUT                  = "@PAGES_MAINPAGE@" "@PAGES_PERFORMANCE_REPORT@" "@ROOT@/include" "@ROOT@/docs/doxygen"
+INPUT                  = "@PAGES_MAINPAGE@" "@PAGES_PERFORMANCE_REPORT@" "@PAGES_GUIDES@" "@ROOT@/include"
 USE_MDFILE_AS_MAINPAGE  = "@PAGES_MAINPAGE@"
 FILE_PATTERNS          = *.hpp *.md *.dox
 EXAMPLE_PATH           = "@ROOT@/examples/quickstart"
 RECURSIVE              = YES
-STRIP_FROM_PATH        = "@ROOT@/include" "@ROOT@/docs/doxygen" "@PAGES_WORK@"
+STRIP_FROM_PATH        = "@ROOT@/include" "@ROOT@/docs/doxygen" "@PAGES_GUIDES@" "@PAGES_WORK@"
 BUILTIN_STL_SUPPORT    = YES
 EXTRACT_ALL            = NO
 EXCLUDE_SYMBOLS        = "std::hash<*" glifistore::detail glifistore::detail::* glifistore::core::detail glifistore::core::detail::*

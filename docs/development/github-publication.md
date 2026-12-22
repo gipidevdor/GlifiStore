@@ -2,7 +2,7 @@
 
 GitHub Pages publishes the product site at
 <https://gipidevdor.github.io/GlifiStore/> and the current README, first-session
-guide, design guides, performance documentation and public C++ reference under
+guide, architecture book, design guides, performance documentation and public C++ reference under
 `/api/`. The [Performance guide](https://gipidevdor.github.io/GlifiStore/api/performance.html)
 links to the [complete comparison report](https://gipidevdor.github.io/GlifiStore/api/performance_results.html)
 and retains the evidence boundaries and optimization priorities. The guide diagrams
@@ -11,6 +11,9 @@ includes the same C++ source used by the installed-package smoke test.
 The source revision on the generated homepage identifies the checkout used
 to build the site. The storage and runtime guides describe V3 file admission,
 publication, recovery and the SQL catalog.
+The [architecture book](https://gipidevdor.github.io/GlifiStore/api/architecture_book.html)
+connects six illustrated chapters on architecture, programming, SQL, durable
+storage, verification and implementation tooling.
 
 ## Build and publish
 
@@ -35,15 +38,18 @@ wordmark image. The source README keeps its wordmark; the generated title and
 sidebar use text. The navigation tree remains enabled. Repository-relative
 README links lead to the selected source revision on GitHub, including links
 to specific headings. The homepage's source-document links use that same
-revision. Absolute links in the README and design guides retain their written
-destinations.
+revision. Absolute links in the README retain their written destinations.
+The guide and book Markdown copies in the staging workspace resolve links to
+this repository's `blob/main/` and `tree/main/` paths against that revision.
+Historical commit links and external destinations keep their written values.
 
 The Performance overview keeps its dated optimization baseline. Its nested
 complete report follows the newest accepted campaign in the benchmark retention
 registry, and relative links in that report lead to the same campaign at the
 published source revision. The original measurements and raw evidence are kept
 in the repository; the generated site contains the readable report. Both
-Performance pages are required before the publisher installs the candidate site.
+Performance pages are required before the publisher installs the candidate site,
+along with the book landing page, every chapter and the rendered vector figures.
 
 The `pages.yml` workflow builds on pushes to `main`, pull requests and manual
 dispatch. Only `main` can deploy, using the `github-pages` environment and Pages
@@ -82,3 +88,6 @@ assurance gate or qualify behavior, performance, durability or any platform.
 
 See the [publication verification record](../../engineering/evidence/github-publication-2026-11-29/README.md)
 for the initial correction of stale Pages output and language metadata.
+The [architecture book verification record](../../engineering/evidence/documentation-architecture-book-local-2026-12-22/README.md)
+covers the book, vector figures, staged publication guards and selected
+executable examples.

@@ -103,11 +103,8 @@ template <CommitImageWindow Window, typename Visit, typename Recover>
     return {};
 }
 
-/// Read a checked main page and reject an unexpected role.
-[[nodiscard]] Result<PageHeader> read_typed_main_page(const NativeFile& main, const Anchor& current,
-                                                      PageRef ref, PageKind kind,
-                                                      std::span<std::byte, kPageBytes> image) {
-    auto page = read_main_page(main, current, ref, image);
+/// Keep the same role check for a single-page transfer and a reached native window page.
+[[nodiscard]] Result<PageHeader> require_page_kind(Result<PageHeader> page, PageKind kind) {
     if (!page) {
         return std::unexpected(std::move(page.error()));
     }
@@ -115,6 +112,13 @@ template <CommitImageWindow Window, typename Visit, typename Recover>
         return page_error(ErrorCode::corruption, "paged page role mismatch");
     }
     return page;
+}
+
+/// Read a checked main page and reject an unexpected role.
+[[nodiscard]] Result<PageHeader> read_typed_main_page(const NativeFile& main, const Anchor& current,
+                                                      PageRef ref, PageKind kind,
+                                                      std::span<std::byte, kPageBytes> image) {
+    return require_page_kind(read_main_page(main, current, ref, image), kind);
 }
 
 /// Verify scratch before copying to the caller's admitted destination.
@@ -140,6 +144,29 @@ std::unexpected<Error> indeterminate(Error error) {
     error.code = ErrorCode::indeterminate;
     return std::unexpected(std::move(error));
 }
+
+/// Lend read access only while the serialized writer transports its private successor.
+class CommitReadOverlap {
+  public:
+    explicit CommitReadOverlap(std::unique_lock<std::shared_mutex>* gate) : gate_(gate) {
+        if (gate_) {
+            gate_->unlock();
+        }
+    }
+
+    CommitReadOverlap(const CommitReadOverlap&) = delete;
+    CommitReadOverlap& operator=(const CommitReadOverlap&) = delete;
+
+    ~CommitReadOverlap() {
+        if (gate_) {
+            // The caller retains independent writer ownership. Reacquire before any state settlement.
+            gate_->lock();
+        }
+    }
+
+  private:
+    std::unique_lock<std::shared_mutex>* gate_;
+};
 
 struct StagedName {
     const std::filesystem::path& path;
@@ -342,9 +369,29 @@ consumed_credits(const WalFrameLocations& locations, PageRef retired,
     return {};
 }
 
+/// Recover the complete predecessor descriptor admitted by an alternating RootSet.
+[[nodiscard]] Anchor previous_anchor(const Anchor& owner, const RootSet& roots) noexcept {
+    assert(owner.mode == AnchorMode::alternating && owner.generation != 0);
+    return {owner.generation - 1, roots.previous_high_water, owner.identity, roots.previous_root,
+            roots.previous_mode};
+}
+
+/// Reject an unrelated peer before reaching a historical page or its exact witness.
+[[nodiscard]] bool possible_previous_anchor(const Anchor& owner, const Anchor& peer) noexcept {
+    return owner.mode == AnchorMode::alternating && owner.generation != 0 &&
+           peer.generation == owner.generation - 1 && peer.identity == owner.identity &&
+           peer.high_water <= owner.high_water && peer.root.id != owner.root.id;
+}
+
 /// Bind the new witness to the exact base RootSet that remains intact through redo.
 [[nodiscard]] Result<void> verify_root_transition(const WalHeader& header, const RootSet& target,
                                                   PageRef retired, ErrorCode error) {
+    if (header.target.mode == AnchorMode::alternating) {
+        if (previous_anchor(header.target, target) == header.base) {
+            return {};
+        }
+        return page_error(error, "paged RootSet predecessor anchor differs from the base");
+    }
     if (target.previous_root == header.base.root || (target.previous_root.is_null() && retired.is_null())) {
         return {};
     }
@@ -413,7 +460,8 @@ template <typename Visit>
 
 /// Check the witnessed page. A checked complete WAL can already be replacing this exact address.
 [[nodiscard]] Result<void> verify_previous_root_page(const NativeFile& main, const Anchor& owner,
-                                                     PageRef previous, PageRef applying = {}) {
+                                                     const RootSet& roots, PageRef applying = {}) {
+    const auto previous = roots.previous_root;
     if (previous.is_null()) {
         return {};
     }
@@ -442,7 +490,12 @@ template <typename Visit>
         if (high_water > owner.high_water) {
             return page_error(ErrorCode::corruption, "paged predecessor extent exceeds the selected root");
         }
-        const Anchor predecessor{previous.birth, high_water, owner.identity, previous};
+        const auto predecessor = owner.mode == AnchorMode::alternating
+                                     ? previous_anchor(owner, roots)
+                                     : Anchor{previous.birth, high_water, owner.identity, previous};
+        if (predecessor.high_water != high_water) {
+            return page_error(ErrorCode::corruption, "paged predecessor extent differs from its anchor");
+        }
         auto checked = decode_checked_root_set(bytes, *page, predecessor);
         if (!checked) {
             return std::unexpected(std::move(checked.error()));
@@ -845,6 +898,11 @@ struct File::Impl {
     RootSet roots;
     Limits limits;
     bool poisoned = false;
+    // A checked existing empty sidecar has no write authority until its locked file is synchronized.
+    bool pending_empty_wal_sync = false;
+    // A verified, unreadable predecessor may be undergoing physical replacement.
+    // Publish and clear only while the caller owns the exclusive read gate.
+    PageRef transport_retired{};
     std::unique_ptr<EpochRegistry> epochs;
     std::shared_ptr<const RootEpoch> current_epoch;
     Cache cache;
@@ -910,7 +968,7 @@ struct File::Impl {
     }
 
     /// Detach all cache entries for overwritten IDs while preserving issued pins.
-    void unpublish_reused(std::span<const std::uint64_t> ids) {
+    void unpublish_reused(std::span<const std::uint64_t> ids) noexcept {
         if (ids.empty()) {
             return;
         }
@@ -933,40 +991,47 @@ struct File::Impl {
     [[nodiscard]] Result<void>
     commit_source(const Anchor& target, std::uint64_t image_count, const Read& read, const Window& window,
                   std::span<const PageImage> live_images, std::size_t window_frames,
-                  std::span<std::byte> replay_scratch = {});
+                  std::unique_lock<std::shared_mutex>* read_gate, std::span<std::byte> replay_scratch = {});
 
-    /// Apply redo, synchronize both anchors and retire the WAL before adopting the root.
-    [[nodiscard]] Result<void> install(const WalHeader& header, const RootSet& target_roots,
-                                       const WalFrameLocations& locations, const PageImage& anchor_bytes,
-                                       std::size_t first_slot, std::span<const PageImage> live_images = {},
-                                       std::shared_ptr<const RootEpoch> target_epoch = {},
-                                       std::span<std::byte> replay_scratch = {}) {
+    /// Apply redo, synchronize the admitted anchors and retire the WAL without changing published metadata.
+    [[nodiscard]] Result<void> install_physical(const WalHeader& header, const WalFrameLocations& locations,
+                                                const PageImage& anchor_bytes, std::size_t first_slot,
+                                                AnchorMode installation,
+                                                std::span<const PageImage> live_images = {},
+                                                std::span<std::byte> replay_scratch = {}) {
         auto applied = live_images.empty() ? apply_wal_frames(main, wal, header, locations, replay_scratch)
                                            : apply_commit_frames(main, header, locations, live_images);
         if (!applied) {
-            return indeterminate(std::move(applied.error()));
+            return applied;
         }
-        for (const auto slot : {first_slot, 1 - first_slot}) {
+        const std::array slots{first_slot, 1 - first_slot};
+        const auto copies = installation == AnchorMode::mirrored ? std::size_t{2} : std::size_t{1};
+        for (const auto slot : std::span{slots}.first(copies)) {
             if (auto written = main.write(slot * kPageBytes, anchor_bytes); !written) {
-                return indeterminate(std::move(written.error()));
+                return written;
             }
             if (auto synced = main.sync(); !synced) {
-                return indeterminate(std::move(synced.error()));
+                return synced;
             }
         }
         if (auto cleared = wal.resize(0); !cleared) {
-            return indeterminate(std::move(cleared.error()));
+            return cleared;
         }
         if (auto synced = wal.sync(); !synced) {
-            return indeterminate(std::move(synced.error()));
+            return synced;
         }
+        return {};
+    }
+
+    /// Install the already durable target under exclusive file access.
+    void adopt(const Anchor& target, const RootSet& target_roots, const WalFrameLocations& locations,
+               std::shared_ptr<const RootEpoch> target_epoch = {}) noexcept {
         // Unpublish the old addresses from the cache without changing issued pins.
         unpublish_reused(locations.reused());
-        current = header.target;
+        current = target;
         roots = target_roots;
         current_epoch = std::move(target_epoch);
         poisoned = false;
-        return {};
     }
 
     /// Bind redo to the admitted anchors and validate the target boundary before installation.
@@ -976,8 +1041,15 @@ struct File::Impl {
         const auto bound = [&](const std::optional<Anchor>& root) {
             return !root || *root == header.base || *root == header.target;
         };
+        const Anchor* stale_peer = nullptr;
         if (!bound(anchors.front()) || !bound(anchors.back())) {
-            return std::unexpected(Error{ErrorCode::corruption, "paged WAL and main anchors disagree"});
+            const auto base_slot = static_cast<std::size_t>(header.base.generation % 2);
+            const auto& base = anchors[base_slot];
+            const auto& peer = anchors[1 - base_slot];
+            if (!base || *base != header.base || !peer || !possible_previous_anchor(header.base, *peer)) {
+                return std::unexpected(Error{ErrorCode::corruption, "paged WAL and main anchors disagree"});
+            }
+            stale_peer = &*peer;
         }
         const auto old_extent = main_extent(header.base.high_water);
         const auto new_extent = main_extent(header.target.high_water);
@@ -987,6 +1059,9 @@ struct File::Impl {
         const auto base_roots = read_main_boundary(main, header.base);
         if (!base_roots) {
             return std::unexpected(base_roots.error());
+        }
+        if (stale_peer && *stale_peer != previous_anchor(header.base, *base_roots)) {
+            return page_error(ErrorCode::corruption, "paged WAL and main anchors disagree");
         }
         if (uses_allocation_ledgers(*base_roots)) {
             return std::unexpected(
@@ -1003,8 +1078,7 @@ struct File::Impl {
             return checked;
         }
         const auto applying = retired.is_null() ? PageRef{} : header.target.root;
-        if (auto checked = verify_previous_root_page(main, header.base, base_roots->previous_root, applying);
-            !checked) {
+        if (auto checked = verify_previous_root_page(main, header.base, *base_roots, applying); !checked) {
             return checked;
         }
         const auto target_roots =
@@ -1032,9 +1106,9 @@ struct File::Impl {
             return std::unexpected(anchor_bytes.error());
         }
         auto first_slot = static_cast<std::size_t>(header.target.generation % 2);
-        if (!anchors.front()) {
+        if (!anchors.front() || !bound(anchors.front())) {
             first_slot = 0;
-        } else if (!anchors.back()) {
+        } else if (!anchors.back() || !bound(anchors.back())) {
             first_slot = 1;
         } else if (*anchors.front() != *anchors.back()) {
             // Retain the already installed target while rebuilding the peer.
@@ -1044,7 +1118,13 @@ struct File::Impl {
         if (auto synced = bind_wal(wal, path, true); !synced) {
             return indeterminate(std::move(synced.error()));
         }
-        return install(header, *target_roots, locations, *anchor_bytes, first_slot);
+        if (auto applied =
+                install_physical(header, locations, *anchor_bytes, first_slot, AnchorMode::mirrored);
+            !applied) {
+            return indeterminate(std::move(applied.error()));
+        }
+        adopt(header.target, *target_roots, locations);
+        return {};
     }
 };
 
@@ -1198,12 +1278,27 @@ Result<std::unique_ptr<File>> File::open_impl(const std::filesystem::path& path,
             return result;
         }
 
-        if (!anchors->front() || anchors->front() != anchors->back() ||
-            (scan->header && scan->header->base != *anchors->front())) {
+        if (!anchors->front() || !anchors->back()) {
             return std::unexpected(
                 Error{ErrorCode::corruption, "paged clean or incomplete WAL anchors disagree"});
         }
-        const auto selected = *anchors->front();
+        auto selected = *anchors->front();
+        const Anchor* peer = nullptr;
+        if (anchors->front() != anchors->back()) {
+            const auto high_slot =
+                static_cast<std::size_t>(anchors->front()->generation < anchors->back()->generation);
+            selected = *(*anchors)[high_slot];
+            peer = &*(*anchors)[1 - high_slot];
+            if (!*wal_open || high_slot != selected.generation % 2 ||
+                !possible_previous_anchor(selected, *peer)) {
+                return std::unexpected(
+                    Error{ErrorCode::corruption, "paged clean or incomplete WAL anchors disagree"});
+            }
+        }
+        if (scan->header && scan->header->base != selected) {
+            return std::unexpected(
+                Error{ErrorCode::corruption, "paged clean or incomplete WAL anchors disagree"});
+        }
         if (const auto expected = main_extent(selected.high_water); !expected || *expected != *extent) {
             return std::unexpected(
                 Error{ErrorCode::corruption, "paged stable main extent does not match anchor"});
@@ -1212,10 +1307,13 @@ Result<std::unique_ptr<File>> File::open_impl(const std::filesystem::path& path,
         if (!roots) {
             return std::unexpected(roots.error());
         }
+        if (peer && *peer != previous_anchor(selected, *roots)) {
+            return page_error(ErrorCode::corruption, "paged clean or incomplete WAL anchors disagree");
+        }
         if (auto checked = verify_reserve_pages(state.main, selected, credits(*roots)); !checked) {
             return std::unexpected(std::move(checked.error()));
         }
-        if (auto checked = verify_previous_root_page(state.main, selected, roots->previous_root); !checked) {
+        if (auto checked = verify_previous_root_page(state.main, selected, *roots); !checked) {
             return std::unexpected(std::move(checked.error()));
         }
         if (scan->state == WalState::incomplete) {
@@ -1223,8 +1321,15 @@ Result<std::unique_ptr<File>> File::open_impl(const std::filesystem::path& path,
                 return std::unexpected(std::move(cleared.error()));
             }
         }
-        if (auto bound = bind_wal(state.wal, wal_path, *wal_open); !bound) {
-            return std::unexpected(std::move(bound.error()));
+        if (*wal_open && scan->state == WalState::empty) {
+            if (auto synced = vfs::detail::sync_parent(wal_path); !synced) {
+                return std::unexpected(std::move(synced.error()));
+            }
+            state.pending_empty_wal_sync = true;
+        } else {
+            if (auto bound = bind_wal(state.wal, wal_path, *wal_open); !bound) {
+                return std::unexpected(std::move(bound.error()));
+            }
         }
         state.current = selected;
         state.roots = *roots;
@@ -1287,7 +1392,7 @@ Result<std::size_t> File::reclaim_pages() try {
         return page_error(ErrorCode::limit, "paged reclamation cannot allocate its successor root");
     }
     const Anchor target{generation, high_water, base->identity,
-                        reuse.value_or(PageRef{high_water, generation})};
+                        reuse.value_or(PageRef{high_water, generation}), base->mode};
 
     const auto capacity = std::min<std::uint64_t>({kRootCreditLimit - state.roots.credit_count,
                                                    kRootCreditLimit - (reuse ? 1U : 0U),
@@ -1331,6 +1436,10 @@ Result<std::size_t> File::reclaim_pages() try {
     successor.generation = generation;
     successor.high_water = high_water;
     successor.previous_root = base->root;
+    if (target.mode == AnchorMode::alternating) {
+        successor.previous_high_water = base->high_water;
+        successor.previous_mode = base->mode;
+    }
     const auto selected = std::span{candidates}.first(count);
     std::ranges::copy(selected,
                       successor.credits.begin() + static_cast<std::ptrdiff_t>(successor.credit_count));
@@ -1418,7 +1527,18 @@ Result<void> File::admit_snapshot_read(const RootEpoch& epoch, PageRef ref, Page
         (kind == PageKind::root_set && ref != epoch.anchor().root)) {
         return page_error(ErrorCode::invalid_argument, "invalid paged snapshot read authority");
     }
-    return admit_page_coordinates(epoch.anchor(), epoch.roots(), ref, kind, extent);
+    if (auto admitted = admit_page_coordinates(epoch.anchor(), epoch.roots(), ref, kind, extent); !admitted) {
+        return admitted;
+    }
+    if (!state.transport_retired.is_null() && ref.id == state.transport_retired.id) {
+        // The pre-transfer page was independently checked while readers were excluded.
+        // No retained epoch can grant RootSet authority to this address. For malformed
+        // content references, preserve the original envelope/role rejection.
+        return page_error(ErrorCode::corruption, ref == state.transport_retired
+                                                     ? "paged page role mismatch"
+                                                     : "paged page identity or birth differs from reference");
+    }
+    return {};
 }
 
 bool File::owns_epoch(const RootEpoch& epoch) const noexcept {
@@ -1513,6 +1633,85 @@ Result<std::span<const std::byte>> File::read_snapshot_overflow_chunk(const Root
     return OverflowIndexView::open_chunk_body(body, ref, epoch.anchor().identity, owner, ordinal);
 }
 
+Result<void>
+File::read_snapshot_overflow_into(const RootEpoch& epoch, const OverflowIndexView& index,
+                                  std::span<std::byte> output, std::uint64_t available_pages,
+                                  const std::function<Result<void>(PageRef, std::size_t)>& admission) const {
+    constexpr auto kind = PageKind::overflow_chunk;
+    if (!admission || index.identity() != epoch.anchor().identity) {
+        return page_error(ErrorCode::invalid_argument, "invalid paged snapshot overflow index authority");
+    }
+    constexpr std::size_t kWindowPages = 8;
+    static_assert(sizeof(PageImage) == kPageBytes);
+    std::array<PageImage, kWindowPages> window;
+    std::size_t first = 0;
+    std::size_t count = 0;
+    bool batching = true;
+    const auto requested = output.empty() ? 0 : 1 + (output.size() - 1) / kOverflowChunkBytes;
+
+    // A speculative failure has no authority over the next reached single-page read.
+    const auto prepare = [&](std::uint32_t ordinal, PageRef ref) -> bool {
+        count = 0;
+        if (!batching || ordinal >= requested || ordinal >= index.size() || ordinal >= available_pages) {
+            return false;
+        }
+        const auto allowance =
+            static_cast<std::size_t>(std::min<std::uint64_t>(kWindowPages, available_pages - ordinal));
+        const auto bound = std::min({allowance, requested - ordinal, index.size() - ordinal});
+        if (bound < 2) {
+            return false;
+        }
+        try {
+            std::size_t pages = 0;
+            for (; pages < bound; ++pages) {
+                const auto next = index.chunk(ordinal + static_cast<std::uint32_t>(pages));
+                if (!next || next->id < ref.id || next->id - ref.id != pages ||
+                    !valid_content_ref(epoch.anchor(), *next) ||
+                    !admit_snapshot_read(epoch, *next, kind, kPageBytes)) {
+                    break;
+                }
+            }
+            if (pages < 2) {
+                return false;
+            }
+            const auto offset = page_offset(ref.id);
+            if (!offset ||
+                !impl_->main.read(*offset, std::as_writable_bytes(std::span{window}.first(pages)))) {
+                batching = false;
+                return false;
+            }
+            first = ordinal;
+            count = pages;
+            return true;
+        } catch (const std::bad_alloc&) {
+            batching = false;
+            return false;
+        }
+    };
+
+    return read_checked_overflow_into(
+        index, 0, output,
+        [&](PageRef ref, std::uint32_t ordinal, PageImage& scratch) -> Result<std::span<const std::byte>> {
+            if (auto admitted = admission(ref, scratch.size()); !admitted) {
+                return std::unexpected(std::move(admitted.error()));
+            }
+            if (!(ordinal >= first && ordinal - first < count) && !prepare(ordinal, ref)) {
+                return read_snapshot_overflow_chunk(epoch, ref, index.owner(), ordinal, scratch);
+            }
+            if (auto admitted = admit_snapshot_read(epoch, ref, kind, kPageBytes); !admitted) {
+                return std::unexpected(std::move(admitted.error()));
+            }
+            const auto& image = window[ordinal - first];
+            auto envelope = require_page_kind(decode_main_page(epoch.anchor(), ref, image), kind);
+            if (!envelope) {
+                return std::unexpected(std::move(envelope.error()));
+            }
+            const auto body = std::span{image}.subspan(kPageHeaderBytes, envelope->payload_size);
+            return OverflowIndexView::open_chunk_body(body, ref, epoch.anchor().identity, index.owner(),
+                                                      ordinal);
+        });
+}
+
 /// Check the pin budget and cache role, then install a verified miss before eviction.
 Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
     auto current = anchor();
@@ -1569,10 +1768,15 @@ Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
 template <CommitImageRead Read, CommitImageWindow Window>
 Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const Read& read,
                                        const Window& window, std::span<const PageImage> live_images,
-                                       std::size_t window_frames, std::span<std::byte> replay_scratch) try {
+                                       std::size_t window_frames,
+                                       std::unique_lock<std::shared_mutex>* read_gate,
+                                       std::span<std::byte> replay_scratch) try {
     auto& state = *this;
     if (state.poisoned) {
         return page_error(ErrorCode::indeterminate, "paged file must be reopened");
+    }
+    if (read_gate && !read_gate->owns_lock()) {
+        return page_error(ErrorCode::invalid_argument, "paged commit read gate is not held");
     }
     const auto base = state.current;
     if (base.generation == std::numeric_limits<std::uint64_t>::max() ||
@@ -1672,36 +1876,85 @@ Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image
         target_epoch = std::move(*prepared);
     }
 
-    state.poisoned = true;
-    if (auto cleared = state.wal.resize(0); !cleared) {
-        return indeterminate(std::move(cleared.error()));
+    // Settle an existing empty sidecar's binding before any WAL mutation or reader overlap.
+    if (state.pending_empty_wal_sync) {
+        if (auto synced = state.wal.sync(); !synced) {
+            return synced;
+        }
+        state.pending_empty_wal_sync = false;
     }
-    if (auto written = state.wal.write(0, *log_header); !written) {
-        return indeterminate(std::move(written.error()));
+
+    // The existing retirement check proves that no retained reader can name an overwritten
+    // predecessor. Other reused destinations remain under exclusive file access.
+    const auto reused = locations->reused();
+    bool overlap =
+        read_gate && state.epochs && state.current_epoch && consumed.empty() &&
+        locations->reclaimed().empty() &&
+        (reused.empty() || (reused.size() == 1 && !retired.is_null() && reused.front() == retired.id));
+    if (overlap && !reused.empty()) {
+        try {
+            overlap = verify_previous_root_page(state.main, base, state.roots).has_value();
+        } catch (const std::bad_alloc&) {
+            // Optional proof failure leaves the ordinary exclusive transport in charge.
+            overlap = false;
+        }
+        if (overlap) {
+            state.transport_retired = retired;
+        }
     }
-    auto checksum = write_commit_frames(state.wal, header, *locations, *log_header, window, window_frames);
-    if (!checksum) {
-        return indeterminate(std::move(checksum.error()));
+    if (!overlap) {
+        state.poisoned = true;
     }
-    const auto footer = encode_wal_footer({target.generation, header.frame_count, *checksum});
-    if (!footer) {
-        return indeterminate(footer.error());
+
+    const auto transport = [&]() -> Result<void> {
+        if (auto cleared = state.wal.resize(0); !cleared) {
+            return cleared;
+        }
+        if (auto written = state.wal.write(0, *log_header); !written) {
+            return written;
+        }
+        auto checksum =
+            write_commit_frames(state.wal, header, *locations, *log_header, window, window_frames);
+        if (!checksum) {
+            return std::unexpected(std::move(checksum.error()));
+        }
+        const auto footer = encode_wal_footer({target.generation, header.frame_count, *checksum});
+        if (!footer) {
+            return std::unexpected(footer.error());
+        }
+        if (auto written = state.wal.write(*log_extent - kWalFooterBytes, *footer); !written) {
+            return written;
+        }
+        if (auto synced = state.wal.sync(); !synced) {
+            return synced;
+        }
+        return state.install_physical(header, *locations, *anchor_bytes,
+                                      static_cast<std::size_t>(target.generation % 2), target.mode,
+                                      live_images, replay_scratch);
+    };
+    auto installed = [&]() -> Result<void> {
+        const CommitReadOverlap window_scope(overlap ? read_gate : nullptr);
+        try {
+            return transport();
+        } catch (const std::bad_alloc&) {
+            // The armed phase has a local outcome, even while the old root remains readable.
+            return std::unexpected(Error{ErrorCode::indeterminate, {}});
+        }
+    }();
+    state.transport_retired = {};
+    if (!installed) {
+        state.poisoned = true;
+        return indeterminate(std::move(installed.error()));
     }
-    if (auto written = state.wal.write(*log_extent - kWalFooterBytes, *footer); !written) {
-        return indeterminate(std::move(written.error()));
-    }
-    if (auto synced = state.wal.sync(); !synced) {
-        return indeterminate(std::move(synced.error()));
-    }
-    return state.install(header, *target_roots, *locations, *anchor_bytes,
-                         static_cast<std::size_t>(target.generation % 2), live_images,
-                         std::move(target_epoch), replay_scratch);
+    state.adopt(target, *target_roots, *locations, std::move(target_epoch));
+    return {};
 } catch (const std::bad_alloc&) {
 
     return std::unexpected(Error{poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
 }
 
-Result<void> File::commit(const Anchor& target, std::span<const PageImage> images) {
+Result<void> File::commit(const Anchor& target, std::span<const PageImage> images,
+                          std::unique_lock<std::shared_mutex>* read_gate) {
     const auto read =
         [&](std::uint64_t ordinal,
             std::span<std::byte, kPageBytes>) -> Result<std::span<const std::byte, kPageBytes>> {
@@ -1710,10 +1963,11 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
     const auto window = [&](std::uint64_t first, std::size_t count) -> Result<CommitWindow> {
         return CommitWindow{images.subspan(static_cast<std::size_t>(first), count), true};
     };
-    return impl_->commit_source(target, images.size(), read, window, images, kCommitFrames);
+    return impl_->commit_source(target, images.size(), read, window, images, kCommitFrames, read_gate);
 }
 
-Result<void> File::commit(const Anchor& target, const StagedPageImages& images) {
+Result<void> File::commit(const Anchor& target, const StagedPageImages& images,
+                          std::unique_lock<std::shared_mutex>* read_gate) {
     if (!images.impl_) {
         return page_error(ErrorCode::closed, "staged page owner is closed");
     }
@@ -1748,7 +2002,8 @@ Result<void> File::commit(const Anchor& target, const StagedPageImages& images) 
         }
         return CommitWindow{pages, false};
     };
-    return impl_->commit_source(target, images.size(), read, window, {}, transfer.size(), replay_scratch);
+    return impl_->commit_source(target, images.size(), read, window, {}, transfer.size(), read_gate,
+                                replay_scratch);
 }
 
 } // namespace glifistore::storage::paged

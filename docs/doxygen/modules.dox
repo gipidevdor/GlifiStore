@@ -8,6 +8,8 @@
  * Follow @ref usage_guide for a complete SQL and installed C++ example.
  * Use @ref api_database to open a database and execute statements. The
  * @ref runtime_architecture guide describes how these interfaces fit together.
+ * See @ref architecture_book for the complete architecture, derivations,
+ * implementation map and verification evidence.
  */
 
 /**

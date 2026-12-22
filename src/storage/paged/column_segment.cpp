@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <concepts>
 #include <limits>
 #include <new>
@@ -30,15 +31,21 @@ constexpr std::array kManifestTag{std::byte{'G'}, std::byte{'C'}, std::byte{'M'}
 constexpr std::array kDirectoryTag{std::byte{'G'}, std::byte{'C'}, std::byte{'D'}, std::byte{'3'}};
 constexpr std::array kWitnessTag{std::byte{'G'}, std::byte{'C'}, std::byte{'W'}, std::byte{'3'}};
 constexpr std::array kGroupTag{std::byte{'G'}, std::byte{'C'}, std::byte{'P'}, std::byte{'3'}};
+constexpr std::array kCarrierTag{std::byte{'G'}, std::byte{'C'}, std::byte{'S'}, std::byte{'3'}};
 constexpr std::size_t kManifestBytes = 64;
 constexpr std::size_t kDirectoryPrefix = 40;
 constexpr std::size_t kWitnessPrefix = 40;
 constexpr std::size_t kGroupPrefix = 48;
+constexpr std::size_t kCarrierPrefix = 48;
 constexpr std::size_t kRefBytes = 16;
 constexpr std::size_t kWitnessBytes = 16;
 constexpr std::size_t kTileRows = detail::kBigintColumnBlockRows;
 constexpr std::size_t kGroupTiles = 7;
 constexpr std::size_t kGroupRows = kGroupTiles * kTileRows;
+constexpr std::size_t kPackedWitnessTiles = 3;
+constexpr std::size_t kPackedWitnessRows = kPackedWitnessTiles * kTileRows;
+constexpr std::uint32_t kPackedWitnessMode = 1;
+constexpr std::uint32_t kPackedGroupMode = 2;
 constexpr std::size_t kMinParallelColumns = 8;
 constexpr std::size_t kMaxParallelColumns = 32;
 constexpr std::size_t kRadix = (kPagePayloadBytes - kDirectoryPrefix) / kRefBytes;
@@ -46,6 +53,8 @@ constexpr std::size_t kDirectoryLevels = 5;
 constexpr std::size_t kMaxRawCacheColumns = 256;
 constexpr auto kUnreadOrdinal = std::numeric_limits<std::uint64_t>::max();
 static_assert(kGroupPrefix + kGroupTiles * (2 + detail::kBigintColumnBlockBytes) <= kPagePayloadBytes);
+constexpr auto kMaxGroupBytes = kGroupPrefix + kGroupTiles * (2 + detail::kBigintColumnBlockBytes);
+static_assert(kCarrierPrefix + sizeof(std::uint16_t) + kMaxGroupBytes <= kPagePayloadBytes);
 
 [[nodiscard]] constexpr std::uint64_t rounded_count(std::uint64_t count, std::uint64_t stride) noexcept {
     return (count - 1) / stride + 1;
@@ -60,7 +69,11 @@ static_assert(kGroupPrefix + kGroupTiles * (2 + detail::kBigintColumnBlockBytes)
 }
 
 static_assert(child_slots(kDirectoryLevels) >= kMaxPageId);
-static_assert(kTileRows <= (kPagePayloadBytes - kWitnessPrefix) / kWitnessBytes);
+static_assert(kPackedWitnessRows <= (kPagePayloadBytes - kWitnessPrefix) / kWitnessBytes);
+
+[[nodiscard]] constexpr std::size_t preferred_witness_tiles(std::uint64_t rows) noexcept {
+    return rows > kTileRows ? kPackedWitnessTiles : 1;
+}
 
 struct SegmentShape {
     std::uint64_t rows;
@@ -68,9 +81,16 @@ struct SegmentShape {
     std::uint64_t slots;
     std::uint64_t pages;
     std::size_t root_level;
+    std::size_t witness_page_rows;
+    std::size_t full_group_witnesses;
+    bool packed_groups;
+
+    [[nodiscard]] std::size_t group_stride() const noexcept {
+        return full_group_witnesses + columns;
+    }
 
     [[nodiscard]] std::uint64_t group_slot(std::uint64_t first) const noexcept {
-        return (first / kGroupRows) * (kGroupTiles + columns);
+        return (first / kGroupRows) * group_stride();
     }
 
     [[nodiscard]] std::size_t group_rows(std::uint64_t first) const noexcept {
@@ -81,22 +101,44 @@ struct SegmentShape {
         return static_cast<std::size_t>(std::min<std::uint64_t>(kTileRows, rows - first));
     }
 
+    [[nodiscard]] std::size_t group_witnesses(std::uint64_t first) const noexcept {
+        return static_cast<std::size_t>(rounded_count(group_rows(first), witness_page_rows));
+    }
+
+    [[nodiscard]] std::uint64_t witness_first(std::uint64_t ordinal) const noexcept {
+        const auto group = ordinal / kGroupRows * kGroupRows;
+        return group + (ordinal - group) / witness_page_rows * witness_page_rows;
+    }
+
+    [[nodiscard]] std::size_t witness_rows(std::uint64_t first) const noexcept {
+        const auto group = first / kGroupRows * kGroupRows;
+        return std::min(witness_page_rows, group_rows(group) - static_cast<std::size_t>(first - group));
+    }
+
     [[nodiscard]] std::size_t children(std::size_t level, std::uint64_t first_slot) const noexcept {
         return static_cast<std::size_t>(
             std::min<std::uint64_t>(kRadix, rounded_count(slots - first_slot, child_slots(level))));
     }
 };
 
-[[nodiscard]] Result<SegmentShape> segment_shape(std::uint64_t rows, std::size_t columns) {
+[[nodiscard]] Result<SegmentShape> segment_shape(std::uint64_t rows, std::size_t columns,
+                                                 std::size_t witness_tiles, bool packed_groups = false) {
     if (rows == 0 || columns == 0 || columns > kMaxSchemaColumns) {
         return page_error(ErrorCode::invalid_argument, "invalid paged column segment dimensions");
     }
     const auto tiles = rounded_count(rows, kTileRows);
     const auto groups = rounded_count(tiles, kGroupTiles);
-    if (tiles >= kMaxPageId || groups > (kMaxPageId - tiles) / columns) {
+    if (tiles >= kMaxPageId) {
         return page_error(ErrorCode::limit, "paged column segment address space exhausted");
     }
-    const auto slots = tiles + groups * columns;
+    // At most one witness page per logical tile; only the last group's count can differ.
+    const auto full_witnesses = rounded_count(kGroupTiles, witness_tiles);
+    const auto last_tiles = (tiles - 1) % kGroupTiles + 1;
+    const auto witnesses = (groups - 1) * full_witnesses + rounded_count(last_tiles, witness_tiles);
+    if (groups > (kMaxPageId - witnesses) / columns) {
+        return page_error(ErrorCode::limit, "paged column segment address space exhausted");
+    }
+    const auto slots = witnesses + groups * columns;
     auto pages = slots;
     auto nodes = slots;
     std::size_t root_level = 0;
@@ -107,7 +149,14 @@ struct SegmentShape {
         }
         pages += nodes;
         if (nodes == 1) {
-            return SegmentShape{rows, columns, slots, pages + 1, root_level};
+            return SegmentShape{rows,
+                                columns,
+                                slots,
+                                pages + 1,
+                                root_level,
+                                witness_tiles * kTileRows,
+                                static_cast<std::size_t>(full_witnesses),
+                                packed_groups};
         }
         ++root_level;
     }
@@ -151,6 +200,32 @@ struct ColumnGroup {
     std::array<std::span<const std::byte>, kGroupTiles> blocks;
 };
 
+[[nodiscard]] Result<ColumnGroup> open_group_body(std::span<const std::byte> body,
+                                                  const ColumnSegmentBinding& owner, std::uint64_t first,
+                                                  std::size_t rows, std::size_t column) {
+    const auto count = static_cast<std::size_t>(rounded_count(rows, kTileRows));
+    if (body.size() < kGroupPrefix + count * 2 || !std::ranges::equal(body.first(4), kGroupTag) ||
+        get<std::uint16_t>(body, 4) != rows || get<std::uint16_t>(body, 6) != count ||
+        read_owner(body) != owner || get<std::uint64_t>(body, 32) != first ||
+        get<std::uint32_t>(body, 40) != column || get<std::uint32_t>(body, 44) != 0) {
+        return page_error(ErrorCode::corruption, "paged BIGINT column group owner or extent differs");
+    }
+    ColumnGroup result{};
+    auto offset = kGroupPrefix + count * 2;
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto length = get<std::uint16_t>(body, kGroupPrefix + index * 2);
+        if (length == 0 || length > detail::kBigintColumnBlockBytes || length > body.size() - offset) {
+            return page_error(ErrorCode::corruption, "invalid paged BIGINT column group block length");
+        }
+        result.blocks[index] = body.subspan(offset, length);
+        offset += length;
+    }
+    if (offset != body.size()) {
+        return page_error(ErrorCode::corruption, "trailing bytes in paged BIGINT column group");
+    }
+    return result;
+}
+
 [[nodiscard]] Result<ColumnGroup> open_group(const PageImage& page, const Anchor& anchor, PageRef ref,
                                              const ColumnSegmentBinding& owner, std::uint64_t first,
                                              std::size_t rows, std::size_t column) {
@@ -158,25 +233,53 @@ struct ColumnGroup {
     if (!body) {
         return std::unexpected(std::move(body.error()));
     }
-    const auto count = static_cast<std::size_t>(rounded_count(rows, kTileRows));
-    if (body->size() < kGroupPrefix + count * 2 || !std::ranges::equal(body->first(4), kGroupTag) ||
-        get<std::uint16_t>(*body, 4) != rows || get<std::uint16_t>(*body, 6) != count ||
-        read_owner(*body) != owner || get<std::uint64_t>(*body, 32) != first ||
-        get<std::uint32_t>(*body, 40) != column || get<std::uint32_t>(*body, 44) != 0) {
-        return page_error(ErrorCode::corruption, "paged BIGINT column group owner or extent differs");
+    return open_group_body(*body, owner, first, rows, column);
+}
+
+/// A checked immutable physical carrier, or one ordinary payload in mode two.
+struct CarrierView {
+    std::uint64_t first;
+    std::size_t first_column;
+    std::size_t count;
+    std::array<std::span<const std::byte>, kMaxParallelColumns> payloads;
+};
+
+[[nodiscard]] Result<CarrierView> open_carrier(const PageImage& page, const Anchor& anchor, PageRef ref,
+                                               const ColumnSegmentBinding& owner, std::uint64_t first,
+                                               std::size_t rows, std::size_t column, std::size_t columns) {
+    auto body = checked_body(page, anchor, ref, PageKind::column_block);
+    if (!body) {
+        return std::unexpected(std::move(body.error()));
     }
-    ColumnGroup result{};
-    auto offset = kGroupPrefix + count * 2;
+    CarrierView result{first, column, 1, {}};
+    if (body->size() < 4 || !std::ranges::equal(body->first(4), kCarrierTag)) {
+        result.payloads[0] = *body;
+        return result;
+    }
+    if (body->size() < kCarrierPrefix || read_owner(*body) != owner || get<std::uint16_t>(*body, 6) != rows ||
+        get<std::uint64_t>(*body, 32) != first || get<std::uint32_t>(*body, 44) != 0) {
+        return page_error(ErrorCode::corruption, "paged BIGINT column carrier owner or extent differs");
+    }
+    const auto count = static_cast<std::size_t>(get<std::uint16_t>(*body, 4));
+    const auto begin = static_cast<std::size_t>(get<std::uint32_t>(*body, 40));
+    if (count < 2 || count > kMaxParallelColumns || begin > column || column - begin >= count ||
+        begin >= columns || count > columns - begin ||
+        body->size() < kCarrierPrefix + count * sizeof(std::uint16_t)) {
+        return page_error(ErrorCode::corruption, "paged BIGINT column carrier owner or extent differs");
+    }
+    result.first_column = begin;
+    result.count = count;
+    auto offset = kCarrierPrefix + count * sizeof(std::uint16_t);
     for (std::size_t index = 0; index < count; ++index) {
-        const auto length = get<std::uint16_t>(*body, kGroupPrefix + index * 2);
-        if (length == 0 || length > detail::kBigintColumnBlockBytes || length > body->size() - offset) {
-            return page_error(ErrorCode::corruption, "invalid paged BIGINT column group block length");
+        const auto length = get<std::uint16_t>(*body, kCarrierPrefix + index * sizeof(std::uint16_t));
+        if (length < kGroupPrefix || length > kMaxGroupBytes || length > body->size() - offset) {
+            return page_error(ErrorCode::corruption, "invalid paged BIGINT column carrier group length");
         }
-        result.blocks[index] = body->subspan(offset, length);
+        result.payloads[index] = body->subspan(offset, length);
         offset += length;
     }
     if (offset != body->size()) {
-        return page_error(ErrorCode::corruption, "trailing bytes in paged BIGINT column group");
+        return page_error(ErrorCode::corruption, "trailing bytes in paged BIGINT column carrier");
     }
     return result;
 }
@@ -201,6 +304,10 @@ class SegmentWriter {
             }
             std::array<std::byte, kManifestBytes> bytes{};
             std::ranges::copy(kManifestTag, bytes.begin());
+            const auto mode = shape_.packed_groups                             ? kPackedGroupMode
+                              : shape_.witness_page_rows == kPackedWitnessRows ? kPackedWitnessMode
+                                                                               : 0U;
+            put(bytes, 4, mode);
             put_owner(bytes, owner_);
             put(bytes, 32, shape_.rows);
             put(bytes, 40, static_cast<std::uint32_t>(shape_.columns));
@@ -243,20 +350,23 @@ class SegmentWriter {
     }
 
     [[nodiscard]] Result<PageRef> terminal(std::uint64_t slot) {
-        const auto stride = kGroupTiles + shape_.columns;
+        const auto stride = shape_.group_stride();
         const auto first = (slot / stride) * kGroupRows;
         const auto local = static_cast<std::size_t>(slot % stride);
-        const auto tiles = static_cast<std::size_t>(rounded_count(shape_.group_rows(first), kTileRows));
-        if (local < tiles) {
-            return write_witness(first + local * kTileRows);
+        const auto witnesses = shape_.group_witnesses(first);
+        if (local < witnesses) {
+            return write_witness(first + local * shape_.witness_page_rows);
         }
-        return write_group(first, local - tiles);
+        if (slot < packed_end_) {
+            return packed_ref_;
+        }
+        return write_group(first, local - witnesses, slot);
     }
 
     [[nodiscard]] Result<PageRef> write_witness(std::uint64_t first) {
         return append_([&](PageRef ref) -> Result<PageImage> {
-            std::array<std::byte, kWitnessPrefix + kTileRows * kWitnessBytes> buffer;
-            const auto rows = shape_.tile_rows(first);
+            std::array<std::byte, kWitnessPrefix + kPackedWitnessRows * kWitnessBytes> buffer;
+            const auto rows = shape_.witness_rows(first);
             const auto body = std::span{buffer}.first(kWitnessPrefix + rows * kWitnessBytes);
             std::ranges::copy(kWitnessTag, body.begin());
             put(body, 4, static_cast<std::uint16_t>(rows));
@@ -366,43 +476,121 @@ class SegmentWriter {
         return true;
     }
 
-    [[nodiscard]] Result<PageRef> write_group(std::uint64_t first, std::size_t column) {
-        return append_([&](PageRef ref) -> Result<PageImage> {
+    [[nodiscard]] Result<std::size_t> encode_scalar_group(std::uint64_t first, std::size_t column,
+                                                          std::span<std::byte> buffer) const {
+        std::array<std::int64_t, kTileRows> values{};
+        detail::BigintBlockSelection bitmap{};
+        const auto read = [&](std::uint64_t ordinal,
+                              std::size_t count) -> Result<ColumnVector<const std::int64_t>> {
+            bitmap = {};
+            auto lanes = std::span{values}.first(count);
+            const auto validity = std::span{bitmap}.first(columns_[column].nullable ? (count + 63) / 64 : 0);
+            if (auto loaded = source_(ordinal, static_cast<std::uint32_t>(column), lanes, validity);
+                !loaded) {
+                return std::unexpected(std::move(loaded.error()));
+            }
+            return ColumnVector<const std::int64_t>{lanes, validity};
+        };
+        return encode_group(first, column, buffer, read);
+    }
+
+    /// Retain the single scalar lookahead across an overflow or deferred error boundary.
+    [[nodiscard]] PreparedColumn& scalar_column(std::uint64_t first, std::size_t column, std::uint64_t slot) {
+        if (scalar_slot_ != slot) {
+            scalar_slot_ = slot;
+            try {
+                scalar_.extent = encode_scalar_group(first, column, scalar_.body);
+            } catch (const std::bad_alloc&) {
+                scalar_.extent = page_error(ErrorCode::limit, "cannot prepare paged BIGINT column segment");
+            }
+        }
+        return scalar_;
+    }
+
+    /// Pack the maximal successful adjacent prefix and defer any later error to its own append.
+    template <typename Read>
+        requires std::same_as<std::invoke_result_t<const Read&, std::size_t, std::uint64_t>, PreparedColumn&>
+    [[nodiscard]] Result<PageImage> seal_prefix(PageRef ref, std::uint64_t first, std::size_t column,
+                                                std::uint64_t slot, std::size_t& packed_count,
+                                                const Read& read) {
+        const auto bound =
+            std::min(columns_.size() - column, kRadix - static_cast<std::size_t>(slot % kRadix));
+        std::array<std::byte, kPagePayloadBytes> buffer;
+        std::array<std::uint16_t, kMaxParallelColumns> lengths;
+        auto offset = kCarrierPrefix;
+        packed_count = 0;
+        for (std::size_t index = 0; index < bound; ++index) {
+            auto& group = read(column + index, slot + index);
+            if (!group.extent) {
+                if (packed_count == 0) {
+                    return std::unexpected(std::move(group.extent.error()));
+                }
+                break;
+            }
+            if (*group.extent + (index + 1) * sizeof(std::uint16_t) > kPagePayloadBytes - offset) {
+                break;
+            }
+            lengths[index] = static_cast<std::uint16_t>(*group.extent);
+            const auto payload = std::span{group.body}.first(*group.extent);
+            std::ranges::copy(payload, std::span{buffer}.subspan(offset).begin());
+            offset += payload.size();
+            ++packed_count;
+        }
+        if (packed_count == 1) {
+            return encode_page(PageKind::column_block, ref, identity_,
+                               std::span{buffer}.subspan(kCarrierPrefix, lengths[0]));
+        }
+        // Every admissible individual group fits, and a failed initial encoder already returned.
+        assert(packed_count > 1);
+        const auto length_bytes = packed_count * sizeof(std::uint16_t);
+        const auto body = std::span{buffer}.first(offset + length_bytes);
+        std::ranges::copy_backward(body.subspan(kCarrierPrefix, offset - kCarrierPrefix), body.end());
+        std::ranges::copy(kCarrierTag, body.begin());
+        put(body, 4, static_cast<std::uint16_t>(packed_count));
+        put(body, 6, static_cast<std::uint16_t>(shape_.group_rows(first)));
+        put_owner(body, owner_);
+        put(body, 32, first);
+        put(body, 40, static_cast<std::uint32_t>(column));
+        put(body, 44, std::uint32_t{0});
+        for (std::size_t index = 0; index < packed_count; ++index) {
+            put(body, kCarrierPrefix + index * sizeof(std::uint16_t), lengths[index]);
+        }
+        return encode_page(PageKind::column_block, ref, identity_, body);
+    }
+
+    [[nodiscard]] Result<PageRef> write_group(std::uint64_t first, std::size_t column, std::uint64_t slot) {
+        std::size_t packed_count = 1;
+        auto result = append_([&](PageRef ref) -> Result<PageImage> {
             if (workers_ && shape_.group_rows(first) >= 2 * kTileRows) {
                 auto prepared = prepare_group(first);
                 if (!prepared) {
                     return std::unexpected(std::move(prepared.error()));
                 }
                 if (*prepared) {
-                    auto& output = prepared_->columns[column];
-                    if (!output.extent) {
-                        return std::unexpected(std::move(output.extent.error()));
-                    }
-                    return encode_page(PageKind::column_block, ref, identity_,
-                                       std::span<const std::byte>{output.body}.first(*output.extent));
+                    return seal_prefix(ref, first, column, slot, packed_count,
+                                       [&](std::size_t index, std::uint64_t) -> PreparedColumn& {
+                                           return prepared_->columns[index];
+                                       });
                 }
             }
+            if (shape_.packed_groups) {
+                return seal_prefix(ref, first, column, slot, packed_count,
+                                   [&](std::size_t index, std::uint64_t coordinate) -> PreparedColumn& {
+                                       return scalar_column(first, index, coordinate);
+                                   });
+            }
             std::array<std::byte, kPagePayloadBytes> buffer;
-            std::array<std::int64_t, kTileRows> values{};
-            detail::BigintBlockSelection bitmap{};
-            const auto read = [&](std::uint64_t ordinal,
-                                  std::size_t count) -> Result<ColumnVector<const std::int64_t>> {
-                bitmap = {};
-                auto lanes = std::span{values}.first(count);
-                const auto validity =
-                    std::span{bitmap}.first(columns_[column].nullable ? (count + 63) / 64 : 0);
-                if (auto loaded = source_(ordinal, static_cast<std::uint32_t>(column), lanes, validity);
-                    !loaded) {
-                    return std::unexpected(std::move(loaded.error()));
-                }
-                return ColumnVector<const std::int64_t>{lanes, validity};
-            };
-            auto extent = encode_group(first, column, buffer, read);
+            auto extent = encode_scalar_group(first, column, buffer);
             if (!extent) {
                 return std::unexpected(std::move(extent.error()));
             }
             return encode_page(PageKind::column_block, ref, identity_, std::span{buffer}.first(*extent));
         });
+        if (result && packed_count > 1) {
+            packed_ref_ = *result;
+            packed_end_ = slot + packed_count;
+        }
+        return result;
     }
 
     const Identity identity_;
@@ -414,7 +602,11 @@ class SegmentWriter {
     const SegmentPageAppender& append_;
     const BigintSegmentWorkers* workers_;
     std::optional<PreparedGroup> prepared_;
+    PreparedColumn scalar_;
+    std::uint64_t scalar_slot_ = kUnreadOrdinal;
     std::uint64_t previous_row_ = 0;
+    PageRef packed_ref_;
+    std::uint64_t packed_end_ = 0;
 };
 
 } // namespace
@@ -435,7 +627,8 @@ bool supports_parallel_bigint_segment(std::uint64_t row_count, std::size_t colum
 }
 
 Result<std::uint64_t> bigint_segment_page_count(std::uint64_t row_count, std::size_t columns) {
-    return segment_shape(row_count, columns).transform([](const SegmentShape& shape) { return shape.pages; });
+    return segment_shape(row_count, columns, preferred_witness_tiles(row_count))
+        .transform([](const SegmentShape& shape) { return shape.pages; });
 }
 
 Result<PageRef> write_bigint_segment(Identity identity, const ColumnSegmentBinding& owner,
@@ -444,7 +637,7 @@ Result<PageRef> write_bigint_segment(Identity identity, const ColumnSegmentBindi
                                      const BigintSegmentBlockSource& source,
                                      const SegmentPageAppender& append,
                                      const BigintSegmentWorkers* workers) try {
-    auto shape = segment_shape(row_count, columns.size());
+    auto shape = segment_shape(row_count, columns.size(), preferred_witness_tiles(row_count));
     if (!shape) {
         return std::unexpected(std::move(shape.error()));
     }
@@ -456,6 +649,8 @@ Result<PageRef> write_bigint_segment(Identity identity, const ColumnSegmentBindi
                     std::ranges::any_of(columns, &Column::nullable))) {
         workers = nullptr;
     }
+    shape->packed_groups = supports_parallel_bigint_segment(row_count, columns.size()) &&
+                           std::ranges::none_of(columns, &Column::nullable);
     return SegmentWriter{identity, owner, *shape, columns, witness, source, append, workers}.run();
 } catch (const std::bad_alloc&) {
 
@@ -468,10 +663,21 @@ struct BigintSegmentReader::Impl {
         PageImage page;
     };
 
+    struct CarrierMemo {
+        PageRef ref;
+        CarrierView view{};
+    };
+
+    struct CarrierFrame {
+        PageImage page;
+        CarrierMemo memo;
+    };
+
     struct ColumnFrame {
         std::uint64_t first_tile = kUnreadOrdinal;
         std::uint64_t first_group = kUnreadOrdinal;
         std::unique_ptr<PageImage> raw;
+        std::shared_ptr<const CarrierFrame> carrier;
         ColumnGroup group{};
         std::optional<detail::BigintColumnBlockView> checked;
         std::array<std::int64_t, kTileRows> values{};
@@ -540,7 +746,7 @@ struct BigintSegmentReader::Impl {
 
     [[nodiscard]] Result<void> load_witness(std::uint64_t first) {
         const auto group = first / kGroupRows * kGroupRows;
-        auto ref = terminal(shape.group_slot(group) + (first - group) / kTileRows);
+        auto ref = terminal(shape.group_slot(group) + (first - group) / shape.witness_page_rows);
         if (!ref) {
             return std::unexpected(std::move(ref.error()));
         }
@@ -552,7 +758,7 @@ struct BigintSegmentReader::Impl {
         if (!body) {
             return std::unexpected(std::move(body.error()));
         }
-        const auto rows = shape.tile_rows(first);
+        const auto rows = shape.witness_rows(first);
         if (body->size() != kWitnessPrefix + rows * kWitnessBytes ||
             !std::ranges::equal(body->first(4), kWitnessTag) || get<std::uint16_t>(*body, 4) != rows ||
             get<std::uint16_t>(*body, 6) != 0 || read_owner(*body) != owner ||
@@ -560,6 +766,7 @@ struct BigintSegmentReader::Impl {
             return page_error(ErrorCode::corruption, "paged segment witness coordinate differs");
         }
         first_witness = kUnreadOrdinal;
+        witness_size = 0;
         std::uint64_t previous = 0;
         for (std::size_t lane = 0; lane < rows; ++lane) {
             const auto offset = kWitnessPrefix + lane * kWitnessBytes;
@@ -573,6 +780,7 @@ struct BigintSegmentReader::Impl {
             previous = witness.row_id;
         }
         first_witness = first;
+        witness_size = rows;
         return {};
     }
 
@@ -582,28 +790,121 @@ struct BigintSegmentReader::Impl {
             return page_error(ErrorCode::corruption, "paged segment locator is outside its owner");
         }
         const auto ordinal = location->ordinal;
-        const auto first = ordinal / kTileRows * kTileRows;
-        if (first_witness != first) {
-            if (auto loaded = load_witness(first); !loaded) {
+        if (first_witness == kUnreadOrdinal || ordinal < first_witness ||
+            ordinal - first_witness >= witness_size) {
+            if (auto loaded = load_witness(shape.witness_first(ordinal)); !loaded) {
                 return std::unexpected(std::move(loaded.error()));
             }
         }
-        if (witnesses[ordinal % kTileRows] != SegmentRowWitness{entry.row_id, entry.version}) {
+        if (witnesses[static_cast<std::size_t>(ordinal - first_witness)] !=
+            SegmentRowWitness{entry.row_id, entry.version}) {
             return page_error(ErrorCode::corruption, "paged directory and column segment witness differ");
         }
         return ordinal;
     }
 
-    [[nodiscard]] Result<ColumnGroup> load_group(std::uint64_t first, std::size_t column, PageImage& page) {
-        const auto rows = shape.group_rows(first);
-        auto ref = terminal(shape.group_slot(first) + rounded_count(rows, kTileRows) + column);
+    [[nodiscard]] Result<PageRef> group_ref(std::uint64_t first, std::size_t column) {
+        return terminal(shape.group_slot(first) + shape.group_witnesses(first) + column);
+    }
+
+    /// The reached leaf already admits all qualified references in this logical carrier span.
+    [[nodiscard]] Result<void> verify_carrier_mapping(const CarrierView& view, PageRef ref) const {
+        const auto first_slot =
+            shape.group_slot(view.first) + shape.group_witnesses(view.first) + view.first_column;
+        const auto leaf_first = first_slot / kRadix * kRadix;
+        const auto local = static_cast<std::size_t>(first_slot - leaf_first);
+        const auto count = shape.children(0, leaf_first);
+        const auto body = std::span{directory_frames[0]->page}.subspan(kPageHeaderBytes);
+        if (get<std::uint64_t>(body, 32) != leaf_first || local >= count || view.count > count - local) {
+            return page_error(ErrorCode::corruption,
+                              "paged BIGINT column carrier escapes its directory leaf");
+        }
+        for (std::size_t index = 0; index < view.count; ++index) {
+            if (get_ref(body, kDirectoryPrefix + (local + index) * kRefBytes) != ref) {
+                return page_error(ErrorCode::corruption, "paged BIGINT column carrier directory differs");
+            }
+        }
+        return {};
+    }
+
+    [[nodiscard]] Result<ColumnGroup> carrier_group(const CarrierView& view, std::uint64_t first,
+                                                    std::size_t column) const {
+        if (view.first != first || column < view.first_column || column - view.first_column >= view.count) {
+            return page_error(ErrorCode::corruption, "paged BIGINT column carrier coordinate differs");
+        }
+        return open_group_body(view.payloads[column - view.first_column], owner, first,
+                               shape.group_rows(first), column);
+    }
+
+    /// A memo's borrowed spans expire before reusing its exact scratch image.
+    [[nodiscard]] Result<ColumnGroup> load_carrier(std::uint64_t first, std::size_t column, PageRef ref,
+                                                   PageImage& page, CarrierMemo& memo) {
+        if (memo.ref == ref) {
+            return carrier_group(memo.view, first, column);
+        }
+        memo = {};
+        if (auto loaded = read(ref, PageKind::column_block, page); !loaded) {
+            return std::unexpected(std::move(loaded.error()));
+        }
+        auto view =
+            open_carrier(page, anchor, ref, owner, first, shape.group_rows(first), column, shape.columns);
+        if (!view) {
+            return std::unexpected(std::move(view.error()));
+        }
+        if (auto mapped = verify_carrier_mapping(*view, ref); !mapped) {
+            return std::unexpected(std::move(mapped.error()));
+        }
+        auto group = carrier_group(*view, first, column);
+        if (!group) {
+            return group;
+        }
+        memo = {ref, *view};
+        return group;
+    }
+
+    [[nodiscard]] Result<ColumnGroup> load_group(std::uint64_t first, std::size_t column, PageImage& page,
+                                                 CarrierMemo* memo = nullptr) {
+        auto ref = group_ref(first, column);
         if (!ref) {
             return std::unexpected(std::move(ref.error()));
+        }
+        if (shape.packed_groups) {
+            if (memo) {
+                return load_carrier(first, column, *ref, page, *memo);
+            }
+            CarrierMemo local;
+            return load_carrier(first, column, *ref, page, local);
         }
         if (auto loaded = read(*ref, PageKind::column_block, page); !loaded) {
             return std::unexpected(std::move(loaded.error()));
         }
-        return open_group(page, anchor, *ref, owner, first, rows, column);
+        return open_group(page, anchor, *ref, owner, first, shape.group_rows(first), column);
+    }
+
+    /// Share the immutable carrier only after following this column's own qualified edge.
+    [[nodiscard]] Result<ColumnGroup> load_carrier_frame(std::uint64_t first, std::size_t column,
+                                                         ColumnFrame& frame) {
+        frame.group = {};
+        frame.carrier.reset();
+        const auto ref = group_ref(first, column);
+        if (!ref) {
+            return std::unexpected(std::move(ref.error()));
+        }
+        auto retained = last_carrier.lock();
+        if (retained && retained->memo.ref == *ref) {
+            auto group = carrier_group(retained->memo.view, first, column);
+            if (group) {
+                frame.carrier = std::move(retained);
+            }
+            return group;
+        }
+        auto created = std::make_shared_for_overwrite<CarrierFrame>();
+        auto group = load_carrier(first, column, *ref, created->page, created->memo);
+        if (group) {
+            last_carrier = created;
+            frame.carrier = std::move(created);
+        }
+        return group;
     }
 
     [[nodiscard]] Result<detail::BigintColumnBlockView>
@@ -658,11 +959,16 @@ struct BigintSegmentReader::Impl {
         const auto index = static_cast<std::size_t>((first - group_first) / kTileRows);
         if (frame.first_group != group_first) {
             frame.checked.reset();
-            if (!frame.raw) {
-                frame.raw = std::make_unique_for_overwrite<PageImage>();
-            }
             frame.first_group = kUnreadOrdinal;
-            auto group = load_group(group_first, column, *frame.raw);
+            auto group = [&]() -> Result<ColumnGroup> {
+                if (shape.packed_groups) {
+                    return load_carrier_frame(group_first, column, frame);
+                }
+                if (!frame.raw) {
+                    frame.raw = std::make_unique_for_overwrite<PageImage>();
+                }
+                return load_group(group_first, column, *frame.raw);
+            }();
             if (!group) {
                 return std::unexpected(std::move(group.error()));
             }
@@ -781,10 +1087,10 @@ struct BigintSegmentReader::Impl {
 
     /// Check the entire reached tile before reconstructing its single requested lane.
     [[nodiscard]] Result<std::optional<std::int64_t>> point_value(std::uint64_t ordinal, std::size_t column,
-                                                                  PageImage& scratch) {
+                                                                  PageImage& scratch, CarrierMemo& memo) {
         const auto first = ordinal / kTileRows * kTileRows;
         const auto group_first = first / kGroupRows * kGroupRows;
-        const auto group = load_group(group_first, column, scratch);
+        const auto group = load_group(group_first, column, scratch, &memo);
         if (!group) {
             return std::unexpected(group.error());
         }
@@ -837,8 +1143,11 @@ struct BigintSegmentReader::Impl {
     const SegmentPageReader& read;
     std::array<std::unique_ptr<DirectoryFrame>, kDirectoryLevels> directory_frames;
     std::vector<std::unique_ptr<ColumnFrame>> frames;
-    std::array<SegmentRowWitness, kTileRows> witnesses{};
+    std::weak_ptr<const CarrierFrame> last_carrier;
+    // Only the initialized prefix of a completely checked witness page is used.
+    std::array<SegmentRowWitness, kPackedWitnessRows> witnesses;
     std::uint64_t first_witness = kUnreadOrdinal;
+    std::size_t witness_size = 0;
     std::uint64_t first_dense_tile = kUnreadOrdinal;
     std::uint64_t first_range_tile = kUnreadOrdinal;
     const bool raw_dense_range;
@@ -868,11 +1177,12 @@ Result<BigintSegmentReader> BigintSegmentReader::open(const Anchor& anchor, cons
         return std::unexpected(std::move(body.error()));
     }
     if (body->size() != kManifestBytes || !std::ranges::equal(body->first(4), kManifestTag) ||
-        get<std::uint32_t>(*body, 4) != 0 || get<std::uint32_t>(*body, 44) != 0 ||
+        get<std::uint32_t>(*body, 4) > kPackedGroupMode || get<std::uint32_t>(*body, 44) != 0 ||
         get<std::uint32_t>(*body, 40) != columns.size()) {
         return page_error(ErrorCode::corruption, "invalid paged column segment manifest");
     }
     const auto owner = read_owner(*body);
+    const auto mode = get<std::uint32_t>(*body, 4);
     const auto rows = get<std::uint64_t>(*body, 32);
     const auto directory = get_ref(*body, 48);
     if (owner.table != table.table_id || owner.schema_version != table.schema_version || owner.segment == 0 ||
@@ -880,7 +1190,13 @@ Result<BigintSegmentReader> BigintSegmentReader::open(const Anchor& anchor, cons
         !valid_content_ref(anchor, directory) || !bigint_schema(columns)) {
         return page_error(ErrorCode::corruption, "paged column segment owner or schema differs");
     }
-    const auto shape = segment_shape(rows, columns.size());
+    if ((mode == kPackedWitnessMode && rows <= kTileRows) ||
+        (mode == kPackedGroupMode && (!supports_parallel_bigint_segment(rows, columns.size()) ||
+                                      std::ranges::any_of(columns, &Column::nullable)))) {
+        return page_error(ErrorCode::corruption, "invalid paged column segment manifest");
+    }
+    const auto shape =
+        segment_shape(rows, columns.size(), mode == 0 ? 1 : kPackedWitnessTiles, mode == kPackedGroupMode);
     if (!shape) {
         return page_error(ErrorCode::corruption, "invalid paged column segment extent");
     }
@@ -905,15 +1221,16 @@ Result<void> BigintSegmentReader::verify_storage() try {
     }
     auto& owner = *impl_;
     PageImage scratch;
+    Impl::CarrierMemo memo;
     for (std::uint64_t first = 0; first < owner.shape.rows; first += owner.shape.group_rows(first)) {
         const auto rows = owner.shape.group_rows(first);
-        for (std::uint64_t offset = 0; offset < rows; offset += kTileRows) {
+        for (std::uint64_t offset = 0; offset < rows; offset += owner.shape.witness_page_rows) {
             if (auto witness = owner.load_witness(first + offset); !witness) {
                 return witness;
             }
         }
         for (std::size_t column = 0; column < owner.columns.size(); ++column) {
-            const auto group = owner.load_group(first, column, scratch);
+            const auto group = owner.load_group(first, column, scratch, &memo);
             if (!group) {
                 return std::unexpected(group.error());
             }
@@ -992,9 +1309,10 @@ Result<Row> BigintSegmentReader::read_point(const Anchor& anchor, const TableDes
     }
     auto& owner = *segment->impl_;
     PageImage scratch;
+    Impl::CarrierMemo memo;
     Row result;
     const auto read_cell = [&](std::uint64_t ordinal, std::size_t column) {
-        return owner.point_value(ordinal, column, scratch);
+        return owner.point_value(ordinal, column, scratch, memo);
     };
     if (auto projected =
             owner.project(entry, std::views::iota(std::size_t{0}, columns.size()), result, read_cell);

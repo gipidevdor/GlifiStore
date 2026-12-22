@@ -20,7 +20,7 @@ staging and commit. The scratch bytes use the existing checked page codec.
 | Open owner at quota, or moved-from owner | Reject further appends before transfer. | Size is preserved. |
 | Healthy durable owner and immutable source | Admit the successor, extent, ordered targets, Reserve transitions and boundary; acquire the next epoch when required. | Rejection leaves the durable main and WAL untouched. |
 | Prepared successor | Arm the durable WAL. Stream frame prefixes and images in order, and write and synchronize the footer. | After this transition errors surface as indeterminate. An incomplete WAL follows the ordinary recovery rules. |
-| Synchronized WAL | Install after-images and both anchors, then retire the WAL. | Publish only the already verified successor epoch. |
+| Synchronized WAL | Install after-images and the target anchor or anchors admitted by the [alternating durable anchor model](v3-alternating-durable-anchors.md), then retire the WAL. | Publish only the already verified successor epoch. |
 
 The staging source provides immutable images for the entire synchronous
 commit. Validation visits the same images in the same order as the borrowed

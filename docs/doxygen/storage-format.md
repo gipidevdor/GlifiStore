@@ -7,6 +7,8 @@ The conventional names are `database.gsdb` and `database.gsdb.wal`.
 The storage owner locks the files, validates the selected root and
 publishes one generation at a time. A live transaction can keep the file
 owner and its locks after the originating database handle is released.
+@ref book_storage "Chapter 4 of the architecture book" derives the physical geometry, publication and
+recovery invariants and relates them to native evidence.
 
 ## Addressing and ownership
 
@@ -15,7 +17,18 @@ owner and its locks after the originating database handle is released.
 [Open diagram as SVG](snapshot-layout.svg)
 
 Two 16 KiB anchors appear at offsets 0 and 16,384. A V3 anchor binds
-the database identity, generation, high water and current RootSet.
+the database identity, generation, high water, RootSet and anchor mode.
+Mirrored mode retains the original equal-anchor representation.
+Alternating mode admits an equal pair or the exact adjacent predecessor
+and current anchor. The current anchor occupies its generation-parity
+slot and its checked RootSet binds the complete predecessor, including
+extent and mode. Keep the main file and WAL together when copying or
+moving a closed database with this unequal pair, including an empty WAL.
+Alternating installation is accepted for native qualification under
+[ADR 0075](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0075-v3-alternating-durable-anchors.md).
+The retained 21 and 22 December native comparison campaigns exercised
+mirrored anchors. Production-default qualification of alternating mode
+requires its own evidence.
 Physical page IDs start at one after the anchors. A page reference
 includes its birth generation. The page envelope binds its identity,
 kind, extent and checksum to that reference. Unused bytes are zero.
@@ -28,6 +41,21 @@ directory of ordinal and version witnesses. A hybrid delta uses row
 records. Typed overflow pages carry the identity and exact extent of
 their value. Each physical reference is interpreted within the retained
 file identity and root epoch.
+
+A checked logical consolidation whose physical placement remains row-backed
+advances the table descriptor's revision and consolidated count while sharing
+its schema, directory, primary index, row and overflow references with the
+predecessor. [Retained row placement](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0076-v3-retained-row-placement.md).
+
+Compact directory leaves use 33-byte entries and retain complete RowIds and
+versions, while existing 48-byte leaves remain readable. The inline BIGINT
+row carrier admits lossless signed 32-bit and narrow signed 16-bit modes
+with the checked full-width exception described in the wire specification.
+The relative RowId page-slot mode can encode a slot in six bytes when the
+version and identity span satisfy its exact admission rule. Column segments
+can pack adjacent witnesses or column groups while retaining their logical
+coordinates. These representations preserve the logical SQL byte charges.
+New wire modes have explicit compatibility and qualification obligations.
 
 A transaction can write several tables in one generation. Unchanged
 table roots remain reachable. Durable readers pin the file's committed
@@ -68,9 +96,20 @@ current committed RootSet.
 The catalog writer stages eligible inline BIGINT records in one bounded
 scratch buffer per active row page.
 After synchronizing the complete WAL, it installs the same images in the
-main file and groups only consecutive physical page IDs. It writes and
-synchronizes each target anchor in turn, then truncates and synchronizes
+main file and groups only consecutive physical page IDs. In alternating
+mode it writes and synchronizes the target parity slot and retains the
+exact base anchor in the other slot. Mirrored mode also writes and
+synchronizes the second target anchor. Both then truncate and synchronize
 the WAL. SQL publishes its prepared epoch after those steps succeed.
+This gives three mandatory full file syncs in the ordinary alternating
+commit and four in mirrored mode. Complete redo recovery can restore
+equal target anchors. [Alternating anchor model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-alternating-durable-anchors.md).
+The file gate can be released during a prepared fresh-tail transfer or the
+specifically admitted predecessor-RootSet reuse. The writer mutex and checked
+image ownership remain held. Readers of protected roots use independent
+cache lanes, and the writer reacquires exclusive file metadata ownership
+before publication or terminal poison.
+[Durable overlap model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-durable-read-overlap.md).
 The macOS backend requests full file synchronization through
 `F_FULLFSYNC`. Native fault campaigns verify protocol behavior at
 their documented boundaries. Physical durability qualification is tracked
@@ -79,7 +118,10 @@ separately. [V3 wire specification](https://github.com/gipidevdor/GlifiStore/blo
 
 Open validates complete redo from the persisted WAL and checks its
 binding to the anchors, file extent and successor root before replay.
-A bound complete WAL can recover one damaged anchor. The same apply
+A bound complete WAL can recover one damaged anchor or the exact
+alternating base's stale predecessor slot. Recovery repairs that slot
+first and synchronizes each target anchor separately before retiring
+the WAL. The same apply
 routine serves validated recovery and scratch-backed commits. It reads an
 ordinary window of up to four frames, or 32 in an admitted large staged
 plan, validates each admitted physical destination
@@ -95,6 +137,14 @@ and schemas. A SELECT reads the directory, primary index or value pages
 needed for its shape through the retained generation. Cold transactions keep
 that generation across later commits. An error in a data page can surface
 when a query reaches it.
+
+An admitted existing empty WAL can defer synchronization of the locked WAL
+descriptor until the first otherwise admitted commit, before arm or any
+WAL modification. Directory synchronization remains at open. Failure at the
+deferred boundary returns a definite rejection and preserves the pending
+obligation for retry. A newly created sidecar, incomplete WAL clear or
+complete redo retains its own synchronization protocol.
+[Deferred synchronization](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0071-v3-defer-empty-wal-sync.md)
 
 Native directory faults validate the page envelope and complete directory
 body in one checked opening. Generic page callbacks supply bytes to the
@@ -115,7 +165,7 @@ Both readers check row page ownership, slot geometry and overflow data.
 | Commit acknowledged | New SQL readers can acquire the published generation. Existing pinned readers keep their view. |
 | Failure after WAL arm | The owner returns `indeterminate` and requires reopen. |
 | Complete, bound WAL on open | Validate the complete redo stream and its target root boundary before applying any frames. Install the same target even if a prefix was already written. |
-| Empty or admitted incomplete WAL | Require two matching checked anchors and their committed root boundary. Retire an admitted incomplete WAL only after those checks succeed. |
+| Empty or admitted incomplete WAL | Require equal checked anchors or the exact adjacent alternating pair at its required parity with existing WAL. Check the stable extent and selected root, and match a reached complete incomplete-WAL header to the selected base. Retire only after those checks succeed. |
 | Anchor admission fails or redo is malformed | Preserve the rejected bytes and return a checked error. |
 | Earlier file envelope | Reject before opening or modifying its WAL. |
 

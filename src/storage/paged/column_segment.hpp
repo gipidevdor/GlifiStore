@@ -67,7 +67,7 @@ struct BigintSegmentWorkers {
 /// Bound the opt-in prepared group and amortize worker admission.
 [[nodiscard]] bool supports_parallel_bigint_segment(std::uint64_t row_count, std::size_t columns) noexcept;
 
-/// Count the full private tail before any source traversal.
+/// Bound the full private tail before source traversal. Prepared column carriers may reduce actual pages.
 [[nodiscard]] Result<std::uint64_t> bigint_segment_page_count(std::uint64_t row_count, std::size_t columns);
 
 /// Encode one nonempty segment. The appender invokes each encoder once with a distinct admitted

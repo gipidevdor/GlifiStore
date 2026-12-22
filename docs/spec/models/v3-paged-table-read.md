@@ -181,8 +181,9 @@ changes previously returned owning rows.
 ### Bounded native point-page memo
 
 An admitted SELECT lane may retain previously reached envelope-checked
-pages for ordinary native nonnullable BIGINT point lookups. The memo
-holds one active exact registered epoch and table descriptor, with no
+pages for ordinary native nonnullable BIGINT point lookups after repeated
+distinct keys establish reuse. The memo holds one active exact binding,
+registered epoch and table descriptor, with no
 strong epoch pin. It belongs to the lane's binding-cache owner, independently
 of its four schema bindings. Each cursor retains the memo's owner through
 use, and the lane or exclusive file authority prevents overlapping mutation
@@ -198,7 +199,8 @@ tile requests without retaining an entire index, segment or table.
 
 | State and guard | Action | Outcome |
 | --- | --- | --- |
-| Fresh native point read on a checked binding, nonnullable BIGINT schema and healthy registered epoch | Require the memo's exact weak control block, epoch object, table descriptor and schema width. On change invalidate the slot references, keeping only the bounded scratch allocation for later use. | Empty or matching point-page memo. Callback readers and ineligible bindings retain ordinary physical reads. |
+| Native binding has no two distinct completed retained point hits and the lane owns no memo | Retain only the existing checked point slots. Use the ordinary binding and physical point read. A later binding of the same entry with both distinct point slots filled can optionally create the fixed memo owner. | Cold and repeated single-key reads incur no point-page owner or image allocation. The initial distinct pair can complete through ordinary reads. |
+| Eligible native point lookup, existing lane memo, at least one completed point hit on this exact binding and requested key absent from both retained slots | Require the memo's exact weak binding control block and object, epoch control block and object, table descriptor and schema width. On change invalidate the slot references, keeping only the bounded scratch allocation for later use. | Empty or matching point-page memo. A retained key whose cached allowance declines, an unwarmed binding, callback readers and ineligible shapes retain ordinary physical reads. |
 | Reached point page in ordinary traversal | Settle the original point-reader reference and request guard, then the cursor's original content and allowance guard. For a matching admitted role, reference and exact memo owner, copy the prior checked page envelope bytes into the current caller-owned page scratch. The ordinary downstream index, directory, manifest, witness and column block checks still run with their original coordinates, including stored-key and row-byte admission. | Same logical requests and same reached body validation; only a repeated native envelope read is omitted. |
 | No matching memo slot | Use the ordinary `File::read_snapshot_page` admission and checked transfer. If it succeeds, optionally allocate or reuse one fixed image slot in the corresponding role partition, copy the checked envelope and record the slot as provisional. Promote a reached slot within that bounded partition. | Original checked transfer or first error. Optional retention allocation failure leaves the successful transfer available. |
 | Complete ordinary bound point hit with matching stored key and admitted row | Finalize newly reached slots. | Reusable envelope evidence under the same registered owner. |
@@ -221,8 +223,14 @@ that has reached only row storage uses at most two images. No additional
 registry slots or retained row owners are needed. Each request adds a
 bounded role selection and at most three slot comparisons; reuse copies
 one page, the same payload extent as the ordinary checked file copy.
-An uncached request has unchanged native I/O and at most one extra
-bounded retained page copy. A failed operation leaves ordinary cursor
+An uncached request on the admitted varying-key route has unchanged native
+I/O and at most one extra bounded retained page copy. The two-slot point
+history suffices for admission, keeping observation constant in space and
+work. The memo owner is optional until the distinct pair is established;
+its owning references survive cursor lifetime without creating another
+memo per binding. Repeated retained keys never enter this page memo, even
+when their tighter allowance forces a fresh ordinary point traversal.
+A failed operation leaves ordinary cursor
 and result rejection behavior intact. Qualification must cover changing
 keys, eviction, short page and row allowances, distinct owners, row and
 segment placement, and concurrent lanes with the same statement oracle.

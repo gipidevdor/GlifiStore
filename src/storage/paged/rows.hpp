@@ -17,15 +17,30 @@ namespace glifistore::storage::paged {
 
 inline constexpr std::uint8_t kMaxRowDirectoryHeight = 32;
 inline constexpr std::size_t kRowDirectoryHeaderBytes = 16;
-inline constexpr std::size_t kRowDirectoryLeafEntryBytes = 48;
+inline constexpr std::size_t kLegacyRowDirectoryLeafEntryBytes = 48;
+inline constexpr std::size_t kRowDirectoryLeafEntryBytes = 33;
 inline constexpr std::size_t kRowDirectoryBranchEntryBytes = 24;
 inline constexpr std::size_t kRowPageHeaderBytes = 24;
 inline constexpr std::size_t kRowPageSlotBytes = 20;
+inline constexpr std::size_t kRelativeRowPageHeaderBytes = 32;
+inline constexpr std::size_t kRelativeRowPageSlotBytes = 6;
+inline constexpr std::size_t kMaxRowPageSlots =
+    (kPagePayloadBytes - kRowPageHeaderBytes) / (kRowPageSlotBytes + 1);
 inline constexpr std::size_t kMaxRowDirectoryLeafEntries =
     (kPagePayloadBytes - kRowDirectoryHeaderBytes) / kRowDirectoryLeafEntryBytes;
 inline constexpr std::size_t kMaxRowDirectoryBranchEntries =
     (kPagePayloadBytes - kRowDirectoryHeaderBytes) / kRowDirectoryBranchEntryBytes;
 inline constexpr std::size_t kMaxInlineRowBytes = kPagePayloadBytes - kRowPageHeaderBytes - kRowPageSlotBytes;
+
+enum class RowPagePacking : std::uint16_t { ordinary, relative_birth };
+
+[[nodiscard]] constexpr std::size_t row_page_header_bytes(RowPagePacking packing) noexcept {
+    return packing == RowPagePacking::relative_birth ? kRelativeRowPageHeaderBytes : kRowPageHeaderBytes;
+}
+
+[[nodiscard]] constexpr std::size_t row_page_slot_bytes(RowPagePacking packing) noexcept {
+    return packing == RowPagePacking::relative_birth ? kRelativeRowPageSlotBytes : kRowPageSlotBytes;
+}
 
 struct RowRecordImage {
     std::uint64_t row_id;
@@ -56,15 +71,21 @@ class RowPageView {
                                                        std::uint64_t table, std::uint64_t schema_version);
 
     /// Keep the validated row payload borrowed and retain the decoded count.
-    RowPageView(std::span<const std::byte> body, std::size_t count) noexcept : body_(body), count_(count) {}
+    RowPageView(std::span<const std::byte> body, std::size_t count, RowPagePacking packing,
+                std::uint64_t first_row, std::uint64_t birth) noexcept
+        : body_(body), count_(count), first_row_(first_row), birth_(birth), packing_(packing) {}
 
     std::span<const std::byte> body_;
     std::size_t count_;
+    std::uint64_t first_row_;
+    std::uint64_t birth_;
+    RowPagePacking packing_;
 };
 
 [[nodiscard]] Result<PageImage> encode_row_page(PageRef ref, Identity identity, std::uint64_t table,
                                                 std::uint64_t schema_version,
-                                                std::span<const RowRecordImage> records);
+                                                std::span<const RowRecordImage> records,
+                                                RowPagePacking packing = RowPagePacking::ordinary);
 
 struct RowTombstone {
     bool operator==(const RowTombstone&) const = default;
@@ -135,15 +156,16 @@ class RowDirectoryView {
                                                             std::uint64_t table);
 
     /// Borrow the admitted directory bytes with their validated binding and level.
-    RowDirectoryView(std::span<const std::byte> body, PageRef ref, std::size_t count,
-                     std::uint8_t height) noexcept
-        : body_(body), ref_(ref), count_(count), height_(height) {}
+    RowDirectoryView(std::span<const std::byte> body, PageRef ref, std::size_t count, std::uint8_t height,
+                     std::size_t entry_bytes) noexcept
+        : body_(body), ref_(ref), count_(count), entry_bytes_(entry_bytes), height_(height) {}
 
     [[nodiscard]] std::uint64_t key(std::size_t position) const noexcept;
 
     std::span<const std::byte> body_;
     PageRef ref_;
     std::size_t count_;
+    std::size_t entry_bytes_;
     std::uint8_t height_;
 };
 

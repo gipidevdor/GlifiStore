@@ -1,0 +1,45 @@
+UpdateCTestConfiguration  from :/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-release/DartConfiguration.tcl
+Parse Config file:/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-release/DartConfiguration.tcl
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-release
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added setup test native_format required by fixture native_formatting
+Added 1 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 112
+    Start 112: native_format
+
+112: Test command: /opt/homebrew/bin/cmake "-DROOT=/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-source" "-DMODE=check" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-source/scripts/format.cmake"
+112: Working Directory: /Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-release
+112: Test timeout computed to be: 120
+112: -- Checked 221 native source files with clang-format 21.1.8 (check)
+1/2 Test #112: native_format ....................   Passed    3.57 sec
+test 51
+    Start  51: paged_fault
+
+51: Test command: /Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-release/glifistore_paged_fault_tests
+51: Working Directory: /Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-release
+51: Test timeout computed to be: 60
+51: Paged WAL ownership admission preserves a shared empty sidecar
+51: Paged create directory retry and allocation failure witnesses passed
+51: Paged exact old or target recovery passed at 16 native failure points
+51: Sparse WAL native logical bytes=49384 requested bytes=12520 allocated bytes=53248 full reference allocated bytes=53248
+51: Paged credit consumption recovery passed at 4 native failure points
+51: Paged create, append commit, root-only open, lazy checks, redo and rejection passed
+2/2 Test  #51: paged_fault ......................   Passed    1.86 sec
+
+The following tests passed:
+	native_format
+	paged_fault
+
+100% tests passed out of 2
+
+Label Time Summary:
+fault      =   1.86 sec*proc (1 test)
+quick      =   3.57 sec*proc (1 test)
+storage    =   1.86 sec*proc (1 test)
+tooling    =   3.57 sec*proc (1 test)
+
+Total Test time (real) =   5.43 sec

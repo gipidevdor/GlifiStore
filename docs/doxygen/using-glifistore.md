@@ -5,6 +5,10 @@ to explore SQL and the installed C++ library to embed the same engine. Opening
 a file creates or recovers a V3 database. `:memory:` gives each open an
 independent database whose contents last as long as its owners.
 
+For a systematic introduction with mathematical derivations, illustrated
+execution models, source references and retained measurements, see
+@ref architecture_book.
+
 @tableofcontents
 
 ## Run a file-backed SQL session
@@ -48,10 +52,11 @@ printf '%s\n' 'SELECT id, amount FROM readings ORDER BY id;' |
 
 The two output records contain `1` and `42`, then `2` and `58`, with a tab
 between the fields of each record. `ORDER BY id` makes the order explicit.
-The main file and its companion `.wal` form one database during writes and
-recovery. Another process can acquire the file after the first owner and its
-remaining transactions release it. See @ref storage_format for file admission
-and recovery.
+The main file and its companion `.wal` form one durable database. Keep both
+files together when copying or moving a closed database. An alternating
+checkpoint with unequal anchors requires its existing WAL even when empty.
+Another process can acquire the file after the first owner and its remaining
+transactions release it. See @ref storage_format for file admission and recovery.
 
 | CLI action | Effect |
 | --- | --- |
@@ -189,7 +194,9 @@ an output or pull error after writing completed batches.
 ## Run file maintenance from C++
 
 `Database::consolidate` prepares eligible tables and publishes their
-column segments together. For file-backed databases,
+placement changes together. Eligible BIGINT rows can occupy native column
+segments. A checked durable row-backed placement retains the prior row and
+key graph while advancing the logical prefix. For file-backed databases,
 `DatabaseOptions::enable_paged_consolidation` opts into bounded grouping
 for supported BIGINT NOT NULL shapes. Existing transactions retain their
 prior view. [Placement model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-paged-consolidation.md)

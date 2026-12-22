@@ -1,0 +1,29 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph parallel_claims {
+    graph [bgcolor="#f8fafc", pad=0.22, nodesep=0.26, ranksep=0.37, fontname="Helvetica",
+           fontcolor="#0f172a"];
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12,
+          fontcolor="#0f172a", color="#1d4ed8", fillcolor="#eff6ff", penwidth=1.2, margin="0.14,0.10"];
+    edge [fontname="Helvetica", fontsize=10, fontcolor="#334155", color="#64748b", arrowsize=0.72];
+    admit [label="Caller admits batch\nBorrows immutable input and disjoint output"];
+    claims [shape=plain, label=<<TABLE BORDER="0" CELLBORDER="1" CELLSPACING="0" CELLPADDING="7" COLOR="#94a3b8">
+        <TR><TD COLSPAN="10" BORDER="0">Task indices, one illustrative assignment (claim width = 1)</TD></TR>
+        <TR><TD BGCOLOR="#dbeafe">0</TD><TD BGCOLOR="#ccfbf1">1</TD><TD BGCOLOR="#fef3c7">2</TD><TD BGCOLOR="#ccfbf1">3</TD><TD BGCOLOR="#dbeafe">4</TD><TD BGCOLOR="#fef3c7">5</TD><TD BGCOLOR="#dbeafe">6</TD><TD BGCOLOR="#fef3c7">7</TD><TD BGCOLOR="#ccfbf1">8</TD><TD BGCOLOR="#dbeafe">9</TD></TR>
+        </TABLE>>];
+    caller [label="Caller\n0, 4, 6, 9", color="#1d4ed8", fillcolor="#dbeafe"];
+    worker_one [label="Worker 1\n1, 3, 8", color="#0f766e", fillcolor="#ccfbf1"];
+    worker_two [label="Worker 2\n2, 5, 7", color="#a16207", fillcolor="#fef3c7"];
+    join [label="Every accepted worker acknowledges\nits final batch access", color="#0f766e", fillcolor="#f0fdfa"];
+    consume [label="Caller reads completed disjoint outputs\nin logical order or discards and replays", color="#0f766e", fillcolor="#ccfbf1"];
+    admit -> claims;
+    claims -> caller;
+    claims -> worker_one;
+    claims -> worker_two;
+    caller -> join;
+    worker_one -> join [label=" release/acquire"];
+    worker_two -> join [label=" release/acquire"];
+    join -> consume;
+    {rank=same; caller; worker_one; worker_two;}
+}

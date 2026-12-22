@@ -1,0 +1,40 @@
+# Use distinct source and native build directories under a local /private/var/tmp workspace.
+# The immutable local checkpoint is the prior accepted compact-overlap source.
+# The archive branch intentionally retains the baseline identity while main remains unmodified.
+git worktree add --detach "$PRIOR_SOURCE" c10331cd26c2d4dcdd9d8b63ac368c1a7a302d6f
+git worktree add --detach "$CANDIDATE_SOURCE" c10331cd26c2d4dcdd9d8b63ac368c1a7a302d6f
+# In the candidate checkout apply the exact measured native source and fixture changes.
+(cd "$CANDIDATE_SOURCE" && gzip -dc "$CAMPAIGN/candidate-source.patch.gz" | git apply --binary)
+# The existing accepted compact campaign retains the prior native source patch and source digest.
+# Reconstruct the prior native tree from 30ca77d2ab483967a78c1526266ab0fe849c64bd and that patch if needed.
+export CLANG_FORMAT="$MAIN_SOURCE/.tools/venv/bin/clang-format"
+(cd "$CANDIDATE_SOURCE" && scripts/dev.sh format && scripts/dev.sh format-check)
+# Apply in each checkout with its corresponding BUILD path.
+cmake --preset release -G Ninja -B "$BUILD" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$PRIOR_BUILD" --parallel 5 --target glifistore_reference_scale glifistore_reference_workloads glifistore_reference_concurrency glifistore_reference_large
+cmake --build "$CANDIDATE_BUILD" --parallel 5 --target all glifistore_reference_scale
+"$CANDIDATE_BUILD/glifistore_assurance" "$CANDIDATE_SOURCE" --write-generated
+ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 3
+# Rejected trial only: apply preintegration-source.patch.gz at the same baseline in an independent scratch checkout, build its native fault target, and capture the exact logical/physical WAL witness.
+# ctest --test-dir "$TRIAL_BUILD" -V -R '^paged_fault$' --no-tests=error
+
+# Run from the candidate checkout with other builds and tests quiescent.
+python3 -B engineering/qualify_native_performance.py --prior-build "$PRIOR_BUILD" --candidate-build "$CANDIDATE_BUILD" --candidate-revision c10331cd26c2d4dcdd9d8b63ac368c1a7a302d6f --output "$ITERATION/protected-results"
+python3 -B engineering/paired_system_campaign.py run --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" --candidate-build "$CANDIDATE_BUILD" --scratch /private/var/tmp --output "$ITERATION/final-smoke-results" --mode smoke
+python3 -B engineering/paired_system_campaign.py verify "$ITERATION/final-smoke-results" --prior-source "$PRIOR_SOURCE"
+python3 -B engineering/paired_system_campaign.py run --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" --candidate-build "$CANDIDATE_BUILD" --scratch /private/var/tmp --output "$ITERATION/paired-results" --mode full --large-mib 1024
+python3 -B engineering/paired_system_campaign.py verify "$ITERATION/paired-results" --prior-source "$PRIOR_SOURCE"
+python3 -B engineering/paired_system_report.py "$ITERATION/paired-results"
+
+# Distinct quality configurations after performance measurement; execute from candidate source.
+cmake --preset sanitizers -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target all glifistore_reference_scale
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 3
+cmake --preset analyze -G Ninja -B "$ITERATION/analysis" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$ITERATION/analysis" --parallel 4 --target glifistore_static_checks
+cmake --preset tsan -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target glifistore_race_checks
+ctest --test-dir "$CANDIDATE_BUILD" -L concurrency -N
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$CANDIDATE_BUILD" -L concurrency -E 'paged_(ranking|group)_coordinates|paged_execution' --output-on-failure --no-tests=error -j 1
+# Wait for concurrent analysis and the first race selection before the long coordinate cases.
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$CANDIDATE_BUILD" -L concurrency -R 'paged_(ranking|group)_coordinates|paged_execution' --output-on-failure --no-tests=error -j 1

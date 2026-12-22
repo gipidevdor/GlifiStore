@@ -12,19 +12,23 @@ The caller owns immutable typed successor rows and their exact catalog
 admission, including ordered SQL errors, geometry, canonical bytes and
 tuple uniqueness. It verifies dependencies against the current epoch
 under the write authority. It then lends a sorted list of changed
-tables. Each row callback returns the same owning typed row and stable
+tables. An ordinary replacement's row callback returns the same owning typed row and stable
 RowId for every read of its ordinal. A unary key callback supplies the
 same row ordinals in strictly increasing canonical key order. All
-callbacks finish synchronously before the transfer ends.
+callbacks finish synchronously before the transfer ends. A checked
+[retained row-backed placement](v3-paged-consolidation.md#retained-row-backed-placement)
+lends its exact registered predecessor witness and live count without
+row or key callbacks.
 
 | State and guard | Action | Outcome |
 | --- | --- | --- |
 | Current owner and ordered change set | Check the registered latest root, table names, layout, schema, live and consolidated counts, absolute RowId high water and minimum frame geometry. Allocate TableIds for new names in encounter order. | One private sequence of checked table bindings, or definite rejection. |
 | Exactly one existing table with a checked point change | Bind the key through the predecessor index and confirm its checked RowId and descriptor. A right-edge append also copies the preceding row witness from the immutable input. For an update of a native column row retain its segment witness. An unchanged operation retains all previous data roots. | The ordinary checked sparse row, index and name paths stage the same successor. Out-of-shape points use general replacement. |
+| Existing table with an admitted retained row placement | Verify its exact predecessor, owner, schema, live count, RowId bound and row-backed placement decision. | Encode one successor descriptor with advanced revision and consolidated count while preserving its prior data roots. No row or key callbacks are reached. |
 | Read a replacement | Resolve typed rows in increasing RowId order and encode the existing record roles. Keep the requested logical placement prefix, including a physically row-backed prefix for data outside the BIGINT segment shape. For eligible prefixes encode one bounded column group at a time through the ordinary column role. | A checked row directory and optional segment root with the exact successor RowId association. |
 | Build a unary index | Resolve one checked key ordinal at a time. Require in-range ordinals and strict canonical key increase. Bind a large TEXT key to its exact newly encoded row overflow. Emit bounded groups into leaves, then read checked private fence streams for branch levels. | A unary index transports each physical key and matching RowId exactly once. Optional compound keys keep their schema authority. |
 | Complete replacement set | Encode fresh descriptors only for changed tables. Retain the checked references of every other descriptor. Advance the catalog, identity and root through the existing allocation profile. | A complete private after-image sequence for one WAL or a definite failure that leaves the base untouched. |
-| Current root still owned when publishing | Apply the single checked WAL through the existing commit authority. | Both anchors acknowledge the exact target or the I/O result is indeterminate and follows ordinary recovery. Older retained roots continue to resolve their original contents. |
+| Current root still owned when publishing | Apply the single checked WAL using the mode-specific anchor installation and retirement sequence. | The admitted durable anchor pair selects the exact target, or the I/O result is indeterminate and follows ordinary recovery. Older retained roots continue to resolve their original contents. |
 
 Empty successors retain their schema, storage and absolute RowId high
 water. Returned rows preserve gaps and encounter order. An existing name

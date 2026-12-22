@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph Placement {
+  graph [rankdir=TB, bgcolor="#f8fafc", pad=0.18, nodesep=0.27, ranksep=0.42,
+         fontname="Helvetica", fontcolor="#0f172a"];
+  node [shape=plain, fontname="Helvetica", fontsize=11, fontcolor="#0f172a"];
+  edge [color="#64748b", fontcolor="#334155", fontname="Helvetica", fontsize=9, arrowsize=0.72];
+
+  logical [label=<
+    <TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="7" COLOR="#64748b">
+      <TR><TD COLSPAN="4" BGCOLOR="#dbeafe"><B>One checked logical table</B></TD></TR>
+      <TR><TD BGCOLOR="#eff6ff">RowId</TD><TD BGCOLOR="#eff6ff">A</TD><TD BGCOLOR="#eff6ff">B</TD><TD BGCOLOR="#eff6ff">C</TD></TR>
+      <TR><TD>10</TD><TD>3</TD><TD>10</TD><TD>1</TD></TR>
+      <TR><TD>11</TD><TD>4</TD><TD>10</TD><TD>1</TD></TR>
+      <TR><TD>14</TD><TD>5</TD><TD>10</TD><TD>2</TD></TR>
+    </TABLE>>];
+  records [label=<
+    <TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="7" COLOR="#0f766e">
+      <TR><TD COLSPAN="2" BGCOLOR="#ccfbf1"><B>Record placement</B></TD></TR>
+      <TR><TD BGCOLOR="#f0fdfa">Slots</TD><TD BGCOLOR="#f0fdfa">Typed row bytes</TD></TR>
+      <TR><TD>10, offset, length</TD><TD>3 · 10 · 1</TD></TR>
+      <TR><TD>11, offset, length</TD><TD>4 · 10 · 1</TD></TR>
+      <TR><TD>14, offset, length</TD><TD>5 · 10 · 2</TD></TR>
+    </TABLE>>];
+  columns [label=<
+    <TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="7" COLOR="#0f766e">
+      <TR><TD COLSPAN="4" BGCOLOR="#ccfbf1"><B>Column placement</B></TD></TR>
+      <TR><TD BGCOLOR="#f0fdfa">Ordinal</TD><TD>0</TD><TD>1</TD><TD>2</TD></TR>
+      <TR><TD BGCOLOR="#eff6ff">RowId witness</TD><TD>10</TD><TD>11</TD><TD>14</TD></TR>
+      <TR><TD BGCOLOR="#f0fdfa">A</TD><TD>3</TD><TD>4</TD><TD>5</TD></TR>
+      <TR><TD BGCOLOR="#f0fdfa">B</TD><TD>10</TD><TD>10</TD><TD>10</TD></TR>
+      <TR><TD BGCOLOR="#f0fdfa">C</TD><TD>1</TD><TD>1</TD><TD>2</TD></TR>
+    </TABLE>>];
+  dir [shape=box, style="rounded,filled", fillcolor="#dbeafe", color="#1d4ed8",
+       label="Row directory binds identity and version\nto exactly one visible location"];
+  logical -> dir;
+  dir -> records [label="page reference + one-based slot"];
+  dir -> columns [label="segment + zero-based ordinal"];
+  {rank=same; records; columns;}
+}

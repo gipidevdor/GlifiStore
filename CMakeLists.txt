@@ -106,7 +106,7 @@ set_target_properties(glifistore_grammar PROPERTIES EXPORT_NAME Grammar)
 glifistore_native(glifistore_grammar)
 
 set(paged_storage_sources src/storage/paged/wire.cpp src/storage/paged/replay.cpp src/storage/paged/file.cpp
-    src/platform/paged_file_open.cpp src/platform/inline_bigint_tags.cpp
+    src/platform/paged_file_open.cpp src/platform/inline_bigint_tags.cpp src/platform/relative_row_slots.cpp
     src/storage/paged/allocation.cpp src/storage/paged/epochs.cpp src/storage/paged/rows.cpp
     src/storage/paged/row_cursor.cpp
     src/storage/paged/overflow.cpp src/storage/paged/table_descriptor.cpp

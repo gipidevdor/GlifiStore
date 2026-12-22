@@ -3,16 +3,21 @@
 
 #include "catalog/paged_catalog_reader.hpp"
 #include "catalog/paged_catalog_writer.hpp"
+#include "catalog/paged_primary_read.hpp"
 #include "core/state.hpp"
+#include "glifistore/core/codec.hpp"
 #include "scratch_directory.hpp"
+#include "storage/paged/row_values.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -225,6 +230,253 @@ void add_extent_tables(detail::CatalogState& state) {
     }
 }
 
+/// Verify both physical carriers through normal SQL publication, point witnesses and consolidation.
+void compact_row_publication(const std::filesystem::path& path) {
+    constexpr std::int64_t count = 600;
+    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+    {
+        const auto database = take(Database::open(path));
+        take(database.execute("CREATE TABLE compact_rows (id BIGINT PRIMARY KEY NOT NULL, "
+                              "a BIGINT NOT NULL, b BIGINT NOT NULL)"));
+        auto transaction = take(database.begin_transaction());
+        std::string insert = "INSERT INTO compact_rows VALUES ";
+        for (std::int64_t id = 1; id <= count; ++id) {
+            if (id > 1) {
+                insert += ',';
+            }
+            insert += '(' + std::to_string(id) + ',' + std::to_string(id == count ? maximum : -id) + ',' +
+                      std::to_string(id) + ')';
+        }
+        take(transaction.execute(insert));
+        success(transaction.commit());
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto epoch = take(file->pin_root_epoch());
+        const auto catalog = take(detail::read_paged_catalog_metadata(*file, *epoch, {}));
+        require(catalog.tables.size() == 1, "compact fixture owns exactly one table");
+        const auto& table = catalog.tables.front().table;
+        const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_snapshot_page(*epoch, ref, kind, bytes);
+        };
+        const auto verify = [&](std::uint64_t id, std::byte mode, std::size_t extent) {
+            const auto directory = take(paged::lookup_row_directory(
+                table.row_directory, epoch->anchor().identity, table.table_id, id, read));
+            require(directory.has_value(), "published RowId owns its locator");
+            const auto location = std::get<paged::RowRecordLocation>(directory->location);
+            paged::PageImage page;
+            success(read(location.page, paged::PageKind::row, page));
+            const auto rows = take(paged::RowPageView::open(page, location.page, epoch->anchor().identity,
+                                                            table.table_id, table.schema_version));
+            const auto record = rows.record(location.slot);
+            require(record && record->row_id == id && record->version == directory->version &&
+                        record->bytes.size() == extent && record->bytes[4] == mode,
+                    "compact and full-range carriers coexist in the checked row graph");
+        };
+        verify(1, std::byte{2}, paged::compact_bigint_row_extent(3));
+        verify(static_cast<std::uint64_t>(count), std::byte{0}, paged::inline_bigint_row_extent(3));
+        const std::array<std::int64_t, 3> expected{1, -1, 1};
+        const auto tagged = take(paged::encode_inline_bigint_row(expected));
+        detail::PagedPrimaryReadWitness witness{};
+        const auto found = take(detail::read_paged_primary_row(*file, "compact_rows", Value{std::int64_t{1}},
+                                                               {}, &witness, tagged));
+        require(found && found->values == std::vector<Value>(expected.begin(), expected.end()) &&
+                    witness.row_id == 1,
+                "the canonical tagged mutation witness accepts the exact compact row");
+        const std::array<std::int64_t, 3> changed{1, -2, 1};
+        const auto wrong = take(paged::encode_inline_bigint_row(changed));
+        const auto rejected = detail::read_paged_primary_row(*file, "compact_rows", Value{std::int64_t{1}},
+                                                             {}, &witness, wrong);
+        require(!rejected && rejected.error().code == ErrorCode::corruption,
+                "the compact row cannot authorize different expected signed values");
+    }
+    {
+        const auto database = take(Database::open(path));
+        auto pinned = take(database.begin_transaction());
+        const std::array<Value, 1> replacement{maximum};
+        take(database.execute("UPDATE compact_rows SET a=? WHERE id=1", replacement));
+        const auto query = "SELECT id,a,b FROM compact_rows WHERE id=1";
+        require(take(pinned.query(query)).rows.front().values ==
+                        std::vector<Value>{std::int64_t{1}, std::int64_t{-1}, std::int64_t{1}} &&
+                    take(database.query(query)).rows.front().values ==
+                        std::vector<Value>{std::int64_t{1}, maximum, std::int64_t{1}},
+                "a compact retained row and ordinary full-range successor remain isolated");
+        pinned.rollback();
+        success(database.consolidate());
+        const auto result = take(database.query("SELECT id,a,b FROM compact_rows ORDER BY id"));
+        require(result.rows.size() == static_cast<std::size_t>(count) &&
+                    result.rows.front().values[1] == Value{maximum} &&
+                    result.rows.back().values[1] == Value{maximum} &&
+                    result.rows[1].values[1] == Value{std::int64_t{-2}},
+                "consolidation retains all compact and full-range logical rows");
+    }
+}
+
+/// Verify narrow, compact and full-range carriers under the same normal durable owner.
+void narrow_row_publication(const std::filesystem::path& path) {
+    constexpr std::int64_t count = 520;
+    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+    constexpr auto wide32 = static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::max());
+    const auto cells = [](std::int64_t id) {
+        std::array<std::int64_t, 8> values{id, -id, id, 3, 4, 5, 6, 7};
+        if (id == 2) {
+            values[1] = maximum;
+        } else if (id == 3) {
+            values[1] = wide32;
+            values[2] = -wide32;
+        } else if (id == count) {
+            values[1] = maximum;
+            values[2] = minimum;
+        }
+        return values;
+    };
+    {
+        const auto database = take(Database::open(path));
+        take(database.execute("CREATE TABLE narrow_rows (id BIGINT PRIMARY KEY NOT NULL,"
+                              "a BIGINT NOT NULL,b BIGINT NOT NULL,c BIGINT NOT NULL,d BIGINT NOT NULL,"
+                              "e BIGINT NOT NULL,f BIGINT NOT NULL,g BIGINT NOT NULL)"));
+        auto transaction = take(database.begin_transaction());
+        std::string insert = "INSERT INTO narrow_rows VALUES ";
+        std::vector<Value> values;
+        for (std::int64_t id = 1; id <= count; ++id) {
+            insert += id == 1 ? "(?,?,?,?,?,?,?,?)" : ",(?,?,?,?,?,?,?,?)";
+            for (const auto value : cells(id)) {
+                values.emplace_back(value);
+            }
+        }
+        take(transaction.execute(insert, values));
+        success(transaction.commit());
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto epoch = take(file->pin_root_epoch());
+        const auto catalog = take(detail::read_paged_catalog_metadata(*file, *epoch, {}));
+        require(catalog.tables.size() == 1, "narrow fixture owns one checked table");
+        const auto& table = catalog.tables.front().table;
+        const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_snapshot_page(*epoch, ref, kind, bytes);
+        };
+        const auto verify = [&](std::int64_t id, std::byte mode, std::size_t extent) {
+            const auto directory =
+                take(paged::lookup_row_directory(table.row_directory, epoch->anchor().identity,
+                                                 table.table_id, static_cast<std::uint64_t>(id), read));
+            require(directory.has_value(), "published narrow row owns its locator");
+            const auto location = std::get<paged::RowRecordLocation>(directory->location);
+            paged::PageImage page;
+            success(read(location.page, paged::PageKind::row, page));
+            const auto rows = take(paged::RowPageView::open(page, location.page, epoch->anchor().identity,
+                                                            table.table_id, table.schema_version));
+            const auto record = rows.record(location.slot);
+            require(record && record->row_id == static_cast<std::uint64_t>(id) &&
+                        record->version == directory->version && record->bytes.size() == extent &&
+                        record->bytes[4] == mode,
+                    "all physical carriers share the checked directory and stable versions");
+            const auto expected = cells(id);
+            const auto tagged = take(paged::encode_inline_bigint_row(expected));
+            detail::PagedPrimaryReadWitness witness{};
+            const auto found =
+                take(detail::read_paged_primary_row(*file, "narrow_rows", Value{id}, {}, &witness, tagged));
+            require(found && found->values == std::vector<Value>(expected.begin(), expected.end()) &&
+                        witness.row_id == static_cast<std::uint64_t>(id),
+                    "canonical tagged point witness checks the exact published signed values");
+        };
+        verify(1, std::byte{3}, paged::narrow_bigint_row_extent(8, false));
+        verify(2, std::byte{3}, paged::narrow_bigint_row_extent(8, true));
+        verify(3, std::byte{2}, paged::compact_bigint_row_extent(8));
+        verify(count, std::byte{0}, paged::inline_bigint_row_extent(8));
+    }
+    {
+        const auto database = take(Database::open(path));
+        auto pinned = take(database.begin_transaction());
+        take(database.execute("UPDATE narrow_rows SET a=? WHERE id=2", minimum));
+        require(take(pinned.query("SELECT a FROM narrow_rows WHERE id=2")).rows.front().values ==
+                    std::vector<Value>{maximum},
+                "old narrow exception remains visible on a pinned root");
+        pinned.rollback();
+        success(database.consolidate());
+    }
+    const auto database = take(Database::open(path));
+    const auto result = take(database.query("SELECT id,a,b,c,d,e,f,g FROM narrow_rows ORDER BY id"));
+    require(result.rows.size() == static_cast<std::size_t>(count), "all rows reopen after consolidation");
+    for (std::int64_t id = 1; id <= count; ++id) {
+        auto expected = cells(id);
+        if (id == 2) {
+            expected[1] = minimum;
+        }
+        require(result.rows[static_cast<std::size_t>(id - 1)].values ==
+                    std::vector<Value>(expected.begin(), expected.end()),
+                "every row retains its exact logical payload through replacement and consolidation");
+    }
+}
+
+/// A checked shared column carrier stays live through a row override and reclaimed credit reuse.
+void packed_segment_reclamation(const std::filesystem::path& path) {
+    constexpr std::int64_t count = 4 * 1792;
+    {
+        const auto database = take(Database::open(path));
+        take(database.execute("CREATE TABLE packed_live (id BIGINT PRIMARY KEY NOT NULL, "
+                              "a BIGINT NOT NULL,b BIGINT NOT NULL,c BIGINT NOT NULL,d BIGINT NOT NULL,"
+                              "e BIGINT NOT NULL,f BIGINT NOT NULL,g BIGINT NOT NULL)"));
+        auto transaction = take(database.begin_transaction());
+        constexpr std::int64_t batch = 256;
+        for (std::int64_t first = 1; first <= count; first += batch) {
+            std::string insert = "INSERT INTO packed_live VALUES ";
+            for (std::int64_t id = first; id < first + batch; ++id) {
+                if (id > first) {
+                    insert += ',';
+                }
+                insert += '(' + std::to_string(id) + ',' + std::to_string(-id) + ',' + std::to_string(id) +
+                          ",3,4,5,6,7)";
+            }
+            take(transaction.execute(insert));
+        }
+        success(transaction.commit());
+        success(database.consolidate());
+        auto older = take(database.begin_transaction());
+        take(database.execute("UPDATE packed_live SET a=12345 WHERE id=1"));
+        const auto busy = database.reclaim_pages();
+        require(!busy && busy.error().code == ErrorCode::busy &&
+                    take(older.query("SELECT a FROM packed_live WHERE id=1")).rows.front().values ==
+                        std::vector<Value>{std::int64_t{-1}},
+                "the older shared carrier remains protected until its snapshot retires");
+        older.rollback();
+        require(take(database.reclaim_pages()) != 0,
+                "reclamation certifies dead pages while retaining shared carriers");
+        const std::array<Value, 3> append{count + 1, -(count + 1), count + 1};
+        take(database.execute("INSERT INTO packed_live VALUES (?,?,?,3,4,5,6,7)", append));
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto epoch = take(file->pin_root_epoch());
+        const auto catalog = take(detail::read_paged_catalog_metadata(*file, *epoch, {}));
+        require(catalog.tables.size() == 1, "reclaimed fixture retains one table");
+        const auto& table = catalog.tables.front().table;
+        paged::PageImage manifest;
+        success(file->read_snapshot_page(*epoch, table.segment_manifest, paged::PageKind::segment_manifest,
+                                         manifest));
+        const auto mode = glifistore::core::read_le<std::uint32_t>(
+            std::span{manifest}.subspan(paged::kPageHeaderBytes + 4).first<4>());
+        require(mode == 2 && table.consolidated_rows == static_cast<std::uint64_t>(count),
+                "the default packed segment survives an override and Reserve consumption");
+    }
+    const auto database = take(Database::open(path));
+    const auto rows = take(database.query("SELECT id,a,b,c,d,e,f,g FROM packed_live ORDER BY id"));
+    require(rows.rows.size() == static_cast<std::size_t>(count + 1), "reopen preserves every shared row");
+    for (std::int64_t id = 1; id <= count + 1; ++id) {
+        const auto expected = std::vector<Value>{id,
+                                                 id == 1 ? std::int64_t{12345} : -id,
+                                                 id,
+                                                 std::int64_t{3},
+                                                 std::int64_t{4},
+                                                 std::int64_t{5},
+                                                 std::int64_t{6},
+                                                 std::int64_t{7}};
+        require(rows.rows[static_cast<std::size_t>(id - 1)].values == expected,
+                "every row retains its exact payload through checked carrier reachability");
+    }
+}
+
 } // namespace
 
 int main() try {
@@ -233,6 +485,9 @@ int main() try {
     add_scalar_tables(input);
     add_extent_tables(input);
     verify_reopen(scratch.path() / "native-values.gsdb", input);
+    compact_row_publication(scratch.path() / "compact-values.gsdb");
+    narrow_row_publication(scratch.path() / "narrow-values.gsdb");
+    packed_segment_reclamation(scratch.path() / "packed-reclaim.gsdb");
     return EXIT_SUCCESS;
 } catch (const std::exception& error) {
 

@@ -22,6 +22,7 @@ endif()
 file(READ "${ROOT}/README.md" MAINPAGE)
 # Doxygen reuses the first H1 in navigation labels; an image here overlaps the tree.
 string(CONCAT GUIDE_LINKS
+    "@ref architecture_book \"Architecture book\" · "
     "@ref usage_guide \"First session\" · "
     "@ref runtime_architecture \"Runtime architecture\" · "
     "@ref database_schema \"Database schema\" · "
@@ -40,7 +41,25 @@ set(PAGES_API_OUTPUT "${PAGES_OUTPUT}/api")
 set(PAGES_MAINPAGE "${PAGES_WORK}/README.md")
 set(PAGES_PERFORMANCE_REPORT "${PAGES_WORK}/performance-results.md")
 set(PAGES_DIAGRAMS "${PAGES_WORK}/diagrams")
-file(MAKE_DIRECTORY "${PAGES_DIAGRAMS}" "${PAGES_API_OUTPUT}")
+set(PAGES_GUIDES "${PAGES_WORK}/guides")
+file(MAKE_DIRECTORY "${PAGES_DIAGRAMS}" "${PAGES_GUIDES}" "${PAGES_API_OUTPUT}")
+
+# The source policy has admitted the guides. Stage each once so repository
+# links to the current source follow the selected revision, while historical
+# observations already linked to an immutable commit keep their identity.
+file(GLOB_RECURSE GUIDE_SOURCES LIST_DIRECTORIES false
+    "${ROOT}/docs/doxygen/*.md" "${ROOT}/docs/doxygen/*.dox")
+foreach(GUIDE IN LISTS GUIDE_SOURCES)
+    file(RELATIVE_PATH GUIDE_NAME "${ROOT}/docs/doxygen" "${GUIDE}")
+    get_filename_component(GUIDE_DIRECTORY "${PAGES_GUIDES}/${GUIDE_NAME}" DIRECTORY)
+    file(MAKE_DIRECTORY "${GUIDE_DIRECTORY}")
+    file(READ "${GUIDE}" GUIDE_TEXT)
+    string(REPLACE "${REPOSITORY}/blob/main/" "${REPOSITORY}/blob/${SOURCE_REF}/"
+        GUIDE_TEXT "${GUIDE_TEXT}")
+    string(REPLACE "${REPOSITORY}/tree/main/" "${REPOSITORY}/tree/${SOURCE_REF}/"
+        GUIDE_TEXT "${GUIDE_TEXT}")
+    file(WRITE "${PAGES_GUIDES}/${GUIDE_NAME}" "${GUIDE_TEXT}")
+endforeach()
 
 # The accepted registry defines the report to publish; do not infer recency from
 # filenames or modification times. Retained raw evidence stays in GitHub.
@@ -76,7 +95,12 @@ endif()
 string(APPEND PERFORMANCE_REPORT "\n\n---\n\n${SOURCE_NOTE}\n")
 file(WRITE "${PAGES_PERFORMANCE_REPORT}" "${PERFORMANCE_REPORT}")
 
-foreach(DIAGRAM IN ITEMS runtime commit catalog snapshot-layout)
+set(PAGES_REQUIRED_DIAGRAMS runtime commit catalog snapshot-layout
+        book-system book-layout book-transitions book-client-ownership book-build
+        book-sql-pipeline book-sql-join
+        book-storage-graph book-storage-geometry book-storage-commit book-storage-overlap
+        book-verification-concurrency book-verification-parallel book-verification-empirical)
+foreach(DIAGRAM IN LISTS PAGES_REQUIRED_DIAGRAMS)
     execute_process(COMMAND "${DOT}" -Tsvg "${ROOT}/docs/doxygen/diagrams/${DIAGRAM}.dot"
         OUTPUT_FILE "${PAGES_DIAGRAMS}/${DIAGRAM}.svg" COMMAND_ERROR_IS_FATAL ANY)
 endforeach()
@@ -87,9 +111,15 @@ execute_process(COMMAND "${DOT}" -V COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${DOXYGEN}" "${PAGES_WORK}/Doxyfile"
     WORKING_DIRECTORY "${ROOT}" COMMAND_ERROR_IS_FATAL ANY)
 foreach(PAGE IN ITEMS index usage_guide runtime_architecture database_schema storage_format performance
-        performance_results group__cpp__api)
+        performance_results group__cpp__api architecture_book book_foundations book_client
+        book_sql book_storage book_verification book_tooling)
     if(NOT EXISTS "${PAGES_API_OUTPUT}/${PAGE}.html" OR IS_DIRECTORY "${PAGES_API_OUTPUT}/${PAGE}.html")
         message(FATAL_ERROR "Doxygen did not generate ${PAGE}.html")
+    endif()
+endforeach()
+foreach(DIAGRAM IN LISTS PAGES_REQUIRED_DIAGRAMS)
+    if(NOT EXISTS "${PAGES_API_OUTPUT}/${DIAGRAM}.svg" OR IS_DIRECTORY "${PAGES_API_OUTPUT}/${DIAGRAM}.svg")
+        message(FATAL_ERROR "Doxygen did not include ${DIAGRAM}.svg")
     endif()
 endforeach()
 configure_file("${ROOT}/site/index.html" "${PAGES_OUTPUT}/index.html" @ONLY)

@@ -28,21 +28,25 @@ digraph commit {
         fillcolor="#fefce8";
         color="#a16207";
         margin=15;
+        deferred [label="Settle deferred empty-WAL sync\nIf pending, before arm"];
         wal [label="Arm WAL and write complete redo\nBorrow immutable images in bounded windows\nSync WAL"];
-        main [label="Install checked after-images\nGroup consecutive destinations\nWrite first target anchor and sync main"];
-        peer [label="Write the second target anchor\nSync main"];
+        main [label="Install checked after-images\nGroup consecutive destinations\nWrite target anchor and sync main"];
+        peer [label="Mirrored mode only\nWrite second target anchor and sync main"];
         retire [label="Truncate WAL to zero bytes\nSync WAL"];
-        wal -> main -> peer -> retire [weight=8];
+        deferred -> wal -> main [weight=8];
+        main -> peer -> retire [weight=8];
+        main -> retire [label=" alternating mode\n qualification candidate", style=dashed];
     }
 
     prepare -> reject [label=" pre-arm rejection"];
     prepare -> memory [label=" memory mode"];
-    prepare -> wal;
+    prepare -> deferred;
+    deferred -> reject [label=" sync rejects", style=dashed];
     retire -> publish [label=" storage success"];
     wal -> recover [label=" post-arm failure", style=dashed, color="#b91c1c"];
     main -> recover [style=dashed, color="#b91c1c"];
     peer -> recover [style=dashed, color="#b91c1c"];
     retire -> recover [style=dashed, color="#b91c1c"];
     memory -> publish [color="#0f766e", minlen=4];
-    { rank=same; reject; memory; wal; }
+    { rank=same; reject; memory; deferred; }
 }

@@ -252,6 +252,7 @@ struct PrivateTable {
     std::size_t row_bytes = 0;
     Footprint footprint{};
     std::optional<SparseRows> sparse;
+    std::optional<PagedRetainedPlacement> retained_placement;
     mutable std::unique_ptr<PagedTableBuffer> reconstructed;
     mutable std::optional<KeyProof> reconstructed_keys;
 
@@ -269,10 +270,10 @@ Result<PagedWriteRow> PrivateTable::read(std::size_t ordinal) const {
     if (!sparse) {
         return rows.read(ordinal);
     }
-    if (ordinal >= size() || !point) {
+    if (ordinal >= size() || (!point && !retained_placement)) {
         return bad_geometry();
     }
-    const bool changed = point->kind == PagedPointWrite::Kind::update;
+    const bool changed = point && point->kind == PagedPointWrite::Kind::update;
     if (changed && ordinal == point->ordinal) {
         return PagedWriteRow{point->row_id, sparse->replacement};
     }
@@ -283,7 +284,7 @@ Result<PagedWriteRow> PrivateTable::read(std::size_t ordinal) const {
         }
         auto candidate = std::make_unique<PagedTableBuffer>(schema.columns.size());
         const auto append = [&](std::uint64_t id, const Row& row) -> Result<void> {
-            if (id != candidate->size() + 1) {
+            if (!retained_placement && id != candidate->size() + 1) {
                 return bad_geometry();
             }
             return candidate->append(id, changed && id == point->row_id ? sparse->replacement : row);
@@ -786,24 +787,32 @@ Result<void> PagedWorkingCatalog::stage_consolidation(std::set<std::string, std:
         }
         auto candidate =
             std::make_unique<PrivateTable>(cursor->schema(), table.table.requested_layout, false);
-        const auto dense =
-            cursor->supports_projected_bigints(PagedTableCursor::BigintProjection::include_row_records) &&
-            candidate->schema.columns.size() <= paged::kMaxInlineBigintRowColumns;
-        const auto append = [&](std::uint64_t id, const Row& row) { return candidate->rows.append(id, row); };
-        auto copied =
-            dense ? stage_dense_cursor(*cursor, rows, candidate->rows) : stage_cursor(*cursor, rows, append);
-        if (!copied) {
-            return copied;
-        }
-        auto keys = verify_private_keys(*candidate);
-        if (!keys) {
-            return std::unexpected(std::move(keys.error()));
-        }
         candidate->footprint = base.footprint(index);
-        candidate->encounter_keys = keys->encounter;
-        candidate->key_order = std::move(keys->ordered);
         candidate->row_id_high_water = table.table.row_id_high_water;
         candidate->consolidated_rows = rows;
+        if (state_->file.owns_epoch_owner(state_->epoch) && base.extent.anchor == state_->epoch->anchor() &&
+            retains_row_placement(table.table, rows, candidate->schema.columns)) {
+            candidate->retained_placement.emplace(PagedRetainedPlacement{state_->epoch, table.table, rows});
+            candidate->sparse.emplace(SparseRows{state_->file, state_->epoch, rows, {}});
+        } else {
+            const auto dense =
+                cursor->supports_projected_bigints(PagedTableCursor::BigintProjection::include_row_records) &&
+                candidate->schema.columns.size() <= paged::kMaxInlineBigintRowColumns;
+            const auto append = [&](std::uint64_t id, const Row& row) {
+                return candidate->rows.append(id, row);
+            };
+            auto copied = dense ? stage_dense_cursor(*cursor, rows, candidate->rows)
+                                : stage_cursor(*cursor, rows, append);
+            if (!copied) {
+                return copied;
+            }
+            auto keys = verify_private_keys(*candidate);
+            if (!keys) {
+                return std::unexpected(std::move(keys.error()));
+            }
+            candidate->encounter_keys = keys->encounter;
+            candidate->key_order = std::move(keys->ordered);
+        }
         observed.insert(table.name);
         state_->changes.emplace(table.name, std::move(candidate));
     }
@@ -859,14 +868,18 @@ PagedWorkingCatalog::plan_commit(const paged::RootEpoch& latest,
     for (const auto& [name, table] : state_->changes) {
         const auto* source = table.get();
         std::function<Result<PagedWriteRow>(std::size_t)> read;
-        if (source->sparse) {
+        std::function<Result<std::size_t>(std::size_t)> key;
+        if (source->sparse && !source->retained_placement) {
             read = [source](std::size_t row) { return source->read(row); };
+        }
+        if (!source->retained_placement) {
+            key = [source](std::size_t sorted) { return source->key_ordinal(sorted); };
         }
         writes.push_back({name, source->schema.columns, source->schema.primary_key_columns, source->storage,
                           source->row_id_high_water, source->consolidated_rows, source->size(),
-                          std::move(read),
-                          [source](std::size_t sorted) { return source->key_ordinal(sorted); }, source->point,
-                          source->sparse ? nullptr : &source->rows});
+                          std::move(read), std::move(key), source->point,
+                          source->sparse ? nullptr : &source->rows,
+                          source->retained_placement ? &*source->retained_placement : nullptr});
     }
     auto plan = plan_paged_table_replacements(state_->file, latest, writes);
     if (!plan) {

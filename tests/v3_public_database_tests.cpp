@@ -10,6 +10,7 @@
 #include "storage/paged/epochs.hpp"
 #include "storage/paged/file.hpp"
 #include "storage/paged/primary_index.hpp"
+#include "storage/paged/rows.hpp"
 
 #include <algorithm>
 #include <array>
@@ -368,7 +369,7 @@ void ordered_point_append(const std::filesystem::path& path) {
 
 /// Append into a sparse row directory while sharing its untouched left branch.
 void paged_insert_keeps_sparse_rows(const std::filesystem::path& path) {
-    constexpr std::int64_t row_count = 360;
+    constexpr auto row_count = static_cast<std::int64_t>(paged::kMaxRowDirectoryLeafEntries) + 21;
     constexpr auto values = "SELECT body FROM notes WHERE id = ?";
     const auto body = [&](auto& owner, std::int64_t id) {
         return take(owner.query(values, std::array{Value{id}}));
@@ -1171,7 +1172,10 @@ void cold_index_miss_checks_live_rows(const std::filesystem::path& path) {
         roots.generation = generation;
         roots.high_water = root.id;
         roots.catalog = identity;
-        const paged::Anchor target{generation, root.id, base.identity, root};
+        roots.previous_root = base.root;
+        roots.previous_high_water = base.high_water;
+        roots.previous_mode = base.mode;
+        const paged::Anchor target{generation, root.id, base.identity, root, base.mode};
         const std::array pages{take(paged::encode_primary_index_leaf(index, base.identity, binding, entries)),
                                take(paged::encode_table_descriptor(table, base.identity, descriptor)),
                                take(paged::encode_catalog_name_leaf(names, base.identity, name_entries)),
@@ -1242,7 +1246,8 @@ void packed_consolidation_tiles() {
 
 /// Verify fixed-width replacement across leaf windows and a retained older generation.
 void paged_update_keeps_untouched_locations(const std::filesystem::path& path) {
-    constexpr std::int64_t rows = 360;
+    constexpr auto leaf = static_cast<std::int64_t>(paged::kMaxRowDirectoryLeafEntries);
+    constexpr auto rows = leaf + 22 - leaf % 2;
     constexpr auto matched = "SELECT n, previous FROM ledger WHERE id = 170";
     constexpr auto untouched = "SELECT n, previous FROM ledger WHERE id = 171";
     const auto original = std::vector<Value>{Value{170}, Value{-170}};
@@ -1273,7 +1278,8 @@ void paged_update_keeps_untouched_locations(const std::filesystem::path& path) {
             require(found.has_value(), "the expected UPDATE identity has a durable locator");
             return *found;
         };
-        return std::pair{table, std::array{entry(170), entry(171), entry(350)}};
+        return std::pair{table,
+                         std::array{entry(170), entry(171), entry(static_cast<std::uint64_t>(rows - 10))}};
     };
     const auto before = inspect();
 
@@ -1281,7 +1287,7 @@ void paged_update_keeps_untouched_locations(const std::filesystem::path& path) {
         const auto db = take(Database::open(path));
         auto pinned = take(db.begin_transaction());
         const auto extent = std::filesystem::file_size(path);
-        const auto late = db.execute("UPDATE ledger SET n = 100 / (id - 340) WHERE id >= 170");
+        const auto late = db.execute("UPDATE ledger SET n = 100 / (id - ?) WHERE id >= 170", leaf + 1);
         reject(late, ErrorCode::invalid_argument, "a later replacement rejects earlier staged updates");
         require(late.error().message == "invalid BIGINT division" &&
                     std::filesystem::file_size(path) == extent,
@@ -1294,7 +1300,8 @@ void paged_update_keeps_untouched_locations(const std::filesystem::path& path) {
         const auto result = take(db.execute(
             "UPDATE ledger SET n = previous, previous = n WHERE (id / 2) * 2 = id AND id >= ?", 170));
         require(
-            result.affected_rows == 96 && take(db.query(matched)).rows.front().values == updated &&
+            result.affected_rows == static_cast<std::uint64_t>((rows - 170) / 2 + 1) &&
+                take(db.query(matched)).rows.front().values == updated &&
                 take(db.query(untouched)).rows.front().values == neighbor &&
                 take(pinned.query(matched)).rows.front().values == original,
             "paged replacement retains keys, neighbors and pinned rows while swapping original RHS values");
@@ -1312,7 +1319,7 @@ void paged_update_keeps_untouched_locations(const std::filesystem::path& path) {
             "paged UPDATE keeps untouched locators and the key root across replacement windows");
     {
         const auto db = take(Database::open(path));
-        require(take(db.execute("UPDATE ledger SET n = 1 / 0 WHERE id > 360")).affected_rows == 0 &&
+        require(take(db.execute("UPDATE ledger SET n = 1 / 0 WHERE id > ?", rows)).affected_rows == 0 &&
                     take(db.query(matched)).rows.front().values == updated,
                 "paged UPDATE reopens with exact rows and skips unmatched assignments");
     }
@@ -1986,6 +1993,109 @@ void concurrent_paged_readers(const std::filesystem::path& path, bool consolidat
             "the discarded private overlay has no publication authority");
 }
 
+/// A checked row-backed logical placement keeps the exact predecessor physical graph.
+void retained_row_placement(const std::filesystem::path& directory) {
+    const auto path = directory / "retained-row-placement.gsdb";
+    const auto damaged_path = directory / "damaged-retained-row-placement.gsdb";
+    std::string payload(80'000, 'x');
+    payload[40'000] = '\0';
+    const auto key = std::string{"a\0key", 5};
+    constexpr auto values = "SELECT token, payload, n FROM textual ORDER BY token";
+    const std::vector<std::vector<Value>> expected{{key, payload, Value{1}},
+                                                   {std::string{"z"}, payload, Value{3}}};
+    const auto check_values = [&](auto& owner) {
+        const auto result = take(owner.query(values));
+        require(std::ranges::equal(result.rows, expected, {}, &Row::values),
+                "retained row placement preserves binary TEXT, overflow and encounter order");
+    };
+    {
+        const auto db = take(Database::open(path));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE textual (token TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL, "
+                          "n BIGINT NOT NULL) STORAGE COLUMN"));
+        take(seed.execute("INSERT INTO textual VALUES (?, ?, 1), ('gone', ?, 2), ('z', ?, 3)", key, payload,
+                          std::string{"short"}, payload));
+        take(seed.execute("CREATE TABLE numeric (id BIGINT PRIMARY KEY NOT NULL, n BIGINT NOT NULL) "
+                          "STORAGE COLUMN"));
+        take(seed.execute("INSERT INTO numeric VALUES (1, 10), (2, 20)"));
+        success(seed.commit());
+        require(take(db.execute("DELETE FROM textual WHERE token = 'gone'")).affected_rows == 1,
+                "retained placement source has a RowId gap");
+        check_values(db);
+    }
+    const auto inspect = [&] {
+        const auto file = take(paged::File::open(path));
+        const auto anchor = take(file->anchor());
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto table = metadata.tables.at(1).table;
+        require(metadata.tables.at(0).name == "numeric" && metadata.tables.at(1).name == "textual",
+                "the inspected mixed catalog retains its ordered names");
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        const auto entry = [&](std::uint64_t id) {
+            return take(
+                paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, id, read));
+        };
+        return std::tuple{anchor, table, metadata.tables.at(0).table, entry(1), entry(2), entry(3)};
+    };
+    const auto [before, textual, numeric, first, erased, last] = inspect();
+    require(textual.consolidated_rows == 0 && textual.segment_manifest.is_null() &&
+                textual.row_id_high_water == 3 && first && last &&
+                (!erased || std::holds_alternative<paged::RowTombstone>(erased->location)) &&
+                numeric.consolidated_rows == 0,
+            "both selected tables begin unconsolidated with the checked physical text records");
+    auto damaged = read_bytes(path);
+    const auto row = std::get<paged::RowRecordLocation>(last->location).page;
+    auto& byte =
+        damaged.at(static_cast<std::size_t>(take(paged::page_offset(row.id))) + paged::kPageHeaderBytes);
+    byte = static_cast<char>(byte ^ 1);
+    write_bytes(damaged_path, damaged);
+    auto damaged_wal = damaged_path;
+    damaged_wal += ".wal";
+    write_bytes(damaged_wal, {});
+    {
+        const auto db = take(Database::open(damaged_path));
+        reject(db.consolidate(), ErrorCode::corruption,
+               "a cold placement cannot skip checking a damaged retained row");
+    }
+    require(read_bytes(damaged_path) == damaged && read_bytes(damaged_wal).empty(),
+            "rejection leaves the old anchor and its empty WAL unchanged");
+    {
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        success(db.consolidate());
+        check_values(pinned);
+        check_values(db);
+        require(take(db.query("SELECT n FROM numeric WHERE id = 2")).rows.front().values ==
+                    std::vector<Value>{Value{20}},
+                "ordinary BIGINT physical placement settles in the same commit");
+    }
+    const auto [after, placed, segmented, new_first, new_erased, new_last] = inspect();
+    auto expected_descriptor = textual;
+    expected_descriptor.revision = after.generation;
+    expected_descriptor.consolidated_rows = 2;
+    require(after.generation == before.generation + 1 && placed == expected_descriptor &&
+                first == new_first && erased == new_erased && last == new_last &&
+                !segmented.segment_manifest.is_null() && segmented.consolidated_rows == 2,
+            "metadata-only placement retains the exact row versions, locators, schema and primary root");
+    {
+        const auto db = take(Database::open(path));
+        check_values(db);
+        const auto settled = std::filesystem::file_size(path);
+        success(db.consolidate());
+        require(std::filesystem::file_size(path) == settled, "already settled placement is a no-op");
+
+        take(db.execute("INSERT INTO textual VALUES ('zz', ?, 4)", payload));
+        const auto warm = std::filesystem::file_size(path);
+        success(db.consolidate());
+        require(std::filesystem::file_size(path) - warm <= 5 * paged::kPageBytes &&
+                    take(db.query("SELECT payload FROM textual WHERE token = 'zz'")).rows.front().values ==
+                        std::vector<Value>{payload},
+                "warm placement writes only metadata while retaining the newly acknowledged overflow");
+    }
+}
+
 } // namespace
 
 int main() try {
@@ -2017,6 +2127,7 @@ int main() try {
     paged_text_point_mutations(scratch.path() / "paged-text-point.gsdb");
     paged_update_demotes_column_segments(scratch.path() / "paged-column-update.gsdb");
     paged_delete_keeps_survivor_locations(scratch.path() / "paged-delete.gsdb");
+    retained_row_placement(scratch.path());
     packed_consolidation_tiles();
     consolidated_point_allocation_cuts();
     concurrent_paged_readers(scratch.path() / "concurrent-readers-rows.gsdb", false);

@@ -9,10 +9,11 @@
 
 The logical operation appends the identical ordered redo records, then
 installs the identical after-images at their admitted addresses. Frame
-identity, checksum inputs, zero padding, synchronization and both anchor
-transitions have one ordering. No new file role or format enters the
-transition. The live caller lends immutable complete page images for the
-entire synchronous commit and serializes access to the locked file pair.
+identity, checksum inputs, zero padding and synchronization retain their
+ordering within the admitted publication mode. This transfer strategy
+composes with the [mirrored and alternating anchor protocol](v3-alternating-durable-anchors.md).
+The live caller lends immutable complete page images for the entire
+synchronous commit and serializes access to the locked file pair.
 
 | State and guard | Action | Observable outcome |
 | --- | --- | --- |
@@ -23,7 +24,7 @@ entire synchronous commit and serializes access to the locked file pair.
 | WAL durable, scratch-backed plan or admitted recovery | Read the actual WAL in the selected bounded windows. Within a successful read, check each frame and its exact admitted physical destination before adding its after-image to a contiguous run. Flush that run before borrowing the next window or starting a run across a gap. | Identical after-images in physical ID order. A singleton uses the ordinary write. |
 | Redo window read fails | Read, check and apply each frame in that window in order. If each succeeds, report the original window read failure. | Same first failure and installed prefix as ordinary redo. |
 | Later frame check fails after an admitted prefix | Settle the prior prefix before reporting the check failure. This includes an allocation failure while constructing a later diagnostic. | An earlier transfer failure wins and further work stops. The ordinary post-arm outcome and recovery authority apply. |
-| Main data installed | Write and synchronize each target anchor, then retire the WAL. | Same publication and poison behavior as the existing owner. |
+| Main data installed | Live installation writes and synchronizes the target parity anchor. Mirrored mode also synchronizes the second target anchor. Alternating mode retains the exact base anchor. Complete redo recovery synchronizes each target anchor in its guarded repair order. Retire and synchronize the WAL. | Same mode-specific publication and poison behavior as the existing owner. |
 
 ## Larger staged transport window
 

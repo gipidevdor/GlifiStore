@@ -7,7 +7,8 @@ its own process. Each instance publishes one immutable SQL generation,
 serializes write commits and creates a worker pool on demand. A `:memory:`
 open publishes an empty in-memory catalog. A file open owns the V3 main
 file and its write-ahead log (WAL), then publishes a checked file-root
-epoch. For a runnable example, see @ref usage_guide.
+epoch. For a runnable example, see @ref usage_guide. For the architectural
+derivations, implementation map and evidence, see @ref architecture_book.
 
 @image html runtime.svg "The caller, its visible catalog, synchronous execution and write publication"
 
@@ -47,12 +48,20 @@ simultaneous acquisition attempts, so a transaction that already holds its pin
 occupies no hazard slot. A second health check follows acquisition.
 
 Snapshot acquisition uses the publication mechanism without taking the commit
-mutex. A file-backed SELECT evaluates with the file authority held under that
-mutex, including page reads and access to retained proofs. Its pinned epoch
-still determines visibility if another commit completed before evaluation
-could proceed. Lock-free native atomic metadata is a condition of open.
-Allocations, shared ownership and query execution have their own progress
-properties.
+mutex. A file-backed SELECT admits one of the database's bounded private
+cache lanes and acquires shared file-gate ownership for checked reads and
+retained proofs. The pinned epoch still determines visibility. A durable
+writer holds a separate writer mutex throughout preparation, transport and
+publication, and normally takes exclusive ownership of the file gate. Once
+it has prepared a checked fresh-tail transfer or the specifically admitted
+predecessor-RootSet reuse, the writer can temporarily release only the file
+gate so readers of protected immutable roots can proceed. It reacquires the
+gate before publishing the successor or terminal poison. Other reused,
+reclaimed or Reserve-consuming coordinates retain exclusive transport.
+Lock-free native atomic metadata is a condition of open. Allocations, shared
+ownership, lane admission and query execution have their own progress
+properties. See @ref book_verification for the nonintersection argument and
+the retained native concurrency evidence.
 
 ### Follow three transactions through a commit
 
@@ -117,6 +126,10 @@ parameters. The metadata witness settles the original request charge even
 when it avoids physical reads. Unsupported shapes and missing or stale
 witnesses use checked reads with their ordinary failure order. Inline TEXT
 on eligible rows can borrow bytes until the result needs to own the value.
+Each admitted lane may retain up to eight checked point-page images for an
+exact binding and epoch. Verified ordered TEXT windows and bounded native
+reads of up to eight contiguous overflow chunks reduce eligible physical
+I/O while retaining the ordinary admission and diagnostic order.
 [Cursor binding and TEXT witnesses](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-paged-table-read.md) ·
 [BIGINT windows and aggregate replay](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-paged-ordered-and-aggregate-select.md)
 
@@ -154,7 +167,9 @@ and catalog-wide scheduling for explicit consolidation are independent opt-ins.
 See @ref glifistore::ParallelThresholds for the workload cutoffs.
 
 The default scan switches govern eligible resident operations. File SELECTs
-use their checked page readers and private staging under the file authority.
+use their checked page readers and private staging under shared file
+ownership. The admitted participant count also determines the number of
+independent file SELECT lanes, with at most one reader per lane.
 On admitted parallel work, the caller borrows or lazily creates the database's executor
 then tries one synchronous batch. Busy admission rejects before any callback
 starts, allowing the operator's serial fallback. In an admitted batch, tasks
@@ -167,11 +182,13 @@ synchronizations and publication.
 
 ## Prepare, persist and publish writes {#runtime_write_publication}
 
-A write commit holds the database's commit mutex. It uses the current
-generation and checks the transaction's observed table revisions when the
-starting view is stale. Matching dependencies allow its written tables to be
-merged into the latest catalog. In memory mode, if the original generation
-is still current, a guard can reuse the private catalog and restore its
+A memory write commit holds the database's commit mutex. A durable writer
+holds writer ownership and acquires exclusive ownership of the file gate
+for preparation and publication. Both use the current generation and check
+the transaction's observed table revisions when the starting view is stale.
+Matching dependencies allow a transaction's written tables to be merged into
+the latest catalog. In memory mode, if the original generation is still
+current, a guard can reuse the private catalog and restore its
 metadata on failure. In file mode the planner incorporates the written
 tables into a V3 root, keeping the latest unchanged table roots. The commit
 prepares its publication owner before persistence and publishes the new file
@@ -191,20 +208,27 @@ context. Other owners can keep its former generation alive.
 | Another operation observes an already poisoned authority | It reports `indeterminate`. An existing transaction keeps its context until rollback or destruction. Already executing work can finish under its prior checks. |
 | Successful commit | A writer publishes once and releases its active context. A healthy read-only commit releases its context without write I/O. |
 
-Explicit `Database::consolidate()` rebuilds the column base of eligible COLUMN
-and HYBRID tables with nonempty deltas, keeping existing pins valid. It installs
-all prepared table changes through the same transaction authority. When there
-are no eligible rows to consolidate, it completes without a write generation.
+Explicit `Database::consolidate()` prepares a consolidated prefix for eligible
+COLUMN and HYBRID tables with nonempty deltas, keeping existing pins valid.
+The durable representation depends on segment admission. An admitted
+row-backed placement can retain the exact previous schema, directory, index,
+row and overflow references while advancing the prefix and table revision
+under a checked placement witness. All prepared table changes use the same
+transaction authority. When there are no eligible rows to consolidate, the
+operation completes without a write generation.
+[Retained row placement](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0076-v3-retained-row-placement.md)
 
 ### V3 file preparation
 
 The commit planner prepares a new V3 root and shares the durable pages of
 untouched tables. An eligible single-row UPDATE by unary BIGINT primary key
 can write one replacement row page and copy the affected directory and
-catalog paths while retaining the index. This requires a delta-only table
-of at most 32 columns, unchanged key and row identity, and inline old and
-new records. Eligible point DELETE has its own path for the tombstone and
-index repair.
+catalog paths while retaining the index. The checked inline delta-only path
+admits tables of at most 32 columns with unchanged key and row identity.
+An admitted fully consolidated nonnullable BIGINT table can retain its
+segment and replace one directory position with a newer record. Eligible
+inline TEXT point mutations use their own checked row and key witnesses.
+Point DELETE has its own path for the tombstone and index repair.
 [SQL point-update model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-sql-point-update.md)
 
 An admitted positional BIGINT INSERT supplies native values to the same
@@ -233,8 +257,13 @@ The file owner checks V3 admission before accessing the WAL, then applies
 complete redo when needed. SQL open validates the selected catalog's names,
 descriptors and schemas and publishes the epoch. A later SELECT checks the
 index, row and column pages it needs. A successful open can precede a
-checked error on an unread descendant. Operations that need resident SQL
-owners for a table can decode eligible inline `BIGINT NOT NULL` rows into
+checked error on an unread descendant. For an admitted existing empty WAL,
+the file synchronization can be deferred until the first otherwise admitted
+commit, before the WAL is modified or armed. Directory synchronization
+remains part of open. Failure to settle the deferred obligation is a
+definite rejection with a healthy owner and pending obligation for retry.
+Operations that need resident SQL owners for a table can decode eligible
+inline `BIGINT NOT NULL` rows into
 native integers or materialize consolidated columns in bounded tiles.
 See @ref storage_format for recovery outcomes.
 [Packed recovery model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-packed-sql-recovery.md)

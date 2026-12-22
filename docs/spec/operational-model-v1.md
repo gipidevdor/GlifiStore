@@ -117,6 +117,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Joined and derived SELECT sources and read dependencies | [Joined tables](models/relational-joins.md), [query blocks](models/sql-subqueries.md), [transaction observations](models/concurrent-table-writers.md). Authorities are `src/parser/parser.cpp`, `src/core/database.cpp`, `src/execution/executor.cpp` |
 | Named V3 JOIN sources and intermediate rows | [Paged named JOIN execution](models/v3-paged-joins.md). Authorities are `src/core/database.cpp`, `src/execution/executor.cpp` and `src/execution/paged_row_spool.cpp` |
 | Concurrent V3 SELECT authority and cache ownership | [Concurrent V3 SELECT](models/v3-concurrent-select.md). Authorities are `src/core/database.cpp`, `src/core/state.hpp` and `src/catalog/paged_catalog_reader.hpp` |
+| Concurrent immutable-root reads during durable transfer | [Durable V3 read overlap](models/v3-durable-read-overlap.md). Authorities are `src/core/database.cpp`, `src/core/state.hpp` and `src/storage/paged/file.cpp` |
 | Lateral SELECT scopes and dependent evaluation | [LATERAL derived SELECT](models/sql-lateral.md). Authorities are `src/parser/parser.cpp`, `src/execution/executor.cpp`, `src/execution/packed_bigint_match.hpp` and `src/platform/packed_bigint_match.cpp` |
 | Inline ranking over filtered rows and groups | [Ranking windows](models/sql-ranking-windows.md), [paged dense primary ranges](models/v3-paged-ranking-range.md). Implemented in `src/execution/executor.cpp` |
 | Quantified arrays, JSON predicates and term search | [Structured predicates](models/structured-predicates.md), [full-text membership](models/sql-fulltext-match.md). Implemented in `src/execution/`, `src/platform/fulltext_word.cpp` |
@@ -139,11 +140,11 @@ source line, allocation failure or memory-model interleaving has been verified.
 | In-memory SQL point UPDATE binding, work and preparation | [Memory point UPDATE](models/memory-point-update.md) · `src/execution/executor.cpp` |
 | In-memory primary-key reads and filtered counts | [Memory point SELECT](models/memory-point-select.md) · `src/execution/executor.cpp` |
 | In-memory point staging, extent rebase and publication | [Memory point transactions](models/memory-point-update-transactions.md) · [ADR 0033](../adr/0033-memory-primary-key-update.md) · `src/core/database.cpp` |
-| Independent v3 root-only open, checked page reads and append-only WAL | [V3 file foundation](models/v3-file-foundation.md); `src/storage/paged/` |
+| Independent v3 root-only open, checked page reads and append-only WAL | [V3 file foundation](models/v3-file-foundation.md), [deferred empty WAL sync](../adr/0071-v3-defer-empty-wal-sync.md), [alternating durable anchors](models/v3-alternating-durable-anchors.md); `src/storage/paged/` |
 | V3 clean-page pins and immutable root epochs | [Page cache](models/v3-page-cache.md), [root epochs](models/v3-root-epochs.md) |
 | V3 allocation leaves and private allocation and reclamation planning | [Allocation leaves](models/v3-allocation-leaves.md) |
 | V3 table descriptors, catalog names, schemas and ordered keys | [Table descriptors](models/v3-table-descriptor.md), [name tree](models/v3-catalog-name-tree.md), [schemas](models/v3-schema-stream.md), [primary index](models/v3_primary_index.md) |
-| V3 typed rows and overflow reads | [Row roles](models/v3-row-pages.md), [typed values](models/v3-row-values.md), [overflow](models/v3-overflow-leaf.md) |
+| V3 typed rows and overflow reads | [Row roles](models/v3-row-pages.md), [compact row slots](models/v3-compact-row-page-slots.md), [compact row directory](models/v3-compact-row-directory.md), [typed values](models/v3-row-values.md), [compact BIGINT rows](models/v3-compact-bigint-rows.md), [narrow BIGINT rows](models/v3-narrow-bigint-rows.md), [overflow](models/v3-overflow-leaf.md) |
 | V3 file admission, native table creation and indexed row reads | [V3 catalog admission](models/v3-live-catalog-preparation.md), [Catalog reader](models/v3-catalog-reader.md), [Catalog identity](models/v3-catalog-identity.md) |
 | Durable reserved page credits | [Credit transitions and redo](models/v3-durable-reserved-credits.md) |
 | Bounded preparation of large V3 commits | [Private commit staging](models/v3-private-commit-staging.md) |
@@ -165,7 +166,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Durable grouping topology, cardinality and member chains | [Paged grouping](models/v3-paged-grouping.md) |
 | Explicit V3 content page reclamation | [Page reclamation](models/v3-page-reclamation.md) |
 | Durable paged row deletion and fixed-width updates | [Paged DELETE](models/v3-paged-delete.md), [paged UPDATE](models/v3-paged-update.md) |
-| Durable paged column placement | [Paged consolidation](models/v3-paged-consolidation.md) |
+| Durable paged column placement | [Paged consolidation](models/v3-paged-consolidation.md), [retained row-backed placement](models/v3-paged-consolidation.md#retained-row-backed-placement) |
 | Durable paged catalog accounting, creation and append | [Catalog accounting](models/v3-paged-catalog-accounting.md), [paged CREATE](models/v3-paged-create.md), [paged INSERT](models/v3-paged-insert.md) |
 | Ordered primary-key lookup and windows | [Point reads](models/ordered-bigint-point-select.md), [range windows](models/ordered-bigint-range-select.md); `src/execution/executor.cpp`, `src/platform/ordered_sort_work.cpp` |
 | Ordered BIGINT key validation | [Catalog keys](models/catalog-ordered-bigint-keys.md); `src/catalog/catalog_validation.cpp` |

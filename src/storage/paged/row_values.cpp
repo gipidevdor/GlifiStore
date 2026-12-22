@@ -11,7 +11,9 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <concepts>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <utility>
 
@@ -110,9 +112,74 @@ bool valid_ref(PageRef ref) noexcept {
 
 /// Check the exact common record carrier before using any payload bytes.
 bool valid_record_prefix(std::span<const std::byte> record) noexcept {
-    return record.size() > kRecordPrefixBytes && record.size() <= kMaxInlineRowBytes &&
-           std::ranges::equal(record.first(kMagic.size()), kMagic) && record[4] <= std::byte{1} &&
+    if (record.size() <= kRecordPrefixBytes || record.size() > kMaxInlineRowBytes ||
+        !std::ranges::equal(record.first(kMagic.size()), kMagic)) {
+        return false;
+    }
+    if (record[4] == std::byte{3}) {
+        return record[7] == std::byte{0};
+    }
+    return record[4] <= std::byte{2} &&
            std::ranges::all_of(record.subspan(5, 3), [](std::byte value) { return value == std::byte{0}; });
+}
+
+/// Check the logical tagged-stream allowance independently from the compact physical extent.
+std::span<const std::byte> compact_bigint_stream(std::span<const std::byte> record, std::size_t columns,
+                                                 std::size_t byte_budget) noexcept {
+    const auto extent = compact_bigint_row_extent(columns);
+    if (extent == 0 || record.size() != extent || columns * kInlineBigintCellBytes > byte_budget ||
+        !valid_record_prefix(record) || record[4] != std::byte{2}) {
+        return {};
+    }
+    return record.subspan(kRecordPrefixBytes);
+}
+
+std::int64_t compact_bigint_at(std::span<const std::byte> cells, std::size_t column) noexcept {
+    return std::bit_cast<std::int32_t>(get<std::uint32_t>(cells, column * sizeof(std::uint32_t)));
+}
+
+/// A checked narrow lane sequence and its optional full signed exception.
+struct NarrowBigintStream {
+    std::span<const std::byte> lanes;
+    detail::ExceptionalBigintLane exceptional;
+
+    [[nodiscard]] std::int64_t at(std::size_t column) const noexcept {
+        if (column + 1 == exceptional.ordinal) {
+            return exceptional.value;
+        }
+        return std::bit_cast<std::int16_t>(get<std::uint16_t>(lanes, column * sizeof(std::uint16_t)));
+    }
+};
+
+/// Validate the complete narrow carrier before exposing any fixed ordinal.
+std::optional<NarrowBigintStream> narrow_bigint_stream(std::span<const std::byte> record, std::size_t columns,
+                                                       std::size_t byte_budget) noexcept {
+    if (record.size() <= kRecordPrefixBytes || record[4] != std::byte{3} ||
+        narrow_bigint_row_extent(columns, false) == 0 || columns * kInlineBigintCellBytes > byte_budget ||
+        !valid_record_prefix(record)) {
+        return std::nullopt;
+    }
+    const auto ordinal = static_cast<std::size_t>(get<std::uint16_t>(record, 5));
+    if (ordinal > columns || record.size() != narrow_bigint_row_extent(columns, ordinal != 0)) {
+        return std::nullopt;
+    }
+    const auto lanes = record.subspan(kRecordPrefixBytes, columns * sizeof(std::uint16_t));
+    detail::ExceptionalBigintLane exceptional;
+    if (ordinal != 0) {
+        const auto value =
+            std::bit_cast<std::int64_t>(get<std::uint64_t>(record, kRecordPrefixBytes + lanes.size()));
+        if (get<std::uint16_t>(lanes, (ordinal - 1) * sizeof(std::uint16_t)) != 0 ||
+            std::in_range<std::int16_t>(value)) {
+            return std::nullopt;
+        }
+        exceptional = {ordinal, value};
+    }
+    return NarrowBigintStream{lanes, exceptional};
+}
+
+bool compact_bigint_schema(std::span<const Column> schema) noexcept {
+    return std::ranges::all_of(
+        schema, [](const Column& column) { return column.type == SqlType::bigint && !column.nullable; });
 }
 
 /// Return an admitted fixed-width stream, whose nonempty extent carries at least one complete cell.
@@ -605,8 +672,116 @@ Result<void> encode_inline_bigint_row(CheckedInlineBigintStream stream,
     return {};
 }
 
+bool try_encode_compact_bigint_row(std::span<const std::int64_t> values,
+                                   std::span<std::byte> record) noexcept {
+    const auto extent = compact_bigint_row_extent(values.size());
+    if (extent == 0 || record.size() != extent ||
+        !detail::encode_compact_bigint_lanes(values, record.subspan(kRecordPrefixBytes))) {
+        return false;
+    }
+    static_cast<void>(inline_bigint_target(record));
+    record[4] = std::byte{2};
+    return true;
+}
+
+bool try_encode_compact_bigint_row(CheckedInlineBigintStream values, std::span<std::byte> record) noexcept {
+    const auto extent = compact_bigint_row_extent(values.size());
+    if (extent == 0 || record.size() != extent) {
+        return false;
+    }
+    auto output = record.subspan(kRecordPrefixBytes);
+    // The source is already checked, with exactly one tagged signed word per column.
+    auto cells = values.cells();
+    while (!cells.empty()) {
+        const auto value = std::bit_cast<std::int64_t>(get<std::uint64_t>(cells, 1));
+        if (!std::in_range<std::int32_t>(value)) {
+            return false;
+        }
+        put(output, std::bit_cast<std::uint32_t>(static_cast<std::int32_t>(value)));
+        cells = cells.subspan(kInlineBigintCellBytes);
+        output = output.subspan(sizeof(std::uint32_t));
+    }
+    static_cast<void>(inline_bigint_target(record));
+    record[4] = std::byte{2};
+    return true;
+}
+
+/// Share framing and extent settlement across the native and checked tagged strategies.
+template <typename Cells>
+    requires(std::same_as<Cells, std::span<const std::int64_t>> ||
+             std::same_as<Cells, CheckedInlineBigintStream>)
+static std::size_t prepare_narrow_bigint_row(Cells values, std::span<std::byte> scratch) noexcept {
+    const auto capacity = narrow_bigint_row_extent(values.size(), true);
+    if (capacity == 0 || scratch.size() != capacity) {
+        return 0;
+    }
+    const auto lanes = scratch.subspan(kRecordPrefixBytes, values.size() * sizeof(std::uint16_t));
+    std::optional<detail::ExceptionalBigintLane> exceptional;
+    if constexpr (std::same_as<Cells, std::span<const std::int64_t>>) {
+        exceptional = detail::encode_narrow_bigint_lanes(values, lanes);
+    } else {
+        exceptional = detail::encode_narrow_bigint_tagged_lanes(values.cells(), lanes);
+    }
+    if (!exceptional) {
+        return 0;
+    }
+    static_assert(kMaxInlineBigintRowColumns <= std::numeric_limits<std::uint16_t>::max());
+    static_cast<void>(inline_bigint_target(scratch));
+    scratch[4] = std::byte{3};
+    put(scratch, 5, static_cast<std::uint16_t>(exceptional->ordinal));
+    if (exceptional->ordinal != 0) {
+        put(scratch, kRecordPrefixBytes + lanes.size(), std::bit_cast<std::uint64_t>(exceptional->value));
+    }
+    return narrow_bigint_row_extent(values.size(), exceptional->ordinal != 0);
+}
+
+std::size_t try_encode_narrow_bigint_row(std::span<const std::int64_t> values,
+                                         std::span<std::byte> scratch) noexcept {
+    return prepare_narrow_bigint_row(values, scratch);
+}
+
+std::size_t try_encode_narrow_bigint_row(CheckedInlineBigintStream values,
+                                         std::span<std::byte> scratch) noexcept {
+    return prepare_narrow_bigint_row(values, scratch);
+}
+
+bool matches_expected_row_record(std::span<const std::byte> record, std::span<const std::byte> expected,
+                                 std::span<const Column> schema) noexcept {
+    if (std::ranges::equal(record, expected)) {
+        return true;
+    }
+    constexpr auto budget = kMaxInlineRowValueStreamBytes;
+    const auto columns = schema.size();
+    const auto compact = compact_bigint_stream(record, columns, budget);
+    const auto narrow = narrow_bigint_stream(record, columns, budget);
+    const auto tagged = CheckedInlineBigintStream::bind_record(expected, columns, budget);
+    if ((compact.empty() && !narrow) || !tagged || !compact_bigint_schema(schema)) {
+        return false;
+    }
+    for (std::size_t column = 0; column < columns; ++column) {
+        const auto actual = narrow ? narrow->at(column) : compact_bigint_at(compact, column);
+        if (actual != std::bit_cast<std::int64_t>(
+                          get<std::uint64_t>(tagged->cells(), column * kInlineBigintCellBytes + 1))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool decode_inline_bigint_row(std::span<const std::byte> record, std::span<std::int64_t> values,
                               std::size_t byte_budget) noexcept {
+    if (const auto compact = compact_bigint_stream(record, values.size(), byte_budget); !compact.empty()) {
+        return detail::decode_compact_bigint_lanes(compact, values);
+    }
+    if (const auto narrow = narrow_bigint_stream(record, values.size(), byte_budget)) {
+        if (!detail::decode_narrow_bigint_lanes(narrow->lanes, values)) {
+            return false;
+        }
+        if (narrow->exceptional.ordinal != 0) {
+            values[narrow->exceptional.ordinal - 1] = narrow->exceptional.value;
+        }
+        return true;
+    }
     auto encoded = inline_bigint_stream(record, values.size(), byte_budget);
     if (encoded.empty()) {
         return false;
@@ -624,6 +799,30 @@ bool decode_inline_bigint_row(std::span<const std::byte> record, std::span<std::
 bool decode_inline_bigint_projection(std::span<const std::byte> record, std::size_t columns,
                                      std::span<const std::size_t> ordinals, std::span<std::int64_t> values,
                                      std::size_t byte_budget) noexcept {
+    if (const auto compact = compact_bigint_stream(record, columns, byte_budget); !compact.empty()) {
+        if (ordinals.size() != values.size() || ordinals.size() > columns) {
+            return false;
+        }
+        for (std::size_t index = 0; index < ordinals.size(); ++index) {
+            if (ordinals[index] >= columns) {
+                return false;
+            }
+            values[index] = compact_bigint_at(compact, ordinals[index]);
+        }
+        return true;
+    }
+    if (const auto narrow = narrow_bigint_stream(record, columns, byte_budget)) {
+        if (ordinals.size() != values.size() || ordinals.size() > columns) {
+            return false;
+        }
+        for (std::size_t index = 0; index < ordinals.size(); ++index) {
+            if (ordinals[index] >= columns) {
+                return false;
+            }
+            values[index] = narrow->at(ordinals[index]);
+        }
+        return true;
+    }
     const auto encoded = inline_bigint_stream(record, columns, byte_budget);
     if (encoded.empty() || ordinals.size() != values.size() || ordinals.size() > columns ||
         !detail::matches_inline_bigint_tags(encoded, static_cast<std::byte>(Tag::bigint))) {
@@ -708,6 +907,22 @@ std::optional<BorrowedInlineText> InlineTextRowShape::read(std::span<const std::
     }
     if (!valid_record_prefix(record)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged row value record"});
+    }
+    if (record[4] == std::byte{2} || record[4] == std::byte{3}) {
+        const auto compact = compact_bigint_stream(record, schema.size(), kMaxInlineRowValueStreamBytes);
+        const auto narrow = narrow_bigint_stream(record, schema.size(), kMaxInlineRowValueStreamBytes);
+        if ((compact.empty() && !narrow) || !compact_bigint_schema(schema)) {
+            return std::unexpected(invalid_cell());
+        }
+        if (schema.size() * kInlineBigintCellBytes > byte_budget) {
+            return std::unexpected(byte_limit());
+        }
+        Row result;
+        result.values.reserve(schema.size());
+        for (std::size_t column = 0; column < schema.size(); ++column) {
+            result.values.emplace_back(narrow ? narrow->at(column) : compact_bigint_at(compact, column));
+        }
+        return result;
     }
     auto stream = record.subspan(kRecordPrefixBytes);
     auto carrier = row_page;

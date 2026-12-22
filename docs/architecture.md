@@ -6,6 +6,10 @@ toward. The [runtime guide](doxygen/architecture.md) follows individual calls
 and snapshot owners, and the [first session](doxygen/using-glifistore.md) shows
 the behavior from the CLI and C++ API.
 
+For a complete illustrated course through the architecture, its mathematical
+models, the SQL implementation, persistence and empirical evidence, read the
+[architecture book](doxygen/book.md).
+
 ## The engine that runs today
 
 ```text
@@ -101,8 +105,10 @@ changes can stream a replacement layout. [Checked rows](spec/models/v3-paged-tab
 [Streamed table replacement](spec/models/v3-streamed-table-replacement.md)
 
 A scan resolves one snapshot and emits each selected live row once.
-Consolidation publishes a physical successor atomically and preserves each
-row's identity. Pinned older snapshots retain their roots. Their reachable
+Consolidation publishes a successor atomically and preserves each row's
+identity. A checked row-backed logical placement can advance the table
+revision and consolidated prefix while retaining its exact physical graph.
+Pinned older snapshots retain their roots. Their reachable
 pages remain protected until those readers release their owners.
 
 The memory catalog shares immutable schema, row-directory sections and
@@ -138,19 +144,25 @@ Autocommit has checked shape-specific create, insert, update and delete
 plans. Other file writes use the private paged catalog and streamed
 replacement publisher. It publishes one generation for the entire write
 set and keeps unchanged table descriptors reachable. Explicit consolidation
-can persist a native segment for an admitted BIGINT shape. The
+can persist a native segment for an admitted BIGINT shape. A retained
+row-backed placement uses the exact checked catalog checkpoint and retains
+the schema, index, directory, row and overflow references. The
 `enable_paged_consolidation` option admits a separate bounded direct
 preparation path for eligible durable BIGINT consolidation.
 [Public SQL publication](spec/models/v3-public-sql-publication.md) ·
 [Explicit consolidation](spec/models/v3-paged-consolidation.md)
 
 The writer admits destination pages before arming the WAL. It synchronizes
-the complete WAL, installs the after-images, synchronizes each target anchor
-and retires the WAL before publishing the new epoch. Staged commit and
-recovery read up to four WAL frames per window and coalesce checked
-consecutive destinations inside that window. Gaps and singleton writes keep
+the complete WAL, installs the after-images and synchronizes the target
+anchor in its parity slot. Alternating mode retains the exact base anchor.
+Mirrored mode also synchronizes the second target anchor. The writer retires
+and synchronizes the WAL before publishing the new epoch. Complete redo
+recovery restores an equal target pair in guarded repair order. Staged commit and
+recovery coalesce checked consecutive destinations inside ordinary four-frame
+windows or admitted large staged 32-frame windows. Gaps and singleton writes keep
 their exact order. The protocol keeps a recoverable redo authority across
-partial native transfers. [Bounded commit transfers](spec/models/v3-bulk-commit-transfer.md) ·
+partial native transfers. [Alternating anchor model](spec/models/v3-alternating-durable-anchors.md) ·
+[Bounded commit transfers](spec/models/v3-bulk-commit-transfer.md) ·
 [Native observations](../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md)
 
 `reclaim_pages()` makes selected unreachable internal addresses eligible for
@@ -173,11 +185,14 @@ reopen to reconcile the durable outcome.
 
 Committed generations use bounded hazard-protected atomic publication, as specified
 in [concurrency v1](spec/concurrency-v1.md) and [ADR 0003](adr/0003-cpp23-concurrency.md).
-Readers acquire immutable snapshot owners without the commit mutex. On a
-file database, durable page access and private durable preparation use the
-file's serialization boundary, so pinning a snapshot and completing a
-file-backed statement have different progress properties. The writer
-serializes commit and publication. Native atomic metadata, shared-owner
+Readers acquire immutable snapshot owners without the commit mutex. A file
+SELECT acquires a bounded independent cache lane and shared file ownership.
+Durable writers serialize preparation and publication with a writer mutex
+and acquire exclusive file ownership for metadata changes. A checked
+fresh-tail or admitted predecessor-RootSet transport can temporarily release
+the file gate while older pinned readers proceed. Pinning a snapshot and
+completing a file-backed statement therefore have different progress
+properties. Native atomic metadata, shared-owner
 lifetime, blocking worker coordination and storage I/O each have their
 own progress contract. The dependency protocol uses table granularity.
 Serializable isolation remains a separate verification obligation.

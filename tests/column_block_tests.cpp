@@ -618,8 +618,8 @@ void durable_column_segment_round_trip() {
     const auto manifest =
         take(paged::write_bigint_segment(fixture.identity, fixture.owner, rows, columns, fixture.row_source(),
                                          fixture.data_source(), fixture.append()));
-    require(expected == 14 && fixture.pages.size() == expected && manifest.id == expected,
-            "eight witnesses and four grouped column pages lead to directory and manifest");
+    require(expected == 10 && fixture.pages.size() == expected && manifest.id == expected,
+            "four packed witnesses and four grouped column pages lead to directory and manifest");
     const auto read = fixture.reader();
     const auto anchor = fixture.anchor();
     const auto descriptor = fixture.table(manifest, rows);
@@ -630,8 +630,8 @@ void durable_column_segment_round_trip() {
     require(take(segment.value(fixture.locator(0), 0)) == kMin &&
                 take(segment.value(fixture.locator(kBigintColumnBlockRows), 0)) ==
                     kMin + static_cast<std::int64_t>(kBigintColumnBlockRows) &&
-                fixture.directory_reads == 3 && fixture.data_reads == 1,
-            "two logical tiles reuse a physical group of the projected column");
+                fixture.directory_reads == 2 && fixture.data_reads == 1,
+            "two logical tiles reuse a packed witness and grouped projected column");
     const auto null_row = take(segment.row(fixture.locator(1)));
     require(null_row.values == std::vector<Value>{kMin + 1, std::monostate{}} && fixture.data_reads == 2,
             "SQL NULL uses only its selected bitmap lane");
@@ -643,6 +643,11 @@ void durable_column_segment_round_trip() {
     require(tail.values == std::vector<Value>{kMin + static_cast<std::int64_t>(rows - 1),
                                               static_cast<std::int64_t>(rows)},
             "final short group has its exact active lane count");
+    for (const auto ordinal : std::array<std::uint64_t, 5>{767, 768, 1535, 1536, 1791}) {
+        require(take(segment.value(fixture.locator(ordinal), 0)) == kMin + static_cast<std::int64_t>(ordinal),
+                "packed witness cuts preserve exact signed values and row versions");
+    }
+    require(segment.verify_storage().has_value(), "packed storage verifies every physical witness page");
 
     auto stale = fixture.locator(rows - 1);
     --stale.version;
@@ -657,13 +662,110 @@ void durable_column_segment_round_trip() {
                  ErrorCode::corruption, "manifest and table agree on the exact consolidated extent");
 
     // The durable image contains a checksum-covered page for each projected coordinate.
-    fixture.pages[8].back() = std::byte{1};
+    fixture.pages[4].back() = std::byte{1};
     auto projected =
         take(paged::BigintSegmentReader::open(anchor, fixture.table(manifest, rows), columns, read));
     require(take(projected.value(fixture.locator(0), 0)) == kMin,
             "reading the first column leaves an unrelated corrupt column untouched");
     expect_error(projected.row(fixture.locator(0)), ErrorCode::corruption,
                  "the first reached corrupt column fails the owning row");
+}
+
+/// Construct the original multi-tile geometry independently and check both manifest modes.
+void durable_column_segment_witness_modes() {
+    using glifistore::Column;
+    using glifistore::SqlType;
+    constexpr auto rows = std::uint64_t{kBigintColumnBlockRows + 1};
+    constexpr std::size_t witness_prefix = 40;
+    constexpr std::size_t witness_bytes = 16;
+    const std::array columns{Column{"id", SqlType::bigint, true, false}};
+    SegmentFixture packed;
+    const auto manifest =
+        take(paged::write_bigint_segment(packed.identity, packed.owner, rows, columns, packed.row_source(),
+                                         packed.data_source(), packed.append()));
+    require(packed.pages.size() == 4 && manifest.id == 4,
+            "two logical tiles need one packed witness, column group, directory and manifest");
+    const auto body = [](const paged::PageImage& image) {
+        const auto header = take(paged::decode_page(image));
+        return std::span{image}.subspan(paged::kPageHeaderBytes, header.payload_size);
+    };
+    const auto write = [](std::span<std::byte> destination, std::size_t offset, std::uint64_t value,
+                          std::size_t width) {
+        for (auto& byte : destination.subspan(offset, width)) {
+            byte = static_cast<std::byte>(value & 0xffU);
+            value >>= 8U;
+        }
+    };
+    require(body(packed.pages.back())[4] == std::byte{1},
+            "packed geometry is explicitly encoded in the manifest");
+
+    SegmentFixture legacy;
+    const auto add = [&](paged::PageKind kind, std::span<const std::byte> payload) {
+        legacy.pages.push_back(take(
+            paged::encode_page(kind, {legacy.pages.size() + 1, legacy.birth}, legacy.identity, payload)));
+    };
+    const auto witness = body(packed.pages[0]);
+    const auto first_body = witness.first(witness_prefix + kBigintColumnBlockRows * witness_bytes);
+    std::vector<std::byte> first(first_body.begin(), first_body.end());
+    write(first, 4, kBigintColumnBlockRows, 2);
+    add(paged::PageKind::column_directory, first);
+    const auto prefix = witness.first(witness_prefix);
+    std::vector<std::byte> last(prefix.begin(), prefix.end());
+    const auto last_entry = witness.last(witness_bytes);
+    last.insert(last.end(), last_entry.begin(), last_entry.end());
+    write(last, 4, 1, 2);
+    write(last, 32, kBigintColumnBlockRows, 8);
+    add(paged::PageKind::column_directory, last);
+    add(paged::PageKind::column_block, body(packed.pages[1]));
+    const auto directory = body(packed.pages[2]);
+    const auto directory_prefix = directory.first(40);
+    std::vector<std::byte> old_directory(directory_prefix.begin(), directory_prefix.end());
+    old_directory.resize(40 + 3 * 16);
+    write(old_directory, 6, 3, 2);
+    for (std::size_t slot = 0; slot < 3; ++slot) {
+        write(old_directory, 40 + slot * 16, slot + 1, 8);
+        write(old_directory, 48 + slot * 16, legacy.birth, 8);
+    }
+    add(paged::PageKind::column_directory, old_directory);
+    const auto manifest_body = body(packed.pages[3]);
+    std::vector<std::byte> old_manifest(manifest_body.begin(), manifest_body.end());
+    write(old_manifest, 4, 0, 4);
+    write(old_manifest, 48, 4, 8);
+    add(paged::PageKind::segment_manifest, old_manifest);
+    const paged::PageRef legacy_manifest{legacy.pages.size(), legacy.birth};
+    const auto old_read = legacy.reader();
+    const auto new_read = packed.reader();
+    auto old_segment = take(paged::BigintSegmentReader::open(
+        legacy.anchor(), legacy.table(legacy_manifest, rows), columns, old_read));
+    auto new_segment = take(
+        paged::BigintSegmentReader::open(packed.anchor(), packed.table(manifest, rows), columns, new_read));
+    for (const auto ordinal : std::array<std::uint64_t, 4>{0, 255, 256, 1}) {
+        const auto locator = packed.locator(ordinal);
+        require(take(old_segment.row(locator)).values == take(new_segment.row(locator)).values,
+                "legacy and packed witnesses preserve the exact sparse identities, versions and values");
+    }
+    require(old_segment.verify_storage().has_value() && new_segment.verify_storage().has_value(),
+            "storage verification reaches the complete physical geometry of both modes");
+
+    // A malformed later witness in the reached packed page rejects before any column read.
+    auto malformed = std::vector<std::byte>(witness.begin(), witness.end());
+    write(malformed, witness_prefix + kBigintColumnBlockRows * witness_bytes + 8, 0, 8);
+    packed.pages.front() = take(
+        paged::encode_page(paged::PageKind::column_directory, {1, packed.birth}, packed.identity, malformed));
+    auto rejected = take(
+        paged::BigintSegmentReader::open(packed.anchor(), packed.table(manifest, rows), columns, new_read));
+    const auto before = packed.data_reads;
+    expect_error(rejected.row(packed.locator(0)), ErrorCode::corruption,
+                 "a reached packed witness validates all entries before exposing its first lane");
+    require(packed.data_reads == before, "the malformed later witness prevents projected reads");
+
+    auto unsupported = std::vector<std::byte>(manifest_body.begin(), manifest_body.end());
+    write(unsupported, 4, 3, 4);
+    packed.pages.back() =
+        take(paged::encode_page(paged::PageKind::segment_manifest, manifest, packed.identity, unsupported));
+    expect_error(
+        paged::BigintSegmentReader::open(packed.anchor(), packed.table(manifest, rows), columns, new_read),
+        ErrorCode::corruption, "an unknown manifest witness mode rejects before traversal");
 }
 
 /// Check retained dense range exclusion, exact locator validation and invalidation on a projected miss.
@@ -711,7 +813,7 @@ void durable_column_segment_dense_range() {
     expect_error(segment.copy_dense_row(fixture.locator(rows), scratch, &tail_match), ErrorCode::corruption,
                  "a warmed short tile cannot expose a padded ordinal");
 
-    fixture.pages[3].back() = std::byte{1};
+    fixture.pages[2].back() = std::byte{1};
     auto corrupt = take(paged::BigintSegmentReader::open(fixture.anchor(), descriptor, columns, read));
     const paged::DenseBigintRange missing_key{0, kMax, kMax};
     expect_error(corrupt.copy_dense_row(fixture.locator(0), scratch, &missing_key), ErrorCode::corruption,
@@ -935,6 +1037,7 @@ int main() {
         nullable_validation_preserves_error_ordinals();
         paged_column_block_binding();
         durable_column_segment_round_trip();
+        durable_column_segment_witness_modes();
         durable_column_segment_dense_range();
         durable_column_segment_range_view_trace();
         durable_column_segment_point_trace();

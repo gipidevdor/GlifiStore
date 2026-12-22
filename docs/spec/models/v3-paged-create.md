@@ -28,7 +28,7 @@ schema. Empty tables have no row directory, index or segment.
 | Healthy, request CREATE | Verify old catalog authority. Validate parameters, duplicate name, table and column limits, storage, typed declarations and key shape in the ordinary order. Charge the exact canonical schema and both empty row counters. | An owned empty table or the ordinary logical error. |
 | Preparing, allocate | Require the same file and exact root. Reserve the next TableId only in the candidate. Prepare the checked schema, descriptor, name tree, identity root and RootSet through normal V3 allocation. | Bounded private after-images. Failure preserves the durable catalog and identity counter. |
 | Prepared, arm | Validate the candidate through the ordinary V3 WAL. | Existing indeterminate and replay transitions apply. |
-| Acknowledged | Both anchors and WAL retirement have acknowledged the new root. | Publish the new schema, name and TableId together. Existing snapshots retain their earlier catalog. |
+| Acknowledged | The admitted durable anchor pair selects the new root and WAL retirement has completed. | Publish the new schema, name and TableId together. Existing snapshots retain their earlier catalog. |
 
 The new schema consumes canonical logical bytes and adds zero cells or
 rows. A caller rebasing exact accounting after acknowledgement inserts a

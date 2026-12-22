@@ -12,8 +12,6 @@
 namespace glifistore::storage::paged {
 namespace {
 
-constexpr std::size_t kMaxRowSlots = (kPagePayloadBytes - kRowPageHeaderBytes) / (kRowPageSlotBytes + 1);
-
 /// An immediate storage link cannot lead outside the base or into a routed ancestor.
 bool valid_link(const Anchor& base, PageRef ref, std::span<const std::uint64_t> ancestors) noexcept {
     return valid_content_ref(base, ref) && !std::ranges::binary_search(ancestors, ref.id);
@@ -115,7 +113,7 @@ Result<RowDirectoryAppendPlan> plan_row_directory_append(const Anchor& base, Pag
                                                          const RowUpdatePageReader& reader) try {
     const auto* record = std::get_if<RowRecordLocation>(&entry.location);
     if (!valid_anchor(base) || base.generation == 0 || table == 0 || entry.row_id == 0 || !record ||
-        record->slot == 0 || record->slot > kMaxRowSlots ||
+        record->slot == 0 || record->slot > kMaxRowPageSlots ||
         (!directory.is_null() && (!valid_link(base, directory, {}) || !reader))) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row append input"});
     }

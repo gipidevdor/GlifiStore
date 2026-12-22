@@ -25,6 +25,9 @@ private checked row frames for SQL reads and subsequent statements.
 File access uses the shared read and exclusive mutation modes of the
 commit mutex under the [concurrent V3 SELECT](v3-concurrent-select.md) model.
 Root publication and private durable preparation retain exclusive file access.
+The separate writer mutex spans preparation and publication. Prepared
+[durable transfers](v3-durable-read-overlap.md) may release the file gate
+when their destination proof preserves every readable pinned root.
 The native record reader checks into cursor-owned scratch before granting
 a borrowing row view. Alternate reader callbacks keep the same reference,
 role and page-budget checks. Each segment reader and its buffers borrow

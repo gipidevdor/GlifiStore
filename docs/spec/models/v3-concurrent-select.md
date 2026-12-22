@@ -26,11 +26,11 @@ registry and published generation remain owned by the same live database.
 | State and guard | Action | Result |
 | --- | --- | --- |
 | Prepared SELECT, exact committed or transaction-pinned epoch | Preserve the ordinary parameter and health-check order. Try each lane once, in fixed order; when all lanes are busy, wait for the first lane. No file lock is held during this admission. | One private lane admission, with at most P simultaneous admitted readers. |
-| Lane admitted | Acquire shared file ownership. Writer acquisition uses exclusive file ownership and never acquires a lane lock. | A stable healthy-file check and immutable file/epoch registry access, or the ordinary poison rejection. A queued lane owner exposes no cache data before it acquires the file lock. |
+| Lane admitted | Acquire shared file ownership. Writer acquisition uses its separate writer mutex then exclusive file ownership and never acquires a lane lock. | A stable healthy-file check and immutable file/epoch registry access, or the ordinary poison rejection. A queued lane owner exposes no cache data before it acquires the file lock. |
 | Secondary lane under the shared lock | Copy only the first lane's writer-published construction metadata when its weak owner differs. Construction entries are fixed-size values, published only under exclusive file access. | Optional canonical extent belonging to this file and exact published epoch. No shared mutable binding entry, observation, point, window or relational result is copied or borrowed across lanes. |
 | Shared reader, checked retained epoch and caller-owned lane | Execute the ordinary scalar or relational SELECT. Use checked snapshot page, row and directory reads into cursor-private scratch and private result/spool owners. The native positional read never changes the file's seek position or its clean-page cache. Bindings and learned results stay in the held lane. The original owner/generation, resource, parameter and SQL checks still govern every reuse. | Owning result or ordinary first reached diagnostic. Transaction-private rows remain owned by the invoking thread-confined transaction. |
 | SELECT completion, rejection or unwind | Release shared file access after the cursor, private result preparation and borrowed binding state complete; release the lane last. | No shared cache modification by a retired invocation and no leaked admission on failure. |
-| Exclusive mutation, consolidation, commit, file health transition or reclamation | Wait for all admitted shared operations to leave the file, then execute the existing exclusive sequence. The writer may access the first lane's binding cache without its lane mutex, because another holder of that lane cannot enter shared file access concurrently. | One unchanged transactional publication authority, ordinary epoch registration/reclamation and poison rules. |
+| Exclusive mutation, consolidation, commit, file health transition or reclamation | Acquire writer ownership, wait for admitted shared operations to leave the gate, then prepare or publish under exclusive ownership. A prepared [durable transport](v3-durable-read-overlap.md) can temporarily release only the file gate. The writer may access the first lane's binding cache only while holding the exclusive gate. | One unchanged transactional publication authority, ordinary epoch registration/reclamation and poison rules. |
 
 Lane acquisition and file ownership always follow the same order. No
 operator acquires another lane, upgrades shared ownership, or starts an
@@ -38,8 +38,9 @@ internal worker batch requiring the file lock. A transaction's root can
 outlive a read admission. The file remains live through read completion
 because the public handle or transaction retains the database owner. The
 shared gate protects all reads of `File::Impl` health and registry fields;
-no mutating `File` operation, pin-cache update or registry registration may
-overlap this access. Registry membership and control-block comparisons are
+no shared metadata mutation, pin-cache update or registry registration may
+overlap this access. Checked physical durable transfers may overlap under the
+separate writer authority and its nonintersection admission. Registry membership and control-block comparisons are
 read-only under this gate. Other strong owners can release independently.
 Darwin's checked positional read borrows a stable descriptor and distinct
 scratch buffers, with per-call transferred-byte and error state.

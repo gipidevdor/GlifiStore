@@ -7,6 +7,7 @@ verification limits before depending on a behavior or database format.
 
 | If you want to… | Read |
 | --- | --- |
+| Study the architecture from first principles, with derivations, figures and native evidence | [GlifiStore architecture book](doxygen/book.md) ([rendered book](https://gipidevdor.github.io/GlifiStore/api/architecture_book.html)). |
 | Create, reopen, join, and consolidate a V3 database | [First SQL and C++ session](doxygen/using-glifistore.md) and [build prerequisites](development/building.md). |
 | Embed GlifiStore and handle results or errors | [Installed-package example](../examples/quickstart/README.md), [public C++ reference](https://gipidevdor.github.io/GlifiStore/api/) and [client contract](spec/client-semantics-v1.md). |
 | Understand a query, snapshot or writer conflict | [Runtime architecture](doxygen/architecture.md) and [concurrent transactions](spec/models/concurrent-table-writers.md). |
@@ -50,8 +51,10 @@ verification limits before depending on a behavior or database format.
 - [Performance baseline and optimization priorities](doxygen/performance.md)
 - [Capacity and performance baseline](spec/capacity-performance-targets.md)
 - [V3 and external reference results by layout](development/reference-comparison.md)
-- [Paired system qualification: 355 observations, 25 profiles, concurrent readers and durable commit](../engineering/evidence/native-v3-concurrent-durable-2026-12-20/results.md)
-- [Paired operator optimization and primary-key ranking, 166 native observations](../engineering/evidence/native-v3-analytic-operators-2026-12-20/results.md)
+- [Narrow V3 rows, TEXT execution and durable I/O: 355 observations, 25 profiles](../engineering/evidence/native-v3-narrow-text-durability-2026-12-22/results.md)
+- [Compact V3 and durable read overlap: 355 observations, 25 profiles](../engineering/evidence/native-v3-compact-overlap-2026-12-21/results.md)
+- [Paired system qualification: 355 observations, 25 profiles, concurrent readers and durable commit](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-concurrent-durable-2026-12-20/results.md)
+- [Paired operator optimization and primary-key ranking, 166 native observations](https://github.com/gipidevdor/GlifiStore/blob/30ca77d2ab483967a78c1526266ab0fe849c64bd/engineering/evidence/native-v3-analytic-operators-2026-12-20/results.md)
 - [Comprehensive indicators: 213 observations, 25 profiles and a 17 GiB partitioned dataset](https://github.com/gipidevdor/GlifiStore/blob/93773cc7d82d485f4101a90e3c3742e0a5db51c7/engineering/evidence/native-v3-comprehensive-indicators-2026-12-20/results.md)
 - [Contiguous windows, terminal counts and typed staging measurements](../engineering/evidence/native-v3-contiguous-read-2026-12-19/README.md)
 - [Dense construction, checkpoint and staged-transfer measurements](../engineering/evidence/native-v3-dense-construction-2026-12-19/README.md)

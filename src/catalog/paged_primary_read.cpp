@@ -124,7 +124,8 @@ struct ResolvedRow {
         return paged::page_error(ErrorCode::corruption,
                                  "paged directory and row slot witnesses do not match");
     }
-    if (!expected_record.empty() && !std::ranges::equal(record->bytes, expected_record)) {
+    if (!expected_record.empty() &&
+        !paged::matches_expected_row_record(record->bytes, expected_record, schema.columns)) {
         return paged::page_error(ErrorCode::corruption, "paged row differs from the checked SQL record");
     }
     auto row = paged::decode_row_values(

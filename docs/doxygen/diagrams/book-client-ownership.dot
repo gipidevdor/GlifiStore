@@ -1,0 +1,35 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph book_client_ownership {
+    graph [bgcolor="#f8fafc", pad=0.22, nodesep=0.35, ranksep=0.48];
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12,
+          fillcolor="#eff6ff", color="#1d4ed8", fontcolor="#0f172a", margin="0.13,0.1"];
+    edge [fontname="Helvetica", fontsize=10, color="#64748b", fontcolor="#334155"];
+    db [label="Database handle"];
+    tx [label="Transaction handle\nThread-confined"];
+    state [label="Shared database state\nPublication and file owner", color="#0f766e", fillcolor="#f0fdfa"];
+    pin [label="Generation pin\nImmutable catalog or V3 epoch", color="#0f766e", fillcolor="#f0fdfa"];
+    work [label="Private write candidate\nReleased on rollback", color="#a16207", fillcolor="#fffbeb"];
+    query [label="Completed SELECT\nOwns emitted result", color="#0f766e", fillcolor="#ccfbf1"];
+    result [label="QueryResult\nLabels + rows"];
+    pages [label="QueryPages\nCompleted-result owner"];
+    batch [label="Delivered batch\nOwns its rows"];
+    cell [label="Row and Value at stable address"];
+    borrow [label="Row::get<T> reference\nBorrow ends with cell lifetime", color="#64748b", fillcolor="#f1f5f9"];
+
+    db -> state [label=" shares"];
+    tx -> state [label=" retains"];
+    tx -> pin [label=" pins"];
+    tx -> work [label=" owns"];
+    pin -> query [label=" read then release", style=dashed];
+    query -> result;
+    query -> pages;
+    pages -> batch [label=" next()"];
+    result -> cell [label=" owns"];
+    batch -> cell [label=" owns"];
+    cell -> borrow [label=" checked borrow", style=dashed];
+    {rank=same; db; tx;}
+    {rank=same; pin; state; work;}
+    {rank=same; result; pages;}
+}

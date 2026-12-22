@@ -50,6 +50,214 @@ template <typename T> void rejects(const Result<T>& result, ErrorCode code, std:
     require(!result && result.error().code == code, message);
 }
 
+/// Compare compact signed carriers, native group boundaries and ordinary logical budgets.
+void compact_bigint_lanes() {
+    constexpr auto smallest = std::numeric_limits<std::int32_t>::min();
+    constexpr auto largest = std::numeric_limits<std::int32_t>::max();
+    constexpr auto poison = std::byte{0xff};
+    constexpr std::array<std::size_t, 9> widths{3, 4, 5, 7, 8, 9, 17, 30, paged::kMaxInlineBigintRowColumns};
+    for (const auto width : widths) {
+        std::vector<std::int64_t> integers(width, -1);
+        integers.front() = smallest;
+        integers[1] = largest;
+        integers.back() = 0;
+        const std::vector<Column> columns(width, Column{"integer", SqlType::bigint, false, false});
+        const std::vector<Value> values(integers.begin(), integers.end());
+        const auto tagged = take(paged::encode_inline_bigint_row(integers));
+        const auto extent = paged::compact_bigint_row_extent(width);
+        const auto logical = width * paged::kInlineBigintCellBytes;
+        std::vector<std::byte> bytes(extent + 2, poison);
+        const auto record = std::span{bytes}.subspan(1, extent);
+        require(paged::try_encode_compact_bigint_row(integers, record) && record[4] == std::byte{2} &&
+                    bytes.front() == poison && bytes.back() == poison && extent == 8 + width * 4,
+                "signed lanes fill only the admitted unaligned compact wire extent");
+        for (std::size_t column = 0; column < width; ++column) {
+            const auto bits =
+                glifistore::core::read_le<std::uint32_t>(record.subspan(8 + 4 * column).first<4>());
+            require(std::bit_cast<std::int32_t>(bits) == integers[column], "canonical signed lane bytes");
+        }
+        const auto checked = paged::CheckedInlineBigintStream::bind_record(tagged, width, logical);
+        std::vector<std::byte> copied(extent);
+        require(checked && paged::try_encode_compact_bigint_row(*checked, copied) &&
+                    std::ranges::equal(record, copied),
+                "borrowed tagged and native span encoders agree on exact compact bytes");
+        std::vector<std::int64_t> output(width);
+        require(paged::decode_inline_bigint_row(record, output, logical) && output == integers,
+                "native widening preserves signed endpoints, unaligned wire and scalar tails");
+        const std::array<std::size_t, 3> ordinals{width - 1, 0, 1};
+        std::array<std::int64_t, 3> projection{};
+        require(paged::decode_inline_bigint_projection(record, width, ordinals, projection, logical) &&
+                    projection == std::array<std::int64_t, 3>{0, smallest, largest},
+                "compact projection preserves arbitrary admitted ordinal order and signed endpoints");
+        require(!paged::CheckedInlineBigintStream::bind_record(record, width, logical),
+                "compact physical bytes cannot be borrowed as a tagged stream");
+        require(take(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, logical, {})).values ==
+                    values,
+                "ordinary owning decode sees the exact logical BIGINT row");
+        rejects(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, logical - 1, {}),
+                ErrorCode::limit, "physical compression preserves the original logical byte budget");
+        require(!paged::decode_inline_bigint_row(record, output, logical - 1) &&
+                    !paged::decode_inline_bigint_projection(record, width, ordinals, projection, logical - 1),
+                "dense and projection paths preserve the same logical allowance");
+        auto nullable = columns;
+        nullable.back().nullable = true;
+        rejects(paged::decode_row_values(record, nullable, kRowPage, kTable, kRow, logical, {}),
+                ErrorCode::corruption, "compact row rejects an ineligible nullable schema");
+        auto malformed = copied;
+        malformed[5] = std::byte{1};
+        rejects(paged::decode_row_values(malformed, columns, kRowPage, kTable, kRow, logical, {}),
+                ErrorCode::corruption, "compact carrier reserves every unassigned prefix byte");
+        rejects(paged::decode_row_values(record.first(record.size() - 1), columns, kRowPage, kTable, kRow,
+                                         logical, {}),
+                ErrorCode::corruption, "a truncated compact row rejects before reading a lane");
+        require(paged::matches_expected_row_record(record, tagged, columns) &&
+                    !paged::matches_expected_row_record(record, tagged, nullable),
+                "a checked compact record qualifies the same canonical mutation witness");
+        integers.back() = static_cast<std::int64_t>(largest) + 1;
+        const auto different = take(paged::encode_inline_bigint_row(integers));
+        require(!paged::matches_expected_row_record(record, different, columns) &&
+                    !paged::try_encode_compact_bigint_row(integers, copied),
+                "a changed full-range lane cannot match or enter compact storage");
+        const auto full = paged::CheckedInlineBigintStream::bind_record(different, width, logical);
+        require(full && !paged::try_encode_compact_bigint_row(*full, copied),
+                "a full-range tagged stream declines the compact path");
+        integers.front() = static_cast<std::int64_t>(smallest) - 1;
+        integers.back() = 1;
+        require(!paged::try_encode_compact_bigint_row(integers, copied),
+                "negative overflow of the first native pair declines compact storage");
+    }
+}
+
+/// Compare native and checked-tagged strategies at every exceptional coordinate of representative widths.
+void narrow_bigint_lanes() {
+    constexpr auto smallest = std::numeric_limits<std::int16_t>::min();
+    constexpr auto largest = std::numeric_limits<std::int16_t>::max();
+    constexpr auto poison = std::byte{0xff};
+    constexpr std::array<std::size_t, 4> widths{8, 9, 17, 30};
+    for (const auto width : widths) {
+        const auto capacity = paged::narrow_bigint_row_extent(width, true);
+        const auto logical = width * paged::kInlineBigintCellBytes;
+        const std::vector<Column> columns(width, Column{"integer", SqlType::bigint, false, false});
+        std::vector<std::int64_t> integers(width);
+        for (std::size_t ordinal = 0; ordinal <= width; ++ordinal) {
+            for (std::size_t column = 0; column < width; ++column) {
+                integers[column] = column % 2 == 0 ? smallest : largest;
+            }
+            if (ordinal != 0) {
+                integers[ordinal - 1] = ordinal % 2 == 0 ? std::numeric_limits<std::int64_t>::min()
+                                                         : std::numeric_limits<std::int64_t>::max();
+            }
+            std::vector<std::byte> bytes(capacity + 2, poison);
+            const auto scratch = std::span{bytes}.subspan(1, capacity);
+            const auto written = paged::try_encode_narrow_bigint_row(integers, scratch);
+            require(written == 8 + 2 * width + (ordinal == 0 ? 0 : 8) && bytes.front() == poison &&
+                        bytes.back() == poison,
+                    "narrow encoding admits only its exact unaligned physical prefix");
+            const auto record = scratch.first(written);
+            require(record[4] == std::byte{3} && record[7] == std::byte{0} &&
+                        glifistore::core::read_le<std::uint16_t>(record.subspan(5).first<2>()) == ordinal,
+                    "one-based exceptional ordinal is exact in the new carrier");
+            for (std::size_t column = 0; column < width; ++column) {
+                const auto bits =
+                    glifistore::core::read_le<std::uint16_t>(record.subspan(8 + 2 * column).first<2>());
+                require(std::bit_cast<std::int16_t>(bits) == (column + 1 == ordinal ? 0 : integers[column]),
+                        "independent signed lane bytes and exceptional placeholder agree");
+            }
+            const auto tagged = take(paged::encode_inline_bigint_row(integers));
+            const auto checked = paged::CheckedInlineBigintStream::bind_record(tagged, width, logical);
+            std::vector<std::byte> copied(capacity, poison);
+            require(checked && paged::try_encode_narrow_bigint_row(*checked, copied) == written &&
+                        std::ranges::equal(record, std::span{copied}.first(written)),
+                    "checked tagged source and native source produce identical canonical bytes");
+            std::vector<std::int64_t> output(width);
+            require(paged::decode_inline_bigint_row(record, output, logical) && output == integers,
+                    "native widening recovers exact signed endpoints and exceptional coordinates");
+            const std::array<std::size_t, 3> ordinals{width - 1, (ordinal == 0 ? 0 : ordinal - 1), 0};
+            std::array<std::int64_t, 3> projection{};
+            require(paged::decode_inline_bigint_projection(record, width, ordinals, projection, logical) &&
+                        projection == std::array{integers[ordinals[0]], integers[ordinals[1]], integers[0]},
+                    "constant-stride projection preserves arbitrary admitted ordinal order");
+            require(
+                take(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, logical, {})).values ==
+                        std::vector<Value>(integers.begin(), integers.end()) &&
+                    paged::matches_expected_row_record(record, tagged, columns),
+                "ordinary owning decoder and exact tagged witness agree");
+            require(
+                !paged::CheckedInlineBigintStream::bind_record(record, width, logical) &&
+                    !paged::decode_inline_bigint_row(record, output, logical - 1) &&
+                    !paged::decode_inline_bigint_projection(record, width, ordinals, projection, logical - 1),
+                "narrow modes cannot bypass the original logical byte budget or tagged binding");
+            rejects(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, logical - 1, {}),
+                    ErrorCode::limit, "physical narrowing preserves logical byte accounting");
+            auto nullable = columns;
+            nullable.back().nullable = true;
+            rejects(paged::decode_row_values(record, nullable, kRowPage, kTable, kRow, logical, {}),
+                    ErrorCode::corruption, "narrow carrier requires exact nonnullable BIGINT schema");
+            auto malformed = std::vector<std::byte>(record.begin(), record.end());
+            malformed[7] = std::byte{1};
+            rejects(paged::decode_row_values(malformed, columns, kRowPage, kTable, kRow, logical - 1, {}),
+                    ErrorCode::corruption, "malformed prefix precedes a competing short budget");
+            malformed.assign(record.begin(), record.end());
+            malformed[5] = static_cast<std::byte>(width + 1);
+            rejects(paged::decode_row_values(malformed, columns, kRowPage, kTable, kRow, logical, {}),
+                    ErrorCode::corruption, "an exceptional ordinal cannot exceed the schema width");
+            if (ordinal != 0) {
+                malformed.assign(record.begin(), record.end());
+                malformed[8 + 2 * (ordinal - 1)] = std::byte{1};
+                rejects(paged::decode_row_values(malformed, columns, kRowPage, kTable, kRow, logical, {}),
+                        ErrorCode::corruption,
+                        "an exceptional lane must have the canonical zero placeholder");
+                malformed.assign(record.begin(), record.end());
+                std::ranges::fill(std::span{malformed}.last(8), std::byte{0});
+                require(!paged::matches_expected_row_record(malformed, tagged, columns),
+                        "a noncanonical in-range exceptional word cannot authorize a tagged witness");
+                rejects(paged::decode_row_values(malformed, columns, kRowPage, kTable, kRow, logical, {}),
+                        ErrorCode::corruption, "an exceptional word must exceed the signed narrow domain");
+            }
+            rejects(paged::decode_row_values(record.first(written - 1), columns, kRowPage, kTable, kRow,
+                                             logical, {}),
+                    ErrorCode::corruption, "a truncated narrow extent cannot lend any lanes");
+        }
+        // The second exception at the last coordinate exercises full-prefix rejection and fallback.
+        integers.front() = std::numeric_limits<std::int32_t>::min();
+        integers.back() = std::numeric_limits<std::int32_t>::max();
+        std::vector<std::byte> scratch(capacity, poison);
+        const auto tagged = take(paged::encode_inline_bigint_row(integers));
+        const auto checked = paged::CheckedInlineBigintStream::bind_record(tagged, width, logical);
+        require(checked && paged::try_encode_narrow_bigint_row(integers, scratch) == 0 &&
+                    paged::try_encode_narrow_bigint_row(*checked, scratch) == 0,
+                "the second exception declines both physical strategies after their checked prefix");
+        scratch.resize(paged::compact_bigint_row_extent(width));
+        require(paged::try_encode_compact_bigint_row(integers, scratch),
+                "the ordinary signed 32-bit carrier admits the declined narrow row");
+    }
+    const std::vector<std::int64_t> maximum(paged::kMaxInlineBigintRowColumns, -1);
+    std::vector<std::byte> scratch(paged::narrow_bigint_row_extent(maximum.size(), true));
+    const auto written = paged::try_encode_narrow_bigint_row(maximum, scratch);
+    std::vector<std::int64_t> output(maximum.size());
+    require(written == paged::narrow_bigint_row_extent(maximum.size(), false) &&
+                paged::decode_inline_bigint_row(std::span{scratch}.first(written), output,
+                                                maximum.size() * paged::kInlineBigintCellBytes) &&
+                output == maximum,
+            "maximum admitted shape retains bounded scratch and exact scalar tail");
+    auto wide_last = maximum;
+    for (const auto value :
+         {static_cast<std::int64_t>(largest) + 1, static_cast<std::int64_t>(smallest) - 1}) {
+        wide_last.back() = value;
+        const auto exceptional_extent = paged::try_encode_narrow_bigint_row(wide_last, scratch);
+        require(exceptional_extent == scratch.size() &&
+                    glifistore::core::read_le<std::uint16_t>(std::span{scratch}.subspan(5).first<2>()) ==
+                        maximum.size() &&
+                    paged::decode_inline_bigint_row(scratch, output,
+                                                    maximum.size() * paged::kInlineBigintCellBytes) &&
+                    output == wide_last,
+                "the complete exceptional ordinal and adjacent signed boundary survive the maximum width");
+    }
+    require(paged::narrow_bigint_row_extent(7, true) == 0 &&
+                paged::try_encode_narrow_bigint_row(std::span{maximum}.first(7), {}) == 0,
+            "short widths retain their ordinary compact shape");
+}
+
 /// Packed native lanes have exactly the bytes of generic BIGINT cells.
 void inline_bigint_lanes() {
     const Column column{"integer", SqlType::bigint, false, false};
@@ -580,6 +788,8 @@ int main() {
     try {
         inline_cells();
         inline_bigint_lanes();
+        compact_bigint_lanes();
+        narrow_bigint_lanes();
         borrowed_inline_text();
         temporal_decimal_and_overflow_tags();
         time_and_interval_cells();
