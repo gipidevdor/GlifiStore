@@ -166,7 +166,7 @@ any count, length, offset or child ID from the payload.
 | Reachable object | Checked role contract |
 | --- | --- |
 | Catalog, table metadata and schema | [Name tree](models/v3-catalog-name-tree.md), [table descriptor](models/v3-table-descriptor.md) and [schema stream](models/v3-schema-stream.md) |
-| Stable RowId and visible version | [Row directory cursor](models/v3-row-cursor.md) and [row records](models/v3-row-pages.md) |
+| Stable RowId, visible version and exact live rank | [Row directory cursor](models/v3-row-cursor.md), [counted directory branches](models/v3-order-statistic-row-directory.md) and [row records](models/v3-row-pages.md) |
 | SQL scalar values and out-of-row data | [Typed row values](models/v3-row-values.md), [compact BIGINT rows](models/v3-compact-bigint-rows.md), [narrow BIGINT rows](models/v3-narrow-bigint-rows.md), [overflow chunks](models/v3-overflow-leaf.md) and [contiguous TEXT descriptors](models/v3-contiguous-overflow.md) |
 | Unary physical primary-key index | [Primary index](models/v3_primary_index.md) |
 | Consolidated BIGINT prefix | [Segment, column directory, witness and block codecs](models/v3-durable-column-segments.md) |
@@ -181,6 +181,34 @@ them as Reserve frames in ascending physical order. The main extent remains
 unchanged. [Root epochs](models/v3-root-epochs.md) ·
 [RootSet retirement](models/v3-root-set-retirement.md) ·
 [Reclamation census](models/v3-page-reclamation.md)
+
+### Counted row-directory branches
+
+The role-6 `GVD3` prefix contains the table owner, admitted slot count,
+height at byte 6 and encoding mode at byte 7. Mode 0 retains the ordinary
+branch (height nonzero, 24-byte slots) and older leaf encoding (height zero,
+48-byte slots). Mode 1 retains the compact 33-byte leaf. Mode 2 admits a
+nonzero-height branch with 32-byte slots following the 16-byte role prefix.
+
+| Slot offset | Bytes | Little-endian field |
+| ---: | ---: | --- |
+| 0 | 8 | Inclusive minimum RowId of the child |
+| 8 | 8 | Child physical page ID |
+| 16 | 8 | Child birth generation |
+| 24 | 8 | Inclusive cumulative live count through this child |
+
+Prefixes are nondecreasing. Their checked differences describe individual
+child live counts, including zero for an all-tombstone subtree. The count
+is bounded by the ordered child identity interval, and exact descendant
+equality must be independently verified before using a skipped prefix.
+The counted branch capacity is 509 slots, compared with 679 in mode 0;
+compact leaves retain their capacity of 494 entries. Complete directory
+construction emits counted branches. Path copies retain the admitted
+existing branch mode and derive changed counts from reached children.
+Earlier mode-0 files remain readable. An implementation without mode 2
+rejects a reached counted branch. The pager and WAL format versions remain
+V3. [Counted directory decision](../adr/0091-v3-counted-row-directory.md) ·
+[Rank authority](models/v3-order-statistic-row-directory.md).
 
 ## WAL wire records
 

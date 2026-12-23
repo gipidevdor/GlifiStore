@@ -18,6 +18,7 @@ namespace {
 constexpr std::array kRowMagic{std::byte{'G'}, std::byte{'V'}, std::byte{'R'}, std::byte{'3'}};
 constexpr std::array kDirectoryMagic{std::byte{'G'}, std::byte{'V'}, std::byte{'D'}, std::byte{'3'}};
 constexpr std::uint8_t kCompactLeafMode = 1;
+constexpr std::uint8_t kCountedBranchMode = 2;
 constexpr unsigned kPackedSlotBits = 10;
 constexpr std::uint64_t kPackedSlotMask = (std::uint64_t{1} << kPackedSlotBits) - 1;
 static_assert(kPagePayloadBytes <= std::numeric_limits<std::uint16_t>::max());
@@ -333,19 +334,23 @@ std::optional<RowRecordImage> RowPageView::record(std::uint16_t slot) const noex
 /// Encode ordered child minima and qualified links at the supplied branch height.
 [[nodiscard]] Result<PageImage> encode_row_directory_branch(PageRef ref, Identity identity,
                                                             std::uint64_t table, std::uint8_t height,
-                                                            std::span<const RowDirectoryChild> children) {
+                                                            std::span<const RowDirectoryChild> children,
+                                                            bool counted) {
     if (!valid_table_owner(ref, identity, table) || height == 0 || height > kMaxRowDirectoryHeight ||
         children.size() < 2) {
         return std::unexpected(
             Error{ErrorCode::invalid_argument, "invalid paged row-directory branch descriptor"});
     }
-    if (children.size() > kMaxRowDirectoryBranchEntries) {
+    const auto capacity = counted ? kMaxCountedRowDirectoryBranchEntries : kMaxRowDirectoryBranchEntries;
+    if (children.size() > capacity) {
         return std::unexpected(Error{ErrorCode::limit, "paged row-directory branch exceeds its extent"});
     }
     std::array<std::byte, kPagePayloadBytes> buffer;
     const auto body = std::span{buffer};
-    init_directory(body, table, children.size(), height);
+    init_directory(body, table, children.size(), height, counted ? kCountedBranchMode : 0);
     std::uint64_t previous = 0;
+    std::uint64_t prior_count = 0;
+    std::uint64_t total = 0;
     auto offset = kRowDirectoryHeaderBytes;
     for (const auto& child : children) {
         if (child.minimum <= previous || !valid_child(ref, child.page)) {
@@ -354,8 +359,19 @@ std::optional<RowRecordImage> RowPageView::record(std::uint16_t slot) const noex
         }
         put(body, offset, child.minimum);
         put_ref(body, offset + 8, child.page);
+        if (counted) {
+            if (!child.live_rows || (previous != 0 && prior_count > child.minimum - previous) ||
+                *child.live_rows > std::numeric_limits<std::uint64_t>::max() - total ||
+                *child.live_rows > std::numeric_limits<std::uint64_t>::max() - child.minimum + 1) {
+                return std::unexpected(
+                    Error{ErrorCode::invalid_argument, "invalid paged row-directory count"});
+            }
+            prior_count = *child.live_rows;
+            total += prior_count;
+            put(body, offset + kRowDirectoryBranchEntryBytes, total);
+        }
         previous = child.minimum;
-        offset += kRowDirectoryBranchEntryBytes;
+        offset += counted ? kCountedRowDirectoryBranchEntryBytes : kRowDirectoryBranchEntryBytes;
     }
     return encode_page(PageKind::row_directory, ref, identity, body.first(offset));
 }
@@ -383,29 +399,43 @@ Result<RowDirectoryView> RowDirectoryView::open_body(std::span<const std::byte> 
     const auto count = static_cast<std::size_t>(get<std::uint16_t>(body, 4));
     const auto height = get<std::uint8_t>(body, 6);
     const auto mode = get<std::uint8_t>(body, 7);
-    if (mode != 0 && (mode != kCompactLeafMode || height != 0)) {
+    if (mode != 0 && (height == 0 ? mode != kCompactLeafMode : mode != kCountedBranchMode)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged row-directory owner or header"});
     }
     const auto entry_bytes = height == 0 ? (mode == kCompactLeafMode ? kRowDirectoryLeafEntryBytes
                                                                      : kLegacyRowDirectoryLeafEntryBytes)
-                                         : kRowDirectoryBranchEntryBytes;
+                                         : (mode == kCountedBranchMode ? kCountedRowDirectoryBranchEntryBytes
+                                                                       : kRowDirectoryBranchEntryBytes);
     if (height > kMaxRowDirectoryHeight || count < (height == 0 ? 1U : 2U) ||
         body.size() - kRowDirectoryHeaderBytes != count * entry_bytes) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged row-directory extent"});
     }
     // Choose the fixed slot interpretation outside the checked traversal.
+    std::uint64_t live_count = 0;
     const auto validate = [&]<std::size_t EntryBytes>() -> Result<void> {
         std::uint64_t previous = 0;
+        std::uint64_t previous_count = 0;
         for (std::size_t index = 0; index < count; ++index) {
             const auto bytes = body.subspan(kRowDirectoryHeaderBytes + index * EntryBytes, EntryBytes);
             const auto row = get<std::uint64_t>(bytes, 0);
             if (row <= previous) {
                 return std::unexpected(Error{ErrorCode::corruption, "unordered paged row-directory keys"});
             }
-            if constexpr (EntryBytes == kRowDirectoryBranchEntryBytes) {
+            if constexpr (EntryBytes == kRowDirectoryBranchEntryBytes ||
+                          EntryBytes == kCountedRowDirectoryBranchEntryBytes) {
                 if (!valid_child(ref, get_ref(bytes, 8))) {
                     return std::unexpected(
                         Error{ErrorCode::corruption, "invalid paged row-directory child reference"});
+                }
+                if constexpr (EntryBytes == kCountedRowDirectoryBranchEntryBytes) {
+                    const auto total = get<std::uint64_t>(bytes, kRowDirectoryBranchEntryBytes);
+                    if (total < live_count || (index != 0 && previous_count > row - previous) ||
+                        total - live_count > std::numeric_limits<std::uint64_t>::max() - row + 1) {
+                        return std::unexpected(
+                            Error{ErrorCode::corruption, "invalid paged row-directory count"});
+                    }
+                    previous_count = total - live_count;
+                    live_count = total;
                 }
             } else {
                 const auto version = get<std::uint64_t>(bytes, 8);
@@ -424,19 +454,25 @@ Result<RowDirectoryView> RowDirectoryView::open_body(std::span<const std::byte> 
                     return std::unexpected(
                         Error{ErrorCode::corruption, "invalid paged row-directory location"});
                 }
+                live_count += static_cast<std::uint64_t>(!std::holds_alternative<RowTombstone>(*location));
             }
             previous = row;
         }
         return {};
     };
-    auto checked = height != 0 ? validate.template operator()<kRowDirectoryBranchEntryBytes>()
+    auto checked = height != 0 ? (mode == kCountedBranchMode
+                                      ? validate.template operator()<kCountedRowDirectoryBranchEntryBytes>()
+                                      : validate.template operator()<kRowDirectoryBranchEntryBytes>())
                    : mode == kCompactLeafMode
                        ? validate.template operator()<kRowDirectoryLeafEntryBytes>()
                        : validate.template operator()<kLegacyRowDirectoryLeafEntryBytes>();
     if (!checked) {
         return std::unexpected(std::move(checked.error()));
     }
-    return RowDirectoryView{body, ref, count, height, entry_bytes};
+    return RowDirectoryView{
+        body,        ref,
+        count,       height,
+        entry_bytes, height == 0 || mode == kCountedBranchMode ? std::optional{live_count} : std::nullopt};
 }
 
 /// Decode the ordered row ID or child minimum from its fixed slot.
@@ -484,9 +520,38 @@ std::optional<RowDirectoryChild> RowDirectoryView::child(std::size_t position) c
     if (height_ == 0 || position >= count_) {
         return std::nullopt;
     }
-    const auto bytes = body_.subspan(kRowDirectoryHeaderBytes + position * kRowDirectoryBranchEntryBytes,
-                                     kRowDirectoryBranchEntryBytes);
-    return RowDirectoryChild{get<std::uint64_t>(bytes, 0), get_ref(bytes, 8)};
+    const auto bytes = body_.subspan(kRowDirectoryHeaderBytes + position * entry_bytes_, entry_bytes_);
+    const auto prefix = prefix_live_rows(position);
+    const auto count = prefix
+                           ? std::optional{get<std::uint64_t>(bytes, kRowDirectoryBranchEntryBytes) - *prefix}
+                           : std::nullopt;
+    return RowDirectoryChild{get<std::uint64_t>(bytes, 0), get_ref(bytes, 8), count};
+}
+
+std::optional<std::uint64_t> RowDirectoryView::prefix_live_rows(std::size_t position) const noexcept {
+    if (!counted_branch() || position > count_) {
+        return std::nullopt;
+    }
+    return position == 0
+               ? 0
+               : get<std::uint64_t>(body_, kRowDirectoryHeaderBytes + (position - 1) * entry_bytes_ +
+                                               kRowDirectoryBranchEntryBytes);
+}
+
+std::uint64_t row_directory_live_rows(std::span<const RowDirectoryEntry> entries) noexcept {
+    return static_cast<std::uint64_t>(std::ranges::count_if(
+        entries, [](const auto& entry) { return !std::holds_alternative<RowTombstone>(entry.location); }));
+}
+
+std::optional<std::uint64_t> row_directory_child_total(std::span<const RowDirectoryChild> children) noexcept {
+    std::uint64_t total = 0;
+    for (const auto& child : children) {
+        if (!child.live_rows || *child.live_rows > std::numeric_limits<std::uint64_t>::max() - total) {
+            return std::nullopt;
+        }
+        total += *child.live_rows;
+    }
+    return total;
 }
 
 /// Route to the greatest child minimum that does not exceed the target row.

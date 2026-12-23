@@ -4,6 +4,24 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-NATIVE-V3-CHECKED-RANK-REACHABILITY-20261223",
+      "directory": "engineering/evidence/native-v3-checked-rank-reachability-2026-12-23",
+      "accepted_source_manifest": "candidate-source-sha256.txt",
+      "results": [
+        "paired-raw.jsonl.gz",
+        "paired-summary.csv",
+        "cold-writer-raw.jsonl",
+        "cold-writer-summary.csv",
+        "reclamation-raw.jsonl",
+        "reclamation-summary.csv",
+        "packed-join-raw.jsonl",
+        "packed-join-summary.csv",
+        "rank-raw.jsonl",
+        "rank-summary.csv"
+      ],
+      "accepted_source": "sha256:e09013a0a47f134c63c341ff4b1ebe2ed74ae6a97ca7031f5c4db53e9e0fe2a8"
+    },
+    {
       "evidence_id": "GFS-EVID-NATIVE-V3-GROUP-COW-20261222",
       "directory": "engineering/evidence/native-v3-group-cow-2026-12-22",
       "accepted_source_manifest": "candidate-source-sha256.txt",
@@ -20,26 +38,6 @@
         "compound-summary.csv"
       ],
       "accepted_source": "sha256:da3cdf1ccfbd8d971d18f527feebce987d036712011324c390633d81e0cb7633"
-    },
-    {
-      "evidence_id": "GFS-EVID-NATIVE-V3-DURABLE-PREFIX-20261222",
-      "directory": "engineering/evidence/native-v3-durable-prefix-2026-12-22",
-      "accepted_source_manifest": "candidate-source-sha256.txt",
-      "results": [
-        "paired-raw.jsonl.gz",
-        "paired-summary.csv",
-        "durable-raw.jsonl",
-        "durable-summary.csv",
-        "prepared-raw.jsonl",
-        "prepared-summary.csv",
-        "bulk-raw.jsonl",
-        "bulk-summary.csv",
-        "typed-raw.jsonl",
-        "typed-summary.csv",
-        "compound-raw.jsonl",
-        "compound-summary.csv"
-      ],
-      "accepted_source": "sha256:cad0479de3be8c8f68fb798027a8ddf314024215370670ebfb8c35d2357d5cec"
     }
   ]
 }

@@ -48,7 +48,8 @@ on every checkpoint admission. A caller-provided extent can participate
 only when its complete anchor, totals and ordered table entries equal the
 retained extent. A witness that depended on an admitted supplied extent
 cannot upgrade an absent or stale extent to a complete measurement.
-The independent measurement path finishes its compound key checks before
+The independent measurement path uses the bounded [native census](v3-catalog-census-reuse.md)
+for admitted inline keys and finishes its compound key checks before
 retention. An unhealthy file rejects at the native health boundary.
 Reopened files and callback owners cannot borrow a previous file's
 witness. Retaining an immutable checkpoint uses the same native ownership

@@ -7534,6 +7534,55 @@ void paged_record_comparison_trace() {
                 "the zero-credit route preserves ordinary paged ownership");
     }
     {
+        using RowCells = std::array<std::int64_t, 3>;
+        constexpr RowCells first{std::numeric_limits<std::int64_t>::min(), 0, 7};
+        constexpr RowCells second{8, -9, std::numeric_limits<std::int64_t>::max()};
+        constexpr auto bytes = sizeof(first);
+        for (const bool complete : {false, true}) {
+            ResidentOperatorBudget budget(3 * bytes - static_cast<std::size_t>(!complete));
+            ResidentBigintRows rows(first.size(), &budget);
+            const auto append = [&](const RowCells& values) {
+                return rows.try_append(
+                    [&](std::span<std::int64_t> output) { std::ranges::copy(values, output.begin()); });
+            };
+            require(append(first) && budget.available() == budget.capacity() - bytes,
+                    "packed row capacity accounts for its complete signed cell extent");
+            require(append(second) == complete && std::ranges::equal(rows.row(0), first),
+                    "packed growth keeps the preceding prefix and requires both allocation capacities");
+            if (complete) {
+                require(rows.size() == 2 && budget.available() == bytes &&
+                            std::ranges::equal(rows.row(1), second),
+                        "packed growth retains exact rows and releases the preceding array lease");
+            } else {
+                require(rows.size() == 1 && budget.available() == budget.capacity() - bytes,
+                        "refused packed growth preserves size and credit");
+            }
+            auto moved = std::move(rows);
+            require(std::ranges::equal(moved.row(0), first), "packed ownership moves the signed prefix");
+            moved.clear();
+            require(budget.available() == budget.capacity(), "packed retirement restores the same credit");
+        }
+        ResidentOperatorBudget budget(bytes);
+        ResidentBigintRows rows(first.size(), &budget);
+        bool filled = false;
+        const auto append = [&] {
+            return rows.try_append([&](std::span<std::int64_t> output) {
+                filled = true;
+                std::ranges::copy(first, output.begin());
+            });
+        };
+        const auto refused = [&] {
+            const glifistore::test::AllocationFailure cut;
+            return append();
+        }();
+        require(!refused && !filled && rows.size() == 0 && budget.available() == bytes,
+                "packed allocation refusal never invokes the row producer or retains credit");
+        ResidentOperatorBudget zero(0);
+        ResidentBigintRows none(first.size(), &zero);
+        require(!none.try_append([&](std::span<std::int64_t>) { filled = true; }) && !filled,
+                "zero packed credit declines before the first row producer invocation");
+    }
+    {
         ResidentOperatorPool pool;
         constexpr std::size_t participants = 6;
         std::latch claimed(static_cast<std::ptrdiff_t>(participants));
@@ -8194,6 +8243,117 @@ void paged_resident_operator_pressure(const Scratch& scratch) {
             "retiring spilled owners leaves subsequent statements readable");
 }
 
+/// A propagated direct-column fact uses the same native rows at every resident credit level.
+void paged_native_join_rows(const Scratch& scratch) {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    constexpr auto joins = " JOIN packed_dim d ON s.bucket=d.id JOIN packed_tier t ON d.factor=t.id";
+    const auto narrow = std::string("SELECT s.id,d.factor,t.factor,s.bucket FROM "
+                                    "(SELECT id,bucket FROM packed_fact WHERE id>=10 AND id<42) s") +
+                        joins + " ORDER BY s.id";
+    const auto complete = std::string("SELECT s.id,d.factor,t.factor,s.bucket FROM "
+                                      "(SELECT id,bucket FROM packed_fact) s") +
+                          joins + " ORDER BY s.id";
+    const std::string extended = "SELECT s.id,s.factor,t.factor FROM "
+                                 "(SELECT f.id,d.factor FROM packed_fact f LEFT JOIN packed_dim d "
+                                 "ON f.bucket=d.id) s LEFT JOIN packed_tier t ON s.factor=t.id ORDER BY s.id";
+    const std::string expression = "SELECT s.id,s.bucket FROM (SELECT id,CASE WHEN id=256 THEN NULL ELSE "
+                                   "bucket END AS bucket FROM packed_fact) s LEFT JOIN packed_dim d "
+                                   "ON s.bucket=d.id ORDER BY s.id";
+    const auto failing =
+        std::string("SELECT 1/(s.id-s.id) FROM (SELECT id,bucket FROM packed_fact) s") + joins;
+    constexpr auto empty_group =
+        "SELECT s.k,d.factor FROM (SELECT MAX(id) AS k FROM packed_fact WHERE id<0) s "
+        "LEFT JOIN packed_dim d ON s.k=d.id";
+    const std::array queries{narrow, complete, extended, expression, std::string(empty_group)};
+
+    const auto seed = [](const Database& database) {
+        take(database.execute("CREATE TABLE packed_fact (id BIGINT PRIMARY KEY NOT NULL,"
+                              "bucket BIGINT NOT NULL)"));
+        take(database.execute("CREATE TABLE packed_dim (id BIGINT PRIMARY KEY NOT NULL,"
+                              "factor BIGINT NOT NULL)"));
+        take(database.execute("CREATE TABLE packed_tier (id BIGINT PRIMARY KEY NOT NULL,"
+                              "factor BIGINT NOT NULL)"));
+        seed_paged_operator_rows(
+            database, "INSERT INTO packed_fact VALUES ", 257, [](std::string& insert, std::int64_t row) {
+                insert += '(' + std::to_string(row) + ',' + std::to_string(row == 256 ? 99 : row % 8) + ')';
+            });
+        seed_paged_operator_rows(
+            database, "INSERT INTO packed_dim VALUES ", 8, [](std::string& insert, std::int64_t row) {
+                insert += '(' + std::to_string(row) + ',' + std::to_string(row % 4) + ')';
+            });
+        seed_paged_operator_rows(
+            database, "INSERT INTO packed_tier VALUES ", 4, [](std::string& insert, std::int64_t row) {
+                insert += '(' + std::to_string(row) + ',' + std::to_string(row * 7) + ')';
+            });
+        success(database.consolidate());
+    };
+    const auto memory = take(Database::open(":memory:", {.max_workers = 1}));
+    seed(memory);
+    std::vector<QueryResult> expected;
+    for (const auto& query : queries) {
+        expected.push_back(take(memory.query(query)));
+    }
+    require(expected.front().rows.size() == 32 && expected[1].rows.size() == 256 &&
+                expected[2].rows.size() == 257 && expected[3].rows.size() == 257 &&
+                expected[2].rows.back().values ==
+                    std::vector<Value>{std::int64_t{256}, std::monostate{}, std::monostate{}} &&
+                expected[3].rows.back().values == std::vector<Value>{std::int64_t{256}, std::monostate{}} &&
+                expected[4].rows.size() == 1 &&
+                expected[4].rows.front().values == std::vector<Value>{std::monostate{}, std::monostate{}},
+            "typed derived columns retain outer extension and scalar/aggregate NULL semantics");
+    for (std::size_t row = 0; row < expected.front().rows.size(); ++row) {
+        const auto id = static_cast<std::int64_t>(row) + 10;
+        require(expected.front().rows[row].values == std::vector<Value>{id, id % 4, (id % 4) * 7, id % 8},
+                "the reference three-way derived result preserves the original projected lanes");
+    }
+    const auto first_error = memory.query(failing);
+    require(!first_error && first_error.error().message == "invalid BIGINT division",
+            "derived JOIN reference reaches its expected first projection failure");
+    const auto path = scratch.path() / "packed-native-join.gsdb";
+    {
+        const auto database = take(Database::open(path, {.max_workers = 1}));
+        seed(database);
+        auto pages = take(database.query_pages(narrow));
+        std::size_t visited = 0;
+        while (const auto batch = take(pages.next())) {
+            for (const auto& row : *batch) {
+                require(visited < expected.front().rows.size() &&
+                            row.values == expected.front().rows[visited++].values,
+                        "derived native intermediate yields the owning public paged result");
+            }
+        }
+        require(visited == expected.front().rows.size(), "owning paged result retains every packed row");
+    }
+    const auto file = take(storage::paged::File::open(path));
+    const auto epoch = take(file->pin_root_epoch());
+    for (const auto bytes : std::array<std::size_t, 3>{0, 96, ResidentOperatorBudget::kStatementBytes}) {
+        ResidentOperatorPool pool(bytes);
+        PagedJoinRangeCache ranges;
+        PagedOrderedRangeCache ordered;
+        PagedTableBindingCache bindings;
+        const auto execute = [&](const std::string& statement) {
+            const auto syntax = take(sql::parse(statement));
+            auto result = run_paged_query(*file, epoch, std::get<sql::Select>(syntax), {}, ranges, ordered,
+                                          bindings, pool);
+            require(pool.available() == pool.capacity(),
+                    "native and promoted row owners restore exact credit");
+            return result;
+        };
+        for (std::size_t index = 0; index < queries.size(); ++index) {
+            const auto actual = take(execute(queries[index]));
+            require(actual.columns == expected[index].columns &&
+                        std::ranges::equal(actual.rows, expected[index].rows, {}, &Row::values, &Row::values),
+                    "native derived and ordinary nullable stages preserve result cells at all credit levels");
+        }
+        const auto fault = execute(failing);
+        require(!fault && fault.error().code == first_error.error().code &&
+                    fault.error().message == first_error.error().message &&
+                    fault.error().offset == first_error.error().offset,
+                "native and promoted stages return the same first failing projection");
+    }
+}
+
 /// Settle a separately computed JOIN debit exactly to the ordinary statement work cap.
 template <std::invocable<const std::string&> Query>
 void verify_exact_join_work(const Query& query, std::string_view suffix, std::size_t debit,
@@ -8288,6 +8448,11 @@ void paged_compound_join_work(const Scratch& scratch) {
                                  static_cast<std::int64_t>(right_keys.size()), append);
         verify_exact_join_work([&](const std::string& statement) { return database->query(statement); },
                                suffix, debit, matches);
+        // The direct derived projection evaluates exactly two nonnull cells per input row.
+        // Its propagated column facts allow the same packed intermediate and terminal matcher.
+        constexpr auto derived = " FROM (SELECT k,q FROM tuple_left) a JOIN tuple_right USING (k,q)";
+        verify_exact_join_work([&](const std::string& statement) { return database->query(statement); },
+                               derived, debit + 2 * left_count, matches);
     }
 }
 
@@ -9928,6 +10093,7 @@ int main(int argc, char** argv) {
             Scratch scratch;
             paged_resident_operator_pressure(scratch);
             paged_compound_join_work(scratch);
+            paged_native_join_rows(scratch);
             std::cout << "paged compound JOIN key tests passed\n";
             return 0;
         }

@@ -315,4 +315,87 @@ class ResidentOperatorRows {
     std::size_t capacity_ = 0;
 };
 
+/// Retain complete fixed-width signed rows under the same stage and statement credit.
+/// A producer initializes every cell of its row before the next ordinal becomes visible.
+class ResidentBigintRows {
+  public:
+    explicit ResidentBigintRows(std::size_t width, ResidentOperatorBudget* authority) noexcept
+        : width_(width), credit_(authority) {}
+
+    ResidentBigintRows(const ResidentBigintRows&) = delete;
+    ResidentBigintRows& operator=(const ResidentBigintRows&) = delete;
+
+    ResidentBigintRows(ResidentBigintRows&& other) noexcept
+        : width_(other.width_), credit_(std::move(other.credit_)), cells_(std::move(other.cells_)),
+          size_(std::exchange(other.size_, 0)), capacity_(std::exchange(other.capacity_, 0)) {}
+
+    [[nodiscard]] std::size_t size() const noexcept {
+        return size_;
+    }
+
+    [[nodiscard]] std::span<const std::int64_t> row(std::size_t ordinal) const& noexcept {
+        assert(ordinal < size_);
+        return {cells_.get() + ordinal * width_, width_};
+    }
+
+    std::span<const std::int64_t> row(std::size_t) const&& = delete;
+
+    template <typename Fill>
+        requires std::invocable<const Fill&, std::span<std::int64_t>>
+    [[nodiscard]] bool try_append(const Fill& fill) {
+        assert(width_ != 0);
+        if (width_ > ResidentOperatorRows::kMaxBytes / sizeof(std::int64_t)) {
+            return false;
+        }
+        if (size_ == capacity_ && !grow()) {
+            return false;
+        }
+        fill(std::span{cells_.get() + size_ * width_, width_});
+        ++size_;
+        return true;
+    }
+
+    void clear() noexcept {
+        cells_.reset();
+        size_ = 0;
+        capacity_ = 0;
+        credit_.release(credit_.bytes());
+    }
+
+  private:
+    [[nodiscard]] bool grow() noexcept {
+        const auto row_bytes = width_ * sizeof(std::int64_t);
+        const auto admitted = (ResidentOperatorRows::kMaxBytes - credit_.bytes()) / row_bytes;
+        // The stage byte cap bounds the doubled row capacity and all cell extents.
+        const auto capacity = std::min(admitted, std::max(std::size_t{1}, 2 * capacity_));
+        if (capacity <= capacity_) {
+            return false;
+        }
+        const auto bytes = capacity * row_bytes;
+        if (!credit_.reserve(bytes)) {
+            return false;
+        }
+        std::unique_ptr<std::int64_t[]> replacement;
+        try {
+            replacement = std::make_unique_for_overwrite<std::int64_t[]>(capacity * width_);
+        } catch (const std::bad_alloc&) {
+            credit_.release(bytes);
+            return false;
+        }
+        if (size_ != 0) {
+            std::ranges::copy(std::span{cells_.get(), size_ * width_}, replacement.get());
+        }
+        cells_ = std::move(replacement);
+        credit_.release(capacity_ * row_bytes);
+        capacity_ = capacity;
+        return true;
+    }
+
+    const std::size_t width_;
+    ResidentOperatorBudget::Lease credit_;
+    std::unique_ptr<std::int64_t[]> cells_;
+    std::size_t size_ = 0;
+    std::size_t capacity_ = 0;
+};
+
 } // namespace glifistore::detail

@@ -82,6 +82,9 @@ work required to adopt the paged HTAP design in live SQL.
 - [0087 Fresh-tail COW intent](0087-v3-cow-intent.md)
 - [0088 Incremental consolidation of dirty column groups](0088-v3-incremental-column-groups.md)
 - [0089 Bounded group commit of exact-hit transactions](0089-v3-bounded-group-commit.md)
+- [0090 Reuse the checked catalog census and index closure](0090-v3-checked-catalog-census.md)
+- [0091 Counted V3 row-directory branches](0091-v3-counted-row-directory.md)
+- [0092 Reuse checked immutable table reachability](0092-v3-incremental-reachability.md)
 
 The [decision archive](https://github.com/gipidevdor/GlifiStore/tree/8a004c20f530151a4fdf59fbe01f997856e1c95d/docs/adr)
 preserves the original records for retired components.

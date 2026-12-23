@@ -1,0 +1,9 @@
+measured 159 commands; final 159 commands
+All production and native test/benchmark compilation commands match after normalizing the private build path.
+045c8751c2d77187bc63f35cfbb65be9b83662090629892dc65e59aa660ab588  /private/var/tmp/glifistore-next-arch.uDrzs7/analysis/CMakeFiles/glifistore_engine.dir/src/catalog/paged_catalog_writer.cpp.o
+Environment archive identity keys: ['arms', 'profiles', 'mode', 'large_mib', 'only', 'macos', 'host', 'ram_bytes', 'processors', 'compiler', 'runner_sha256', 'campaign_oracle_sha256', 'support_sha256', 'scratch', 'volume']
+Measured archives: {'libglifistore_engine.a': 'c1641a168820fc1b3b9f0d1700d31524b52e070e93dcf4e951de9e5b90249787', 'libglifistore_storage.a': 'a85e2af983f13424146b823567228f93ed59884a4c4273aab4335ea546efc58d', 'libglifistore_grammar.a': 'cb622a14b86afae068cb6a2e1b39256160316cd2c4f319051a6c1ad011531087', 'libglifistore_foundation.a': '0f9d40581cf91db370fbc04987840dfdd27dcc5eb4ade5f274b4e9dc37406a88'}
+libglifistore_engine.a 60877ccd60fd0eb6f1d14f12c25887b8576b5f3b94885f97d69f7de70b593f6f archive-level bytes differ
+libglifistore_storage.a d50d04c19352abd1e0fde3cff9b828f47531de1570f1b9e723c0fc6026285f27 archive-level bytes differ
+libglifistore_grammar.a f3f12c05cbd981a2a3e2f3e9d45695b2b7123a3f1566119fe6fca7f6f306077c archive-level bytes differ
+libglifistore_foundation.a e523dd8f97cb9d5848cd7edddd73baf18d5ecb7f261427b4a20738c8a5e101fa archive-level bytes differ

@@ -16,7 +16,9 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <utility>
 
@@ -26,6 +28,7 @@ namespace {
 constexpr std::size_t kMaxMaintenanceTables = 128;
 constexpr std::size_t kMaxSchemaBytes = 321U * 1024U * 1024U;
 constexpr std::size_t kMaxRecordBytes = 320U * 1024U * 1024U;
+constexpr std::uint64_t kTableWitnessMinimumRows = 4'096;
 
 /// Keep borrowed tree views stable on small caller stacks.
 template <std::size_t Height> class TreeScratch {
@@ -91,7 +94,8 @@ class TableGraph {
     }
 
   private:
-    [[nodiscard]] Result<void> walk_rows(PageRef ref, std::optional<std::uint8_t> height, std::size_t depth) {
+    [[nodiscard]] Result<void> walk_rows(PageRef ref, std::optional<std::uint8_t> height, std::size_t depth,
+                                         std::optional<std::uint64_t> expected_live = std::nullopt) {
         auto& page = row_nodes_.page(depth);
         if (auto loaded = read_(ref, PageKind::row_directory, page); !loaded) {
             return loaded;
@@ -103,6 +107,7 @@ class TableGraph {
         if (height && node->height() != *height) {
             return page_error(ErrorCode::corruption, "paged row graph child height differs");
         }
+        const auto before = live_rows_;
         if (node->height() == 0) {
             for (std::size_t slot = 0; slot < node->size(); ++slot) {
                 if (auto visited = walk_row(*node->entry(slot)); !visited) {
@@ -112,10 +117,17 @@ class TableGraph {
         } else {
             const auto child_height = static_cast<std::uint8_t>(node->height() - 1);
             for (std::size_t slot = 0; slot < node->size(); ++slot) {
-                if (auto visited = walk_rows(node->child(slot)->page, child_height, depth + 1); !visited) {
+                const auto child = *node->child(slot);
+                if (auto visited = walk_rows(child.page, child_height, depth + 1, child.live_rows);
+                    !visited) {
                     return visited;
                 }
             }
+        }
+        const auto reached = live_rows_ - before;
+        if ((expected_live && *expected_live != reached) ||
+            (node->live_rows() && *node->live_rows() != reached)) {
+            return page_error(ErrorCode::corruption, "paged row graph live count differs");
         }
         return {};
     }
@@ -129,6 +141,8 @@ class TableGraph {
         if (std::holds_alternative<RowTombstone>(entry.location)) {
             return {};
         }
+        // Strictly ordered unique RowIds bound the live count by the admitted high water.
+        ++live_rows_;
         const auto* location = std::get_if<RowRecordLocation>(&entry.location);
         if (!location) {
             if (!segment_) {
@@ -209,12 +223,14 @@ class TableGraph {
     std::optional<RowPageView> records_;
     std::optional<ColumnSegmentReader> segment_;
     std::uint64_t previous_row_{};
+    std::uint64_t live_rows_{};
 };
 
 class CatalogGraph {
   public:
-    CatalogGraph(const Anchor& anchor, const ReachablePageReader& reader) noexcept
-        : anchor_(anchor), read_(reader) {}
+    CatalogGraph(const Anchor& anchor, const ReachablePageReader& reader, TableReachabilityCache* cache,
+                 const ReachableTableReplay& replay) noexcept
+        : anchor_(anchor), read_(reader), cache_(cache), replay_(replay) {}
 
     [[nodiscard]] Result<void> walk(PageRef catalog) {
         if (catalog.is_null()) {
@@ -283,16 +299,72 @@ class CatalogGraph {
         if (!table) {
             return std::unexpected(table.error());
         }
-        const SchemaOwner owner{table->table_id, table->schema_version};
-        const auto schema = read_schema(table->schema, anchor_.identity, owner, kMaxSchemaBytes, read_);
+        if (cache_ && replay_) {
+            if (const auto* witness = cache_->find(anchor_, slot.descriptor, slot.table_id)) {
+                auto reused = replay_(*witness);
+                if (!reused) {
+                    return std::unexpected(std::move(reused.error()));
+                }
+                if (*reused) {
+                    return {};
+                }
+            }
+            if (table->row_id_high_water >= kTableWitnessMinimumRows) {
+                return capture_table(slot.descriptor, *table);
+            }
+        }
+        return walk_table_content(*table, read_);
+    }
+
+    [[nodiscard]] Result<void> walk_table_content(const TableDescriptor& table,
+                                                  const ReachablePageReader& reader) const {
+        const SchemaOwner owner{table.table_id, table.schema_version};
+        const auto schema = read_schema(table.schema, anchor_.identity, owner, kMaxSchemaBytes, reader);
         if (!schema) {
             return std::unexpected(schema.error());
         }
-        return TableGraph(anchor_, *table, *schema, read_).walk();
+        return TableGraph(anchor_, table, *schema, reader).walk();
+    }
+
+    [[nodiscard]] Result<void> capture_table(PageRef descriptor, const TableDescriptor& table) {
+        TableReachabilityCache::Witness witness{anchor_, descriptor, table.table_id, nullptr, 0, 0};
+        ReachablePageReader capture;
+        try {
+            witness.marks = std::make_unique_for_overwrite<TableReachabilityCache::Marks>();
+            capture = [&](PageRef ref, PageKind kind, std::span<std::byte> bytes) -> Result<void> {
+                if (auto loaded = read_(ref, kind, bytes); !loaded) {
+                    return loaded;
+                }
+                if (witness.marks) {
+                    if (witness.read_count == witness.marks->size() ||
+                        ref.id > std::numeric_limits<std::uint32_t>::max()) {
+                        witness.marks.reset();
+                    } else {
+                        (*witness.marks)[witness.read_count++] = static_cast<std::uint32_t>(ref.id);
+                    }
+                }
+                return {};
+            };
+        } catch (const std::bad_alloc&) {
+            // Optional witness allocation has no authority over the ordinary checked walk.
+            return walk_table_content(table, read_);
+        }
+        if (auto checked = walk_table_content(table, capture); !checked) {
+            return checked;
+        }
+        if (witness.marks) {
+            auto ids = std::span{*witness.marks}.first(witness.read_count);
+            std::ranges::sort(ids);
+            witness.unique_count = static_cast<std::size_t>(std::ranges::unique(ids).begin() - ids.begin());
+            cache_->remember(std::move(witness));
+        }
+        return {};
     }
 
     const Anchor& anchor_;
     const ReachablePageReader& read_;
+    TableReachabilityCache* cache_;
+    const ReachableTableReplay& replay_;
     TreeScratch<kMaxCatalogNameHeight> names_;
     std::size_t table_count_{};
     std::uint64_t high_water_{};
@@ -300,9 +372,40 @@ class CatalogGraph {
 
 } // namespace
 
+const TableReachabilityCache::Witness* TableReachabilityCache::find(const Anchor& owner, PageRef descriptor,
+                                                                    std::uint64_t table_id) const noexcept {
+    const auto found = std::ranges::find_if(witnesses_, [&](const auto& entry) {
+        return entry.marks && entry.descriptor == descriptor && entry.table_id == table_id &&
+               entry.owner.identity == owner.identity && entry.owner.generation <= owner.generation &&
+               entry.owner.high_water <= owner.high_water;
+    });
+    return found == witnesses_.end() ? nullptr : &*found;
+}
+
+void TableReachabilityCache::remember(Witness witness) noexcept {
+    const auto found = std::ranges::find(witnesses_, witness.table_id, &Witness::table_id);
+    if (found != witnesses_.end()) {
+        *found = std::move(witness);
+        return;
+    }
+    witnesses_[next_] = std::move(witness);
+    next_ = (next_ + 1) % witnesses_.size();
+}
+
+void TableReachabilityCache::invalidate(std::span<const std::uint64_t> reused) noexcept {
+    for (auto& witness : witnesses_) {
+        if (witness.marks && std::ranges::any_of(reused, [&](const auto id) {
+                return id == witness.descriptor.id || std::ranges::binary_search(witness.ids(), id);
+            })) {
+            witness = {};
+        }
+    }
+}
+
 Result<void> walk_reachable_content(const Anchor& anchor, const RootSet& roots,
-                                    const ReachablePageReader& read) try {
-    return CatalogGraph(anchor, read).walk(roots.catalog);
+                                    const ReachablePageReader& read, TableReachabilityCache* cache,
+                                    const ReachableTableReplay& replay) try {
+    return CatalogGraph(anchor, read, cache, replay).walk(roots.catalog);
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot inspect paged content reachability");

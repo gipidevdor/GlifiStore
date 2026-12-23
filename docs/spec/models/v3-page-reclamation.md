@@ -129,6 +129,15 @@ change under an admitted exclusive owner before arm. A successful proof
 has no authority to accept a different target credit or frame set, an
 earlier generation, a different RootSet or another native owner. External
 writes violating exclusive file ownership are outside that contract.
+
+[Incremental table reachability](v3-incremental-reachability.md) extends
+the live traversal with bounded exact-owner subgraph witnesses. Actual
+catalog and descriptor pages are reached on every maintenance call.
+Unchanged tables can contribute previously checked physical IDs and their
+original logical read count. A durable overwritten address invalidates
+intersecting witnesses; raw commit and complete recovery independently
+traverse the actual graph. The selected address sequence and protected
+horizon retain the same contract.
 The optimization eliminates a redundant physical read of immutable
 bytes, including an I/O failure that could occur solely during that
 unperformed read. The initial reached read still propagates its actual

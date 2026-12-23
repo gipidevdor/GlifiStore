@@ -1,0 +1,63 @@
+{
+  "binaries": {
+    "prior": {
+      "path": "/private/var/tmp/glifistore-next-arch.uDrzs7/prior-cold-writer-probe",
+      "sha256": "3b9e6fdc13528597a822f548b92a991606038228d56b28c2000318620912cd08",
+      "linked": "/private/var/tmp/glifistore-next-arch.uDrzs7/prior-cold-writer-probe:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    "candidate": {
+      "path": "/private/var/tmp/glifistore-next-arch.uDrzs7/candidate-cold-writer-probe",
+      "sha256": "8dbfe250c7e7d015a712c8d323fc038c623f2c96507e5edc658022921ef9e301",
+      "linked": "/private/var/tmp/glifistore-next-arch.uDrzs7/candidate-cold-writer-probe:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    }
+  },
+  "contract": {
+    "path": "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-group-cow-2026-12-22/group_cow_campaign.py",
+    "sha256": "72ff962cc3344ef52d8813ce2e919f967678345b754e443609b9fc898ccee32e"
+  },
+  "probe": {
+    "path": "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-group-cow-2026-12-22/group_cow_probe.cpp",
+    "sha256": "b4179fc07c72bd896a863da3b636206e987deb4ae45236f7cadc275e88e7f104"
+  },
+  "runner": {
+    "path": "/private/var/tmp/glifistore-next-arch.uDrzs7/cold-writer-campaign.py",
+    "sha256": "cdbb2f1023a76a1080037f58581c88bba04e42674e474024c8b180057f8f5b29"
+  },
+  "native_architecture": "arm64",
+  "os": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91",
+  "hardware_model": "Mac16,3",
+  "processor": "Apple M4",
+  "memory_bytes": 17179869184,
+  "logical_cpus": 10,
+  "compiler": "Apple clang version 21.0.0 (clang-2100.5.3.3)\nTarget: arm64-apple-darwin27.3.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "profiles": [
+    [
+      10000,
+      64,
+      1
+    ],
+    [
+      10000,
+      64,
+      8
+    ],
+    [
+      100000,
+      64,
+      1
+    ],
+    [
+      100000,
+      64,
+      8
+    ]
+  ],
+  "repeats": 5,
+  "arms": [
+    "prior-ordinary",
+    "candidate-ordinary",
+    "prior-group-cow",
+    "candidate-group-cow",
+    "reference"
+  ]
+}

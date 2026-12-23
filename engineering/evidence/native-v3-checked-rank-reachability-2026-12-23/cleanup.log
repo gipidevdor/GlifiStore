@@ -1,0 +1,19 @@
+Cleanup of temporary build trees, detached prior-source worktree, reconstructs and test artifacts.
+Temporary workspace allocated bytes: 4520554496
+reconstruction allocated bytes: 67104768
+final-reconstruction allocated bytes: 67104768
+offline-reconstruction allocated bytes: 67104768
+retired_campaign allocated bytes: 1327104
+supplemental_fuzz_corpus allocated bytes: 737280
+ordinary_fuzz_corpus allocated bytes: 1191936
+interrupted_paired_run allocated bytes: 503808
+Measured cumulative removed allocation: 4725628928 bytes (4.401 GiB).
+Filesystem before:
+Filesystem   1024-blocks      Used Available Capacity iused      ifree %iused  Mounted on
+/dev/disk3s5   482797652 199953012 257993780    44% 2718141 2579937800    0%   /System/Volumes/Data
+Filesystem after:
+Filesystem   1024-blocks      Used Available Capacity iused      ifree %iused  Mounted on
+/dev/disk3s5   482797652 195531824 262414968    43% 2709623 2624149680    0%   /System/Volumes/Data
+Retained worktrees:
+/Users/gpicchiarelli/Documents/GlifiStore 4cf2405 [main]
+Retained generated Doxygen site and active dependencies.

@@ -249,6 +249,14 @@ class CatalogWriter {
         return std::move(images_);
     }
 
+    void remember_ranked_directory(std::uint64_t table, paged::PageRef directory, bool complete) {
+        ranked_directories_.push_back({table, directory, complete});
+    }
+
+    [[nodiscard]] std::vector<PagedDirectoryRankCandidate> release_ranked_directories() & noexcept {
+        return std::move(ranked_directories_);
+    }
+
     const paged::Identity identity;
     const std::uint64_t generation;
 
@@ -283,6 +291,7 @@ class CatalogWriter {
 
     const paged::PageRef base_root_;
     const paged::AnchorMode base_mode_;
+    std::vector<PagedDirectoryRankCandidate> ranked_directories_;
     const std::span<const std::uint64_t> credits_;
     const std::optional<paged::PageRef> reusable_root_;
     const std::uint64_t base_high_water_;
@@ -326,7 +335,7 @@ template <typename Item, typename Measure>
 template <typename Child, typename MeasureBranch, typename EncodeBranch, typename Promote>
     requires std::invocable<MeasureBranch&, const Child&> &&
              std::invocable<EncodeBranch&, paged::PageRef, std::uint8_t, std::span<const Child>> &&
-             std::invocable<Promote&, const Child&, paged::PageRef>
+             std::invocable<Promote&, std::span<const Child>, paged::PageRef>
 [[nodiscard]] Result<paged::PageRef> write_branches(CatalogWriter& writer, std::vector<Child> level,
                                                     std::size_t available, std::uint8_t max_height,
                                                     MeasureBranch&& measure_branch,
@@ -348,7 +357,7 @@ template <typename Child, typename MeasureBranch, typename EncodeBranch, typenam
             if (!page) {
                 return page;
             }
-            upper.push_back(promote(children.front(), *page));
+            upper.push_back(promote(children.first(*count), *page));
             children = children.subspan(*count);
         }
         level.swap(upper);
@@ -378,8 +387,9 @@ write_tree(CatalogWriter& writer, std::span<const Entry> leaves, std::size_t hea
         level.push_back(first(leaves.front(), *page));
         leaves = leaves.subspan(*count);
     }
-    return write_branches(writer, std::move(level), available, max_height, measure_branch, encode_branch,
-                          promote);
+    return write_branches(
+        writer, std::move(level), available, max_height, measure_branch, encode_branch,
+        [&](std::span<const Child> group, paged::PageRef page) { return promote(group.front(), page); });
 }
 
 /// Writes schema chunks backward so each page can name its successor.
@@ -578,14 +588,21 @@ class RowDirectoryBuilder {
                 return std::unexpected(std::move(leaf.error()));
             }
         }
-        return write_branches(
+        auto root = write_branches(
             writer_, std::move(level_), paged::kPagePayloadBytes - paged::kRowDirectoryHeaderBytes,
             paged::kMaxRowDirectoryHeight,
-            [](const auto&) -> Result<std::size_t> { return paged::kRowDirectoryBranchEntryBytes; },
+            [](const auto&) -> Result<std::size_t> { return paged::kCountedRowDirectoryBranchEntryBytes; },
             [&](auto ref, auto height, auto group) {
-                return paged::encode_row_directory_branch(ref, writer_.identity, table_, height, group);
+                return paged::encode_row_directory_branch(ref, writer_.identity, table_, height, group, true);
             },
-            [](const auto& child, auto page) { return paged::RowDirectoryChild{child.minimum, page}; });
+            [](auto group, auto page) {
+                return paged::RowDirectoryChild{group.front().minimum, page,
+                                                paged::row_directory_child_total(group)};
+            });
+        if (root) {
+            writer_.remember_ranked_directory(table_, *root, true);
+        }
+        return root;
     }
 
   private:
@@ -597,7 +614,8 @@ class RowDirectoryBuilder {
         if (!page) {
             return std::unexpected(page.error());
         }
-        level_.push_back({entries_.front().row_id, *page});
+        level_.push_back({entries_.front().row_id, *page,
+                          paged::row_directory_live_rows(std::span(entries_).first(count_))});
         count_ = 0;
         return {};
     }
@@ -740,8 +758,8 @@ write_ordered_bigint_index(CatalogWriter& writer, paged::PrimaryIndexBinding bin
             }
             return paged::encode_primary_index_branch(ref, writer.identity, binding, height, children);
         },
-        [](const BigintIndexFence& first, paged::PageRef page) {
-            return BigintIndexFence{first.minimum, page};
+        [](std::span<const BigintIndexFence> group, paged::PageRef page) {
+            return BigintIndexFence{group.front().minimum, page};
         });
 }
 
@@ -1431,8 +1449,8 @@ write_consolidated_descriptor(CatalogWriter& writer, std::string_view name, cons
     const auto per_record = paged::kRowPageSlotBytes + paged::inline_bigint_row_extent(columns);
     const auto records_per_page = (paged::kPagePayloadBytes - paged::kRowPageHeaderBytes) / per_record;
     const auto records = 1 + (rows - 1) / records_per_page;
-    const auto directory =
-        fixed_tree_pages(rows, paged::kMaxRowDirectoryLeafEntries, paged::kMaxRowDirectoryBranchEntries);
+    const auto directory = fixed_tree_pages(rows, paged::kMaxRowDirectoryLeafEntries,
+                                            paged::kMaxCountedRowDirectoryBranchEntries);
     auto index = std::size_t{0};
     if (std::ranges::any_of(table.columns, &Column::primary_key)) {
         index = fixed_tree_pages(rows, paged::kMaxBigintPrimaryIndexLeafEntries,
@@ -2630,7 +2648,7 @@ plan_catalog_paged_delete(const paged::File& file, std::shared_ptr<const paged::
     const auto retained = selection->visited - selection->affected;
     const bool rewrite = selection->affected != 0 || segmented;
     const auto directory_frames = rewrite ? fixed_tree_pages(retained, paged::kMaxRowDirectoryLeafEntries,
-                                                             paged::kMaxRowDirectoryBranchEntries)
+                                                             paged::kMaxCountedRowDirectoryBranchEntries)
                                           : std::size_t{0};
     // At least the descriptor, name leaf, identity and root images follow the directory.
     if (auto admitted = writer.admit_minimum(directory_frames + 4); !admitted) {
@@ -3542,6 +3560,7 @@ struct TableReplacement {
 struct SparseTableReplacement {
     paged::Anchor target;
     PagedCatalogImages images;
+    paged::PageRef directory{};
 };
 
 [[nodiscard]] Result<std::optional<SparseTableReplacement>>
@@ -3567,6 +3586,7 @@ write_replacement_table(CatalogWriter& writer, const TableReplacement& replaceme
         auto descriptor = previous->table;
         descriptor.advance_layout_revision(writer.generation);
         descriptor.consolidated_rows = source.row_count;
+        writer.remember_ranked_directory(table_id, descriptor.row_directory, false);
         return write_descriptor(writer, source.name, descriptor);
     }
     const paged::SchemaOwner owner{table_id, previous ? previous->table.schema_version : 1};
@@ -3896,7 +3916,7 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
             minimum = *total;
         }
         const auto directory = fixed_tree_pages(write.row_count, paged::kMaxRowDirectoryLeafEntries,
-                                                paged::kMaxRowDirectoryBranchEntries);
+                                                paged::kMaxCountedRowDirectoryBranchEntries);
         constexpr auto slots =
             (paged::kPagePayloadBytes - paged::kRowPageHeaderBytes) / paged::kRowPageSlotBytes;
         const auto records = write.row_count == segment ? 0 : 1 + (write.row_count - segment - 1) / slots;
@@ -3928,7 +3948,9 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
                 return std::unexpected(std::move(sparse.error()));
             }
         } else if (*sparse) {
-            return PagedCatalogCommitPlan(file, *base, (**sparse).target, std::move((**sparse).images));
+            return PagedCatalogCommitPlan(
+                file, *base, (**sparse).target, std::move((**sparse).images), {},
+                {{replacements.front().previous->table_id, (**sparse).directory, false}});
         }
     }
     if (replacements.size() == 1 && replacements.front().previous && !writes.front().sparse_updates.empty()) {
@@ -3938,7 +3960,9 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
                 return std::unexpected(std::move(sparse.error()));
             }
         } else if (*sparse) {
-            return PagedCatalogCommitPlan(file, *base, (**sparse).target, std::move((**sparse).images));
+            return PagedCatalogCommitPlan(
+                file, *base, (**sparse).target, std::move((**sparse).images), {},
+                {{replacements.front().previous->table_id, (**sparse).directory, false}});
         }
     }
     if (replacements.size() == 1 && replacements.front().previous &&
@@ -3949,7 +3973,9 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
                 return std::unexpected(std::move(sparse.error()));
             }
         } else if (*sparse) {
-            return PagedCatalogCommitPlan(file, *base, (**sparse).target, std::move((**sparse).images));
+            return PagedCatalogCommitPlan(
+                file, *base, (**sparse).target, std::move((**sparse).images), {},
+                {{replacements.front().previous->table_id, (**sparse).directory, false}});
         }
     }
     CatalogWriter writer(*base, roots, file.reusable_root_destination(), limits,
@@ -3987,7 +4013,9 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
     if (!target) {
         return std::unexpected(std::move(target.error()));
     }
-    return PagedCatalogCommitPlan(file, *base, *target, std::move(writer).release_images(), constructions);
+    auto ranked_directories = writer.release_ranked_directories();
+    return PagedCatalogCommitPlan(file, *base, *target, std::move(writer).release_images(), constructions,
+                                  std::move(ranked_directories));
 } catch (const std::bad_alloc&) {
 
     return paged::page_error(ErrorCode::limit, "cannot allocate paged table replacement publication");
@@ -4058,7 +4086,7 @@ Result<PagedCatalogCommitPlan> plan_catalog_paged_insert(const paged::File& file
         added_rows == 1 && roots.credit_count == 0
             ? std::size_t{1}
             : fixed_tree_pages(existing_rows + added_rows, paged::kMaxRowDirectoryLeafEntries,
-                               paged::kMaxRowDirectoryBranchEntries);
+                               paged::kMaxCountedRowDirectoryBranchEntries);
     // At least the descriptor, name leaf, identity and root images follow the row and directory pages.
     if (auto admitted = writer.admit_minimum(5 + (added_rows - 1) / slots + directory_frames); !admitted) {
         return std::unexpected(std::move(admitted.error()));
@@ -4149,7 +4177,7 @@ plan_catalog_paged_update(const paged::File& file, std::shared_ptr<const paged::
                      (paged::kPagePayloadBytes - paged::kRelativeRowPageHeaderBytes) / row_bytes);
         minimum += 1 + (selection.rewritten - 1) / slots +
                    fixed_tree_pages(selection.visited, paged::kMaxRowDirectoryLeafEntries,
-                                    paged::kMaxRowDirectoryBranchEntries);
+                                    paged::kMaxCountedRowDirectoryBranchEntries);
     }
     if (auto admitted = writer.admit_minimum(minimum); !admitted) {
         return std::unexpected(std::move(admitted.error()));
@@ -4293,17 +4321,19 @@ constexpr auto kSparseCatalogImages = static_cast<std::size_t>(paged::kMaxCatalo
 constexpr auto kSparseAppendImages =
     1 + paged::kMaxRowDirectoryAppendImages + paged::kMaxPrimaryIndexInsertImages + kSparseCatalogImages + 2;
 
-[[nodiscard]] Result<SparseTableReplacement> finish_point_replacement(
-    const paged::Anchor& base, const paged::RootSet& roots, const PagedPrimaryReadWitness& existing,
-    const paged::CatalogRowRevisionPlan& catalog, std::span<const paged::PageRef> available,
-    std::vector<paged::PageImage> images, std::optional<paged::PageRef> reusable_root) {
+[[nodiscard]] Result<SparseTableReplacement>
+finish_point_replacement(const paged::Anchor& base, const paged::RootSet& roots,
+                         const PagedPrimaryReadWitness& existing,
+                         const paged::CatalogRowRevisionPlan& catalog,
+                         std::span<const paged::PageRef> available, std::vector<paged::PageImage> images,
+                         std::optional<paged::PageRef> reusable_root, paged::PageRef directory) {
     auto identity = existing.catalog;
     identity.names = catalog.catalog;
     auto target = finish_sparse_catalog(base, roots, identity, available, images, reusable_root);
     if (!target) {
         return std::unexpected(std::move(target.error()));
     }
-    return SparseTableReplacement{*target, std::move(images)};
+    return SparseTableReplacement{*target, std::move(images), directory};
 }
 
 /// Keep the predecessor primary index and segment, copying only the checked locator and name paths.
@@ -4340,7 +4370,7 @@ stage_checked_point_update(const paged::File& file, const paged::Anchor& base, c
     std::ranges::move(catalog->images, std::back_inserter(images));
     return finish_point_replacement(base, roots, existing, *catalog,
                                     tail->subspan(directory_frames + catalog_frames), std::move(images),
-                                    reusable_root);
+                                    reusable_root, directory->directory_root);
 }
 
 enum class SparseSplit { packed, balanced };
@@ -4351,7 +4381,8 @@ template <typename Child, typename Item, typename Key, typename Encode>
              std::invocable<Encode&, paged::PageRef, std::span<const Item>>
 [[nodiscard]] Result<std::vector<Child>>
 write_sparse_groups(CatalogWriter& writer, std::span<const Item> entries, std::size_t capacity,
-                    std::size_t minimum, SparseSplit split, Key&& key, Encode&& encode) {
+                    std::size_t minimum, SparseSplit split, Key&& key, Encode&& encode,
+                    bool counted = false) {
     std::vector<Child> result;
     result.reserve(entries.empty() ? 0 : 1 + (entries.size() - 1) / capacity);
     while (!entries.empty()) {
@@ -4370,7 +4401,19 @@ write_sparse_groups(CatalogWriter& writer, std::span<const Item> entries, std::s
         if (!page) {
             return std::unexpected(std::move(page.error()));
         }
-        result.push_back({std::invoke(key, entries.front()), *page});
+        if constexpr (std::same_as<Child, paged::RowDirectoryChild>) {
+            const auto group = entries.first(count);
+            const auto live = [&]() -> std::optional<std::uint64_t> {
+                if constexpr (std::same_as<Item, paged::RowDirectoryEntry>) {
+                    return paged::row_directory_live_rows(group);
+                } else {
+                    return counted ? paged::row_directory_child_total(group) : std::nullopt;
+                }
+            }();
+            result.push_back({std::invoke(key, entries.front()), *page, live});
+        } else {
+            result.push_back({std::invoke(key, entries.front()), *page});
+        }
         entries = entries.subspan(count);
     }
     return result;
@@ -4409,9 +4452,9 @@ class SparseDirectoryRewrite {
             })) {
             return paged::page_error(ErrorCode::corruption, "paged sparse directory replacement differs");
         }
-        auto level = table_.row_directory.is_null()
-                         ? leaf(nullptr, edits)
-                         : rewrite(table_.row_directory, edits, std::nullopt, std::nullopt, std::nullopt, 0);
+        auto level = table_.row_directory.is_null() ? leaf(nullptr, edits)
+                                                    : rewrite(table_.row_directory, edits, std::nullopt,
+                                                              std::nullopt, std::nullopt, std::nullopt, 0);
         if (!level) {
             return std::unexpected(std::move(level.error()));
         }
@@ -4428,13 +4471,16 @@ class SparseDirectoryRewrite {
         if (level->size() == 1) {
             return level->front().page;
         }
-        if (root_height_ == paged::kMaxRowDirectoryHeight ||
-            level->size() > paged::kMaxRowDirectoryBranchEntries) {
+        const auto counted = paged::row_directory_child_total(*level).has_value();
+        const auto capacity =
+            counted ? paged::kMaxCountedRowDirectoryBranchEntries : paged::kMaxRowDirectoryBranchEntries;
+        if (root_height_ == paged::kMaxRowDirectoryHeight || level->size() > capacity) {
             return plan_limit();
         }
         return writer_.append([&](paged::PageRef ref) {
             return paged::encode_row_directory_branch(ref, base_.identity, table_.table_id,
-                                                      static_cast<std::uint8_t>(root_height_ + 1), *level);
+                                                      static_cast<std::uint8_t>(root_height_ + 1), *level,
+                                                      counted);
         });
     }
 
@@ -4442,7 +4488,8 @@ class SparseDirectoryRewrite {
     [[nodiscard]] Result<Children> rewrite(paged::PageRef ref, std::span<const SparseDirectoryEdit> edits,
                                            std::optional<std::uint8_t> height,
                                            std::optional<std::uint64_t> lower,
-                                           std::optional<std::uint64_t> upper, std::size_t depth) {
+                                           std::optional<std::uint64_t> upper,
+                                           std::optional<std::uint64_t> expected_count, std::size_t depth) {
         if (depth > paged::kMaxRowDirectoryHeight || edits.empty() || !paged::valid_content_ref(base_, ref) ||
             !displaced_.insert(ref.id).second) {
             return paged::page_error(ErrorCode::corruption, "paged sparse directory path escapes its base");
@@ -4459,6 +4506,9 @@ class SparseDirectoryRewrite {
             edits.front().replacement.row_id < node->minimum() ||
             (upper && (node->maximum_fence() >= *upper || edits.back().replacement.row_id >= *upper))) {
             return paged::page_error(ErrorCode::corruption, "paged sparse directory fence differs");
+        }
+        if (expected_count && node->live_rows() != expected_count) {
+            return paged::page_error(ErrorCode::corruption, "paged sparse directory child count differs");
         }
         if (depth == 0) {
             root_height_ = node->height();
@@ -4543,7 +4593,7 @@ class SparseDirectoryRewrite {
                 children.push_back(child);
             } else {
                 auto revised = rewrite(child.page, selected, static_cast<std::uint8_t>(node.height() - 1),
-                                       child.minimum, end, depth + 1);
+                                       child.minimum, end, child.live_rows, depth + 1);
                 if (!revised) {
                     return std::unexpected(std::move(revised.error()));
                 }
@@ -4558,12 +4608,14 @@ class SparseDirectoryRewrite {
         if (!edits.empty()) {
             return paged::page_error(ErrorCode::corruption, "paged sparse directory omits its edited child");
         }
-        return write_sparse_groups<Child>(writer_, std::span<const Child>{children},
-                                          paged::kMaxRowDirectoryBranchEntries, 2, SparseSplit::packed,
-                                          &Child::minimum, [&](paged::PageRef ref, auto group) {
-                                              return paged::encode_row_directory_branch(
-                                                  ref, base_.identity, table_.table_id, node.height(), group);
-                                          });
+        return write_sparse_groups<Child>(
+            writer_, std::span<const Child>{children}, node.branch_capacity(), 2, SparseSplit::packed,
+            &Child::minimum,
+            [&](paged::PageRef ref, auto group) {
+                return paged::encode_row_directory_branch(ref, base_.identity, table_.table_id, node.height(),
+                                                          group, node.counted_branch());
+            },
+            node.counted_branch());
     }
 
     CatalogWriter& writer_;
@@ -4927,7 +4979,7 @@ try_sparse_update_batch(const paged::File& file, const paged::RootEpoch& latest,
     if (!target) {
         return std::unexpected(std::move(target.error()));
     }
-    return SparseTableReplacement{*target, std::move(writer).release_images()};
+    return SparseTableReplacement{*target, std::move(writer).release_images(), descriptor.row_directory};
 }
 
 /// Publish the bounded original/current identity changes, sharing all untouched paths.
@@ -5069,7 +5121,7 @@ try_sparse_net_batch(const paged::File& file, const paged::RootEpoch& latest,
     if (!target) {
         return std::unexpected(std::move(target.error()));
     }
-    return SparseTableReplacement{*target, std::move(writer).release_images()};
+    return SparseTableReplacement{*target, std::move(writer).release_images(), descriptor.row_directory};
 }
 
 /// Append one record, then copy both right edges before installing their new descriptor.
@@ -5123,7 +5175,7 @@ stage_checked_point_append(const paged::Anchor& base, const paged::RootSet& root
     std::ranges::move(index->images, std::back_inserter(images));
     std::ranges::move(catalog->images, std::back_inserter(images));
     return finish_point_replacement(base, roots, existing, *catalog, available, std::move(images),
-                                    reusable_root)
+                                    reusable_root, directory->directory_root)
         .transform([](auto&& plan) { return std::optional{std::move(plan)}; });
 }
 
@@ -5182,7 +5234,7 @@ stage_checked_point_erase(const paged::File& file, const paged::Anchor& base, co
     std::ranges::move((**index).images, std::back_inserter(images));
     std::ranges::move(catalog->images, std::back_inserter(images));
     return finish_point_replacement(base, roots, existing, *catalog, available, std::move(images),
-                                    reusable_root)
+                                    reusable_root, directory->directory_root)
         .transform([](auto&& plan) { return std::optional{std::move(plan)}; });
 }
 
@@ -5214,7 +5266,7 @@ try_sparse_table_replacement(const paged::File& file, const paged::RootEpoch& la
         if (!target) {
             return std::unexpected(std::move(target.error()));
         }
-        return SparseTableReplacement{*target, std::move(writer).release_images()};
+        return SparseTableReplacement{*target, std::move(writer).release_images(), descriptor.row_directory};
     }
     if (!replacement.primary || source.columns.size() > kMaxPagedPrimaryPointColumns) {
         return std::nullopt;

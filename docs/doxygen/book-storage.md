@@ -132,6 +132,12 @@ calculation only when it establishes the complete live sequence of the
 specific generation. Resident paths with fragmented identities use a
 validated run mapping between ordinals and RowIds.
 
+A checked counted directory can additionally establish the live encounter
+rank of a fragmented RowId. Its coordinate is the number of live identities
+strictly below that RowId in the exact retained generation. Tombstones
+contribute zero and neither their version nor the high-water mark by itself
+establishes a live ordinal.
+
 ### A checked directory entry
 
 Directory leaves use ascending positive RowIds. Branch lower fences direct
@@ -173,12 +179,55 @@ For a payload capacity P = 16,320 bytes and a 16-byte directory prefix,
 the original capacity is floor((P − 16) / 48) = 339 entries. The compact
 capacity is floor((P − 16) / 33) = 494 entries. A densely packed tree
 of one million live entries requires 2,025 compact leaves, compared with
-2,950 legacy leaves, excluding branch levels. Branch entries remain
-24 bytes, so their maximum is 679. The builder retains one bounded
-leaf buffer. A point modification copies a checked leaf and its affected
-ancestors. A page access still entails full validation, including linear entry
-verification before binary search. The current decoder supports both
-leaf representations within the same tree.
+2,950 legacy leaves, excluding branch levels. Historical mode-0 branch
+entries retain their 24-byte extent and maximum fanout of 679. Complete
+canonical directory construction now emits mode-2 counted branches. The
+builder retains one bounded leaf buffer. A point modification copies a
+checked leaf and its affected ancestors. A page access still entails full
+validation, including linear entry verification before binary search. The
+decoder supports both leaf representations within the same tree.
+
+### Counted branches and the live-rank invariant
+
+Mode 2 adds an eight-byte inclusive cumulative live count to each existing
+branch entry. The 32-byte entry binds the lower fence, complete qualified
+child reference and the sum of live cardinalities through that child.
+Its maximum fanout is floor((P − 16) / 32) = 509. The compact leaf stays
+at 494 entries. One million live rows require four counted branches above
+the compact leaves and one root, compared with three uncounted branches
+and one root. The full dense construction therefore adds one 16 KiB page
+without changing the two internal levels.
+
+The exact count of a leaf is the number of checked non-tombstone entries.
+For ordered disjoint child intervals, a branch count is the sum of child
+counts. If a checked lookup traverses child j at a counted branch, the
+sum through its preceding child is the number of live entries preceding
+the entire selected subtree. Add that prefix at each descent and the
+number of live preceding entries within the reached leaf. The result is
+the exact zero-based live rank for the selected identity.
+
+The encoded prefix must be nondecreasing, fit the proven child identity
+interval and compose with the actual checked children. A zero-live child
+may repeat the preceding prefix. A plausible root total can coexist with
+incorrect siblings, so exact cardinality requires complete qualified
+directory verification. A successful checked census can establish this
+proof under the exact native file owner and registered RootEpoch. A
+canonical construction and its checked publication lineage may supply
+the corresponding successor proof. A reached lookup still verifies the
+directory reference, selected child, RowId, count and row witness. A
+missing proof retains the ordinary lookup and statement path. Append,
+erasure, replacement and bounded path unions preserve the reached branch
+mode and its exact live-count change. Existing mode-0 branches continue to
+decode and retain their encoding through partial copies.
+
+An admitted row-backed unary BIGINT exact-hit UPDATE can use that rank to
+settle the work of preceding rows without traversing unrelated row payloads.
+The bounded primary-key interval route also checks the increasing live
+ranks of its matching rows before settling their encounter-order work.
+General gapped segment placement, ordinal-select pagination and persistent
+secondary or composite index geometry remain open.
+[ADR 0091](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0091-v3-counted-row-directory.md) ·
+[Order-statistic directory model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-order-statistic-row-directory.md).
 
 Sources and refinement details are in the
 [catalog tree model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-catalog-name-tree.md),
@@ -546,6 +595,18 @@ and checks adjacent keys by the same typed comparator. Duplicate detection, fram
 part of the writer cost. A composite primary key stores its declared
 tuple order in the schema. The compound-key verifier applies this order
 during writes and physical validation.
+
+Cold native catalog verification retains at most one checked unary BIGINT
+index page per active lookup depth. Each row still proves its membership
+through the ordinary checked point lookup and settles the same logical
+page-read charge. The admitted exact monotone sequence can additionally
+demonstrate coverage of every index leaf slot, completing index closure
+within the original census. A speculative coverage decline retains the
+ordinary final index walk. External and other key carriers follow their
+ordinary validation contracts. The refinement removes repeated physical
+read and body-validation work under one immutable owner. It preserves
+the complete row and locator checks and the durable index format.
+[Checked catalog census](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-catalog-census-reuse.md).
 
 See the [index model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3_primary_index.md),
 [ordered index construction](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-ordered-primary-index-build.md)
@@ -992,6 +1053,22 @@ a reclamation WAL. Successful maintenance publishes the logical catalog
 with additional allocator credits while preserving the committed
 high-water mark.
 
+The exclusive native file owner can also retain four bounded table
+subgraph witnesses through disjoint successful publications. Each witness
+is created by a complete typed table walk and records the exact file and
+qualified table descriptor, physical IDs reached below the descriptor and
+the original logical read count. A subsequent maintenance operation
+checks the actual catalog and descriptor edges and the current root and
+credit exclusions. An exact unchanged witness contributes its complete
+occupied set and its original logical page-read charge. A publication
+that replaces a cached physical address invalidates every intersecting
+witness before target adoption. Missing, invalidated, oversized or
+otherwise unadmitted witnesses require the ordinary independent typed walk.
+The proof never crosses a native owner lifetime or recovery, and raw
+maintenance submissions retain the ordinary graph check.
+[ADR 0092](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0092-v3-incremental-reachability.md) ·
+[Incremental reachability model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-incremental-reachability.md).
+
 The current profile bounds maintenance to 67,108,864 physical page IDs
 and 4,194,304 checked page reads. For H at most 131,072, one 16 KiB
 bitmap covers the address domain. Larger extents use at most 16
@@ -1000,7 +1077,11 @@ processing. Each staged ID page is written and read once. The
 private census file is limited to 16 MiB, with up to 256 KiB of
 append windows, 512 KiB of bitmap and one 16 KiB transfer page,
 apart from the typed graph traversal. This bounds the auxiliary space independently of a bitmap covering
-the complete physical address space. Reclamation and future reusable-space and
+the complete physical address space. Optional unchanged-table witnesses
+are independently capped at 32,768 successful reads per witness, with
+four retained 128 KiB address arrays and one additional capture. Their
+capture is admitted for tables with RowId high water of at least 4,096.
+Reclamation and future reusable-space and
 retirement trees have different operational profiles. General
 automatic reclamation and extent compaction remain open.
 
@@ -1067,10 +1148,13 @@ subject to explicit ceilings.
 | Decode one row of C cells and L copied variable bytes | O(C + L + PB), with P reached pages | Owning row, checked page scratch, bounded overflow window. |
 | Dense direct column projection after shape admission | O(K) lane reconstruction for K requested ordinals | Checked group or row carrier and output. Account separately for full page checks. |
 | Indexed hit | Tree-node checks and typed comparison bytes, including external key reads, plus selected row | One index path traversal, directory traversal, reached value pages and bounded fence scratch. |
+| Counted directory live rank, verified owner | Reached branch and leaf validation plus prefix accumulation | A bounded checked directory path and constant rank accumulators; complete cold proof remains a separate cost. |
+| Monotone unary BIGINT catalog census, R live rows, I index pages | Complete row checks and ordinary logical lookup; native index closure reads O(I) pages | At most 33 checked path images. A coverage decline can require the ordinary final full index walk. |
 | Complete table rewrite of R rows and C columns | At least Ω(RC + L) for full row data including L variable bytes | Bounded streaming owner, active row, private spool and key proof. An inversion can require sorted runs and merges. |
 | Copy-on-write point path | Reached tree and page checks plus O(FB) frame preparation and transfer for F changed path/record images | Bounded path and row scratch, immutable old page references, complete successor frames. |
 | Commit or admitted full redo | O(FB) byte work | Logical redo extent 160 + 16,408F, bounded ordinary or compact resident framing, large staging windows and prepared image owner. |
 | Explicit reclamation census | O(R + ceil(A/64) + C_r log(1 + C_r)) census work for R reached references, A initialized band addresses and C_r credits | Bounded census scratch and graph read budget. Typed graph traversal, checks and WAL are additional. |
+| Reused unchanged-table census, U distinct addresses and C credit exclusions | O(U + C log(1 + U)) set union and exclusions, with the original logical read count | Four bounded owner-local subgraph witnesses; ordinary catalog checks and new or invalidated subgraphs remain in the census. |
 
 The persistent graph can grow across generations as readers and allocation
 constraints retain old pages. File extent, process RSS, operating-system
@@ -1226,7 +1310,7 @@ retains the independent reconstruction and native resource evidence.
 
 ### Dedicated COW and incremental placement observations
 
-The latest optional COW campaign compares ordinary and intent modes
+The 22 December dedicated optional COW campaign compares ordinary and intent modes
 on the preceding and candidate native Release source, separately
 from the ordinary system profile. In the 1,000,000 × 30 fixture the
 non-timed I/O witness records the same main-file transfer of
@@ -1255,11 +1339,78 @@ includes clean/small controls, independent verification of group
 identities and all reopened cells, and the limitations of sparse
 updates across mixed-prefix placement.
 
+### Current checked-census, rank and reuse observations
+
+The 23 December [qualification record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md)
+contains 715 accepted timings across the ordinary system matrix and the
+four dedicated cold-writer, reclamation, packed JOIN and counted-rank
+campaigns. The paired predecessor is
+`4cf2405963b5f9bee1638f368d498d20704279dd`. The measured candidate source
+manifest SHA-256 is
+`e09013a0a47f134c63c341ff4b1ebe2ed74ae6a97ca7031f5c4db53e9e0fe2a8`.
+All ordinary system profiles preserve their prior logical inputs and
+durability boundaries. The previous group's 930 accepted timings and six
+separate COW protocol witnesses retain their original source identities in
+the distinct [22 December group/COW record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/README.md).
+The older [durable-prefix record](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/README.md)
+is archived at its immutable revision.
+
+The [cold census witness](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/cold-census-read-witness.log)
+checks 2,048 sorted keys over four index pages. Its ordinary path requests
+4,100 physical index reads, and its admitted checked census requests four.
+The first SQL preparation requests six. Reverse encounter order requests
+eight index reads during the census and retains the final complete index
+walk. The same logical read quota and reached row/key checks remain
+authoritative. The 100k eight-writer group+COW preparation first-round
+median decreases from 818.365 to 20.378 ms. The matched complete operation
+rate increases from 69.91 to 544.31 operations/s, compared with 249.77 for
+the reference. Every arm retains its durable publication and final
+checkpoint contract. The cold path still accounts for every reached row
+and index slot. General incrementally maintained persistent catalog extent
+authentication remains open.
+
+The [counted-rank comparison](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/rank-results.md)
+checks variable-work UPDATE on warm owners with five pre-established
+tombstones and three nonnullable BIGINT columns. Each observation contains
+four point and four short-range operations. Each operation begins a
+transaction and completes a durable commit and explicit checkpoint. The
+reopened relation is independently checked in bounded key windows. The
+following medians distinguish preparation per operation from the total
+time of the four operations of that shape.
+
+| Input rows and shape | Preparation before → after (ms) | Four-operation total before → after (ms) | External reference total (ms) |
+| --- | ---: | ---: | ---: |
+| 100k, point | 45.680 → 0.091 | 235.313 → 46.018 | 47.963 |
+| 100k, range | 64.034 → 0.174 | 450.763 → 47.870 | 48.010 |
+| 1M, point | 460.006 → 0.101 | 1,947.637 → 44.995 | 46.790 |
+| 1M, range | 636.942 → 0.220 | 3,986.541 → 45.922 | 48.013 |
+
+For the million-row range shape, the attributed written bytes decrease
+from 1,172,996,096 to 737,280, compared with 114,688 reference bytes.
+The candidate peak RSS is 14.438 MiB compared with 9.359 MiB for the
+reference, including seed and timed phases. These observations concern the
+admitted rank proof and mutation profile; other file modes, the cold
+proof and general predicate validation retain their own costs.
+
+The [incremental reclamation comparison](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/reclamation-results.md)
+compares identical durable input images. At 999,999 rows with 30 columns,
+the first census median changes from 398.238 to 392.235 ms. After a
+disjoint auxiliary-table mutation the second census changes from 392.098
+to 13.655 ms, with 73 reclaimed pages in each case. Its separate native
+I/O witness reduces requested reads from 64 to 16 after a disjoint
+publication, and a mutation within the main table requires a new 70-read
+census. The physical-device qualification and persistent retirement ledger
+retain separate obligations. For full relational results and the
+bounded native intermediate measurements, see @ref book_verification
+and @ref performance_results.
+
 ### Assurance boundary
 
-The latest accepted campaign records 119 passing Release tests and
-119 passing ASan/UBSan tests. The integrated race and static-analysis
-results are recorded in @ref book_verification. The protected native
+The 23 December accepted campaign records 126 passing final Release
+and 126 ASan/UBSan tests, 46 ThreadSanitizer inventory cases and all
+enabled static-analysis targets. The final coverage and bounded fuzzing
+results are in the integrated verification report in @ref book_verification.
+The protected native
 performance gate is inconclusive because it requires macOS build
 26B131 and the recorded host ran build 26C91.
 

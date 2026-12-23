@@ -1,0 +1,73 @@
+Test project /private/var/tmp/glifistore-next-arch.uDrzs7/candidate-build
+      Start 124: native_format
+ 1/11 Test #124: native_format ....................***Failed    3.98 sec
+/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_catalog_reader_tests.cpp:2833:97: error: code should be clang-formatted [-Wclang-format-violations]
+          Flaw::row_slot, Flaw::row_schema, Flaw::row_count, Flaw::key_extra, Flaw::key_missing, Flaw::key_wrong_row,
+                                                                                                ^
+/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_catalog_reader_tests.cpp:2833:118: error: code should be clang-formatted [-Wclang-format-violations]
+          Flaw::row_slot, Flaw::row_schema, Flaw::row_count, Flaw::key_extra, Flaw::key_missing, Flaw::key_wrong_row,
+                                                                                                                     ^
+CMake Error at /Users/gpicchiarelli/Documents/GlifiStore/scripts/format.cmake:124 (message):
+  Formatting check failed (1) for batch:
+  /Users/gpicchiarelli/Documents/GlifiStore/tests/macos_sync_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/metal_bigint_count_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/metal_bigint_filter_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/metal_bigint_order_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_allocation_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_catalog_identity_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_catalog_reader_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_catalog_tree_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_catalog_writer_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_catalog_writer_values_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_epoch_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_overflow_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_primary_index_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_protocol_model_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_row_cursor_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_row_update_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_row_values_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_rows_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_schema_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_storage_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_table_descriptor_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/paged_wire_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/parallel_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/property_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/publication_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/relational_integration_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/scalar_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/scratch_directory.hpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_metamorphic_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/v3_public_database_tests.cpp;/Users/gpicchiarelli/Documents/GlifiStore/tests/vfs_tests.cpp
+Call Stack (most recent call first):
+  /Users/gpicchiarelli/Documents/GlifiStore/scripts/format.cmake:134 (format_batch)
+
+
+
+      Start  17: paged_execution
+Failed test dependencies: native_format
+ 2/11 Test  #17: paged_execution ..................***Not Run   0.00 sec
+      Start  20: paged_compound_keys
+Failed test dependencies: native_format
+ 3/11 Test  #20: paged_compound_keys ..............***Not Run   0.00 sec
+      Start  31: v3_public_database
+Failed test dependencies: native_format
+ 4/11 Test  #31: v3_public_database ...............***Not Run   0.00 sec
+      Start  35: paged_rows
+Failed test dependencies: native_format
+ 5/11 Test  #35: paged_rows .......................***Not Run   0.00 sec
+      Start  45: paged_storage
+Failed test dependencies: native_format
+ 6/11 Test  #45: paged_storage ....................***Not Run   0.00 sec
+      Start  46: paged_catalog_reader
+Failed test dependencies: native_format
+ 7/11 Test  #46: paged_catalog_reader .............***Not Run   0.00 sec
+      Start  48: paged_catalog_writer
+Failed test dependencies: native_format
+ 8/11 Test  #48: paged_catalog_writer .............***Not Run   0.00 sec
+      Start  62: paged_fault
+Failed test dependencies: native_format
+ 9/11 Test  #62: paged_fault ......................***Not Run   0.00 sec
+      Start  66: concurrent_writer_fault
+Failed test dependencies: native_format
+10/11 Test  #66: concurrent_writer_fault ..........***Not Run   0.00 sec
+      Start  69: group_commit
+Failed test dependencies: native_format
+11/11 Test  #69: group_commit .....................***Not Run   0.00 sec
+
+0% tests passed, 11 tests failed out of 11
+
+Label Time Summary:
+concurrency    =   0.00 sec*proc (8 tests)
+fault          =   0.00 sec*proc (3 tests)
+integration    =   0.00 sec*proc (3 tests)
+quick          =   3.98 sec*proc (8 tests)
+storage        =   0.00 sec*proc (10 tests)
+tooling        =   3.98 sec*proc (1 test)
+
+Total Test time (real) =   3.99 sec
+
+The following tests FAILED:
+	 17 - paged_execution (Not Run)                         concurrency quick storage
+	 20 - paged_compound_keys (Not Run)                     concurrency quick storage
+	 31 - v3_public_database (Not Run)                      concurrency integration quick storage
+	 35 - paged_rows (Not Run)                              concurrency quick storage
+	 45 - paged_storage (Not Run)                           concurrency quick storage
+	 46 - paged_catalog_reader (Not Run)                    concurrency quick storage
+	 48 - paged_catalog_writer (Not Run)                    concurrency quick storage
+	 62 - paged_fault (Not Run)                             fault storage
+	 66 - concurrent_writer_fault (Not Run)                 fault integration storage
+	 69 - group_commit (Not Run)                            concurrency fault integration storage
+	124 - native_format (Failed)                            quick tooling
+Errors while running CTest

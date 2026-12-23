@@ -1,6 +1,6 @@
-# V3 order-statistic row directory [P]
+# V3 order-statistic row directory
 
-- Proposed refinement of `GFS-STORAGE-001`, `GFS-TX-001`,
+- Bounded implemented refinement of `GFS-STORAGE-001`, `GFS-TX-001`,
   `GFS-V3-ROW-OPS-001` and `GFS-FINAL-PAGED-HTAP-001`.
 - Composition [compact directory leaves](v3-compact-row-directory.md),
   [row-directory packing](v3-row-directory-packing.md),
@@ -10,11 +10,13 @@
   [sparse transaction write set](v3-sparse-transaction-write-set.md) and
   [reclamation](v3-page-reclamation.md).
 
-This proposal requires an ADR, a checked wire refinement and native
-qualification before its use in production. The implemented fixed-work
+The [counted directory decision](../../adr/0091-v3-counted-row-directory.md) adopts the
+checked wire refinement and bounded rank operation described here. Native
+qualification constrains accelerated use. The implemented fixed-work
 gapped primary-key UPDATE profile remains available under its existing
-proof. Exact live encounter rank would extend that profile to variable
-replacement work and gapped segment placement. Existing directory modes
+proof. Exact live encounter rank extends that row-backed profile to variable
+replacement work on equality and bounded key intervals. General gapped
+segment placement remains open. Existing directory modes
 and ordinary statement traversal remain admissible.
 
 ## Logical operator
@@ -45,12 +47,12 @@ that preserves RowId changes neither the base prefix nor the live count.
 The final coordinate must be within the exact current private live count
 and derived from the same immutable base owner and accepted edit set.
 
-## Candidate paged representation
+## Paged representation
 
 The existing `GVD3` 16-byte directory prefix identifies height, count,
 table identity and the admitted encoding mode at byte 7. Existing
 mode-0 branch and mode-0/mode-1 leaf bytes retain their current geometry.
-Reserve mode 2 for an internal counted node. Each entry is 32 bytes in
+Mode 2 denotes an internal counted node. Each entry is 32 bytes in
 little endian, containing its existing lower fence (`u64`) and complete
 qualified child reference (ID and birth, each `u64`), followed by an
 inclusive cumulative live count (`u64`) through this child. The first
@@ -78,7 +80,7 @@ With 16,320 payload bytes the counted branch fanout is 509, compared
 with the current 679, and the compact leaf capacity remains 494. A bulk
 build of one million live entries takes 2,025 compact leaves, four
 counted branches at the next level and one root. The current uncounted
-geometry takes three branches at that level and one root. The proposed
+geometry takes three branches at that level and one root. The counted
 geometry adds one 16 KiB page for that full table before any allocation
 reuse, while keeping the same two internal levels. A wire refinement
 retains old V3 input compatibility through explicit mode selection;
@@ -188,11 +190,29 @@ reorder work exhaustion and a reached scalar failure. The implemented
 fixed-cost BIGINT/NULL scalar RHS profile separately proves when the
 whole predicate and replacement bound fits and can omit an exact rank.
 
+For the admitted two-sided BIGINT primary-key interval the existing
+bounded enumeration visits at most 64 candidate signed keys. It owns
+the exact hits before evaluation, orders them by stable RowId, and
+checks that all supplied live ranks are strictly increasing and in the
+private live extent. For consecutive matched ranks `r[j]`, each original
+predicate consumes its fixed seven-unit charge in encounter order.
+Charge `7(r[0]+1)` before the first matching assignment, then
+`7(r[j]-r[j-1])` before each subsequent matching assignment and the
+remaining `7(N-r[last]-1)` after the last. The ordinary replacement
+semantics and text allowance remain intact. An empty set charges `7N`.
+The previous fixed-work shortcut remains available under its separate
+full-budget proof if a speculative rank is unavailable. Otherwise the
+ordinary traversal settles the statement. A point rank read uses the
+already verified primary row's RowId and a separate bounded directory
+path. It installs no authority on failure. A private array retains at
+most 64 successful base ranks for the prepared statement and stores a
+needed original rank with the accepted private edit.
+
 For a segment-owned row, compare its actual logical segment ordinal
 against the exact live rank where the existing consolidated-prefix
 contract requires this relation. A gapped RowId is independent of that
 ordinal. The ordinary segment manifest, row/version witness and column
-ownership remain necessary. This proposal establishes no new shape
+ownership remain necessary. This refinement establishes no new shape
 admission for mutation of a segment-backed table. Other sparse mutation
 restrictions, including physical prefix transitions, remain subject to
 their separate design and verification requirements.
@@ -200,7 +220,7 @@ their separate design and verification requirements.
 The existing row-visit allowance counts all reached directory entries,
 including tombstones, whereas logical live rank excludes them. A counted
 prefix cannot substitute for that allowance. The first refinement uses
-rank only during an already admitted point operation over a fully
+rank during admitted point and bounded primary-interval operations over a fully
 verified source. Any future rank-window or ordinal-select optimization
 that skips a complete directory visit requires a separate accounting and
 first-error proof, potentially including cumulative entry counts. It
@@ -218,7 +238,8 @@ lookup adds at most constant checked prefix work per reached branch and
 `O(L)` bounded leaf prefix work. The ordinary node opening validates
 all of its slots and page bytes, giving `O(Bh + L)` coordinate work
 plus checked envelope bytes on the reached path. It reads `h+1`
-directory pages, with no sibling or full-directory I/O for rank.
+directory pages in a separate rank traversal following the checked point
+read, with no sibling or full-directory I/O for rank itself.
 The bulk-built near-full tree has height proportional to `log_B(R+D)`
 outside the leaf scale, while a valid adversarial tree whose minimum
 internal fanout is two has an independent `O(log_2(R+D))` height bound
@@ -226,6 +247,14 @@ and the existing absolute height cap of 32. The lookup retains at most
 the ordinary path/scratch pages and constant rank accumulators; a private
 transaction adjusts the result in `O(K)` time and constant extra
 coordinates using its already owned bounded edit set.
+
+For a bounded interval of `M <= 64` candidate keys, ranking its hits
+adds at most `O(M(Bh+L+K))` coordinate work and `O(Mh)` directory-page
+reads to the existing point enumeration and bounded `O(M log M)`
+encounter-order arrangement. The per-statement rank array is bounded by
+`M`. The actual chosen tree and resource limits govern all reads. Logical
+predicate debit retains its original `O(N)` amount, while physical
+evaluation can skip rows under the completed source authority.
 
 Cold verification visits `O(P)` directory pages and the same `R+D`
 entries as the existing catalog verification, with one count comparison
@@ -241,6 +270,16 @@ native image owner and WAL limits remain authoritative. Fallback on a
 missing proof retains the ordinary paged traversal and private staging
 cost; the optional proof check adds only bounded owner/coordinate work
 before it. The model introduces no per-row resident rank index.
+
+Direct publication routes carrying an unchanged directory may reuse an
+earlier exact reference proof; a route that changes the directory without
+transferring lineage declines the optional rank until another complete
+check. Full construction and the checked sparse working-catalog commit
+install successor proof metadata only with the acknowledged owner. A
+transaction prepared from a counted predecessor can retain ranks of
+unchanged keys during an admitted row rebase because membership, stable
+identities and live count are unchanged. The optional group publication
+uses the same checked sparse directory path and proof transfer.
 
 A future durable run-compressed row-directory leaf may represent a
 checked sequence of consecutive RowIds and compatible physical locators

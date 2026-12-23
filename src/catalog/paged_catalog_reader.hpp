@@ -52,6 +52,7 @@ struct PagedCatalogTableSummary {
     std::uint64_t tombstones{};
     std::uint64_t primary_keys{};
     bool ordered_composite_keys = false;
+    bool counted_directory = false;
 };
 
 struct PagedCatalogSummary {
@@ -83,6 +84,7 @@ struct PagedCatalogTableExtent {
     std::size_t cumulative_cells;
     std::size_t cumulative_bytes;
     bool ordered_composite_keys = false;
+    storage::paged::PageRef ranked_directory{};
 };
 
 struct PagedCatalogExtent {
@@ -108,11 +110,14 @@ using PagedDenseTableConstructions = std::array<std::optional<PagedDenseTableCon
 
 /// Count the canonical logical catalog under the exact serialized file owner.
 /// An unsupported proof requests ordinary catalog recovery.
-[[nodiscard]] Result<PagedCatalogExtent> measure_paged_catalog(const storage::paged::File& file);
+[[nodiscard]] Result<PagedCatalogExtent>
+measure_paged_catalog(const storage::paged::File& file,
+                      std::uint64_t page_read_limit = std::numeric_limits<std::uint64_t>::max());
 
 /// Count a retained catalog. The caller separately admits compound keys lacking a strict order proof.
-[[nodiscard]] Result<PagedCatalogExtent> measure_paged_catalog(const storage::paged::File& file,
-                                                               const storage::paged::RootEpoch& snapshot);
+[[nodiscard]] Result<PagedCatalogExtent>
+measure_paged_catalog(const storage::paged::File& file, const storage::paged::RootEpoch& snapshot,
+                      std::uint64_t page_read_limit = std::numeric_limits<std::uint64_t>::max());
 
 /// Each callback borrows the current values for its invocation and may observe a prefix on failure.
 /// An omitted callback emits nothing. Counts cover only the requested proofs.

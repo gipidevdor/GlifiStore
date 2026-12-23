@@ -65,9 +65,16 @@ l'optimizer relazionale generale e il consolidamento adattivo in
 background rimangono aperture. Le misure separate delle modalità
 opzionali non vengono attribuite al default.
 
+## Archivio delle misure
+
+La campagna storica è archiviata integralmente nella [revisione Git immutabile](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/README.md)
+`09592a75dd59c50775326f46dcb464c738d22ab7`. I dodici file delle osservazioni finali e delle statistiche
+sono recuperabili da quel commit. I sorgenti dei probe, i comandi, le impronte
+originali, i rapporti e tutte le evidenze di correttezza rimangono in questo checkout.
+
 ## Risultati accettati
 
-Il [rapporto completo](results.md) documenta ciascuna mediana, la dispersione
+Il [rapporto completo](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/results.md) documenta ciascuna mediana, la dispersione
 appaiata per il sistema, i profili specifici e gli indicatori di memoria,
 I/O, throughput e latenza. Il manifesto sorgente candidato è
 `cad0479de3be8c8f68fb798027a8ddf314024215370670ebfb8c35d2357d5cec`.
@@ -147,7 +154,7 @@ ordinario con lievi regressioni appaiate. I JOIN USING su 20k × 20k
 passano da 1.622,970 a 334,508 ms e da 1.627,863 a 336,228 ms, ancora sopra
 28,610 ms del riferimento. Il picco RSS scende da 26,828 a 24,406 MiB e da
 30,922 a 28,453 MiB contro 21,156 MiB. Il report specifico è disponibile
-in [compound-results.md](compound-results.md).
+in [compound-results.md](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/compound-results.md).
 
 Il monitor delle campagne registra la normale attività del sistema e
 un breve picco di ScreenTimeAgent/contactsd durante i controlli dedicati.

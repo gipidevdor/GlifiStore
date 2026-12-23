@@ -197,6 +197,14 @@ struct PagedTableWrite {
     }
 };
 
+/// A checked construction or exact path-copy of one directory in a private plan.
+/// Only acknowledged publication may transfer the corresponding rank authority.
+struct PagedDirectoryRankCandidate {
+    std::uint64_t table_id;
+    storage::paged::PageRef directory;
+    bool complete_construction;
+};
+
 class PagedCatalogCommitPlan {
   public:
     PagedCatalogCommitPlan(PagedCatalogCommitPlan&&) noexcept = default;
@@ -222,12 +230,17 @@ class PagedCatalogCommitPlan {
 
     const PagedDenseTableConstructions& constructions() const&& = delete;
 
+    [[nodiscard]] std::span<const PagedDirectoryRankCandidate> ranked_directories() const noexcept {
+        return ranked_directories_;
+    }
+
   private:
     PagedCatalogCommitPlan(const storage::paged::File& owner, storage::paged::Anchor base,
                            storage::paged::Anchor target, PagedCatalogImages images,
-                           PagedDenseTableConstructions constructions = {}) noexcept
+                           PagedDenseTableConstructions constructions = {},
+                           std::vector<PagedDirectoryRankCandidate> ranked_directories = {}) noexcept
         : owner_(&owner), base_(base), target_(target), images_(std::move(images)),
-          constructions_(constructions) {}
+          constructions_(constructions), ranked_directories_(std::move(ranked_directories)) {}
 
     friend Result<PagedCatalogCommitPlan> plan_catalog_additions(const storage::paged::File&,
                                                                  const CatalogState&);
@@ -269,6 +282,7 @@ class PagedCatalogCommitPlan {
     storage::paged::Anchor target_;
     PagedCatalogImages images_;
     PagedDenseTableConstructions constructions_{};
+    std::vector<PagedDirectoryRankCandidate> ranked_directories_;
 };
 
 /// A checked row-ordered typed source without assigned durable page addresses.

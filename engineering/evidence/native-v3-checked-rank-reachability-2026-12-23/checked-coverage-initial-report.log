@@ -1,0 +1,3 @@
+-- Collecting fresh profiles from 126 native tests (two jobs, 60 seconds per test)
+-- Coverage retained 49 separate executable reports in /private/var/tmp/glifistore-next-arch.uDrzs7/prior-build/verification/coverage
+-- No global percentage, summed metrics, acceptance threshold or MC/DC claim is established

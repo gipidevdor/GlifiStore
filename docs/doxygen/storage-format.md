@@ -194,6 +194,22 @@ selected locators. A complete observed extent after reopen remains tied
 to the actual retained epoch and its recorded read allowances.
 [Row directory cursor](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-row-cursor.md).
 
+Counted `GVD3` branches use mode 2 at byte 7 of the existing 16-byte role
+prefix. Each 32-byte slot stores its lower RowId fence, qualified child ID
+and birth, and inclusive live count through the child, in little endian.
+The capacity is 509 children. Mode-0 branches retain 679 children, and
+the mode-1 compact leaf retains 494 entries. A child can contribute zero
+live rows when its entries are tombstones. A reached page checks prefix
+monotonicity and the numeric identity intervals; a verified complete
+directory or canonical construction lineage establishes exact counts.
+The ranked lookup validates the reached path and derives the zero-based
+encounter rank of a live RowId without reading any skipped sibling payload.
+Existing uncounted branches remain readable and conservative; complete
+construction emits the new mode, which older implementations reject
+when they encounter it.
+[Counted directory model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-order-statistic-row-directory.md) ·
+[ADR 0091](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0091-v3-counted-row-directory.md).
+
 Operations using resident SQL owners recover the checked catalog including
 its consolidated prefix. They decode eligible inline `BIGINT NOT NULL`
 rows into privately admitted packed slots or bounded consolidation tiles.

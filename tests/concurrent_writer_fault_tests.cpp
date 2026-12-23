@@ -11,6 +11,7 @@
 #include "glifistore/database.hpp"
 #include "scratch_directory.hpp"
 #include "storage/paged/file.hpp"
+#include "storage/paged/primary_index.hpp"
 #include "vfs/fault_hook.hpp"
 
 #include <algorithm>
@@ -1598,6 +1599,152 @@ struct GroupIoProbe {
     }
 };
 
+struct CensusIndexReads {
+    const std::filesystem::path& main;
+    std::span<const std::uint64_t> offsets;
+    std::optional<std::uint64_t> cut;
+    std::size_t count{};
+    bool fired{};
+
+    static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+        auto& trace = *static_cast<CensusIndexReads*>(context);
+        if (event.operation == fault::Operation::read && event.boundary == fault::Boundary::before &&
+            event.path == trace.main &&
+            std::ranges::find(trace.offsets, event.offset) != trace.offsets.end()) {
+            ++trace.count;
+            if (!trace.fired && trace.cut == event.offset) {
+                trace.fired = true;
+                return {fault::Effect::fail_io, 0};
+            }
+        }
+        return {};
+    }
+};
+
+/// Verify native index transfers, the original logical page budget and first cold SQL mutation.
+void cold_catalog_census(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace paged = storage::paged;
+    constexpr std::size_t rows = 2'048;
+    constexpr std::size_t columns = 8;
+    constexpr std::size_t batch = 256;
+    for (const bool descending : {false, true}) {
+        current_case = descending ? "reverse-census" : "ordered-census";
+        const Directory fixture(scratch.path() / current_case);
+        const auto path = fixture.path / "census.gsdb";
+        {
+            const auto db = take(Database::open(path, {.max_workers = 1}));
+            take(db.execute("CREATE TABLE data (id BIGINT PRIMARY KEY,v1 BIGINT NOT NULL,v2 BIGINT NOT NULL,"
+                            "v3 BIGINT NOT NULL,v4 BIGINT NOT NULL,v5 BIGINT NOT NULL,v6 BIGINT NOT NULL,"
+                            "v7 BIGINT NOT NULL)"));
+            auto transaction = take(db.begin_transaction());
+            std::string insert = "INSERT INTO data VALUES ";
+            for (std::size_t row = 0; row < batch; ++row) {
+                if (row != 0) {
+                    insert += ',';
+                }
+                insert += "(?,?,?,?,?,?,?,?)";
+            }
+            std::vector<Value> values;
+            values.reserve(batch * columns);
+            for (std::size_t first = 0; first < rows; first += batch) {
+                values.clear();
+                for (std::size_t i = first; i < first + batch; ++i) {
+                    const auto key = static_cast<std::int64_t>(descending ? rows - 1 - i : i);
+                    for (std::size_t column = 0; column < columns; ++column) {
+                        values.emplace_back(key + static_cast<std::int64_t>(column));
+                    }
+                }
+                require(take(transaction.execute(insert, values)).affected_rows == batch,
+                        "prepare every dense row in native encounter order");
+            }
+            success(transaction.commit());
+        }
+        auto file = take(paged::File::open(path));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        require(metadata.tables.size() == 1, "one bounded dense source table");
+        const auto& table = metadata.tables.front().table;
+        paged::PageImage image;
+        success(file->read_page(table.primary_index, paged::PageKind::index, image));
+        const auto root =
+            take(paged::PrimaryIndexView::open(image, table.primary_index, take(file->anchor()).identity,
+                                               {table.table_id, table.schema_version, SqlType::bigint, 0}));
+        require(root.height() == 1 && root.size() > 1, "catalog proof crosses multiple native index leaves");
+        std::vector<std::uint64_t> offsets{take(paged::page_offset(table.primary_index.id))};
+        for (std::size_t slot = 0; slot < root.size(); ++slot) {
+            offsets.push_back(take(paged::page_offset(root.child(slot)->id)));
+        }
+        CensusIndexReads ordinary_reads{path, offsets, std::nullopt};
+        detail::PagedCatalogSummary ordinary{};
+        {
+            fault::Observer observer{&ordinary_reads, CensusIndexReads::observe, true};
+            const fault::ObserverScope scope(observer);
+            ordinary = take(detail::read_paged_catalog(*file));
+        }
+        require(ordinary.live_rows == rows && ordinary.primary_keys == rows &&
+                    ordinary_reads.count == rows * 2 + offsets.size(),
+                "ordinary census reaches two index pages per row and then the complete index tree");
+        auto epoch = take(file->pin_root_epoch());
+        CensusIndexReads native_reads{path, offsets, std::nullopt};
+        detail::PagedCatalogExtent measured{};
+        {
+            fault::Observer observer{&native_reads, CensusIndexReads::observe, true};
+            const fault::ObserverScope scope(observer);
+            measured = take(detail::measure_paged_catalog(*file, *epoch, ordinary.page_reads));
+        }
+        const auto recovered = take(detail::recover_paged_catalog(*file));
+        require(measured.anchor == epoch->anchor() && measured.bytes == recovered.canonical_catalog_extent &&
+                    measured.cells == rows * columns && measured.tables.size() == 1 &&
+                    measured.tables.front().rows == rows &&
+                    native_reads.count == offsets.size() * (descending ? 2 : 1),
+                "checked frames verify every row with one physical ordered index traversal and ordinary "
+                "reverse fallback");
+        const auto bound = ordinary.page_reads - 1;
+        const auto ordinary_limited = detail::read_paged_catalog(*file, {.max_page_reads = bound});
+        const auto native_limited = detail::measure_paged_catalog(*file, *epoch, bound);
+        require(!ordinary_limited && !native_limited && ordinary_limited.error().code == ErrorCode::limit &&
+                    native_limited.error().code == ordinary_limited.error().code &&
+                    native_limited.error().message == ordinary_limited.error().message,
+                "reused nodes and omitted complete traversal debit the original page-read budget");
+        CensusIndexReads cut{path, offsets, offsets.back()};
+        {
+            fault::Observer observer{&cut, CensusIndexReads::observe, true};
+            const fault::ObserverScope scope(observer);
+            const auto rejected = detail::measure_paged_catalog(*file, *epoch);
+            require(cut.fired && !rejected && rejected.error().code == ErrorCode::io &&
+                        rejected.error().message == "injected VFS I/O failure",
+                    "a newly reached leaf transfer preserves its first native I/O failure");
+        }
+        epoch.reset();
+        file.reset();
+        const auto db = take(Database::open(path, {.max_workers = 1, .enable_group_commit = true}));
+        auto transaction = take(db.begin_transaction());
+        CensusIndexReads cold{path, offsets, std::nullopt};
+        {
+            fault::Observer observer{&cold, CensusIndexReads::observe, true};
+            const fault::ObserverScope scope(observer);
+            require(take(transaction.execute("UPDATE data SET v7 = v7 + 1 WHERE id = 0")).affected_rows == 1,
+                    "the cold private writer reaches the same checked checkpoint and exact row");
+        }
+        require(cold.count <= offsets.size() * (descending ? 2 : 1) + 8,
+                "cold SQL prepares without redoing the index traversal for every source key");
+        success(transaction.commit());
+        const auto result = take(db.query("SELECT * FROM data ORDER BY id"));
+        require(result.rows.size() == rows, "all original rows remain visible after commit");
+        for (std::size_t row = 0; row < rows; ++row) {
+            require(result.rows[row].values.size() == columns, "the complete schema remains visible");
+            for (std::size_t col = 0; col < columns; ++col) {
+                const auto expected = static_cast<std::int64_t>(row + col + (row == 0 && col == 7 ? 1 : 0));
+                require(result.rows[row].values[col] == Value{expected},
+                        "cold prepare and durable publication preserve every logical cell");
+            }
+        }
+        std::cout << current_case << ": index pages " << offsets.size() << ", ordinary requested reads "
+                  << ordinary_reads.count << ", measured requested reads " << native_reads.count
+                  << ", cold SQL requested reads " << cold.count << '\n';
+    }
+}
+
 /// The exact group fixture exercises capacity fallback, stale validation, and common armed outcomes.
 void bounded_group_commit(const glifistore::test::ScratchDirectory& scratch) {
     using namespace glifistore;
@@ -1821,6 +1968,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--group-commit") {
+            cold_catalog_census(scratch);
             bounded_group_commit(scratch);
             overlapping_group_keys(scratch);
             group_prepare_allocation_failure(scratch);

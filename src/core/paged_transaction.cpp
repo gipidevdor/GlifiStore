@@ -162,7 +162,8 @@ template <typename Append>
                                   return a.table_id == b.table_id && a.rows == b.rows &&
                                          a.cumulative_cells == b.cumulative_cells &&
                                          a.cumulative_bytes == b.cumulative_bytes &&
-                                         a.ordered_composite_keys == b.ordered_composite_keys;
+                                         a.ordered_composite_keys == b.ordered_composite_keys &&
+                                         a.ranked_directory == b.ranked_directory;
                               });
 }
 
@@ -239,6 +240,7 @@ constexpr std::size_t kMaxSparseKeys = 256;
 struct SparseKeyEdit {
     std::optional<std::uint64_t> original;
     std::optional<PagedWriteRow> current;
+    std::optional<std::size_t> original_rank{};
 };
 
 using SparseEdits = std::map<std::int64_t, SparseKeyEdit>;
@@ -252,11 +254,14 @@ struct SparseWriteSet {
     std::size_t count;
     SparseEdits keys;
 
-    [[nodiscard]] std::optional<std::size_t> ordinal(std::uint64_t id) const noexcept {
-        if (base_count != base_high_water || id == 0) {
+    [[nodiscard]] std::optional<std::size_t>
+    ordinal(std::uint64_t id, std::optional<std::size_t> base_rank = {}) const noexcept {
+        if (id == 0 || (id <= base_high_water && base_count != base_high_water && !base_rank)) {
             return std::nullopt;
         }
-        std::size_t before = id <= base_high_water ? static_cast<std::size_t>(id - 1) : base_count;
+        std::size_t before = id > base_high_water            ? base_count
+                             : base_count == base_high_water ? static_cast<std::size_t>(id - 1)
+                                                             : *base_rank;
         for (const auto& [key, edit] : keys) {
             const auto removed = edit.original && (!edit.current || *edit.original != edit.current->id);
             if (removed && *edit.original < id) {
@@ -648,7 +653,7 @@ void refresh_sparse_point(PrivateTable& table) noexcept {
             table.point = PagedPointWrite{PagedPointWrite::Kind::erase, key, *edit.original, 0};
         } else if (edit.original && edit.current && *edit.original == edit.current->id &&
                    unchanged_high_water) {
-            if (const auto rank = edits.ordinal(edit.current->id)) {
+            if (const auto rank = edits.ordinal(edit.current->id, edit.original_rank)) {
                 table.point = PagedPointWrite{PagedPointWrite::Kind::update, key, edit.current->id, *rank};
             }
         }
@@ -681,6 +686,9 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
     const auto* erase = std::get_if<sql::Delete>(&statement);
     const auto* prior = previous ? &*previous->edits : nullptr;
     const auto base_count = base.extent.tables[original].rows;
+    const bool ranked = !descriptor.row_directory.is_null() &&
+                        base.extent.tables[original].ranked_directory == descriptor.row_directory;
+    const bool exact_rank = base_count == descriptor.row_id_high_water || ranked;
     const auto prior_keys = prior ? prior->keys.size() : 0;
     const auto additional = insert ? insert->rows.size() : std::size_t{1};
     if (additional > kMaxSparseKeys - prior_keys ||
@@ -725,6 +733,35 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
                 [](auto&& hit) { return PagedWriteRow{hit.row_id, std::move(hit.values)}; });
         });
     };
+    // At most the existing 64-key range or one point can supply a rank. The
+    // physical base rank survives later private edits to the same identity.
+    std::array<std::pair<std::uint64_t, std::size_t>, 64> ranks;
+    std::size_t rank_count = 0;
+    const auto base_rank = [&](std::uint64_t id) -> std::optional<std::size_t> {
+        const auto active = std::span(ranks).first(rank_count);
+        const auto known = std::ranges::find(active, id, &std::pair<std::uint64_t, std::size_t>::first);
+        return known == active.end() ? std::nullopt : std::optional{known->second};
+    };
+    const auto rank_base_row = [&](std::uint64_t id) -> std::optional<std::size_t> {
+        if (!ranked || !update || id > descriptor.row_id_high_water || rank_count == ranks.size()) {
+            return std::nullopt;
+        }
+        if (const auto known = base_rank(id)) {
+            return known;
+        }
+        paged::RowDirectoryRankLookup rank{base_count, descriptor.row_id_high_water};
+        const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file.read_snapshot_page(*epoch, ref, kind, bytes);
+        };
+        auto entry = paged::lookup_row_directory(descriptor.row_directory, epoch->anchor().identity,
+                                                 descriptor.table_id, id, read, &rank);
+        if (!entry || !*entry || !rank.rank || *rank.rank >= base_count) {
+            return std::nullopt;
+        }
+        const auto selected = static_cast<std::size_t>(*rank.rank);
+        ranks[rank_count++] = {id, selected};
+        return selected;
+    };
     const PagedDmlPrimaryProbe probe = [&](const Value& key) -> Result<std::optional<PagedDmlProbeRow>> {
         auto found = lookup(std::get<std::int64_t>(key));
         if (!found) {
@@ -734,10 +771,12 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
             return std::nullopt;
         }
         const auto id = (**found).id;
-        const auto rank = prior ? prior->ordinal(id)
+        const auto physical_rank =
+            base_count != descriptor.row_id_high_water ? rank_base_row(id) : std::nullopt;
+        const auto rank = prior ? prior->ordinal(id, physical_rank)
                           : base_count == descriptor.row_id_high_water && id != 0 && id <= base_count
                               ? std::optional{static_cast<std::size_t>(id - 1)}
-                              : std::nullopt;
+                              : physical_rank;
         return PagedDmlProbeRow{std::move(**found), rank};
     };
     const auto original_id = [&](std::int64_t key, std::optional<std::uint64_t> found) {
@@ -783,14 +822,16 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
         }
         result = std::move(*appended);
     } else if (update) {
-        auto changed = prepare_paged_point_update(source, *update, parameters, probe,
-                                                  base_count == descriptor.row_id_high_water);
+        auto changed = prepare_paged_point_update(source, *update, parameters, probe, exact_rank);
         if (!changed) {
             return std::unexpected(std::move(changed.error()));
         }
         const auto stage_replacement = [&](PagedWriteRow&& row) {
             const auto key = std::get<std::int64_t>(row.values.values[column]);
-            staged.emplace(key, SparseKeyEdit{original_id(key, row.id), std::move(row)});
+            const auto original_row = original_id(key, row.id);
+            const auto first_rank =
+                original_row && *original_row == row.id ? base_rank(row.id) : std::nullopt;
+            staged.emplace(key, SparseKeyEdit{original_row, std::move(row), first_rank});
             ++result.affected_rows;
         };
         if (*changed) {
@@ -799,8 +840,8 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
                 point_update_hit = true;
             }
         } else {
-            auto range =
-                prepare_paged_range_update(source, *update, parameters, probe, kMaxSparseKeys - prior_keys);
+            auto range = prepare_paged_range_update(source, *update, parameters, probe,
+                                                    kMaxSparseKeys - prior_keys, exact_rank);
             if (!range) {
                 return std::unexpected(std::move(range.error()));
             }
@@ -967,32 +1008,44 @@ exact_row_dependencies_match(const paged::File& file, const paged::RootEpoch& or
 
 /// Transfer exact prefix counts and the writer's deterministic TableId assignments before arm.
 [[nodiscard]] PagedCatalogExtent successor_extent(const Checkpoint& base, const Changes& changes,
-                                                  const paged::Anchor& target) {
-    PagedCatalogExtent result{target, kCatalogEnvelopeBytes, 0, {}};
+                                                  const PagedCatalogCommitPlan& plan) {
+    PagedCatalogExtent result{plan.target(), kCatalogEnvelopeBytes, 0, {}};
     result.tables.reserve(kMaxTables);
     auto high_water = base.metadata.table_id_high_water;
-    auto add_table = [&](std::uint64_t id, std::size_t rows, Footprint footprint) {
+    auto add_table = [&](std::uint64_t id, std::size_t rows, Footprint footprint, bool ordered_composite,
+                         paged::PageRef ranked) {
         assert(footprint.cells <= kMaxCells - result.cells &&
                footprint.bytes <= kMaxCatalogBytes - result.bytes);
         result.cells += footprint.cells;
         result.bytes += footprint.bytes;
-        result.tables.push_back({id, rows, result.cells, result.bytes});
+        result.tables.push_back({id, rows, result.cells, result.bytes, ordered_composite, ranked});
+    };
+    const auto previous_rank = [&](std::size_t position) {
+        const auto directory = base.extent.tables[position].ranked_directory;
+        return directory == base.metadata.tables[position].table.row_directory ? directory : paged::PageRef{};
     };
     std::size_t index = 0;
     for (const auto& [name, table] : changes) {
         while (index < base.metadata.tables.size() && base.metadata.tables[index].name < name) {
             add_table(base.metadata.tables[index].table_id, base.extent.tables[index].rows,
-                      base.footprint(index));
+                      base.footprint(index), base.extent.tables[index].ordered_composite_keys,
+                      previous_rank(index));
             ++index;
         }
-        const auto id = index < base.metadata.tables.size() && base.metadata.tables[index].name == name
-                            ? base.metadata.tables[index++].table_id
-                            : ++high_water;
-        add_table(id, table->size(), table->footprint);
+        const auto existing = index < base.metadata.tables.size() && base.metadata.tables[index].name == name;
+        const auto old_rank = existing ? previous_rank(index) : paged::PageRef{};
+        const auto id = existing ? base.metadata.tables[index++].table_id : ++high_water;
+        const auto ranked =
+            std::ranges::find(plan.ranked_directories(), id, &PagedDirectoryRankCandidate::table_id);
+        const auto directory = ranked != plan.ranked_directories().end() &&
+                                       (ranked->complete_construction || !old_rank.is_null())
+                                   ? ranked->directory
+                                   : paged::PageRef{};
+        add_table(id, table->size(), table->footprint, false, directory);
     }
     while (index < base.metadata.tables.size()) {
-        add_table(base.metadata.tables[index].table_id, base.extent.tables[index].rows,
-                  base.footprint(index));
+        add_table(base.metadata.tables[index].table_id, base.extent.tables[index].rows, base.footprint(index),
+                  base.extent.tables[index].ordered_composite_keys, previous_rank(index));
         ++index;
     }
     return result;
@@ -1521,7 +1574,7 @@ Result<PreparedPagedWrite> PagedWorkingCatalog::plan_commit(
     if (!plan) {
         return std::unexpected(std::move(plan.error()));
     }
-    auto extent = successor_extent(rebased ? *rebased : *state_->base, *changes, plan->target());
+    auto extent = successor_extent(rebased ? *rebased : *state_->base, *changes, *plan);
     return PreparedPagedWrite{std::move(*plan), std::move(extent)};
 } catch (const std::bad_alloc&) {
 

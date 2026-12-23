@@ -963,7 +963,11 @@ Result<bool> matches_edge(const PrimaryIndexView& node, Identity identity, Prima
 /// Follow checked branch links and heights, returning the exact leaf match if present.
 Result<std::optional<std::uint64_t>>
 primary_index_detail::lookup(PageRef root, Identity identity, PrimaryIndexBinding binding, const Value& key,
-                             const PrimaryIndexPageReader& reader, const PrimaryIndexNodeReader* open) {
+                             const PrimaryIndexPageReader& reader, const PrimaryIndexNodeReader* open,
+                             PrimaryIndexPathObservation* path) {
+    if (path) {
+        path->size = 0;
+    }
     if (identity == Identity{} || !valid_binding(binding) || !reader || root.id > kMaxPageId ||
         (root.id == 0) != (root.birth == 0)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index lookup"});
@@ -1015,6 +1019,10 @@ primary_index_detail::lookup(PageRef root, Identity identity, PrimaryIndexBindin
                 return std::nullopt;
             }
             const auto ordinal = **position;
+            if (path) {
+                path->slots[depth] = {current, ordinal, node->size()};
+                path->size = depth + 1;
+            }
             if (node->height() == 0) {
                 return node->row_id(ordinal);
             }

@@ -80,12 +80,13 @@ struct PagedRangeUpdate {
     std::vector<PagedWriteRow> rows;
 };
 
-/// Prepare the exact matching original rows of a bounded fixed-work primary range.
+/// Prepare the exact matching original rows of a bounded primary range.
+/// A checked encounter rank preserves replacement work order on gapped RowIds.
 /// A declined speculative lookup leaves the ordinary source available.
 [[nodiscard]] Result<std::optional<PagedRangeUpdate>>
 prepare_paged_range_update(const PagedDmlTable& table, const sql::Update& statement,
                            std::span<const Value> parameters, const PagedDmlPrimaryProbe& probe,
-                           std::size_t max_keys);
+                           std::size_t max_keys, bool exact_encounter_rank = false);
 
 struct PagedPointDelete {
     std::optional<PagedWriteRow> row;

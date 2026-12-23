@@ -96,3 +96,12 @@ engineering/evidence/native-v3-paged-staging-local-2026-12-12/analyze-initial.lo
 engineering/evidence/native-v3-group-cow-2026-12-22/cow-coverage-files.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 engineering/evidence/native-v3-group-cow-2026-12-22/cow-coverage-functions.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 engineering/evidence/native-v3-group-cow-2026-12-22/cow-coverage-uncovered-branches.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/rank-lvalue-extraction.patch -text -whitespace
+engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/checked-coverage-environment.log -text whitespace=-blank-at-eof
+engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/checked-fuzz-paged_file.log -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/checked-fuzz-sql_frontend.log -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/cold-writer-reproduction-commands.txt -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/counted-fuzz.log -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/packed-join-probe-static-command.txt -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/rank-admission-1m-prior.log -text whitespace=-blank-at-eof
+engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/rank-syntax.log -text whitespace=-blank-at-eol

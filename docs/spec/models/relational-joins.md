@@ -146,10 +146,13 @@ After binding both operands and extending nullable slots for the join mode,
 choose packed row blocks when every physical output slot is `BIGINT NOT NULL`.
 This covers eligible ordinary INNER and CROSS stages. A slot synthesized for
 type widening or FULL key coalescing is nullable in the private schema. A
-derived SELECT currently describes its outputs conservatively as nullable.
-Such stages and any stage with nullable or other typed slots retain `Value`
-blocks. The selected empty layout survives clearing between invocations of
-the bound stage.
+derived SELECT retains a nonnull BIGINT fact only for a completely bound,
+direct projection of a nonnullable BIGINT column outside grouping,
+aggregation, ranking and existence evaluation. Outer extension is already accounted
+for in the supplying bound schema. Expression outputs and other derived
+slots retain the conservative nullable description. A stage with any
+nullable or other typed slot retains `Value` blocks. The selected empty
+layout survives clearing between invocations of the bound stage.
 
 Each accepted pair still checks the row/cell limit and charges one unit per
 output slot before acquiring its destination. In the packed mode both source
@@ -171,6 +174,20 @@ evaluation, input ownership, sorting, matching, or I/O. Check rejection at
 the original width and work bounds, duplicates, qualified and merged keys,
 chained stages, nullable fallback and a retained consolidated base. Measure
 with owning output kept small so the intermediate layout cost is visible.
+
+Indexed file-backed private operands with that complete nonnull BIGINT
+binding and admitted fixed inline row width use the same native cells under
+the [operator memory authority](operator-memory-authority.md). An accepted
+pair transfers the original left and right row lanes in order after the
+ordinary row limit and complete per-slot debit. The transfer needs one
+bounded reusable row scratch; only the private receiving owner is changed.
+Resident and paged native rows preserve the complete column shape, including
+qualified duplicate slots. Derived range replay uses the same packed carrier
+only after settling its admitted predicate and projected-cell debit. The
+generic projection, emitted pair and spill paths remain available for other
+bindings, unqualified layouts, and exhausted optional credit. This is a
+physical representation choice for the existing match schedule. Neither
+reassociation nor predicate movement is authorized by the derived-column fact.
 
 ### Pinned base proofs and operand ownership
 

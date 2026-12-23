@@ -1,0 +1,14 @@
+{
+  "probe_sha256": {
+    "prior": "a1ceeebb35e12afc3dc041fdff128aef9432c7e8ca20df6b59a719125c44b66f",
+    "candidate": "e5360180c233928ac2f88285170a80a5a0910140a8cea8b32ff2471663d3753a"
+  },
+  "sizes": [
+    128,
+    10000,
+    100000,
+    999999
+  ],
+  "pairs_per_size": 5,
+  "columns": 30
+}

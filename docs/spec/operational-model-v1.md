@@ -166,7 +166,8 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Private checked row replacement and directory path copying | [Row replacement](models/v3-row-update.md) |
 | Private checked keyed insert with directory and index splits | [Directory append](models/v3-row-directory-append.md), [BIGINT index insertion](models/v3-primary-index-insert.md), [catalog publication plan](models/paged-catalog-row-revision.md#one-primary-key-insertion-i) |
 | Private checked keyed erasure and lazy locator traversal | [Primary erasure](models/v3-primary-row-erasure.md), [row directory cursor](models/v3-row-cursor.md) |
-| Proposed exact live ordinal lookup over paged row directories | [Order-statistic row directory](models/v3-order-statistic-row-directory.md) [P] |
+| Counted directory branches and checked live rank for admitted sparse SQL | [Order-statistic row directory](models/v3-order-statistic-row-directory.md), [ADR 0091](../adr/0091-v3-counted-row-directory.md) |
+| Bounded native path reuse and exact monotone index closure during the cold census | [Catalog census reuse](models/v3-catalog-census-reuse.md) |
 | Bounded nullable BIGINT compression | [Column blocks](models/bigint-column-block.md); `src/storage/column/` |
 | Arena and PMR allocation | [Storage/foundation](models/storage-foundation.md); `src/memory/arena.cpp` |
 | Checked arithmetic, LE codec and CRC32C | [Storage/foundation](models/storage-foundation.md); `include/glifistore/core/codec.hpp` |
@@ -178,7 +179,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Sorted durable projection payloads | [Private SQL rows](models/v3-private-sql-rows.md) |
 | Durable SELECT result pages, ordering and DISTINCT | [Paged statement results](models/v3-paged-statement-results.md) |
 | Durable grouping topology, cardinality and member chains | [Paged grouping](models/v3-paged-grouping.md) |
-| Explicit V3 content page reclamation | [Page reclamation](models/v3-page-reclamation.md) |
+| Explicit V3 content page reclamation | [Page reclamation](models/v3-page-reclamation.md), [incremental table reachability](models/v3-incremental-reachability.md) |
 | Durable paged row deletion and fixed-width updates | [Paged DELETE](models/v3-paged-delete.md), [paged UPDATE](models/v3-paged-update.md) |
 | Durable paged column placement | [Paged consolidation](models/v3-paged-consolidation.md), [retained row-backed placement](models/v3-paged-consolidation.md#retained-row-backed-placement) |
 | Durable paged catalog accounting, creation and append | [Catalog accounting](models/v3-paged-catalog-accounting.md), [paged CREATE](models/v3-paged-create.md), [paged INSERT](models/v3-paged-insert.md) |

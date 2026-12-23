@@ -860,6 +860,100 @@ void directory_append_height_limit() {
             "the maximum successful append uses exactly the bounded image count");
 }
 
+/// Verify mode-two bytes, gaps, checked edge counts and exact path-copy deltas.
+void counted_directory_rank() {
+    constexpr std::array left_entries{kLeftEntries[0], paged::RowDirectoryEntry{9, 3, paged::RowTombstone{}}};
+    constexpr std::array right_entries{paged::RowDirectoryEntry{50, 4, paged::RowTombstone{}},
+                                       paged::RowDirectoryEntry{71, 4, paged::RowRecordLocation{kRows, 2}}};
+    constexpr std::array children{paged::RowDirectoryChild{5, kLeft, 1},
+                                  paged::RowDirectoryChild{50, kRight, 1}};
+    const auto left = take(paged::encode_row_directory_leaf(kLeft, kIdentity, kTable, left_entries));
+    const auto right = take(paged::encode_row_directory_leaf(kRight, kIdentity, kTable, right_entries));
+    auto root = take(paged::encode_row_directory_branch(kRoot, kIdentity, kTable, 1, children, true));
+    std::array<std::byte, 80> body{};
+    tag(body, "GVD3");
+    write(body, 4, std::uint16_t{2});
+    write(body, 6, std::uint8_t{1});
+    write(body, 7, std::uint8_t{2});
+    write(body, 8, kTable);
+    write(body, 16, std::uint64_t{5});
+    write(body, 24, kLeft.id);
+    write(body, 32, kLeft.birth);
+    write(body, 40, std::uint64_t{1});
+    write(body, 48, std::uint64_t{50});
+    write(body, 56, kRight.id);
+    write(body, 64, kRight.birth);
+    write(body, 72, std::uint64_t{2});
+    require(root == take(paged::encode_page(paged::PageKind::row_directory, kRoot, kIdentity, body)),
+            "mode-two branch carries independent little-endian inclusive counts");
+    const auto view = take(paged::RowDirectoryView::open(root, kRoot, kIdentity, kTable));
+    require(view.counted_branch() && view.live_rows() == 2 && view.child(0) == children[0] &&
+                view.child(1) == children[1] && view.prefix_live_rows(0) == 0 &&
+                view.prefix_live_rows(1) == 1 && view.prefix_live_rows(2) == 2 && !view.prefix_live_rows(3),
+            "count claims include zero before the first child and the exact total after the final child");
+    std::size_t visits = 0;
+    const auto reader = [&](paged::PageRef ref, paged::PageKind kind,
+                            std::span<std::byte> bytes) -> Result<void> {
+        ++visits;
+        if (kind == paged::PageKind::row_directory && (ref == kRoot || ref == kLeft || ref == kRight)) {
+            std::ranges::copy(ref == kRoot ? root : ref == kLeft ? left : right, bytes.begin());
+            return {};
+        }
+        return std::unexpected(Error{ErrorCode::io, "unexpected counted-directory page read"});
+    };
+    paged::RowDirectoryRankLookup rank{2, 71};
+    require(take(paged::lookup_row_directory(kRoot, kIdentity, kTable, 71, reader, &rank)) ==
+                    right_entries[1] &&
+                rank.rank == 1 && visits == 2,
+            "rank excludes all tombstones and visits exactly the selected path");
+    require(take(paged::lookup_row_directory(kRoot, kIdentity, kTable, 5, reader, &rank)) ==
+                    left_entries[0] &&
+                rank.rank == 0,
+            "the first live identity has rank zero");
+    const auto reached = visits;
+    require(!take(paged::lookup_row_directory({}, kIdentity, kTable, 5, reader, &rank)) && !rank.rank &&
+                visits == reached,
+            "a reused rank always clears on the ordinary empty-root miss before reading");
+    rank.rank = 1;
+    rejects(paged::lookup_row_directory(kRoot, kIdentity, 0, 5, reader, &rank), ErrorCode::invalid_argument,
+            "invalid arguments preserve the original error");
+    require(!rank.rank && visits == reached, "rejected arguments clear the provisional rank before reading");
+    paged::RowDirectoryRankLookup empty_rank{0, 0, 0};
+    require(!take(paged::lookup_row_directory({}, kIdentity, kTable, 5, reader, &empty_rank)) &&
+                !empty_rank.rank && visits == reached,
+            "a null directory retains its ordinary miss despite the absent rank domain");
+    require(take(paged::lookup_row_directory(kRoot, kIdentity, kTable, 9, reader, &rank)) ==
+                    left_entries[1] &&
+                !rank.rank,
+            "a tombstone has no live rank");
+    require(!take(paged::lookup_row_directory(kRoot, kIdentity, kTable, 6, reader, &rank)) && !rank.rank,
+            "a gap has no live rank");
+
+    auto malformed = body;
+    write(malformed, 40, std::uint64_t{3});
+    const auto decreasing =
+        take(paged::encode_page(paged::PageKind::row_directory, kRoot, kIdentity, malformed));
+    rejects(paged::RowDirectoryView::open(decreasing, kRoot, kIdentity, kTable), ErrorCode::corruption,
+            "nonmonotone inclusive counts reject");
+    malformed = body;
+    write(malformed, 40, std::uint64_t{2});
+    root = take(paged::encode_page(paged::PageKind::row_directory, kRoot, kIdentity, malformed));
+    require(take(paged::RowDirectoryView::open(root, kRoot, kIdentity, kTable)).live_rows() == 2,
+            "a balanced false count is structurally admissible without the descendant proof");
+    rejects(paged::lookup_row_directory(kRoot, kIdentity, kTable, 71, reader, &rank), ErrorCode::corruption,
+            "the reached child must attest the claimed count as well as the root total");
+    root = take(paged::encode_row_directory_branch(kRoot, kIdentity, kTable, 1, children, true));
+    constexpr paged::Anchor base{7, 100, kIdentity, {100, 7}};
+    constexpr std::array destinations{paged::PageRef{102, 8}, paged::PageRef{103, 8}};
+    constexpr paged::RowDirectoryEntry added{72, 8, paged::RowRecordLocation{{101, 8}, 1}};
+    auto append = take(paged::plan_row_directory_append(base, kRoot, kTable, added, destinations, reader));
+    const auto successor =
+        take(paged::RowDirectoryView::open(append.images.back(), destinations.back(), kIdentity, kTable));
+    require(successor.counted_branch() && successor.live_rows() == 3 && successor.child(0) == children[0] &&
+                successor.child(1)->live_rows == 2,
+            "append retains the clean sibling count, then advances the reached child's exact live total");
+}
+
 } // namespace
 
 /// Runs row-directory routing, version checks and slot decoding cases.
@@ -875,6 +969,7 @@ int main() {
         directory_append_path_alias();
         directory_append_split();
         directory_append_height_limit();
+        counted_directory_rank();
         std::cout << "paged row page and directory checks passed\n";
         return 0;
     } catch (const std::exception& error) {

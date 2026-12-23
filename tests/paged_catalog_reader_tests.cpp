@@ -13,6 +13,7 @@
 #include "execution/paged_dml.hpp"
 #include "glifistore/sql/parser.hpp"
 #include "platform/private_scratch.hpp"
+#include "scratch_directory.hpp"
 #include "storage/paged/catalog_tree.hpp"
 #include "storage/paged/column_segment.hpp"
 #include "storage/paged/epochs.hpp"
@@ -105,6 +106,7 @@ enum class Flaw {
     row_high_water,
     row_slot,
     row_schema,
+    row_count,
     key_extra,
     key_missing,
     key_wrong_row,
@@ -247,10 +249,13 @@ Fixture fixture_for(Flaw flaw = Flaw::none, std::uint64_t table_id_high_water = 
     const std::array last_entries{paged::RowDirectoryEntry{7, 1, location}};
     const auto right =
         fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, table, last_entries));
-    const std::array children{paged::RowDirectoryChild{2, left},
-                              paged::RowDirectoryChild{flaw == Flaw::row_fence ? 6U : 7U, right}};
-    const auto directory =
-        fixture.add(paged::encode_row_directory_branch(fixture.next(), kDatabase, table, 1, children));
+    const bool wrong_counts = flaw == Flaw::row_count;
+    const std::array children{
+        paged::RowDirectoryChild{2, left, wrong_counts ? std::optional<std::uint64_t>{0} : std::nullopt},
+        paged::RowDirectoryChild{flaw == Flaw::row_fence ? 6U : 7U, right,
+                                 wrong_counts ? std::optional<std::uint64_t>{2} : std::nullopt}};
+    const auto directory = fixture.add(
+        paged::encode_row_directory_branch(fixture.next(), kDatabase, table, 1, children, wrong_counts));
 
     const paged::PrimaryIndexBinding binding{table, kSchemaVersion, SqlType::bigint, 1};
     const std::uint64_t selected = flaw == Flaw::key_wrong_row ? 2 : 7;
@@ -1444,7 +1449,7 @@ void recover_sql_catalog() {
                 "contradictory physical row ownership exposes no SQL catalog");
     }
 
-    for (const auto flaw : {Flaw::row_schema, Flaw::row_slot}) {
+    for (const auto flaw : {Flaw::row_schema, Flaw::row_slot, Flaw::row_count}) {
         const auto fixture = fixture_for(flaw);
         const auto path =
             scratch.root / ("rejected-row-" + std::to_string(std::to_underlying(flaw)) + ".gsdb");
@@ -1458,7 +1463,120 @@ void recover_sql_catalog() {
                     direct.error().message == ordinary.error().message && !measured &&
                     measured.error().code == direct.error().code &&
                     measured.error().message == direct.error().message,
-                "private record read preserves the ordinary row owner or slot failure");
+                "private measurement preserves the ordinary row owner, slot or exact child count failure");
+    }
+}
+
+/// A checked row lookup cannot replace the final index walk without consecutive full-tree coverage.
+void checked_catalog_census_closure() {
+    enum class Scenario { complete, extra_first, extra_middle, extra_last, bad_record, competing_key };
+    const glifistore::test::ScratchDirectory scratch;
+    constexpr std::size_t row_count = 4;
+    const std::array columns{
+        Column{"id", SqlType::bigint, true, false},  Column{"v1", SqlType::bigint, false, false},
+        Column{"v2", SqlType::bigint, false, false}, Column{"v3", SqlType::bigint, false, false},
+        Column{"v4", SqlType::bigint, false, false}, Column{"v5", SqlType::bigint, false, false},
+        Column{"v6", SqlType::bigint, false, false}, Column{"v7", SqlType::bigint, false, false}};
+    const std::array<std::int64_t, row_count> keys{10, 20, 30, 40};
+    const paged::PrimaryIndexBinding binding{1, kSchemaVersion, SqlType::bigint, 0};
+    for (const auto scenario : {Scenario::complete, Scenario::extra_first, Scenario::extra_middle,
+                                Scenario::extra_last, Scenario::bad_record, Scenario::competing_key}) {
+        Fixture fixture;
+        const auto definition = schema(fixture, "dense_census", columns, 1);
+        const auto row_page = fixture.next();
+        std::array<std::vector<std::byte>, row_count> owned;
+        std::vector<paged::RowRecordImage> records;
+        std::vector<paged::RowDirectoryEntry> entries;
+        for (std::size_t row = 0; row < row_count; ++row) {
+            std::array<std::int64_t, 8> values{};
+            for (std::size_t col = 0; col < values.size(); ++col) {
+                values[col] = keys[row] + static_cast<std::int64_t>(col);
+            }
+            if (row == 1) {
+                owned[row].resize(paged::compact_bigint_row_extent(values.size()));
+                require(paged::try_encode_compact_bigint_row(values, owned[row]),
+                        "encode checked compact carrier");
+            } else if (row == 2) {
+                values.back() = std::numeric_limits<std::int64_t>::min();
+                owned[row].resize(paged::narrow_bigint_row_extent(values.size(), true));
+                const auto size = paged::try_encode_narrow_bigint_row(values, owned[row]);
+                require(size == owned[row].size(), "encode the exceptional narrow coordinate");
+            } else {
+                owned[row] = take(paged::encode_inline_bigint_row(values));
+            }
+            if (row == row_count - 1 &&
+                (scenario == Scenario::bad_record || scenario == Scenario::competing_key)) {
+                owned[row][owned[row].size() - paged::kInlineBigintCellBytes] = std::byte{0};
+            }
+            records.push_back({row + 1, kGeneration, owned[row]});
+            entries.push_back({row + 1, kGeneration,
+                               paged::RowRecordLocation{row_page, static_cast<std::uint16_t>(row + 1)}});
+        }
+        require(fixture.add(paged::encode_row_page(row_page, kDatabase, 1, kSchemaVersion, records)) ==
+                    row_page,
+                "the complete private row owner shares one immutable page");
+        const auto directory =
+            fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, 1, entries));
+        std::vector<paged::BigintPrimaryIndexChild> leaves;
+        const auto append_leaf = [&](std::span<const paged::BigintPrimaryIndexEntry> leaf) {
+            const auto ref = fixture.add(
+                paged::encode_bigint_primary_index_leaf(fixture.next(), kDatabase, binding, leaf));
+            leaves.push_back({leaf.front().key, ref});
+        };
+        for (std::size_t row = 0; row < row_count; ++row) {
+            if (row == 2 && scenario == Scenario::extra_middle) {
+                const std::array extra{paged::BigintPrimaryIndexEntry{25, 2}};
+                append_leaf(extra);
+            }
+            std::vector<paged::BigintPrimaryIndexEntry> leaf;
+            if (row == 0 && scenario == Scenario::extra_first) {
+                leaf.push_back({9, 1});
+            }
+            leaf.push_back({keys[row], row == 0 && scenario == Scenario::competing_key ? 2 : row + 1});
+            if (row == row_count - 1 && scenario == Scenario::extra_last) {
+                leaf.push_back({41, row_count});
+            }
+            append_leaf(leaf);
+        }
+        std::array<paged::BigintPrimaryIndexChild, 2> branches{};
+        for (std::size_t i = 0; i < branches.size(); ++i) {
+            const auto child = i == 0 ? std::span{leaves}.first(2) : std::span{leaves}.subspan(2);
+            branches[i] = {child.front().minimum, fixture.add(paged::encode_bigint_primary_index_branch(
+                                                      fixture.next(), kDatabase, binding, 1, child))};
+        }
+        const auto index = fixture.add(
+            paged::encode_bigint_primary_index_branch(fixture.next(), kDatabase, binding, 2, branches));
+        const auto descriptor = fixture.add(paged::encode_table_descriptor(
+            fixture.next(), kDatabase,
+            {1, kSchemaVersion, kGeneration, row_count, StorageMode::row, definition, directory, index, {}}));
+        const std::array names{paged::CatalogNameEntry{"dense_census", 1, descriptor}};
+        fixture.catalog_root(fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names)),
+                             1);
+        const auto path = scratch.path() / (std::to_string(std::to_underlying(scenario)) + ".gsdb");
+        const auto file = take(paged::File::create(path, kDatabase));
+        success(file->commit(fixture.anchor, fixture.pages));
+        const auto epoch = take(file->pin_root_epoch());
+        const auto ordinary = read_paged_catalog(*file);
+        const auto current = detail::measure_paged_catalog(*file);
+        const auto retained = detail::measure_paged_catalog(*file, *epoch);
+        if (scenario == Scenario::complete) {
+            const auto recovered = take(detail::recover_paged_catalog(*file));
+            require(ordinary && current && retained && ordinary->primary_keys == row_count &&
+                        current->bytes == recovered.canonical_catalog_extent &&
+                        retained->bytes == current->bytes && retained->cells == row_count * columns.size(),
+                    "two branch levels and all fixed carriers admit the exact complete extent");
+        } else {
+            require(!ordinary && !current && !retained && ordinary.error().code == ErrorCode::corruption &&
+                        current.error().code == ordinary.error().code &&
+                        retained.error().code == ordinary.error().code &&
+                        current.error().message == ordinary.error().message &&
+                        retained.error().message == ordinary.error().message,
+                    "an incomplete closure or corrupt row preserves the ordinary first error");
+            if (scenario == Scenario::competing_key) {
+                require(current.error().message == "paged primary key does not resolve to its live row",
+                        "the earlier exact key mismatch precedes a later malformed dense record");
+            }
+        }
     }
 }
 
@@ -2826,8 +2944,8 @@ void external_names_and_key() {
 void errors_and_limits() {
     for (const auto flaw :
          {Flaw::name_fence, Flaw::name_schema, Flaw::duplicate_table, Flaw::row_fence, Flaw::row_high_water,
-          Flaw::row_slot, Flaw::row_schema, Flaw::key_extra, Flaw::key_missing, Flaw::key_wrong_row,
-          Flaw::key_fence, Flaw::escaped_child, Flaw::missing_identity_root}) {
+          Flaw::row_slot, Flaw::row_schema, Flaw::row_count, Flaw::key_extra, Flaw::key_missing,
+          Flaw::key_wrong_row, Flaw::key_fence, Flaw::escaped_child, Flaw::missing_identity_root}) {
         auto fixture = fixture_for(flaw);
         rejects(fixture.read(), ErrorCode::corruption, "contradictory typed graph witness rejects");
     }
@@ -2927,6 +3045,7 @@ int main() try {
     observed_text_ranges(false);
     observed_text_ranges(true);
     recover_sql_catalog();
+    checked_catalog_census_closure();
     read_table_cursor();
     recover_dense_column_tiles();
     reject_partial_packed_row();

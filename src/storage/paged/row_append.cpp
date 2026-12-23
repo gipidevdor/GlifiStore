@@ -20,6 +20,7 @@ bool valid_link(const Anchor& base, PageRef ref, std::span<const std::uint64_t> 
 struct BranchFrame {
     PageRef previous;
     std::uint8_t height;
+    bool counted;
     std::vector<RowDirectoryChild> children;
 };
 
@@ -28,7 +29,7 @@ struct BranchFrame {
                                                  const RowDirectoryView& branch,
                                                  std::span<const std::uint64_t> ancestors) {
     std::array<std::uint64_t, kMaxRowDirectoryBranchEntries> ids;
-    BranchFrame frame{current, branch.height(), {}};
+    BranchFrame frame{current, branch.height(), branch.counted_branch(), {}};
     frame.children.reserve(branch.size() + 1);
     for (std::size_t index = 0; index < branch.size(); ++index) {
         const auto child = *branch.child(index);
@@ -85,7 +86,9 @@ struct BranchFrame {
 [[nodiscard]] Result<std::size_t> required_images(std::span<const BranchFrame> path, bool carry_split) {
     std::size_t required = 1;
     for (const auto& branch : path | std::views::reverse) {
-        carry_split = carry_split && branch.children.size() == kMaxRowDirectoryBranchEntries;
+        const auto capacity =
+            branch.counted ? kMaxCountedRowDirectoryBranchEntries : kMaxRowDirectoryBranchEntries;
+        carry_split = carry_split && branch.children.size() == capacity;
         required += carry_split ? 2 : 1;
     }
     if (carry_split && path.size() == kMaxRowDirectoryHeight) {
@@ -96,12 +99,13 @@ struct BranchFrame {
 
 /// Transfer one checked image into the caller's exact output sequence.
 [[nodiscard]] Result<RowDirectoryChild> stage_image(RowDirectoryAppendPlan& plan, PageRef destination,
-                                                    std::uint64_t minimum, Result<PageImage> image) {
+                                                    std::uint64_t minimum, Result<PageImage> image,
+                                                    std::optional<std::uint64_t> live_rows) {
     if (!image) {
         return std::unexpected(std::move(image.error()));
     }
     plan.images.push_back(std::move(*image));
-    return RowDirectoryChild{minimum, destination};
+    return RowDirectoryChild{minimum, destination, live_rows};
 }
 
 } // namespace
@@ -146,6 +150,7 @@ Result<RowDirectoryAppendPlan> plan_row_directory_append(const Anchor& base, Pag
         auto current = directory;
         std::uint8_t expected_height{};
         std::uint64_t minimum{};
+        std::optional<std::uint64_t> expected_count;
         for (std::size_t depth = 0; depth <= kMaxRowDirectoryHeight; ++depth) {
             if (auto read = reader(current, PageKind::row_directory, scratch); !read) {
                 return std::unexpected(std::move(read.error()));
@@ -158,6 +163,9 @@ Result<RowDirectoryAppendPlan> plan_row_directory_append(const Anchor& base, Pag
                 path.reserve(view->height());
             } else if (view->height() != expected_height || view->minimum() != minimum) {
                 return std::unexpected(Error{ErrorCode::corruption, "paged append directory edge mismatch"});
+            }
+            if (expected_count && view->live_rows() != expected_count) {
+                return page_error(ErrorCode::corruption, "paged append directory child count differs");
             }
             const auto end = ancestor_ids.begin() + static_cast<std::ptrdiff_t>(depth);
             const auto position = std::ranges::upper_bound(ancestor_ids.begin(), end, current.id);
@@ -188,6 +196,7 @@ Result<RowDirectoryAppendPlan> plan_row_directory_append(const Anchor& base, Pag
             current = edge.page;
             minimum = edge.minimum;
             expected_height = static_cast<std::uint8_t>(view->height() - 1);
+            expected_count = edge.live_rows;
             path.push_back(std::move(*frame));
         }
         if (leaf_size == 0) {
@@ -210,18 +219,23 @@ Result<RowDirectoryAppendPlan> plan_row_directory_append(const Anchor& base, Pag
     const auto stage_leaf = [&](std::span<const RowDirectoryEntry> rows) {
         const auto destination = destinations[plan.images.size()];
         return stage_image(plan, destination, rows.front().row_id,
-                           encode_row_directory_leaf(destination, base.identity, table, rows));
+                           encode_row_directory_leaf(destination, base.identity, table, rows),
+                           row_directory_live_rows(rows));
     };
-    const auto stage_branch = [&](std::uint8_t height, std::span<const RowDirectoryChild> children) {
+    const auto stage_branch = [&](std::uint8_t height, std::span<const RowDirectoryChild> children,
+                                  bool counted) {
         const auto destination = destinations[plan.images.size()];
-        return stage_image(plan, destination, children.front().minimum,
-                           encode_row_directory_branch(destination, base.identity, table, height, children));
+        return stage_image(
+            plan, destination, children.front().minimum,
+            encode_row_directory_branch(destination, base.identity, table, height, children, counted),
+            counted ? row_directory_child_total(children) : std::nullopt);
     };
 
     RowDirectoryChild left{};
     std::optional<RowDirectoryChild> right;
     if (retain_leaf) {
-        left = {entries.front().row_id, leaf_ref};
+        left = {entries.front().row_id, leaf_ref,
+                row_directory_live_rows(std::span(entries).first(leaf_size))};
         const auto sibling = stage_leaf(std::span(&entry, 1));
         if (!sibling) {
             return std::unexpected(sibling.error());
@@ -246,15 +260,17 @@ Result<RowDirectoryAppendPlan> plan_row_directory_append(const Anchor& base, Pag
             right.reset();
         }
         const auto children = std::span<const RowDirectoryChild>(frame.children);
-        const bool split = children.size() > kMaxRowDirectoryBranchEntries;
+        const auto capacity =
+            frame.counted ? kMaxCountedRowDirectoryBranchEntries : kMaxRowDirectoryBranchEntries;
+        const bool split = children.size() > capacity;
         const auto branch =
-            stage_branch(frame.height, split ? children.first(children.size() - 2) : children);
+            stage_branch(frame.height, split ? children.first(children.size() - 2) : children, frame.counted);
         if (!branch) {
             return std::unexpected(branch.error());
         }
         left = *branch;
         if (split) {
-            const auto sibling = stage_branch(frame.height, children.last(2));
+            const auto sibling = stage_branch(frame.height, children.last(2), frame.counted);
             if (!sibling) {
                 return std::unexpected(sibling.error());
             }
@@ -264,7 +280,8 @@ Result<RowDirectoryAppendPlan> plan_row_directory_append(const Anchor& base, Pag
     }
     if (right) {
         const std::array children{left, *right};
-        const auto root = stage_branch(static_cast<std::uint8_t>(path.size() + 1), children);
+        const auto root = stage_branch(static_cast<std::uint8_t>(path.size() + 1), children,
+                                       row_directory_child_total(children).has_value());
         if (!root) {
             return std::unexpected(root.error());
         }

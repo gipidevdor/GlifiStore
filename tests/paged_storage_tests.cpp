@@ -4,8 +4,10 @@
 #include "allocation_failure.hpp"
 #include "catalog/paged_catalog_identity.hpp"
 #include "execution/paged_row_spool.hpp"
+#include "glifistore/database.hpp"
 #include "scratch_directory.hpp"
 #include "storage/paged/file.hpp"
+#include "storage/paged/reachability.hpp"
 #include "storage/paged/reclamation_census.hpp"
 #include "storage/paged/replay.hpp"
 #include "storage/paged/row_cursor.hpp"
@@ -2576,6 +2578,135 @@ void live_reclamation_selection(const Scratch& scratch) {
     expect_pair(path, damaged, {});
 }
 
+/// A checked table proof can only survive publications that leave every named address intact.
+void checked_table_reachability_cache() {
+    const RetiredRootFixture fixture;
+    const auto anchor = fixture.descriptor(TestRoot{1, 4, 4});
+    const paged::PageRef descriptor{1, 1};
+    paged::TableReachabilityCache cache;
+    const auto remember = [&] {
+        auto marks = std::make_unique_for_overwrite<paged::TableReachabilityCache::Marks>();
+        (*marks)[0] = 2;
+        (*marks)[1] = 3;
+        cache.remember({anchor, descriptor, 1, std::move(marks), 3, 2});
+    };
+    remember();
+    const auto later = fixture.descriptor(TestRoot{2, 5, 5});
+    require(cache.find(later, descriptor, 1) != nullptr &&
+                cache.find(later, {descriptor.id, 2}, 1) == nullptr &&
+                cache.find(later, descriptor, 2) == nullptr,
+            "incremental reachability is bound to the exact table and descriptor incarnation");
+    cache.invalidate(std::array<std::uint64_t, 1>{4});
+    require(cache.find(later, descriptor, 1) != nullptr,
+            "disjoint address replacement retains the immutable table graph");
+    cache.invalidate(std::array<std::uint64_t, 1>{3});
+    require(cache.find(later, descriptor, 1) == nullptr, "content address reuse retires the witness");
+    remember();
+    cache.invalidate(std::array<std::uint64_t, 1>{descriptor.id});
+    require(cache.find(later, descriptor, 1) == nullptr, "descriptor address reuse retires the witness");
+}
+
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+/// Compare an exact live-owner subgraph reuse with an independent reopened graph walk.
+void incremental_reclamation_selection(const Scratch& scratch) {
+    using glifistore::Database;
+    using glifistore::Value;
+    const auto seed = scratch.path("reclamation-incremental-seed");
+    constexpr std::int64_t rows = 8'192;
+    {
+        auto db = take(Database::open(seed));
+        take(db.execute("CREATE TABLE retained_data (id BIGINT PRIMARY KEY,v BIGINT NOT NULL) STORAGE ROW"));
+        take(db.execute("CREATE TABLE small_data (id BIGINT PRIMARY KEY,v BIGINT NOT NULL) STORAGE ROW"));
+        take(db.execute("INSERT INTO small_data VALUES (1,0)"));
+        auto transaction = take(db.begin_transaction());
+        std::string statement = "INSERT INTO retained_data VALUES ";
+        std::vector<Value> values;
+        constexpr std::int64_t batch = 512;
+        for (std::int64_t slot = 0; slot < batch; ++slot) {
+            statement += slot == 0 ? "(?,?)" : ",(?,?)";
+        }
+        for (std::int64_t first = 1; first <= rows; first += batch) {
+            values.clear();
+            for (std::int64_t slot = 0; slot < batch; ++slot) {
+                const auto id = first + slot;
+                values.emplace_back(id);
+                values.emplace_back(id * 3);
+            }
+            require(take(transaction.execute(statement, std::span<const Value>{values})).affected_rows ==
+                        batch,
+                    "seed batch inserts the exact retained data");
+        }
+        success(transaction.commit());
+    }
+    const auto warm = scratch.path("reclamation-incremental-warm");
+    const auto cold = scratch.path("reclamation-incremental-cold");
+    for (const auto& path : {warm, cold}) {
+        std::filesystem::copy_file(seed, path);
+        std::filesystem::copy_file(wal_path(seed), wal_path(path));
+    }
+
+    struct ReadCount {
+        const std::filesystem::path& path;
+        std::size_t count{};
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& counter = *static_cast<ReadCount*>(context);
+            if (event.operation == fault::Operation::read && event.boundary == fault::Boundary::before &&
+                event.path == counter.path) {
+                ++counter.count;
+            }
+            return {};
+        }
+    };
+
+    struct Observation {
+        std::size_t initial{};
+        std::size_t reclaimed{};
+        std::size_t reads{};
+        std::size_t changed_reclaimed{};
+        std::size_t changed_reads{};
+    };
+
+    const auto run = [&](const std::filesystem::path& path, bool reopen) {
+        std::optional<Database> db{take(Database::open(path))};
+        Observation observed;
+        observed.initial = take(db->reclaim_pages());
+        take(db->execute("UPDATE small_data SET v=v+1 WHERE id=1"));
+        const auto measure = [&](std::size_t& reclaimed, std::size_t& reads) {
+            if (reopen) {
+                db.reset();
+                db.emplace(take(Database::open(path)));
+            }
+            ReadCount counter{path};
+            fault::Observer observer{&counter, ReadCount::observe, true};
+            const fault::ObserverScope scope(observer);
+            reclaimed = take(db->reclaim_pages());
+            reads = counter.count;
+        };
+        measure(observed.reclaimed, observed.reads);
+        take(db->execute("UPDATE retained_data SET v=v+1 WHERE id=8192"));
+        measure(observed.changed_reclaimed, observed.changed_reads);
+        const auto result = take(db->query("SELECT COUNT(*),SUM(v) FROM retained_data"));
+        const std::vector<Value> expected{rows, rows * (rows + 1) / 2 * 3 + 1};
+        require(result.rows.size() == 1 && result.rows.front().values == expected,
+                "the independent census preserves all logical values and the later mutation");
+        return observed;
+    };
+    const auto in_owner = run(warm, false);
+    const auto independent = run(cold, true);
+    require(in_owner.initial == independent.initial && in_owner.reclaimed == independent.reclaimed &&
+                in_owner.changed_reclaimed == independent.changed_reclaimed,
+            "both maintenance schedules reclaim identical address counts");
+    require(in_owner.reads < independent.reads && in_owner.changed_reads == independent.changed_reads,
+            "unchanged table replays its graph while a new descriptor requires a fresh checked traversal");
+    require(read_file(warm) == read_file(cold) && read_file(wal_path(warm)) == read_file(wal_path(cold)),
+            "incremental and independent census publish identical canonical database and WAL bytes");
+    std::cout << "Paged incremental reclamation exact-byte witness: unchanged table " << independent.reads
+              << " -> " << in_owner.reads << " main reads; changed table " << in_owner.changed_reads
+              << " reads\n";
+}
+#endif
+
 /// Compare bitmap boundaries and interleaved scratch bands with known absent addresses.
 void reclamation_census_windows() {
     constexpr std::uint64_t bitmap_addresses = 8 * kPageBytes;
@@ -4364,8 +4495,10 @@ int main() {
         compact_wal_alternating_peer(scratch);
         recover_reclaimed_pages(scratch);
         live_reclamation_selection(scratch);
+        checked_table_reachability_cache();
         reclamation_census_windows();
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
+        incremental_reclamation_selection(scratch);
         interrupted_native_create(fixture);
         interrupted_open_or_create(fixture);
         deferred_empty_wal_sync(scratch, fixture);

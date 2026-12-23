@@ -20,6 +20,7 @@ inline constexpr std::size_t kRowDirectoryHeaderBytes = 16;
 inline constexpr std::size_t kLegacyRowDirectoryLeafEntryBytes = 48;
 inline constexpr std::size_t kRowDirectoryLeafEntryBytes = 33;
 inline constexpr std::size_t kRowDirectoryBranchEntryBytes = 24;
+inline constexpr std::size_t kCountedRowDirectoryBranchEntryBytes = 32;
 inline constexpr std::size_t kRowPageHeaderBytes = 24;
 inline constexpr std::size_t kRowPageSlotBytes = 20;
 inline constexpr std::size_t kRelativeRowPageHeaderBytes = 32;
@@ -30,6 +31,8 @@ inline constexpr std::size_t kMaxRowDirectoryLeafEntries =
     (kPagePayloadBytes - kRowDirectoryHeaderBytes) / kRowDirectoryLeafEntryBytes;
 inline constexpr std::size_t kMaxRowDirectoryBranchEntries =
     (kPagePayloadBytes - kRowDirectoryHeaderBytes) / kRowDirectoryBranchEntryBytes;
+inline constexpr std::size_t kMaxCountedRowDirectoryBranchEntries =
+    (kPagePayloadBytes - kRowDirectoryHeaderBytes) / kCountedRowDirectoryBranchEntryBytes;
 inline constexpr std::size_t kMaxInlineRowBytes = kPagePayloadBytes - kRowPageHeaderBytes - kRowPageSlotBytes;
 
 enum class RowPagePacking : std::uint16_t { ordinary, relative_birth };
@@ -115,6 +118,7 @@ struct RowDirectoryEntry {
 struct RowDirectoryChild {
     std::uint64_t minimum;
     PageRef page;
+    std::optional<std::uint64_t> live_rows{};
     bool operator==(const RowDirectoryChild&) const = default;
 };
 
@@ -139,6 +143,23 @@ class RowDirectoryView {
         return height_;
     }
 
+    /// Locally checked count claim for a counted branch, or the actual leaf count.
+    /// Only a complete checked directory authority establishes equality to descendants.
+    [[nodiscard]] std::optional<std::uint64_t> live_rows() const noexcept {
+        return live_rows_;
+    }
+
+    [[nodiscard]] bool counted_branch() const noexcept {
+        return height_ != 0 && live_rows_.has_value();
+    }
+
+    [[nodiscard]] std::size_t branch_capacity() const noexcept {
+        return counted_branch() ? kMaxCountedRowDirectoryBranchEntries : kMaxRowDirectoryBranchEntries;
+    }
+
+    /// Return the count claim for the preceding children; the position is at most size().
+    [[nodiscard]] std::optional<std::uint64_t> prefix_live_rows(std::size_t position) const noexcept;
+
     [[nodiscard]] std::uint64_t minimum() const noexcept;
     [[nodiscard]] std::uint64_t maximum_fence() const noexcept;
     [[nodiscard]] std::optional<RowDirectoryEntry> entry(std::size_t position) const noexcept;
@@ -157,8 +178,9 @@ class RowDirectoryView {
 
     /// Borrow the admitted directory bytes with their validated binding and level.
     RowDirectoryView(std::span<const std::byte> body, PageRef ref, std::size_t count, std::uint8_t height,
-                     std::size_t entry_bytes) noexcept
-        : body_(body), ref_(ref), count_(count), entry_bytes_(entry_bytes), height_(height) {}
+                     std::size_t entry_bytes, std::optional<std::uint64_t> live_rows) noexcept
+        : body_(body), ref_(ref), count_(count), entry_bytes_(entry_bytes), height_(height),
+          live_rows_(live_rows) {}
 
     [[nodiscard]] std::uint64_t key(std::size_t position) const noexcept;
 
@@ -167,13 +189,22 @@ class RowDirectoryView {
     std::size_t count_;
     std::size_t entry_bytes_;
     std::uint8_t height_;
+    std::optional<std::uint64_t> live_rows_;
 };
 
 [[nodiscard]] Result<PageImage> encode_row_directory_leaf(PageRef ref, Identity identity, std::uint64_t table,
                                                           std::span<const RowDirectoryEntry> entries);
 [[nodiscard]] Result<PageImage> encode_row_directory_branch(PageRef ref, Identity identity,
                                                             std::uint64_t table, std::uint8_t height,
-                                                            std::span<const RowDirectoryChild> children);
+                                                            std::span<const RowDirectoryChild> children,
+                                                            bool counted = false);
+
+/// Count the actual live entries of a complete leaf staging buffer.
+[[nodiscard]] std::uint64_t row_directory_live_rows(std::span<const RowDirectoryEntry> entries) noexcept;
+
+/// Combine an exact ordered child count sequence, declining absent or overflowing contributions.
+[[nodiscard]] std::optional<std::uint64_t>
+row_directory_child_total(std::span<const RowDirectoryChild> children) noexcept;
 
 /// A reader borrows one externally admitted immutable snapshot and fills the supplied scratch page.
 template <typename Reader>
@@ -181,11 +212,22 @@ concept RowPageReader = requires(Reader& reader, PageRef ref, PageKind kind, std
     { reader(ref, kind, output) } -> std::same_as<Result<void>>;
 };
 
+/// A caller-owned exact directory-count proof. The caller must independently
+/// establish all skipped child totals under this directory's immutable owner.
+struct RowDirectoryRankLookup {
+    std::uint64_t live_rows;
+    std::uint64_t high_water;
+    std::optional<std::uint64_t> rank{};
+};
+
 /// Adapt a caller-owned reader to the checked row-directory traversal.
 template <RowPageReader Reader>
 [[nodiscard]] Result<std::optional<RowDirectoryEntry>>
 lookup_row_directory(PageRef root, Identity identity, std::uint64_t table, std::uint64_t row_id,
-                     Reader&& read_page) {
+                     Reader&& read_page, RowDirectoryRankLookup* rank = nullptr) {
+    if (rank) {
+        rank->rank.reset();
+    }
     if (identity == Identity{} || table == 0 || row_id == 0 || root.id > kMaxPageId ||
         (root.id == 0) != (root.birth == 0)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row-directory lookup"});
@@ -193,12 +235,19 @@ lookup_row_directory(PageRef root, Identity identity, std::uint64_t table, std::
     if (root.is_null()) {
         return std::nullopt;
     }
+    if (rank) {
+        if (rank->live_rows > rank->high_water || row_id > rank->high_water) {
+            return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row rank bound"});
+        }
+    }
 
     PageImage scratch;
     auto current = root;
     std::optional<std::uint8_t> expected_height;
     std::optional<std::uint64_t> lower;
     std::optional<std::uint64_t> upper;
+    std::optional<std::uint64_t> expected_count = rank ? std::optional{rank->live_rows} : std::nullopt;
+    std::uint64_t before = 0;
     for (std::size_t depth = 0; depth <= kMaxRowDirectoryHeight; ++depth) {
         if (auto read = read_page(current, PageKind::row_directory, scratch); !read) {
             return std::unexpected(std::move(read.error()));
@@ -211,12 +260,38 @@ lookup_row_directory(PageRef root, Identity identity, std::uint64_t table, std::
             (expected_height && node->height() != *expected_height)) {
             return std::unexpected(Error{ErrorCode::corruption, "paged row-directory edge does not match"});
         }
+        if (rank &&
+            (node->live_rows() != expected_count || node->maximum_fence() > rank->high_water ||
+             *expected_count > (upper ? *upper - node->minimum() : rank->high_water - node->minimum() + 1))) {
+            return std::unexpected(Error{ErrorCode::corruption, "paged row rank count differs"});
+        }
         if (node->height() == 0) {
-            return node->find(row_id);
+            const auto slot = node->seek_slot(row_id);
+            const auto found = slot ? node->entry(*slot) : std::nullopt;
+            if (rank && found && !std::holds_alternative<RowTombstone>(found->location)) {
+                for (std::size_t index = 0; index < *slot; ++index) {
+                    before += static_cast<std::uint64_t>(
+                        !std::holds_alternative<RowTombstone>(node->entry(index)->location));
+                }
+                if (before >= rank->live_rows) {
+                    return std::unexpected(Error{ErrorCode::corruption, "paged row rank exceeds its extent"});
+                }
+                rank->rank = before;
+            }
+            return found;
         }
         const auto next = node->route(row_id);
         if (!next) {
             return std::nullopt;
+        }
+        if (rank) {
+            const auto prefix = node->prefix_live_rows(*node->seek_slot(row_id));
+            if (!prefix || !next->child.live_rows || *prefix > rank->live_rows - before ||
+                *next->child.live_rows > rank->live_rows - before - *prefix) {
+                return std::unexpected(Error{ErrorCode::corruption, "paged row rank prefix differs"});
+            }
+            before += *prefix;
+            expected_count = next->child.live_rows;
         }
         current = next->child.page;
         lower = next->child.minimum;

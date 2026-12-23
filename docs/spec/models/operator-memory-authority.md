@@ -91,6 +91,35 @@ executing statements is bounded by the four MiB database pool, including
 simultaneous descriptor replacement. The bound does not establish a total
 process RSS limit or a progress guarantee for filesystem operations.
 
+## Fixed-width resident operator rows
+
+A checked, indexed private row owner whose complete schema proves nonnull
+BIGINT columns can retain rows as adjacent native signed cells. The row width
+is constant, established before admission. This carrier uses the existing
+128 KiB stage cap and statement-local lease. Generic values and nullable
+schemas retain the ordinary row owner. Output pages, whose lifetime can
+exceed the statement, retain their existing forward-only contract.
+
+| State and guard | Action | Observable outcome |
+| --- | --- | --- |
+| Checked complete row, known positive width | Compute the allocation extent from the admitted width and capacity before allocating. The row is an encounter-order span of signed cells. | Every live row maps to `[ordinal × width, (ordinal + 1) × width)`; the logical row and SQL debit are unchanged. |
+| Current capacity suffices | Copy the complete incoming span or transfer the immutable checked inline stream into the next row. Advance the count only after all cells are initialized. | A complete new resident row. Reads borrow the native span or box into caller-owned scratch. |
+| Resident growth needed | Reserve the entire new native capacity against the existing lease and stage bound while the old capacity stays live. Allocate for overwrite and copy only initialized preceding cells. Retire the old allocation before returning its credit. | Identical prefix and next available row, or decline with the preceding owner and initialized extent unchanged. |
+| Growth declined | Promote the complete resident prefix to existing typed private pages or the checked fixed-width spool. Keep the resident lease until the transfer completes. Append the current complete row in encounter order. | Identical prefix and row coordinates, or ordinary physical failure with no visible partial statement result. |
+| Read, retirement | Resolve a complete row using its checked ordinal; do not retain a borrowed native span across growth/promotion. Retire the allocation before releasing credit. | An equivalent native or boxed value; no resident byte or borrowed pointer survives the owner. |
+
+The representation is local to a synchronous statement and never persists
+native object bytes. Growth costs amortized O(R × W) for R rows and W cells
+per row, plus O(R × W) first-prefix spill work for one promotion. The old and
+new allocation capacities compete under the same stage and statement lease;
+no per-row descriptor or boxed `Value` allocation is retained. The bounded
+single-row transfer scratch and private page windows keep their existing
+temporary ownership contracts. Credit decline performs no extra source
+traversal before the ordinary spill. Selection of the carrier does not alter
+the SQL row/cell limit, comparison order, work charge, NULL policy, or public
+result ownership. Check partial/exact/zero credit, allocation refusal, signed
+extrema, promotion with a complete prefix, and ordinary nullable execution.
+
 ## Bounded resident right JOIN scratch
 
 Once both input row owners are available and the ordinary right visit debit

@@ -36,6 +36,8 @@ struct DirectoryEdge {
     std::uint64_t minimum;
     PageRef previous;
     PageRef replacement;
+    std::optional<std::uint64_t> previous_count;
+    std::optional<std::uint64_t> replacement_count;
 };
 
 /// Copy the ancestor and retarget exactly one matching qualified child edge.
@@ -55,6 +57,10 @@ Result<PageImage> copy_branch(const Anchor& base, const RowDirectoryView& branch
                 return std::unexpected(
                     Error{ErrorCode::corruption, "paged row update directory child aliases"});
             }
+            if (child.live_rows && child.live_rows != edge.previous_count) {
+                return page_error(ErrorCode::corruption, "paged row update child count differs");
+            }
+            child.live_rows = branch.counted_branch() ? edge.replacement_count : std::nullopt;
             child.page = edge.replacement;
             copied = true;
         } else if (std::ranges::binary_search(directory_ids, child.page.id)) {
@@ -66,7 +72,7 @@ Result<PageImage> copy_branch(const Anchor& base, const RowDirectoryView& branch
         return std::unexpected(Error{ErrorCode::corruption, "paged row update directory child is missing"});
     }
     return encode_row_directory_branch(destination, base.identity, table, branch.height(),
-                                       std::span(children).first(branch.size()));
+                                       std::span(children).first(branch.size()), branch.counted_branch());
 }
 
 /// Verify the row revision and copy the path for the selected successor location.
@@ -118,6 +124,8 @@ plan_row_change(const Anchor& base, PageRef directory, std::uint64_t table, std:
     std::optional<std::uint8_t> expected_height;
     std::optional<std::uint64_t> lower;
     std::optional<std::uint64_t> upper;
+    std::optional<std::uint64_t> old_count;
+    std::optional<std::uint64_t> new_count;
     for (std::size_t depth = 0; depth <= kMaxRowDirectoryHeight; ++depth) {
         if (auto read = read_base(current, PageKind::row_directory, scratch); !read) {
             return std::unexpected(std::move(read.error()));
@@ -169,6 +177,11 @@ plan_row_change(const Anchor& base, PageRef directory, std::uint64_t table, std:
             std::holds_alternative<RowTombstone>(prior->location)) {
             return std::unexpected(Error{ErrorCode::conflict, "paged row update version no longer matches"});
         }
+        old_count = node->live_rows();
+        if (!old_count || *old_count == 0) {
+            return page_error(ErrorCode::corruption, "paged row update leaf count differs");
+        }
+        new_count = *old_count - static_cast<std::uint64_t>(Erase);
         if (expected_segment) {
             const auto* observed = std::get_if<SegmentRowLocation>(&prior->location);
             if (!observed || *observed != *expected_segment) {
@@ -233,11 +246,16 @@ plan_row_change(const Anchor& base, PageRef directory, std::uint64_t table, std:
             return std::unexpected(std::move(branch.error()));
         }
         const DirectoryEdge edge{minima[depth], plan.displaced_directory[depth],
-                                 destinations[depth + record_frames]};
+                                 destinations[depth + record_frames], old_count, new_count};
         auto updated = copy_branch(base, *branch, destinations[frame], table, edge, directory_ids);
         if (!updated) {
             return std::unexpected(std::move(updated.error()));
         }
+        old_count = branch->live_rows();
+        if (old_count && Erase && *old_count == 0) {
+            return page_error(ErrorCode::corruption, "paged row erasure branch count differs");
+        }
+        new_count = old_count ? std::optional{*old_count - static_cast<std::uint64_t>(Erase)} : std::nullopt;
         image = std::move(*updated);
     }
     plan.directory_root = destinations[record_frames];

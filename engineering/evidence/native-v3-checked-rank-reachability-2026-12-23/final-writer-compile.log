@@ -1,0 +1,4 @@
+source sha256 ac559bed777e1583a493a779573e9a2af29b53abf122ec397bf45cf2a086dcc2
+cwd /private/var/tmp/glifistore-next-arch.uDrzs7/candidate-build argv ["/usr/bin/c++", "-I/Users/gpicchiarelli/Documents/GlifiStore/src", "-I/Users/gpicchiarelli/Documents/GlifiStore/include", "-O3", "-DNDEBUG", "-std=c++23", "-arch", "arm64", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-Wconversion", "-Wshadow", "-Wold-style-cast", "-Wimplicit-fallthrough", "-Werror=unused-result", "-o", "/private/var/tmp/glifistore-next-arch.uDrzs7/final-writer.o", "-c", "/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_catalog_writer.cpp"]
+object sha256 045c8751c2d77187bc63f35cfbb65be9b83662090629892dc65e59aa660ab588
+complete Mach-O object byte equivalence: True

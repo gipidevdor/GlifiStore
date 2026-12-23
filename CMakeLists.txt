@@ -296,6 +296,9 @@ if(BUILD_TESTING)
     add_test(NAME paged_incremental_column_groups
         COMMAND glifistore_paged_catalog_writer_tests --incremental-column-groups)
     set_tests_properties(paged_incremental_column_groups PROPERTIES LABELS "quick;storage;concurrency")
+    add_test(NAME paged_counted_directory_rank
+        COMMAND glifistore_paged_catalog_writer_tests --counted-directory-rank)
+    set_tests_properties(paged_counted_directory_rank PROPERTIES LABELS "quick;storage;concurrency")
     set_property(TEST paged_epoch paged_rows paged_row_cursor paged_primary_index
         paged_catalog_reader paged_catalog_writer APPEND PROPERTY LABELS concurrency)
     if(TEST paged_storage)

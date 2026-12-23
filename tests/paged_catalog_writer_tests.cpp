@@ -2099,15 +2099,108 @@ void update_through_public_sql(const std::filesystem::path& directory) {
             "a result with overflow safely chooses ordinary typed publication");
 }
 
+/// Check the actual counted SQL writer and its retained generation on fragmented RowIds.
+void counted_directory_rank_through_sql(const std::filesystem::path& directory) {
+    constexpr std::size_t count = 2048;
+    constexpr auto point =
+        "UPDATE ranked SET payload = CASE WHEN id = 1000 THEN payload + 3 ELSE 0 END WHERE id = 1000";
+    constexpr auto range = "UPDATE ranked SET payload = CASE WHEN id < 1402 THEN payload + 7 ELSE payload - "
+                           "2 END WHERE id >= 1400 AND id <= 1403";
+    const auto path = directory / "counted-rank.gsdb";
+    const std::array<std::int64_t, 5> deleted{17, 510, 511, 512, 700};
+    {
+        const auto database = take(Database::open(path, {.max_workers = 1}));
+        take(database.execute(
+            "CREATE TABLE ranked (id BIGINT PRIMARY KEY NOT NULL, payload BIGINT NOT NULL) STORAGE ROW"));
+        std::string sql = "INSERT INTO ranked VALUES ";
+        for (std::size_t row = 0; row < count; ++row) {
+            sql += (row != 0 ? ",(" : "(") + std::to_string(row) + "," + std::to_string(row * 2) + ")";
+        }
+        require(take(database.execute(sql)).affected_rows == count,
+                "canonical seed reaches multiple counted leaves");
+        auto erase = take(database.begin_transaction());
+        for (const auto key : deleted) {
+            require(take(erase.execute("DELETE FROM ranked WHERE id = ?", key)).affected_rows == 1,
+                    "bounded erasure retains each predecessor RowId as a tombstone");
+        }
+        success(erase.commit());
+        auto snapshot = take(database.begin_transaction());
+        auto write = take(database.begin_transaction());
+        require(take(write.execute(point)).affected_rows == 1,
+                "gapped variable-work equality uses the exact point");
+        const auto first_error =
+            write.execute("UPDATE ranked SET payload = CASE WHEN id = 1401 THEN 1 / 0 ELSE payload + 1 END "
+                          "WHERE id >= 1400 AND id <= 1403");
+        require(!first_error && first_error.error().code == ErrorCode::invalid_argument &&
+                    first_error.error().message == "invalid BIGINT division",
+                "the counted range preserves the ordinary first reached assignment error");
+        const auto unchanged =
+            take(write.query("SELECT id,payload FROM ranked WHERE id >= 1400 AND id <= 1403 ORDER BY id"));
+        require(unchanged.rows.size() == 4 && unchanged.rows.front().values[1] == Value{std::int64_t{2800}},
+                "a rejected ranked range installs no partial replacement");
+        require(take(write.execute(range)).affected_rows == 4,
+                "bounded variable-work range stages exact ranked rows");
+        const auto before_extent = std::filesystem::file_size(path);
+        success(write.commit());
+        require(std::filesystem::file_size(path) - before_extent < 32 * paged::kPageBytes,
+                "small ranked updates preserve the existing directory and primary index paths");
+        const auto old = take(snapshot.query("SELECT payload FROM ranked WHERE id=1000"));
+        require(old.rows.size() == 1 && old.rows.front().values[0] == Value{std::int64_t{2000}},
+                "ranked successor does not affect a pinned reader");
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto extent = take(detail::measure_paged_catalog(*file));
+        const auto descriptor = take(detail::read_paged_catalog_metadata(*file)).tables.front().table;
+        require(extent.tables.front().rows == count - deleted.size() &&
+                    extent.tables.front().ranked_directory == descriptor.row_directory,
+                "complete native reopen verification binds the exact counted directory authority");
+        const auto anchor = take(file->anchor());
+        const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        paged::RowDirectoryRankLookup rank{extent.tables.front().rows, descriptor.row_id_high_water};
+        const auto located = take(paged::lookup_row_directory(descriptor.row_directory, anchor.identity,
+                                                              descriptor.table_id, 1401, read, &rank));
+        require(located && located->row_id == 1401 && rank.rank == 1400 - deleted.size(),
+                "persistent rank counts live identities, excluding all five tombstones below the hit");
+    }
+    const auto reopened = take(Database::open(path, {.max_workers = 1}));
+    const auto rows = take(reopened.query("SELECT id,payload FROM ranked ORDER BY id"));
+    require(rows.rows.size() == count - deleted.size(), "exact reopened cardinality");
+    std::size_t ordinal = 0;
+    for (std::int64_t key = 0; key < static_cast<std::int64_t>(count); ++key) {
+        if (std::ranges::find(deleted, key) != deleted.end()) {
+            continue;
+        }
+        auto payload = key * 2;
+        if (key == 1000) {
+            payload += 3;
+        }
+        if (key >= 1400 && key <= 1403) {
+            payload += key < 1402 ? 7 : -2;
+        }
+        require(rows.rows[ordinal++].values == std::vector<Value>{Value{key}, Value{payload}},
+                "every reopened row matches the independent gapped mutation oracle");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
     const glifistore::test::ScratchDirectory scratch;
     if (argc != 1) {
-        if (argc != 2 || std::string_view{argv[1]} != "--incremental-column-groups") {
+        if (argc != 2) {
             throw std::runtime_error("unknown paged catalog writer test profile");
         }
-        incremental_column_groups(scratch.path());
+        const auto profile = std::string_view{argv[1]};
+        if (profile == "--counted-directory-rank") {
+            counted_directory_rank_through_sql(scratch.path());
+        } else if (profile == "--incremental-column-groups") {
+            incremental_column_groups(scratch.path());
+        } else {
+            throw std::runtime_error("unknown paged catalog writer test profile");
+        }
         return EXIT_SUCCESS;
     }
     publish_and_reopen(scratch.path());

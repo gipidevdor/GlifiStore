@@ -403,33 +403,59 @@ consumed_credits(const WalFrameLocations& locations, PageRef retired,
 /// Run the typed graph walk against an unchanged committed owner and enforce the maintenance work cap.
 template <typename Visit>
 [[nodiscard]] Result<void> inspect_content(const NativeFile& main, const Anchor& owner, const RootSet& roots,
-                                           const Visit& visit) {
+                                           const Visit& visit, TableReachabilityCache* cache = nullptr) {
     if (owner.high_water > kMaxMaintenancePageIds) {
         return page_error(ErrorCode::limit, "paged reclamation exceeds the physical census limit");
     }
     std::uint64_t reads = 0;
-    return walk_reachable_content(
-        owner, roots, [&](PageRef ref, PageKind kind, std::span<std::byte> bytes) -> Result<void> {
-            if (!valid_content_ref(owner, ref)) {
-                return page_error(ErrorCode::corruption,
-                                  "paged reclamation graph reference escapes its root");
+    const ReachablePageReader read = [&](PageRef ref, PageKind kind,
+                                         std::span<std::byte> bytes) -> Result<void> {
+        if (!valid_content_ref(owner, ref)) {
+            return page_error(ErrorCode::corruption, "paged reclamation graph reference escapes its root");
+        }
+        if (reads == kMaxMaintenancePageReads) {
+            return page_error(ErrorCode::limit, "paged reclamation graph exceeds its read limit");
+        }
+        ++reads;
+        if (auto visited = visit(ref.id); !visited) {
+            return visited;
+        }
+        if (auto admitted = admit_page_coordinates(owner, roots, ref, kind, bytes.size()); !admitted) {
+            return admitted;
+        }
+        const auto page = read_typed_main_page(main, owner, ref, kind, bytes.first<kPageBytes>());
+        if (!page) {
+            return std::unexpected(page.error());
+        }
+        return {};
+    };
+    if (!cache) {
+        return walk_reachable_content(owner, roots, read);
+    }
+    ReachableTableReplay replay;
+    try {
+        replay = [&](const TableReachabilityCache::Witness& witness) -> Result<bool> {
+            const auto occupied = witness.ids();
+            if (witness.read_count > kMaxMaintenancePageReads - reads ||
+                std::ranges::binary_search(occupied, owner.root.id) ||
+                std::ranges::any_of(credits(roots), [&](const auto id) {
+                    return std::ranges::binary_search(occupied, id);
+                })) {
+                // Ordinary traversal owns the exact first reached coordinate or budget error.
+                return false;
             }
-            if (reads == kMaxMaintenancePageReads) {
-                return page_error(ErrorCode::limit, "paged reclamation graph exceeds its read limit");
+            reads += witness.read_count;
+            for (const auto id : occupied) {
+                if (auto marked = visit(id); !marked) {
+                    return std::unexpected(std::move(marked.error()));
+                }
             }
-            ++reads;
-            if (auto visited = visit(ref.id); !visited) {
-                return visited;
-            }
-            if (auto admitted = admit_page_coordinates(owner, roots, ref, kind, bytes.size()); !admitted) {
-                return admitted;
-            }
-            const auto page = read_typed_main_page(main, owner, ref, kind, bytes.first<kPageBytes>());
-            if (!page) {
-                return std::unexpected(page.error());
-            }
-            return {};
-        });
+            return true;
+        };
+    } catch (const std::bad_alloc&) {
+        return walk_reachable_content(owner, roots, read);
+    }
+    return walk_reachable_content(owner, roots, read, cache, replay);
 }
 
 /// Only a physical maintenance transition can publish Reserve images at existing addresses.
@@ -1179,6 +1205,7 @@ struct File::Impl {
     Cache cache;
     std::map<PageRef, Cache::iterator, RefLess> cache_index;
     std::shared_ptr<PagePin::Budget> pin_budget;
+    TableReachabilityCache reachability_cache;
 
     [[nodiscard]] bool reclamation_participants_clear() const noexcept {
         if (pin_budget && pin_budget->active.load(std::memory_order_relaxed) != 0) {
@@ -1406,6 +1433,7 @@ struct File::Impl {
                std::shared_ptr<const RootEpoch> target_epoch = {}) noexcept {
         // Unpublish the old addresses from the cache without changing issued pins.
         unpublish_reused(locations.reused());
+        reachability_cache.invalidate(locations.reused());
         current = target;
         roots = target_roots;
         current_epoch = std::move(target_epoch);
@@ -1976,16 +2004,18 @@ Result<std::size_t> File::reclaim_pages() try {
             return std::unexpected(std::move(census.error()));
         }
         std::optional<Error> scratch_failure;
-        if (auto checked = inspect_content(state.main, *base, base_roots,
-                                           [&](std::uint64_t id) -> Result<void> {
-                                               // Scratch failure must not mask a reached graph failure.
-                                               if (!scratch_failure) {
-                                                   if (auto marked = census->mark(id); !marked) {
-                                                       scratch_failure.emplace(std::move(marked.error()));
-                                                   }
-                                               }
-                                               return {};
-                                           });
+        if (auto checked = inspect_content(
+                state.main, *base, base_roots,
+                [&](std::uint64_t id) -> Result<void> {
+                    // Scratch failure must not mask a reached graph failure.
+                    if (!scratch_failure) {
+                        if (auto marked = census->mark(id); !marked) {
+                            scratch_failure.emplace(std::move(marked.error()));
+                        }
+                    }
+                    return {};
+                },
+                &state.reachability_cache);
             !checked) {
             return std::unexpected(std::move(checked.error()));
         }

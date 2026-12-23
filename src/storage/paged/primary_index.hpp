@@ -6,6 +6,7 @@
 #include "glifistore/types.hpp"
 #include "storage/paged/rows.hpp"
 
+#include <array>
 #include <compare>
 #include <functional>
 
@@ -150,6 +151,18 @@ class PrimaryIndexView {
 using PrimaryIndexNodeReader =
     std::function<Result<PrimaryIndexView>(PageRef, PageImage&, const PrimaryIndexPageReader&)>;
 
+/// Selected slots from one ordinary checked lookup. A failure may leave a private prefix.
+struct PrimaryIndexPathObservation {
+    struct Slot {
+        PageRef ref;
+        std::size_t ordinal;
+        std::size_t count;
+    };
+
+    std::array<Slot, kMaxPrimaryIndexHeight + 1U> slots{};
+    std::size_t size{};
+};
+
 [[nodiscard]] Result<PageImage> encode_primary_index_leaf(PageRef ref, Identity identity,
                                                           PrimaryIndexBinding binding,
                                                           std::span<const PrimaryIndexEntry> entries);
@@ -169,7 +182,8 @@ namespace primary_index_detail {
 [[nodiscard]] Result<std::optional<std::uint64_t>> lookup(PageRef root, Identity identity,
                                                           PrimaryIndexBinding binding, const Value& key,
                                                           const PrimaryIndexPageReader& reader,
-                                                          const PrimaryIndexNodeReader* open = nullptr);
+                                                          const PrimaryIndexNodeReader* open = nullptr,
+                                                          PrimaryIndexPathObservation* path = nullptr);
 
 } // namespace primary_index_detail
 
@@ -177,8 +191,9 @@ namespace primary_index_detail {
 template <RowPageReader Reader>
 [[nodiscard]] Result<std::optional<std::uint64_t>>
 lookup_primary_index(PageRef root, Identity identity, PrimaryIndexBinding binding, const Value& key,
-                     Reader&& read_page, const PrimaryIndexNodeReader* open = nullptr) {
-    return primary_index_detail::lookup(root, identity, binding, key, std::ref(read_page), open);
+                     Reader&& read_page, const PrimaryIndexNodeReader* open = nullptr,
+                     PrimaryIndexPathObservation* path = nullptr) {
+    return primary_index_detail::lookup(root, identity, binding, key, std::ref(read_page), open, path);
 }
 
 } // namespace glifistore::storage::paged

@@ -1,0 +1,4 @@
+Homebrew clang version 23.1.7
+Target: arm64-apple-darwin27.3.0
+Thread model: posix
+InstalledDir: /opt/homebrew/Cellar/llvm/23.1.7_1/bin

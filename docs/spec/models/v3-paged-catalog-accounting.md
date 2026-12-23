@@ -50,6 +50,11 @@ same tuples and reports duplicate persisted keys with the same diagnostic.
 Read, geometry and quota checks from the first traversal continue to precede
 the deferred compound diagnostic. No proof crosses a table or epoch.
 
+Native measurement can retain checked inline primary-index frames and prove
+complete ordered index closure using the [native census model](v3-catalog-census-reuse.md).
+The same logical page-read charges and ordinary first reached failure govern
+its complete and declined paths.
+
 Measurement does not authorize a new INSERT. The writer separately
 validates incoming values, uniqueness, logical count growth and physical
 WAL limits and then checks its publication authority. A caller using

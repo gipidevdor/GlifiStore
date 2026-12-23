@@ -3,7 +3,7 @@
 355 osservazioni indipendenti accettate in 25 profili completi.
 Revisione di base `b8a1b470f6a4288131d9521fc84cdfb6b6864d5b`. Manifesto candidato `cad0479de3be8c8f68fb798027a8ddf314024215370670ebfb8c35d2357d5cec`.
 
-[Tabella CSV completa](paired-summary.csv) · [Dati grezzi](paired-raw.jsonl.gz) · [Ambiente e identità](environment.json) · [Comandi](commands.jsonl) · [Esito](outcome.json)
+[Tabella CSV completa](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/paired-summary.csv) · [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/paired-raw.jsonl.gz) · [Ambiente e identità](environment.json) · [Comandi](commands.jsonl) · [Esito](outcome.json)
 
 Le osservazioni ruotano i cinque bracci sullo stesso host Apple nativo Release, con i medesimi input, confini e oracoli. I confronti sono mediane separate delle osservazioni indipendenti. C/P mostra la mediana dei rapporti candidato/precedente delle coppie, seguita dal minimo e massimo osservati. Per le latenze e le risorse un rapporto sotto 1 indica riduzione. Per il throughput un rapporto sopra 1 indica incremento. Le misure di CPU, energia e traffico I/O sono attribuite al processo. P95 e P99 descrivono le popolazioni di campioni ammesse. Le misure di recupero riguardano il processo, e la grande estensione riguarda partizioni distinte, con cache fisica gestita dal sistema operativo.
 
@@ -2360,7 +2360,7 @@ Le tabelle riportano le mediane dei bracci e i rapporti appaiati verificati. Ogn
 
 Transazioni puntuali, checkpoint finale incluso. Il prefisso trattenuto è opzionale. Le conferme successive utilizzano un WAL sincronizzato e pagine home installate.
 
-[CSV verificato](durable-summary.csv) · [Osservazioni grezze](durable-raw.jsonl)
+[CSV verificato](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/durable-summary.csv) · [Osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/durable-raw.jsonl)
 
 #### 128 righe × 8 operazioni
 
@@ -2420,7 +2420,7 @@ Transazioni puntuali, checkpoint finale incluso. Il prefisso trattenuto è opzio
 
 Quattro preparazioni per gruppo, pubblicazione in ordine fisso, ripetizione delle transazioni respinte fino a ottenere gli stessi effetti. Il confronto misura le due revisioni GlifiStore.
 
-[CSV verificato](prepared-summary.csv) · [Osservazioni grezze](prepared-raw.jsonl)
+[CSV verificato](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/prepared-summary.csv) · [Osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/prepared-raw.jsonl)
 
 #### 10.000 righe × 64 operazioni
 
@@ -2458,7 +2458,7 @@ Quattro preparazioni per gruppo, pubblicazione in ordine fisso, ripetizione dell
 
 Il nuovo intento sigillato è opzionale e viene ammesso solo nella geometria grande verificata. I due profili minori controllano il fallback. Il caricamento e il commit hanno intervalli separati.
 
-[CSV verificato](bulk-summary.csv) · [Osservazioni grezze](bulk-raw.jsonl)
+[CSV verificato](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/bulk-summary.csv) · [Osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/bulk-raw.jsonl)
 
 #### 128 righe × 3 colonne
 
@@ -2518,7 +2518,7 @@ Il nuovo intento sigillato è opzionale e viene ammesso solo nella geometria gra
 
 Ogni braccio verifica tutte le celle dopo riapertura, con NULL e scala DECIMAL. Il precedente consolidamento misto conserva le righe. Le misure si riferiscono a cinque coppie per profilo.
 
-[CSV verificato](typed-summary.csv) · [Osservazioni grezze](typed-raw.jsonl)
+[CSV verificato](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/typed-summary.csv) · [Osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/typed-raw.jsonl)
 
 #### 1.000 righe × 10 colonne
 
@@ -2597,7 +2597,7 @@ La prima query segue la riapertura del database durevole. La popolazione dei cam
 
 Il piccolo profilo USING raggiunge la soglia di ammissione inline. Il piccolo profilo ON usa il comparatore ordinario. I profili USING/NATURAL inline e paginati esercitano tuple di interi con segno ripetute e sorgenti promosse. Il profilo ON selettivo si avvicina al limite del lavoro logico delle coppie nell'algoritmo ordinario. Il profilo ON skew presenta tuple destre ripetute. Le verifiche native di fallimento SQL avvengono fuori dagli intervalli misurati e comprendono errori di proiezione e precedenza del limite di lavoro ON. Il motore di riferimento adotta il proprio contratto per il limite di lavoro e la divisione.
 
-[CSV completo](compound-summary.csv) · [Dati grezzi](compound-raw.jsonl) · [Ambiente](compound-environment.json) · [Comandi](compound-commands.jsonl)
+[CSV completo](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/compound-summary.csv) · [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/compound-raw.jsonl) · [Ambiente](compound-environment.json) · [Comandi](compound-commands.jsonl)
 
 ### Mediana delle query calde
 

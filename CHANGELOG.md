@@ -8,6 +8,21 @@ acceptance evidence.
 
 ### Added
 
+- Checked native catalog census reuse for admitted inline BIGINT key
+  paths. A complete consecutive slot witness establishes index closure
+  and preserves the original logical page-read charge.
+  [Catalog census](docs/adr/0090-v3-checked-catalog-census.md)
+- Counted V3 row-directory branches and exact live rank for admitted
+  fragmented-row sparse equality and range updates. Older uncounted
+  branches remain readable, and complete checked traversal establishes
+  rank authority. [Counted directory](docs/adr/0091-v3-counted-row-directory.md)
+- Bounded table reachability witnesses for explicit reclamation across
+  disjoint durable publications, with address-based invalidation and
+  independent recovery verification.
+  [Incremental reachability](docs/adr/0092-v3-incremental-reachability.md)
+- Packed native BIGINT lanes for admitted nonnullable relational source,
+  derived and joined rows, under existing statement and database memory
+  credits with checked paged spill. [Operator memory](docs/spec/models/operator-memory-authority.md)
 - Opt-in V3 metadata COW intent for admitted fresh-tail commits. The
   160-byte WAL marker binds both exact roots and the complete ordered
   virtual image stream; acknowledgement follows main-file synchronization

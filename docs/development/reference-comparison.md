@@ -277,6 +277,26 @@ after 1.868 s. These individual measurements do not establish a repeated
 latency distribution. All large-value result checks pass. The local
 protected gate remains inconclusive on macOS build 26C62.
 
+### Checked catalog census, counted rank, packed JOIN and reachability, 23 December 2026
+
+The [accepted native campaign](../../engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md)
+records 715 independently verified observations. The standard system
+matrix contributes 355 observations across 25 profiles; dedicated
+profiles contribute 100 cold writer, 40 incremental reclamation, 175
+packed JOIN and 45 counted directory observations. The exact I/O witnesses
+are separate from timing. The [complete report](../../engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/results.md)
+retains medians, paired spreads, native process counters and reference
+boundaries. It identifies the source checkpoint, actual measured manifest,
+final verification manifest and matched probe binary digests.
+
+The 100k eight-writer group+COW scenario reaches 544.31 op/s against
+249.77, with first preparation at 20.378 ms. On fragmented one-million-row
+tables, four bounded rank-based interval updates with a commit and
+checkpoint per statement take 45.922 ms against 48.013. The independent
+ordinary system matrix, including 1M by 30 cells and both physical layouts,
+preserves the remaining mixed-writer and durable checkpoint gaps. The
+protected host gate remains inconclusive on build 26C91.
+
 ### COW intent, exact-hit group commit and incremental column groups, 22 December 2026
 
 The [new paired campaign](../../engineering/evidence/native-v3-group-cow-2026-12-22/README.md)
@@ -321,10 +341,10 @@ profiles retain material gaps.
 
 ### Durable publication, row versions and typed relational execution, 22 December 2026
 
-The [new paired campaign](../../engineering/evidence/native-v3-durable-prefix-2026-12-22/README.md)
+The [historical paired campaign](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/README.md)
 compares public revision `b8a1b470f6a4288131d9521fc84cdfb6b6864d5b`
 with exact candidate manifest `cad0479de3be8c8f68fb798027a8ddf314024215370670ebfb8c35d2357d5cec`.
-The [complete report](../../engineering/evidence/native-v3-durable-prefix-2026-12-22/results.md)
+The [complete report](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/results.md)
 includes 355 ordinary system observations across 25 profiles and separate
 dedicated measurements. At 1,000,000 rows × 30 BIGINT columns, loading
 reaches 348,206 and 351,519 rows/s in delta and consolidated mode against

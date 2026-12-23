@@ -1,0 +1,10 @@
+The prior source correctly rejected the 1M × 30 fixture plus auxiliary cells at the existing 30M catalog cell limit. Preserve 30 columns and use 999,999 live rows with the same six auxiliary cells. The independent standard campaign retains actual 1M × 30. No provisional reclamation observations retained.
+catalog row or cell limit exceeded
+    campaign(args)
+  File "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/incremental_reclamation_campaign.py", line 115, in campaign
+    setup = run([binaries["prior"], "setup", seed, str(rows)], commands)
+  File "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/incremental_reclamation_campaign.py", line 43, in run
+    completed = subprocess.run(command, check=True, capture_output=True, text=True, timeout=300)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/subprocess.py", line 528, in run
+    raise CalledProcessError(retcode, process.args,
+subprocess.CalledProcessError: Command '[PosixPath('/private/var/tmp/glifistore-next-arch.uDrzs7/prior-reclamation-probe'), 'setup', PosixPath('/private/var/tmp/glifistore-next-arch.uDrzs7/incremental-reclamation-hudil_l3/seed-1000000.gsdb'), '1000000']' returned non-zero exit status 1.

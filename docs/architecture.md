@@ -104,6 +104,12 @@ changes can stream a replacement layout. [Checked rows](spec/models/v3-paged-tab
 [Durable column segments](spec/models/v3-durable-column-segments.md) ·
 [Streamed table replacement](spec/models/v3-streamed-table-replacement.md)
 
+Counted directory branches carry cumulative child live-row counts.
+A complete checked catalog proof binds them to the directory's exact
+qualified reference. Admitted fragmented-row updates can then derive
+their encounter ranks without reconstructing the whole row stream.
+[Order-statistic directory](spec/models/v3-order-statistic-row-directory.md)
+
 A scan resolves one snapshot and emits each selected live row once.
 Consolidation publishes a successor atomically and preserves each row's
 identity. A checked row-backed logical placement can advance the table
@@ -180,7 +186,11 @@ checked protocols. [COW intent](spec/models/v3-cow-intent.md)
 `reclaim_pages()` makes selected unreachable internal addresses eligible for
 reuse. It requires a checked graph and a safe reader horizon, publishes the
 credits through the same WAL protocol and leaves the file high water intact.
-[Explicit reclamation](spec/models/v3-page-reclamation.md)
+Bounded qualified table subgraph witnesses can contribute their previously
+checked occupancy and original logical work when the current descriptor is
+unchanged. A publication that overwrites an old address retires intersecting
+witnesses. [Explicit reclamation](spec/models/v3-page-reclamation.md) ·
+[Incremental reachability](spec/models/v3-incremental-reachability.md)
 
 ## Transactions
 
@@ -194,6 +204,13 @@ post-arm transfer or synchronization failure is indeterminate and requires
 reopen to reconcile the durable outcome.
 [Private paged SQL transactions](spec/models/v3-private-paged-sql.md) ·
 [Concurrent table writers](adr/0013-concurrent-table-writers.md)
+
+Cold native catalog measurement may reuse checked inline primary-index
+path frames and establish exact closure by consecutive slot coverage.
+It retains the original logical page-read count and the reached row,
+fence, ownership and key identity checks. The exact extent is then bound
+to the current immutable owner for subsequent private preparation.
+[Catalog census reuse](spec/models/v3-catalog-census-reuse.md)
 
 Committed generations use bounded hazard-protected atomic publication, as specified
 in [concurrency v1](spec/concurrency-v1.md) and [ADR 0003](adr/0003-cpp23-concurrency.md).

@@ -1,0 +1,7 @@
+['/private/var/tmp/glifistore-next-arch.uDrzs7/rank-prior-probe', 'native', '/private/var/tmp/glifistore-next-arch.uDrzs7/rank-admission-diagnose-eg_faf8l/sample.gsdb', '1000000']
+exit=1, wall_s=7.243
+stdout:
+
+stderr:
+query result exceeds row or cell limit
+
