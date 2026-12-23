@@ -128,4 +128,4 @@ preparation falls from 81.181 to 2.462 ms. The warm singleton preparation
 at 100,000 rows rises from 108.250 to 178.750 µs in the group/COW profile;
 its complete throughput remains below the reference. The source identity,
 independent replay and matched ratios are retained in the
-[cold writer report](../../../engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/cold-writer-results.md).
+[cold writer report](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/cold-writer-results.md).

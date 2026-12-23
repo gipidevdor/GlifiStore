@@ -8354,6 +8354,114 @@ void paged_native_join_rows(const Scratch& scratch) {
     }
 }
 
+/// Complete private children survive multi-stage coordinate demand and ordinary depth fallback.
+void paged_pair_pipeline(const Scratch& scratch) {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    constexpr std::int64_t rows = 5000;
+    constexpr auto options = DatabaseOptions{.max_workers = 1};
+    const auto path = scratch.path() / "native-pair-pipeline.gsdb";
+    const auto memory = take(Database::open(":memory:", options));
+    const auto seed = [&](const Database& database) {
+        take(database.execute("CREATE TABLE pipeline_fact (id BIGINT PRIMARY KEY NOT NULL,"
+                              "bucket BIGINT NOT NULL)"));
+        take(database.execute("CREATE TABLE pipeline_dim (id BIGINT PRIMARY KEY NOT NULL,"
+                              "bucket BIGINT NOT NULL,factor BIGINT NOT NULL) STORAGE ROW"));
+        take(database.execute("CREATE TABLE pipeline_tier (id BIGINT PRIMARY KEY NOT NULL,"
+                              "value BIGINT NOT NULL)"));
+        seed_paged_operator_rows(
+            database, "INSERT INTO pipeline_fact VALUES ", rows, [](std::string& insert, std::int64_t row) {
+                insert += '(' + std::to_string(row) + ',' + std::to_string(row % 8) + ')';
+            });
+        take(database.execute("INSERT INTO pipeline_dim VALUES "
+                              "(0,0,0),(1,1,1),(2,2,2),(3,3,3),(4,4,0),(5,5,1),(6,6,2),(7,7,3),(8,2,3)"));
+        // The small binding retains fragmented RowIds and exact encounter ordering.
+        take(database.execute("DELETE FROM pipeline_dim WHERE id=4"));
+        take(database.execute("INSERT INTO pipeline_tier VALUES (0,-7),(1,0),(2,7),(3,14)"));
+        success(database.consolidate());
+    };
+    seed(memory);
+    {
+        const auto disk = take(Database::open(path, options));
+        seed(disk);
+    }
+
+    constexpr auto source = " FROM (SELECT id,bucket FROM pipeline_fact) s";
+    constexpr auto left = " JOIN pipeline_dim d ON s.bucket=d.bucket";
+    constexpr auto tier = " JOIN pipeline_tier t ON d.factor=t.id";
+    const auto projection = std::string("SELECT s.id,d.id,t.value") + source;
+    const auto ordinary = projection + left + tier;
+    const auto associated =
+        projection + " JOIN (pipeline_dim d JOIN pipeline_tier t ON d.factor=t.id) ON s.bucket=d.bucket";
+    const auto deep = ordinary + " JOIN pipeline_tier u ON t.id=u.id"
+                                 " JOIN pipeline_tier v ON u.id=v.id"
+                                 " JOIN pipeline_tier w ON v.id=w.id";
+    const auto empty = projection + " JOIN pipeline_dim d ON s.id=d.id+100000" + tier;
+    const std::string small_hit = "SELECT d.id,t.value FROM "
+                                  "(SELECT id,factor FROM pipeline_dim WHERE id=8) d"
+                                  " JOIN pipeline_tier t ON d.factor=t.id";
+    const std::string small_miss = "SELECT d.id,t.value FROM "
+                                   "(SELECT id,factor FROM pipeline_dim WHERE id=4) d"
+                                   " JOIN pipeline_tier t ON d.factor=t.id";
+    const auto failure = std::string("SELECT 1/(s.id-s.id)") + source + left + tier;
+    const std::array queries{ordinary, associated, deep, empty, small_hit, small_miss};
+    std::vector<QueryResult> expected;
+    for (const auto& query : queries) {
+        expected.push_back(take(memory.query(query)));
+    }
+    std::size_t visited = 0;
+    for (std::int64_t row = 0; row < rows; ++row) {
+        const auto bucket = row % 8;
+        if (bucket == 4) {
+            continue;
+        }
+        require(visited < expected.front().rows.size() &&
+                    expected.front().rows[visited++].values ==
+                        std::vector<Value>{row, bucket, bucket % 4 * 7 - 7},
+                "pair pipeline retains each ordinary match in encounter order");
+        if (bucket == 2) {
+            require(visited < expected.front().rows.size() &&
+                        expected.front().rows[visited++].values ==
+                            std::vector<Value>{row, std::int64_t{8}, std::int64_t{14}},
+                    "pair pipeline retains a second match of a duplicate key");
+        }
+    }
+    require(visited == expected.front().rows.size() && expected[3].rows.empty() &&
+                expected[4].rows.size() == 1 &&
+                expected[4].rows.front().values == std::vector<Value>{std::int64_t{8}, std::int64_t{14}} &&
+                expected[5].rows.empty(),
+            "pair pipeline oracle consumes every match, including an empty stage");
+    const auto expected_error = memory.query(failure);
+    require(!expected_error && expected_error.error().message == "invalid BIGINT division",
+            "ordinary pipeline reaches its first failing projection");
+    const auto file = take(storage::paged::File::open(path));
+    const auto epoch = take(file->pin_root_epoch());
+    for (const auto bytes : std::array<std::size_t, 2>{0, ResidentOperatorBudget::kStatementBytes}) {
+        ResidentOperatorPool pool(bytes);
+        PagedJoinRangeCache ranges;
+        PagedOrderedRangeCache ordered;
+        PagedTableBindingCache bindings;
+        const auto execute = [&](const std::string& statement) {
+            const auto syntax = take(sql::parse(statement));
+            auto result = run_paged_query(*file, epoch, std::get<sql::Select>(syntax), {}, ranges, ordered,
+                                          bindings, pool);
+            require(pool.available() == pool.capacity(), "retired child owners release every row lease");
+            return result;
+        };
+        for (std::size_t query = 0; query < queries.size(); ++query) {
+            const auto actual = take(execute(queries[query]));
+            require(actual.columns == expected[query].columns &&
+                        std::ranges::equal(actual.rows, expected[query].rows, {}, &Row::values, &Row::values),
+                    "coordinate and ordinary pipeline stages preserve every typed cell and ordinal");
+        }
+        const auto fault = execute(failure);
+        require(!fault && expected_error.error().code == fault.error().code &&
+                    expected_error.error().message == fault.error().message &&
+                    expected_error.error().offset == fault.error().offset,
+                "completed coordinate pipeline preserves the ordinary first logical failure");
+    }
+}
+
 /// Settle a separately computed JOIN debit exactly to the ordinary statement work cap.
 template <std::invocable<const std::string&> Query>
 void verify_exact_join_work(const Query& query, std::string_view suffix, std::size_t debit,
@@ -10094,6 +10202,7 @@ int main(int argc, char** argv) {
             paged_resident_operator_pressure(scratch);
             paged_compound_join_work(scratch);
             paged_native_join_rows(scratch);
+            paged_pair_pipeline(scratch);
             std::cout << "paged compound JOIN key tests passed\n";
             return 0;
         }

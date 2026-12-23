@@ -5,15 +5,16 @@
 
 An optional admission mode allows overlapping commit calls to share one
 physical publication. The SQL transactions remain independently prepared and
-own their private snapshots. Only successful exact-hit immutable-key BIGINT
-UPDATE histories, with a combined maximum of 64 disjoint (table, key) pairs,
+own their private snapshots. Only successful immutable-key BIGINT primary-predicate UPDATE histories
+with a combined maximum of 64 disjoint observed (table, key) pairs, including
+enumerated absences,
 may share a generation. The requests overlap in real time. Their serial order
 is queue order within the captured group; no observer can require an
 intermediate root between their overlapping invocations and responses. The
 single publication is the linearization point for all accepted members.
 One participant can update several tables within the total pair bound.
 Every observed table must be a written table and the whole participant
-history must satisfy exact-hit row admission. A grouping decline retains
+history must satisfy the [bounded predicate admission](v3-bounded-predicate-validation.md). A grouping decline retains
 that participant's full ordinary transaction and its atomic outcome.
 Physical generation and record versions identify changes, with monotonic
 logical versions rather than a count of API commit calls in this mode.
@@ -44,8 +45,8 @@ fair mutex scheduling or whole-operation wait freedom.
 | Eligible private transaction, queue space | Register its borrowed request under the queue lock. | Waiting, with the caller and database owner live. |
 | First waiting request and no active leader | Become leader, collect for the bounded interval, capture and remove the current queue. | At most eight captured requests, all still live. |
 | Captured request set, one writer and exclusive file gate | Check current healthy epoch and exact provenance; select immutable-key writes ordered by table and key. Compare every member with each actual latest descriptor and its retained original owner. | Compatible private union, decline, or checked pre-arm failure. |
-| Member's original descriptor changed | Reuse exact row-dependency proof against original and latest, with schema, cardinality/work, placement and version/value guards. | Stale disjoint rows may rebase; a miss, ABA or incompatible shape declines grouping. |
-| All member witnesses admitted | Require disjoint (table, key) pairs, unchanged selected RowIds, exact current fixed-cell extent and total at most 64 edits. Copy bounded replacement rows into per-table private overlays bound to the latest owner; stage row-directory path copies and catalog descriptors together with one writer and publish one catalog root. | One prepared successor. Two members requiring one key in the same table cannot share a group. |
+| Member's original descriptor changed | Reuse exact row-dependency proof against original and latest, with schema, cardinality/work, placement and version/value guards. | Stale disjoint rows may rebase; a newly present key, changed hit or incompatible shape declines grouping. |
+| All member witnesses admitted | Require disjoint (table, key) pairs, unchanged selected RowIds, exact current fixed-cell extent and total at most 64 observed keys. Copy bounded replacement rows into per-table private overlays bound to the latest owner; stage row-directory path copies and catalog descriptors together with one writer and publish one catalog root. | One prepared successor. Two members requiring one key in the same table cannot share a group. |
 | Group declined by shape, overlapping key, dependency or definite conflict/capacity/unsupported resource rejection before arm | Invoke ordinary individual commit in captured request order; each validates actual preceding publication. | Independent success, definite rejection, conflict or indeterminate as in the existing route. |
 | Group preparation returns a reached non-decline checked error | Return that common error to all captured members; keep their active private contexts. No file generation has been advanced. | No speculative retry hides the reached error. |
 | Complete group plan | Use one existing file commit and the prepared publication owner. | After durable acknowledgement update exact catalog extent, publish once, tear down every successful member's private context. |

@@ -233,15 +233,16 @@ completing a file-backed statement therefore have different progress
 properties. Native atomic metadata, shared-owner
 lifetime, blocking worker coordination and storage I/O each have their
 own progress contract. The dependency protocol uses table granularity.
-The admitted exact-hit path validates stable RowIds and record versions
-across independent membership changes within the original logical work
-envelope and across separately written tables.
+Admitted primary-predicate UPDATE histories validate stable RowIds, record
+versions and enumerated absences across independent membership changes within
+the original SQL work envelope and across separately written tables.
 With `enable_group_commit`, up to eight overlapping compatible callers
-with at most 64 disjoint table/key writes share one durable publication under
+with at most 64 disjoint observed table/key pairs share one durable publication under
 the same writer authority. The ordinary table dependency guard governs
-other SQL histories. General predicate validation and serializable isolation
-remain separate verification obligations.
+other SQL histories. Unbounded predicates, SELECT dependencies and complete
+serializable isolation remain separate verification obligations.
 [Exact-hit dependencies](spec/models/v3-row-version-validation.md) ·
+[Bounded predicates](spec/models/v3-bounded-predicate-validation.md) ·
 [Bounded group commit](spec/models/v3-bounded-group-commit.md) ·
 [Durable SQL snapshots](spec/models/v3-durable-sql-snapshots.md)
 

@@ -78,13 +78,17 @@ Release e il manifesto di ricostruzione finale verifica tutti i 267
 percorsi. Le osservazioni provvisorie sono eliminate. Tutti i probe
 sono ricollegati alle librerie definitive.
 
+## Archivio delle misure
+
+La campagna storica completa è conservata nella [revisione Git immutabile](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md) `e4eaa61778a197b414dfc7f7d25bacf2b0c3286d`. I dieci file di osservazioni e statistiche sono recuperabili da quel commit. I rapporti, i sorgenti dei probe, i comandi e le evidenze di correttezza rimangono in questo checkout.
+
 ## Campagne accettate
 
-Il [rapporto completo](results.md) conserva 355 osservazioni di sistema
+Il [rapporto completo](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/results.md) conserva 355 osservazioni di sistema
 su 25 profili e 3.386 statistiche ricalcolate. Il [confronto delle
-preparazioni a freddo](cold-writer-results.md) aggiunge 100 campioni, il
-[reclamation](reclamation-results.md) 40, le [JOIN tipizzate](packed-join-results.md)
-175 e il [rank](rank-results.md) 45, per un totale di 715 osservazioni
+preparazioni a freddo](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/cold-writer-results.md) aggiunge 100 campioni, il
+[reclamation](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/reclamation-results.md) 40, le [JOIN tipizzate](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/packed-join-results.md)
+175 e il [rank](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/rank-results.md) 45, per un totale di 715 osservazioni
 accettate, con i relativi ambienti, comandi e oracoli. I due testimoni
 I/O restano controlli non temporali. Le misure sono eseguite in sequenza
 con le compilazioni ferme. Il confronto generale usa il default;

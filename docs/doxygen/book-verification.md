@@ -658,7 +658,7 @@ witnesses, remains in its immutable archive.
 [Compact-redo and source-reuse report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md) ·
 [Durable-prefix report and reproduction record (immutable Git archive)](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/README.md) ·
 [Group/COW report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/README.md) ·
-[Checked-rank and reachability report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md) ·
+[Checked-rank and reachability report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md) ·
 [Deferred-home and independent publication report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/README.md) ·
 [Complete 606-observation report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/results.md)
 
@@ -745,7 +745,7 @@ by a factor of about 40.2, and the complete paired throughput improves by
 profiles keep different admission and synchronization boundaries. They
 remain important controls. The 100k singleton group preparation median
 increases from 108.25 to 178.75 µs. The
-[cold-writer report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/cold-writer-results.md)
+[cold-writer report](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/cold-writer-results.md)
 retains all 100 independent observations, while the separate native
 census witness verifies an exact index-read reduction on 2,048 sorted keys
 from 4,100 physical read requests to four, with six total requests through
@@ -867,7 +867,7 @@ At 10k the wide query's process-attributed writes decrease from 6.56 to
 seven timed queries. Peak RSS for the repeated narrow 100k profile is
 7.422 and 7.688 MiB against 6.547 MiB. A separate nullable derived
 expression controls conservative type admission. The 175-observation
-[packed JOIN report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/packed-join-results.md)
+[packed JOIN report](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/packed-join-results.md)
 retains the paired spreads, physical resource counters and original
 timed boundaries. General operator planning and repeated binding remain
 open.
@@ -970,8 +970,8 @@ witnesses the allowed state transition at the tested failure cut. Controlled
 race fixtures and dynamic race detectors examine particular instrumented
 executions.
 
-The latest campaign verifies the following measured boundaries and
-current exact Release and model outcomes.
+The preceding deferred-home campaign verifies the following measured boundaries and
+its exact Release and model outcomes.
 
 | Verification or measurement profile | Later 23 December 2026 retained outcome |
 | --- | --- |
@@ -1019,7 +1019,7 @@ integrated checks for its measured source identities.
 | Total accepted timing observations | 715. |
 
 The exact logs are linked in the
-[retained checked-rank and reachability correctness and measurement record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md).
+[retained checked-rank and reachability correctness and measurement record](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md).
 The distinct [22 December group/COW record](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/README.md)
 contains its own 930 observations, six separate native COW witnesses,
 125/125 final Release and ASan/UBSan tests and 45 distinct TSan cases.
@@ -1088,3 +1088,26 @@ require independent qualification within their respective scopes. Tool
 qualification, independent verification, assignment of a software level and
 demonstrated MC/DC coverage remain open in
 [the assurance approach](https://github.com/gipidevdor/GlifiStore/blob/main/docs/assurance.md).
+
+## Bounded predicate and independent pipeline verification
+
+The latest 23 December campaign retains 621 accepted native observations, including
+355 ordinary system observations and eight independent diagnostics. The source
+manifest and retained patch reproduce the exact measured and verified code.
+
+| Profile | Native outcome |
+| --- | --- |
+| Release and installed consumer | 129/129, consumer passed |
+| ASan/UBSan and installed consumer | 129/129, consumer passed |
+| ThreadSanitizer | 49/49 integrated cases plus two admitted range group-deferred witnesses |
+| Static analysis | All enabled native targets passed |
+| Instrumented coverage | 129/129, 146 profiles, 49 separate executable scopes |
+| Bounded native fuzzing | 10,563 runs, zero failure artifacts |
+| COW finite transition abstraction | 291 states, 740 transitions |
+| Protected native performance admission | Inconclusive, host 26C91 differs from 26B131 |
+
+The per-source and per-function collection retains changed mapped branch directions
+with zero counts. Shared source mappings remain separate across executable scopes.
+No global coverage percentage or MC/DC conclusion is inferred.
+
+[Current evidence and full measurements](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md).

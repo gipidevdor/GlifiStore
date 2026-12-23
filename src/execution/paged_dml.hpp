@@ -7,6 +7,7 @@
 #include "glifistore/sql/ast.hpp"
 #include "storage/paged/schema.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -31,6 +32,7 @@ struct PagedDmlPoint {
     Value key;
     std::uint64_t row_id;
     std::size_t ordinal;
+    std::optional<std::array<std::int64_t, 2>> pair_key{};
 };
 
 struct PagedDmlResult {
@@ -80,6 +82,8 @@ prepare_paged_point_update(const PagedDmlTable& table, const sql::Update& statem
 
 struct PagedRangeUpdate {
     std::vector<PagedWriteRow> rows;
+    /// Largest cardinality fitting all successful replacements and total range predicate work.
+    std::size_t rebase_rows = 0;
 };
 
 /// Prepare the exact matching original rows of a bounded primary range.

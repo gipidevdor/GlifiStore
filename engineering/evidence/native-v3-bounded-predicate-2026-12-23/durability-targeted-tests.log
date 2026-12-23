@@ -1,0 +1,20 @@
+Test project /private/var/tmp/glifistore-predicate.7oVtYm/candidate-build
+    Start 128: native_format
+1/4 Test #128: native_format ....................   Passed    4.51 sec
+    Start  39: paged_protocol_model
+2/4 Test  #39: paged_protocol_model .............   Passed    0.14 sec
+    Start  45: paged_storage
+3/4 Test  #45: paged_storage ....................   Passed    2.81 sec
+    Start  66: paged_fault
+4/4 Test  #66: paged_fault ......................   Passed    6.47 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+concurrency    =   2.81 sec*proc (1 test)
+fault          =   6.47 sec*proc (1 test)
+quick          =   7.46 sec*proc (3 tests)
+storage        =   9.42 sec*proc (3 tests)
+tooling        =   4.51 sec*proc (1 test)
+
+Total Test time (real) =  13.94 sec

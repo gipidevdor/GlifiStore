@@ -17,46 +17,70 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace glifistore::storage::paged {
 namespace {
 
-using LeafRow = BigintPrimaryIndexEntry;
-using IndexChild = BigintPrimaryIndexChild;
+template <typename Key>
+concept FixedIndexKey = std::same_as<Key, std::int64_t> || std::same_as<Key, BigintPairKey>;
 
-struct BranchFrame {
+template <FixedIndexKey Key>
+using LeafRow =
+    std::conditional_t<std::same_as<Key, BigintPairKey>, BigintPairIndexEntry, BigintPrimaryIndexEntry>;
+
+template <FixedIndexKey Key>
+using IndexChild =
+    std::conditional_t<std::same_as<Key, BigintPairKey>, BigintPairIndexChild, BigintPrimaryIndexChild>;
+
+template <FixedIndexKey Key>
+inline constexpr std::size_t kLeafCapacity =
+    std::same_as<Key, BigintPairKey> ? kMaxBigintPairLeafEntries : kMaxBigintPrimaryIndexLeafEntries;
+
+template <FixedIndexKey Key>
+inline constexpr std::size_t kBranchCapacity =
+    std::same_as<Key, BigintPairKey> ? kMaxBigintPairBranchEntries : kMaxBigintPrimaryIndexBranchEntries;
+
+template <FixedIndexKey Key> struct BranchFrame {
     PageRef ref;
     std::uint8_t height;
     std::size_t selected{};
-    std::vector<IndexChild> children;
-    std::optional<std::int64_t> upper{};
+    std::vector<IndexChild<Key>> children;
+    std::optional<Key> upper{};
 };
 
-struct IndexPath {
+template <FixedIndexKey Key> struct IndexPath {
     PageRef leaf;
-    std::vector<LeafRow> rows;
-    std::vector<BranchFrame> branches;
+    std::vector<LeafRow<Key>> rows;
+    std::vector<BranchFrame<Key>> branches;
 };
 
-struct Replacement {
-    IndexChild left;
-    std::optional<IndexChild> right;
+template <FixedIndexKey Key> struct Replacement {
+    IndexChild<Key> left;
+    std::optional<IndexChild<Key>> right;
 };
 
-/// Decode the admitted eight-byte key from a BIGINT-bound checked view.
-[[nodiscard]] std::int64_t bigint_key(const PrimaryIndexView& node, std::size_t ordinal) noexcept {
-    return std::bit_cast<std::int64_t>(
-        core::read_le<std::uint64_t>(node.key(ordinal).inline_bytes.first<8>()));
+/// Decode the fixed-width key after the node parser checks the binding and extent.
+template <FixedIndexKey Key>
+[[nodiscard]] Key fixed_key(const PrimaryIndexView& node, std::size_t ordinal) noexcept {
+    const auto bytes = node.key(ordinal).inline_bytes;
+    const auto first = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(bytes.first<8>()));
+    if constexpr (std::same_as<Key, BigintPairKey>) {
+        return {first, std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(bytes.subspan<8, 8>()))};
+    } else {
+        return first;
+    }
 }
 
 /// Keep all copied branch links inside the base and reject local aliases.
-[[nodiscard]] Result<BranchFrame> read_branch(const Anchor& base, PageRef current,
-                                              const PrimaryIndexView& node, std::int64_t key,
-                                              std::span<const BranchFrame> ancestors) {
-    BranchFrame branch{current, node.height(), 0, {}};
+template <FixedIndexKey Key>
+[[nodiscard]] Result<BranchFrame<Key>> read_branch(const Anchor& base, PageRef current,
+                                                   const PrimaryIndexView& node, Key key,
+                                                   std::span<const BranchFrame<Key>> ancestors) {
+    BranchFrame<Key> branch{current, node.height(), 0, {}};
     branch.children.reserve(node.size() + 1);
-    std::array<std::uint64_t, kMaxBigintPrimaryIndexBranchEntries> ids;
+    std::array<std::uint64_t, kBranchCapacity<Key>> ids;
     auto seen = std::span(ids).first(node.size());
     for (std::size_t ordinal = 0; ordinal < node.size(); ++ordinal) {
         const auto child = *node.child(ordinal);
@@ -64,17 +88,17 @@ struct Replacement {
             return std::unexpected(Error{ErrorCode::corruption, "paged primary index child is outside base"});
         }
         seen[ordinal] = child.id;
-        branch.children.push_back({bigint_key(node, ordinal), child});
+        branch.children.push_back({fixed_key<Key>(node, ordinal), child});
     }
     std::ranges::sort(seen);
     if (std::ranges::adjacent_find(seen) != seen.end() ||
-        std::ranges::any_of(ancestors, [seen](const BranchFrame& ancestor) {
+        std::ranges::any_of(ancestors, [seen](const BranchFrame<Key>& ancestor) {
             return std::ranges::binary_search(seen, ancestor.ref.id);
         })) {
         return std::unexpected(Error{ErrorCode::corruption, "paged primary index child aliases"});
     }
     // The first edge also owns insertions below the old node minimum.
-    const auto boundary = std::ranges::upper_bound(branch.children, key, {}, &IndexChild::minimum);
+    const auto boundary = std::ranges::upper_bound(branch.children, key, {}, &IndexChild<Key>::minimum);
     if (boundary != branch.children.begin()) {
         branch.selected = static_cast<std::size_t>(boundary - branch.children.begin() - 1);
     }
@@ -82,15 +106,16 @@ struct Replacement {
 }
 
 /// Trace the old path once, retaining decoded ancestors for private rewrites.
-[[nodiscard]] Result<IndexPath> trace_path(const Anchor& base, PageRef root, PrimaryIndexBinding binding,
-                                           std::int64_t key, const PrimaryIndexPageReader& reader) {
-    IndexPath path{};
+template <FixedIndexKey Key>
+[[nodiscard]] Result<IndexPath<Key>> trace_path(const Anchor& base, PageRef root, PrimaryIndexBinding binding,
+                                                Key key, const PrimaryIndexPageReader& reader) {
+    IndexPath<Key> path{};
     if (root.is_null()) {
         return path;
     }
     PageImage scratch;
-    std::optional<std::int64_t> lower;
-    std::optional<std::int64_t> upper;
+    std::optional<Key> lower;
+    std::optional<Key> upper;
     std::optional<std::uint8_t> expected_height;
     auto ref = root;
     for (std::size_t depth = 0; depth <= kMaxPrimaryIndexHeight; ++depth) {
@@ -102,22 +127,22 @@ struct Replacement {
             return std::unexpected(std::move(node.error()));
         }
         if ((expected_height && node->height() != *expected_height) ||
-            (lower && bigint_key(*node, 0) != *lower) ||
-            (upper && bigint_key(*node, node->size() - 1) >= *upper)) {
+            (lower && fixed_key<Key>(*node, 0) != *lower) ||
+            (upper && fixed_key<Key>(*node, node->size() - 1) >= *upper)) {
             return std::unexpected(Error{ErrorCode::corruption, "paged primary index route does not match"});
         }
         if (node->height() == 0) {
             path.leaf = ref;
             path.rows.reserve(node->size() + 1);
             for (std::size_t ordinal = 0; ordinal < node->size(); ++ordinal) {
-                path.rows.push_back({bigint_key(*node, ordinal), *node->row_id(ordinal)});
+                path.rows.push_back({fixed_key<Key>(*node, ordinal), *node->row_id(ordinal)});
             }
             return path;
         }
         if (depth == 0) {
             path.branches.reserve(node->height());
         }
-        auto branch = read_branch(base, ref, *node, key, path.branches);
+        auto branch = read_branch<Key>(base, ref, *node, key, path.branches);
         if (!branch) {
             return std::unexpected(std::move(branch.error()));
         }
@@ -136,7 +161,7 @@ struct Replacement {
 }
 
 /// Reject retained child edges into any page displaced by the completed path.
-[[nodiscard]] bool aliases_displaced_page(const IndexPath& path) noexcept {
+template <FixedIndexKey Key> [[nodiscard]] bool aliases_displaced_page(const IndexPath<Key>& path) noexcept {
     if (path.branches.size() < 2) {
         return false;
     }
@@ -144,12 +169,12 @@ struct Replacement {
     auto active = std::span(ids).first(path.branches.size() + 1);
     active.front() = path.leaf.id;
     std::ranges::transform(path.branches, active.subspan(1).begin(),
-                           [](const BranchFrame& frame) { return frame.ref.id; });
+                           [](const BranchFrame<Key>& frame) { return frame.ref.id; });
     std::ranges::sort(active);
     // The last branch's local duplicate and ancestor checks already cover every routed ID.
     for (const auto& branch : std::span(path.branches).first(path.branches.size() - 1)) {
         const auto routed = branch.children[branch.selected].ref.id;
-        if (std::ranges::any_of(branch.children, [&](const IndexChild& child) {
+        if (std::ranges::any_of(branch.children, [&](const IndexChild<Key>& child) {
                 return child.ref.id != routed && std::ranges::binary_search(active, child.ref.id);
             })) {
             return true;
@@ -159,11 +184,11 @@ struct Replacement {
 }
 
 /// Compute the exact reservation prefix using the admitted occupancy of each node.
-[[nodiscard]] Result<std::size_t> required_images(const IndexPath& path) {
-    bool split = path.rows.size() > kMaxBigintPrimaryIndexLeafEntries;
+template <FixedIndexKey Key> [[nodiscard]] Result<std::size_t> required_images(const IndexPath<Key>& path) {
+    bool split = path.rows.size() > kLeafCapacity<Key>;
     std::size_t count = split ? 2 : 1;
     for (auto branch = path.branches.rbegin(); branch != path.branches.rend(); ++branch) {
-        split = split && branch->children.size() == kMaxBigintPrimaryIndexBranchEntries;
+        split = split && branch->children.size() == kBranchCapacity<Key>;
         count += split ? 2 : 1;
     }
     if (split) {
@@ -176,22 +201,33 @@ struct Replacement {
 }
 
 /// Append one typed image and retain its smallest key as a successor fence.
-class ImageWriter {
+template <FixedIndexKey Key> class ImageWriter {
   public:
     ImageWriter(std::vector<PageImage>& images, Identity identity, PrimaryIndexBinding binding,
                 std::span<const PageRef> destinations)
         : images_(images), identity_(identity), binding_(binding), destinations_(destinations) {}
 
-    [[nodiscard]] Result<IndexChild> leaf(std::span<const LeafRow> rows) {
+    [[nodiscard]] Result<IndexChild<Key>> leaf(std::span<const LeafRow<Key>> rows) {
         const auto ref = next();
-        return retain(encode_bigint_primary_index_leaf(ref, identity_, binding_, rows), rows.front().key,
-                      ref);
+        if constexpr (std::same_as<Key, BigintPairKey>) {
+            return retain(encode_bigint_pair_index_leaf(ref, identity_, binding_, rows), rows.front().key,
+                          ref);
+        } else {
+            return retain(encode_bigint_primary_index_leaf(ref, identity_, binding_, rows), rows.front().key,
+                          ref);
+        }
     }
 
-    [[nodiscard]] Result<IndexChild> branch(std::uint8_t height, std::span<const IndexChild> children) {
+    [[nodiscard]] Result<IndexChild<Key>> branch(std::uint8_t height,
+                                                 std::span<const IndexChild<Key>> children) {
         const auto ref = next();
-        return retain(encode_bigint_primary_index_branch(ref, identity_, binding_, height, children),
-                      children.front().minimum, ref);
+        if constexpr (std::same_as<Key, BigintPairKey>) {
+            return retain(encode_bigint_pair_index_branch(ref, identity_, binding_, height, children),
+                          children.front().minimum, ref);
+        } else {
+            return retain(encode_bigint_primary_index_branch(ref, identity_, binding_, height, children),
+                          children.front().minimum, ref);
+        }
     }
 
   private:
@@ -200,12 +236,12 @@ class ImageWriter {
         return destinations_[images_.size()];
     }
 
-    [[nodiscard]] Result<IndexChild> retain(Result<PageImage> image, std::int64_t minimum, PageRef ref) {
+    [[nodiscard]] Result<IndexChild<Key>> retain(Result<PageImage> image, Key minimum, PageRef ref) {
         if (!image) {
             return std::unexpected(std::move(image.error()));
         }
         images_.push_back(std::move(*image));
-        return IndexChild{minimum, ref};
+        return IndexChild<Key>{minimum, ref};
     }
 
     std::vector<PageImage>& images_;
@@ -215,24 +251,24 @@ class ImageWriter {
 };
 
 /// Emit one complete replacement or two contiguous halves of a full node.
-template <typename Append>
+template <FixedIndexKey Key, typename Append>
     requires requires(Append append, std::size_t offset, std::size_t count) {
-        { append(offset, count) } -> std::same_as<Result<IndexChild>>;
+        { append(offset, count) } -> std::same_as<Result<IndexChild<Key>>>;
     }
-[[nodiscard]] Result<Replacement> append_node(std::size_t count, std::size_t capacity, Append append) {
+[[nodiscard]] Result<Replacement<Key>> append_node(std::size_t count, std::size_t capacity, Append append) {
     const auto left_size = count > capacity ? count / 2 : count;
     auto left = append(0, left_size);
     if (!left) {
         return std::unexpected(std::move(left.error()));
     }
     if (left_size == count) {
-        return Replacement{*left, std::nullopt};
+        return Replacement<Key>{*left, std::nullopt};
     }
     auto right = append(left_size, count - left_size);
     if (!right) {
         return std::unexpected(std::move(right.error()));
     }
-    return Replacement{*left, *right};
+    return Replacement<Key>{*left, *right};
 }
 
 /// Check the complete offered prefix before reading source pages.
@@ -252,20 +288,21 @@ template <typename Append>
     return {};
 }
 
-struct BranchRepair {
-    BranchFrame sibling;
+template <FixedIndexKey Key> struct BranchRepair {
+    BranchFrame<Key> sibling;
     std::size_t slot;
 };
 
-struct EraseShape {
-    std::vector<std::optional<BranchRepair>> repairs;
+template <FixedIndexKey Key> struct EraseShape {
+    std::vector<std::optional<BranchRepair<Key>>> repairs;
     std::size_t images{};
 };
 
 /// Read the adjacent sibling through its original role, height and inherited fences.
-[[nodiscard]] Result<BranchRepair> read_erase_sibling(const Anchor& base, PrimaryIndexBinding binding,
-                                                      std::size_t depth, std::span<const BranchFrame> path,
-                                                      const PrimaryIndexPageReader& reader) {
+template <FixedIndexKey Key>
+[[nodiscard]] Result<BranchRepair<Key>>
+read_erase_sibling(const Anchor& base, PrimaryIndexBinding binding, std::size_t depth,
+                   std::span<const BranchFrame<Key>> path, const PrimaryIndexPageReader& reader) {
     const auto& parent = path[depth - 1];
     const auto slot = parent.selected == 0 ? 1 : parent.selected - 1;
     const auto child = parent.children[slot];
@@ -279,22 +316,23 @@ struct EraseShape {
     if (!node) {
         return std::unexpected(node.error());
     }
-    if (node->height() != path[depth].height || bigint_key(*node, 0) != child.minimum ||
-        (upper && bigint_key(*node, node->size() - 1) >= *upper)) {
+    if (node->height() != path[depth].height || fixed_key<Key>(*node, 0) != child.minimum ||
+        (upper && fixed_key<Key>(*node, node->size() - 1) >= *upper)) {
         return page_error(ErrorCode::corruption, "paged index repair sibling does not match");
     }
-    auto branch = read_branch(base, child.ref, *node, child.minimum, path);
+    auto branch = read_branch<Key>(base, child.ref, *node, child.minimum, path);
     if (!branch) {
         return std::unexpected(std::move(branch.error()));
     }
-    return BranchRepair{std::move(*branch), slot};
+    return BranchRepair<Key>{std::move(*branch), slot};
 }
 
 /// Establish the occupancy effects before encoding any replacement image.
-[[nodiscard]] Result<EraseShape> prepare_erase_shape(const Anchor& base, PrimaryIndexBinding binding,
-                                                     const IndexPath& path,
-                                                     const PrimaryIndexPageReader& reader) {
-    EraseShape shape;
+template <FixedIndexKey Key>
+[[nodiscard]] Result<EraseShape<Key>> prepare_erase_shape(const Anchor& base, PrimaryIndexBinding binding,
+                                                          const IndexPath<Key>& path,
+                                                          const PrimaryIndexPageReader& reader) {
+    EraseShape<Key> shape;
     shape.repairs.resize(path.branches.size());
     bool removed_edge = path.rows.empty();
     shape.images = removed_edge ? 0 : 1;
@@ -304,7 +342,7 @@ struct EraseShape {
             ++shape.images;
             removed_edge = false;
         } else if (depth != 0) {
-            auto repair = read_erase_sibling(base, binding, depth, path.branches, reader);
+            auto repair = read_erase_sibling<Key>(base, binding, depth, path.branches, reader);
             if (!repair) {
                 return std::unexpected(std::move(repair.error()));
             }
@@ -328,7 +366,8 @@ struct EraseShape {
                retained, [replaced](std::uint64_t id) { return std::ranges::binary_search(replaced, id); });
 }
 
-[[nodiscard]] bool aliases_erase_edges(const IndexPath& path, const EraseShape& shape) {
+template <FixedIndexKey Key>
+[[nodiscard]] bool aliases_erase_edges(const IndexPath<Key>& path, const EraseShape<Key>& shape) {
     std::array<std::uint64_t, 2 * kMaxPrimaryIndexHeight + 1U> displaced;
     displaced[0] = path.leaf.id;
     std::size_t count = 1;
@@ -355,13 +394,14 @@ struct EraseShape {
 }
 
 /// Replace two neighboring parent links after merging or borrowing.
-[[nodiscard]] Result<void> repair_erase_branch(BranchFrame& branch, BranchFrame& parent, BranchRepair& repair,
-                                               ImageWriter& writer) {
+template <FixedIndexKey Key>
+[[nodiscard]] Result<void> repair_erase_branch(BranchFrame<Key>& branch, BranchFrame<Key>& parent,
+                                               BranchRepair<Key>& repair, ImageWriter<Key>& writer) {
     const bool sibling_left = repair.slot < parent.selected;
     auto& left = sibling_left ? repair.sibling : branch;
     auto& right = sibling_left ? branch : repair.sibling;
     const auto slot = std::min(repair.slot, parent.selected);
-    static_assert(kMaxBigintPrimaryIndexBranchEntries >= 3);
+    static_assert(kBranchCapacity<Key> >= 3);
 
     if (repair.sibling.children.size() == 2) {
         left.children.insert(left.children.end(), right.children.begin(), right.children.end());
@@ -394,15 +434,16 @@ struct EraseShape {
 }
 
 /// Encode the admitted path bottom up without further reads.
+template <FixedIndexKey Key>
 [[nodiscard]] Result<PrimaryIndexErasePlan> stage_erase(const Anchor& base, PrimaryIndexBinding binding,
-                                                        IndexPath& path, EraseShape& shape,
+                                                        IndexPath<Key>& path, EraseShape<Key>& shape,
                                                         std::span<const PageRef> destinations) {
     PrimaryIndexErasePlan plan{};
     plan.images.reserve(shape.images);
     plan.displaced_index.reserve(2 * path.branches.size() + 1);
-    ImageWriter writer(plan.images, base.identity, binding, destinations.first(shape.images));
+    ImageWriter<Key> writer(plan.images, base.identity, binding, destinations.first(shape.images));
     plan.displaced_index.push_back(path.leaf);
-    std::optional<IndexChild> replacement;
+    std::optional<IndexChild<Key>> replacement;
     if (!path.rows.empty()) {
         const auto leaf = writer.leaf(path.rows);
         if (!leaf) {
@@ -454,21 +495,24 @@ struct EraseShape {
     return plan;
 }
 
-} // namespace
-
 /// Prepare the admitted successor path and commit none of its images.
-Result<PrimaryIndexInsertPlan> plan_bigint_primary_insert(const Anchor& base, PageRef root,
-                                                          PrimaryIndexBinding binding, std::int64_t key,
-                                                          std::uint64_t row_id,
-                                                          std::span<const PageRef> destinations,
-                                                          const PrimaryIndexPageReader& reader) try {
+template <FixedIndexKey Key>
+[[nodiscard]] Result<PrimaryIndexInsertPlan>
+plan_fixed_primary_insert(const Anchor& base, PageRef root, PrimaryIndexBinding binding, Key key,
+                          std::uint64_t row_id, std::span<const PageRef> destinations,
+                          const PrimaryIndexPageReader& reader) try {
     if (!valid_anchor(base) || binding.table_id == 0 || binding.schema_version == 0 ||
         binding.key_column >= kMaxRowValueColumns || row_id == 0 || !reader ||
         (!root.is_null() && !valid_content_ref(base, root))) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index insertion"});
     }
-    if (binding.key_type != SqlType::bigint || binding.second_key_column) {
-        return std::unexpected(Error{ErrorCode::unsupported, "paged insertion requires a BIGINT key"});
+    if (binding.key_type != SqlType::bigint ||
+        binding.second_key_column.has_value() != std::same_as<Key, BigintPairKey> ||
+        (binding.second_key_column && (*binding.second_key_column >= kMaxRowValueColumns ||
+                                       *binding.second_key_column == binding.key_column))) {
+        return page_error(ErrorCode::unsupported, std::same_as<Key, BigintPairKey>
+                                                      ? "paged insertion requires a BIGINT pair"
+                                                      : "paged insertion requires a BIGINT key");
     }
     if (auto admitted = admit_destinations(base, destinations, kMaxPrimaryIndexInsertImages,
                                            "paged insertion exceeds generation or frame bounds");
@@ -484,7 +528,7 @@ Result<PrimaryIndexInsertPlan> plan_bigint_primary_insert(const Anchor& base, Pa
         return page_error(ErrorCode::corruption, "paged copied index child aliases the insert path");
     }
     auto& rows = path->rows;
-    const auto position = std::ranges::lower_bound(rows, key, {}, &LeafRow::key);
+    const auto position = std::ranges::lower_bound(rows, key, {}, &LeafRow<Key>::key);
     if (position != rows.end() && position->key == key) {
         return std::unexpected(Error{ErrorCode::constraint, "duplicate paged primary index key"});
     }
@@ -500,11 +544,11 @@ Result<PrimaryIndexInsertPlan> plan_bigint_primary_insert(const Anchor& base, Pa
     PrimaryIndexInsertPlan plan{};
     plan.images.reserve(*count);
     plan.displaced_index.reserve(path->branches.size() + 1);
-    ImageWriter writer(plan.images, base.identity, binding, destinations.first(*count));
-    auto replacement = append_node(rows.size(), kMaxBigintPrimaryIndexLeafEntries,
-                                   [&](std::size_t offset, std::size_t size) {
-                                       return writer.leaf(std::span(rows).subspan(offset, size));
-                                   });
+    ImageWriter<Key> writer(plan.images, base.identity, binding, destinations.first(*count));
+    auto replacement =
+        append_node<Key>(rows.size(), kLeafCapacity<Key>, [&](std::size_t offset, std::size_t size) {
+            return writer.leaf(std::span(rows).subspan(offset, size));
+        });
     if (!replacement) {
         return std::unexpected(std::move(replacement.error()));
     }
@@ -518,8 +562,8 @@ Result<PrimaryIndexInsertPlan> plan_bigint_primary_insert(const Anchor& base, Pa
             const auto next = children.begin() + static_cast<std::ptrdiff_t>(branch->selected + 1);
             children.insert(next, *replacement->right);
         }
-        replacement = append_node(
-            children.size(), kMaxBigintPrimaryIndexBranchEntries, [&](std::size_t offset, std::size_t size) {
+        replacement = append_node<Key>(
+            children.size(), kBranchCapacity<Key>, [&](std::size_t offset, std::size_t size) {
                 return writer.branch(branch->height, std::span(children).subspan(offset, size));
             });
         if (!replacement) {
@@ -543,18 +587,23 @@ Result<PrimaryIndexInsertPlan> plan_bigint_primary_insert(const Anchor& base, Pa
     return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
-Result<PrimaryIndexErasePlan> plan_bigint_primary_erase(const Anchor& base, PageRef root,
-                                                        PrimaryIndexBinding binding, std::int64_t key,
-                                                        std::uint64_t expected_row_id,
-                                                        std::span<const PageRef> destinations,
-                                                        const PrimaryIndexPageReader& reader) try {
+template <FixedIndexKey Key>
+[[nodiscard]] Result<PrimaryIndexErasePlan>
+plan_fixed_primary_erase(const Anchor& base, PageRef root, PrimaryIndexBinding binding, Key key,
+                         std::uint64_t expected_row_id, std::span<const PageRef> destinations,
+                         const PrimaryIndexPageReader& reader) try {
     if (!valid_anchor(base) || base.generation == 0 || binding.table_id == 0 || binding.schema_version == 0 ||
         binding.key_column >= kMaxRowValueColumns || expected_row_id == 0 || !reader ||
         (!root.is_null() && !valid_content_ref(base, root))) {
         return page_error(ErrorCode::invalid_argument, "invalid paged primary index erasure");
     }
-    if (binding.key_type != SqlType::bigint || binding.second_key_column) {
-        return page_error(ErrorCode::unsupported, "paged erasure requires a BIGINT key");
+    if (binding.key_type != SqlType::bigint ||
+        binding.second_key_column.has_value() != std::same_as<Key, BigintPairKey> ||
+        (binding.second_key_column && (*binding.second_key_column >= kMaxRowValueColumns ||
+                                       *binding.second_key_column == binding.key_column))) {
+        return page_error(ErrorCode::unsupported, std::same_as<Key, BigintPairKey>
+                                                      ? "paged erasure requires a BIGINT pair"
+                                                      : "paged erasure requires a BIGINT key");
     }
     if (auto admitted = admit_destinations(base, destinations, kMaxPrimaryIndexEraseImages,
                                            "paged erasure exceeds generation or frame bounds");
@@ -569,7 +618,7 @@ Result<PrimaryIndexErasePlan> plan_bigint_primary_erase(const Anchor& base, Page
         return page_error(ErrorCode::corruption, "paged copied index child aliases the erase path");
     }
     auto& rows = path->rows;
-    const auto position = std::ranges::lower_bound(rows, key, {}, &LeafRow::key);
+    const auto position = std::ranges::lower_bound(rows, key, {}, &LeafRow<Key>::key);
     if (position == rows.end() || position->key != key || position->row_id != expected_row_id) {
         return page_error(ErrorCode::conflict, "paged primary key mapping changed");
     }
@@ -588,6 +637,40 @@ Result<PrimaryIndexErasePlan> plan_bigint_primary_erase(const Anchor& base, Page
 } catch (const std::bad_alloc&) {
 
     return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+} // namespace
+
+Result<PrimaryIndexInsertPlan> plan_bigint_primary_insert(const Anchor& base, PageRef root,
+                                                          PrimaryIndexBinding binding, std::int64_t key,
+                                                          std::uint64_t row_id,
+                                                          std::span<const PageRef> destinations,
+                                                          const PrimaryIndexPageReader& reader) {
+    return plan_fixed_primary_insert(base, root, binding, key, row_id, destinations, reader);
+}
+
+Result<PrimaryIndexInsertPlan> plan_bigint_pair_insert(const Anchor& base, PageRef root,
+                                                       PrimaryIndexBinding binding, BigintPairKey key,
+                                                       std::uint64_t row_id,
+                                                       std::span<const PageRef> destinations,
+                                                       const PrimaryIndexPageReader& reader) {
+    return plan_fixed_primary_insert(base, root, binding, key, row_id, destinations, reader);
+}
+
+Result<PrimaryIndexErasePlan> plan_bigint_primary_erase(const Anchor& base, PageRef root,
+                                                        PrimaryIndexBinding binding, std::int64_t key,
+                                                        std::uint64_t expected_row_id,
+                                                        std::span<const PageRef> destinations,
+                                                        const PrimaryIndexPageReader& reader) {
+    return plan_fixed_primary_erase(base, root, binding, key, expected_row_id, destinations, reader);
+}
+
+Result<PrimaryIndexErasePlan> plan_bigint_pair_erase(const Anchor& base, PageRef root,
+                                                     PrimaryIndexBinding binding, BigintPairKey key,
+                                                     std::uint64_t expected_row_id,
+                                                     std::span<const PageRef> destinations,
+                                                     const PrimaryIndexPageReader& reader) {
+    return plan_fixed_primary_erase(base, root, binding, key, expected_row_id, destinations, reader);
 }
 
 namespace {

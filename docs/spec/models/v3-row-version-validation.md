@@ -4,13 +4,15 @@
 - Composition [table dependencies](concurrent-table-writers.md), [private SQL](v3-private-paged-sql.md), [sparse edits](v3-sparse-transaction-write-set.md) and [concurrent preparation](v3-concurrent-private-preparation.md).
 
 Table dependency validation remains the default. A history consisting exclusively
-of successfully prepared exact-hit sparse primary equality UPDATEs with immutable
-keys and fixed-width nonnullable BIGINT schema can refine its dependency on each
-written table. A failed database-dependent statement, SELECT, miss, interval,
-INSERT, DELETE, consolidation or ordinary staging route closes that admission.
+of successfully prepared sparse primary equality and admitted bounded interval
+UPDATEs with immutable keys and fixed-width nonnullable BIGINT schema can refine
+its dependency on each written table. The [bounded predicate refinement](v3-bounded-predicate-validation.md)
+retains enumerated absences and successful range work. A failed database-dependent
+statement, SELECT, unadmitted predicate, INSERT, DELETE, consolidation or ordinary
+staging route closes that admission.
 Syntax rejection before database observation retains its prior admission. Every
 observed table must be a written table. The refinement admits at most 64 total
-net edited keys across all tables; a row may be updated repeatedly.
+observed predicate keys across all tables; a row may be updated repeatedly.
 
 ## Identity and work
 
@@ -59,8 +61,8 @@ transition. No such relaxation applies across a logical mutation.
 
 A selected row version change followed by a change back to its original value
 fails the version check. Unselected insertions and deletions can change count,
-rank and primary index identity without invalidating the proof. Absences and
-ranges remain under table validation, preserving phantom conflicts. The
+rank and primary index identity without invalidating the proof. Qualified absences and bounded ranges follow the bounded predicate model;
+other predicates retain table validation. The
 protocol requires no tombstone retention beyond retained root lifetime. General
 SQL and unsupported layouts retain conservative table-level dependencies.
 
@@ -83,8 +85,8 @@ multiple tables, repeated edits, stable pinned snapshots, same-key conflict,
 change-and-revert, miss/SELECT/failed observations, exceeded work bound,
 metadata-only revision, and all before-arm/armed failure outcomes. Verify live
 and reopened cell sequences and unchanged catalog quota accounting. The finer
-proof improves exact-hit granularity; general row, absence and range validation
-remain open.
+proof covers exact-hit granularity and the separately bounded predicate
+refinement; general unbounded predicate and SELECT dependency validation remain open.
 
 The [local native paired campaign](../../../engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md)
 measured the admitted two-table exact-hit profile at 10,000 and 100,000 rows

@@ -9,7 +9,11 @@ Implementation authority is in `src/storage/paged/wire.cpp`,
 `replay.cpp`, `file.cpp` and the checked fresh-root placement in the
 catalog writer. The local native wire, file, fault and finite-model
 suite exercises this protocol; formal refinement and media qualification
-remain open.
+remain open. The ordinary immediate-retirement profile described below is
+refined by [ADR 0097](../../adr/0097-v3-installed-redo-retirement.md) when
+optional deferred checkpoint admits its [installed-record retirement](v3-installed-redo-retirement.md).
+That profile acknowledges only after the same complete home barrier and settles
+the marker before a later arm.
 
 ## Authority and initial guard
 
@@ -60,14 +64,15 @@ nonempty mode. Main anchor and page encodings are unchanged.
 | Healthy, admitted private successor and exact paired base | Arm the existing writer, write the checked single metadata record, fully synchronize WAL. | Prepared marker. Failure after arm terminates the writer indeterminate. Main is untouched until marker synchronization succeeds. |
 | Marker synchronized | Transfer the admitted checked immutable images once into their fresh destinations, recompute exact ordered virtual-frame digest, require its prepared match and actual target extent. | The original root and predecessor remain intact; tail is provisional. No complete-image WAL is written. |
 | Marker synchronized, exact fresh data transferred | Write T's parity anchor, fully synchronize main. | Synchronized target main anchor and complete data. Before successful main synchronization a reached target anchor alone grants no committed authority while the marker exists. |
-| Synchronized target | Truncate WAL to zero, fully synchronize retirement, adopt the already checked target epoch and publish. | Success and acknowledged generation T. Marker retirement is mandatory before acknowledgement and before any later writer may reuse pages or sidecar. |
+| Synchronized target | Truncate WAL to zero, fully synchronize retirement, adopt the already checked target epoch and publish. | Success and acknowledged generation T. The immediate-retirement profile requires retirement before acknowledgement; every profile requires it before any later writer may reuse pages or sidecar. |
 | Earlier reader overlaps preparation/transport | Resolve its exact admitted immutable epoch only. All previous data and predecessor addresses are preserved; the new epoch has no acquire authority before publication. | The same earlier generation remains readable. |
 
 A successful native COW intent requests WAL, main and WAL full
 synchronization in that order. Unlike the separately sealed tail mode,
 the fresh pages and target anchor share one main barrier. This is safe
-only because the durable prepared marker precedes both and acknowledgement
-requires the synchronized empty sidecar after their common barrier.
+because the durable prepared marker precedes both, and acknowledgement
+requires their common barrier. The default COW profile also synchronizes the
+empty sidecar before acknowledgement.
 A complete or even independently valid target anchor can coexist with
 partial data before that barrier. The recovery relation below is the
 same authority for every such state. A failed armed operation cannot
@@ -138,13 +143,16 @@ provisional. A native crash may expose any incomplete prefix or torn
 content in these private destinations. The ordinary bound base remains
 unchanged. After successful main synchronization the exact checked
 complete target data and target anchor endure; after WAL retirement sync
-this target is the acknowledged generation. Therefore a surviving
-prepared marker that permits rollback is possible only for an
-unacknowledged operation whose base is still independently protected.
+the immediate-retirement profile acknowledges the target generation. Under
+the native crash model a surviving prepared marker with incomplete provisional
+content can arise only before successful home synchronization. Installed-record
+retirement also acknowledges the complete synchronized home while preserving
+the marker and its independent base until retirement.
 The complete marker with a matching full tail may also authorize
-roll-forward of an unacknowledged operation. An acknowledged generation's
-marker must be absent; no later writer starts while any preceding marker
-can survive. The mode cannot distinguish arbitrary coordinated external
+roll-forward of an unacknowledged operation. The immediate-retirement profile requires an acknowledged generation's marker
+to be absent. The optional installed-record retirement profile permits it to
+survive with a fully synchronized home. No later writer starts while any
+preceding marker can survive. The mode cannot distinguish arbitrary coordinated external
 replacement of all relevant durable bytes, stale marker resurrection,
 or post-sync device loss outside this native crash model. CRCs establish
 checked integrity within the model and are not an authentication scheme.

@@ -60,6 +60,11 @@ to request the opt-in fixed-width route. The record includes
 handles unsupported shapes. Add `--one-worker` for a single-participant control
 within that opt-in profile.
 
+## Bounded predicates, pair-index reuse and deferred retirement
+
+The [current native qualification record](../../engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md) and [full 621-observation report](../../engineering/evidence/native-v3-bounded-predicate-2026-12-23/results.md) retain the 25-profile ordinary matrix, dedicated bulk, primary predicate, pair-index and JOIN campaigns and four additional paired large-data diagnostics. The tested host and exact prior and candidate sources are recorded. The protected performance gate remains inconclusive; the ordinary and optional profiles retain separate measurement boundaries.
+
+
 ## Comprehensive native indicators
 
 The opt-in comparison also builds the serial workload, concurrent-client and
@@ -356,12 +361,12 @@ inconclusive because the recorded build 26C91 differs from 26B131.
 
 ### Checked catalog census, counted rank, packed JOIN and reachability, 23 December 2026
 
-The [accepted native campaign](../../engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md)
+The [accepted native campaign](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md)
 records 715 independently verified observations. The standard system
 matrix contributes 355 observations across 25 profiles; dedicated
 profiles contribute 100 cold writer, 40 incremental reclamation, 175
 packed JOIN and 45 counted directory observations. The exact I/O witnesses
-are separate from timing. The [complete report](../../engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/results.md)
+are separate from timing. The [complete report](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/results.md)
 retains medians, paired spreads, native process counters and reference
 boundaries. It identifies the source checkpoint, actual measured manifest,
 final verification manifest and matched probe binary digests.

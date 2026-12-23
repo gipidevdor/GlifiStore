@@ -879,6 +879,93 @@ void insert_empty_index() {
             "the first insert requires a reserved destination");
 }
 
+/// Reuse the fixed-key path algorithm with the pair's smaller physical leaf capacity.
+void pair_path_copy_mutations() {
+    constexpr paged::PrimaryIndexBinding binding{kBigint.table_id, kBigint.schema_version, SqlType::bigint, 1,
+                                                 0};
+    constexpr paged::Anchor base{9, 400, kDatabase, {400, 9}};
+    constexpr std::array destinations{paged::PageRef{401, 10}, paged::PageRef{402, 10},
+                                      paged::PageRef{403, 10}};
+    constexpr paged::BigintPairKey first{std::numeric_limits<std::int64_t>::min(),
+                                         std::numeric_limits<std::int64_t>::max()};
+    constexpr auto count = paged::kMaxBigintPairLeafEntries;
+    std::vector<paged::BigintPairIndexEntry> entries;
+    entries.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        entries.push_back({{0, static_cast<std::int64_t>(i)}, i + 1});
+    }
+    const auto old_leaf = take(paged::encode_bigint_pair_index_leaf(kLeaf, kDatabase, binding, entries));
+    const paged::PrimaryIndexPageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
+                                                     std::span<std::byte> bytes) -> Result<void> {
+        require(ref == kLeaf && kind == paged::PageKind::index, "pair insertion reads its old leaf");
+        std::ranges::copy(old_leaf, bytes.begin());
+        return {};
+    };
+    rejects(paged::plan_bigint_pair_insert(base, kLeaf, binding, first, count + 1,
+                                           std::span{destinations}.first(2), reader),
+            ErrorCode::limit, "pair capacity requires two leaves and a new root");
+    const auto inserted =
+        take(paged::plan_bigint_pair_insert(base, kLeaf, binding, first, count + 1, destinations, reader));
+    require(inserted.images.size() == 3 && inserted.index_root == destinations.back() &&
+                inserted.displaced_index == std::vector{kLeaf},
+            "pair split emits only the replacement leaves and root");
+    const paged::PrimaryIndexPageReader split = [&](paged::PageRef ref, paged::PageKind kind,
+                                                    std::span<std::byte> bytes) -> Result<void> {
+        require(kind == paged::PageKind::index && ref.birth == 10 && ref.id >= 401 && ref.id <= 403,
+                "pair split reads one of its exact new images");
+        std::ranges::copy(inserted.images[ref.id - 401], bytes.begin());
+        return {};
+    };
+    for (const auto& entry : entries) {
+        require(take(paged::lookup_bigint_pair_index(inserted.index_root, kDatabase, binding, entry.key,
+                                                     split)) == entry.row_id,
+                "pair split preserves every earlier mapping");
+    }
+    require(!take(paged::lookup_bigint_pair_index(kLeaf, kDatabase, binding, first, reader)) &&
+                take(paged::lookup_bigint_pair_index(inserted.index_root, kDatabase, binding, first,
+                                                     split)) == count + 1,
+            "new minimum pair is absent from the old root and present in the new root");
+    constexpr paged::Anchor after{10, 404, kDatabase, {404, 10}};
+    constexpr std::array erase_refs{paged::PageRef{405, 11}, paged::PageRef{406, 11}};
+    rejects(
+        paged::plan_bigint_pair_erase(after, inserted.index_root, binding, first, count, erase_refs, split),
+        ErrorCode::conflict, "pair erase checks the exact row identity");
+    const auto erased = take(paged::plan_bigint_pair_erase(after, inserted.index_root, binding, first,
+                                                           count + 1, erase_refs, split));
+    require(erased.images.size() == 2 && erased.index_root == erase_refs.back(),
+            "pair erase copies its leaf and root only");
+    const paged::PrimaryIndexPageReader survivor = [&](paged::PageRef ref, paged::PageKind kind,
+                                                       std::span<std::byte> bytes) -> Result<void> {
+        if (ref.birth == 11) {
+            require(ref.id >= 405 && ref.id <= 406, "pair erase reads the emitted image prefix");
+            std::ranges::copy(erased.images[ref.id - 405], bytes.begin());
+            return {};
+        }
+        return split(ref, kind, bytes);
+    };
+    require(!take(paged::lookup_bigint_pair_index(erased.index_root, kDatabase, binding, first, survivor)) &&
+                take(paged::lookup_bigint_pair_index(inserted.index_root, kDatabase, binding, first,
+                                                     split)) == count + 1,
+            "erased pair remains visible in the pinned previous index");
+    for (const auto& entry : entries) {
+        require(take(paged::lookup_bigint_pair_index(erased.index_root, kDatabase, binding, entry.key,
+                                                     survivor)) == entry.row_id,
+                "pair erase preserves every unaffected mapping");
+    }
+
+    const std::array single{paged::BigintPairIndexEntry{first, 17}};
+    const auto final_leaf = take(paged::encode_bigint_pair_index_leaf(kLeaf, kDatabase, binding, single));
+    const paged::PrimaryIndexPageReader final_reader = [&](paged::PageRef ref, paged::PageKind kind,
+                                                           std::span<std::byte> bytes) -> Result<void> {
+        require(ref == kLeaf && kind == paged::PageKind::index, "pair final erasure reaches its root leaf");
+        std::ranges::copy(final_leaf, bytes.begin());
+        return {};
+    };
+    const auto empty = take(paged::plan_bigint_pair_erase(base, kLeaf, binding, first, 17, {}, final_reader));
+    require(empty.images.empty() && empty.index_root.is_null(),
+            "the final pair erasure needs no index image");
+}
+
 /// Split a full leaf and parent, verifying immutable lookups and signed propagation to a new root.
 void insert_split_root() {
     constexpr std::size_t leaf_count = paged::kMaxBigintPrimaryIndexLeafEntries;
@@ -1347,6 +1434,7 @@ int main() {
         full_width_text();
         point_lookup();
         insert_empty_index();
+        pair_path_copy_mutations();
         insert_split_root();
         insert_rejects_retained_path_alias();
         erase_leaf_and_collapse();

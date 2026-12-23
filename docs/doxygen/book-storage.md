@@ -1008,6 +1008,22 @@ A device-level post-sync loss qualification and background scheduling are
 further obligations.
 [Deferred home checkpoint model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-deferred-home-checkpoint.md).
 
+### Deferred retirement of a synchronized home publication
+
+ADR 0097 extends the optional deferred checkpoint preference to the
+existing installed-prefix and fully synchronized fallback transports. Each
+fallback finishes its prescribed home synchronization before acknowledgement.
+With a single installed fallback record, explicit checkpoint or the next
+arm first retires and synchronizes the sidecar. A returned retirement error
+preserves the pending obligation and prevents a new generation from arming.
+The home epoch stays visible. Alternating ordinary and COW fallback
+acknowledgement requests WAL and main synchronization, while its checkpoint
+requests one WAL synchronization. The combined boundary retains the same
+barriers. Compatible mode-1 records may share one retirement within the
+existing eight-record and one-MiB limits. Recovery retains the existing
+wire authorities and their native synchronization assumptions.
+[Installed redo retirement model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-installed-redo-retirement.md).
+
 ### Prepared fresh-tail intent and metadata-only COW
 
 Two optional intent modes avoid duplicated full page images when
@@ -1425,7 +1441,7 @@ updates across mixed-prefix placement.
 
 ### Earlier checked-census, rank and reuse observations
 
-The 23 December [qualification record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md)
+The 23 December [qualification record](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md)
 contains 715 accepted timings across the ordinary system matrix and the
 four dedicated cold-writer, reclamation, packed JOIN and counted-rank
 campaigns. The paired predecessor is
@@ -1453,7 +1469,7 @@ checkpoint contract. The cold path still accounts for every reached row
 and index slot. General incrementally maintained persistent catalog extent
 authentication remains open.
 
-The [counted-rank comparison](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/rank-results.md)
+The [counted-rank comparison](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/rank-results.md)
 checks variable-work UPDATE on warm owners with five pre-established
 tombstones and three nonnullable BIGINT columns. Each observation contains
 four point and four short-range operations. Each operation begins a
@@ -1476,7 +1492,7 @@ reference, including seed and timed phases. These observations concern the
 admitted rank proof and mutation profile; other file modes, the cold
 proof and general predicate validation retain their own costs.
 
-The [incremental reclamation comparison](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/reclamation-results.md)
+The [incremental reclamation comparison](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/reclamation-results.md)
 compares identical durable input images. At 999,999 rows with 30 columns,
 the first census median changes from 398.238 to 392.235 ms. After a
 disjoint auxiliary-table mutation the second census changes from 392.098
@@ -1567,3 +1583,18 @@ documentation.
 Continue to @ref book_verification for the assurance method,
 reproducibility and interpretation of empirical results, and
 @ref performance for the maintained performance overview.
+
+## Bounded predicate and fixed-key index refinement
+
+The bounded primary UPDATE proof enumerates both hits and absences, preserving
+original row identity and version and the entire successful statement work
+allowance. Independent groups validate disjoint observed table/key coordinates
+before publication. The two-BIGINT fixed-key mutation planner shares path-copy
+construction with unary BIGINT and admits single selected pair erasure after
+ordinary selection and predecessor validation. The repeated absence proof only
+reuses an interval after full authoritative traversal under the exact immutable
+source owner. The new installed-record retirement profile requires the complete
+home barrier before acknowledging and settles the pending sidecar obligation
+before another arm.
+
+[Latest native verification and storage measurements](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md).

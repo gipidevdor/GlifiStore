@@ -2419,6 +2419,77 @@ void read_bigint_pair_index() {
     }
 }
 
+/// Reuse completed native pair witnesses only under their original page, visit and row allowances.
+void verify_native_pair_witnesses() {
+    using detail::PagedTableBindingCache;
+    using detail::PagedTableBindingCacheTestAccess;
+    using detail::PagedTableCursor;
+    using detail::PagedTableReadLimits;
+    using Key = paged::BigintPairKey;
+    test::ScratchDirectory scratch;
+    const auto path = scratch.path() / "pair-witnesses.gsdb";
+    {
+        const auto db = take(Database::open(path));
+        take(db.execute("CREATE TABLE pairs (a BIGINT NOT NULL,b BIGINT NOT NULL,p BIGINT NOT NULL,"
+                        "PRIMARY KEY(b,a))"));
+        take(db.execute("INSERT INTO pairs VALUES (1,4,10),(9,4,20),(-1,8,30)"));
+    }
+    const auto file = take(paged::File::open(path));
+    const auto owner = take(file->pin_root_epoch());
+    PagedTableBindingCache cache;
+    constexpr Key lower{4, 1};
+    constexpr Key upper{4, 9};
+    constexpr Key first_miss{4, 3};
+    constexpr Key later_miss{4, 7};
+    constexpr std::array keys{lower, upper};
+    for (const auto key : keys) {
+        auto source = take(PagedTableCursor::open(owner, "pairs", *file, {}, &cache));
+        const auto row = take(source.find_bigint_pair(key));
+        require(row && row->values[0] == Value{key[1]} && row->values[1] == Value{key[0]},
+                "native pair hit verifies tuple order and the actual row");
+    }
+    auto cold_absence = take(PagedTableCursor::open(owner, "pairs", *file, {}, &cache));
+    require(PagedTableBindingCacheTestAccess::has_point_memo(cache),
+            "two distinct completed pair hits admit the shared inline index memo");
+    require(!take(cold_absence.find_bigint_pair(first_miss)), "first pair miss checks complete directory");
+    auto retained = take(PagedTableCursor::open(owner, "pairs", *file, {}, &cache));
+    require(!take(retained.find_bigint_pair(later_miss)) && !take(retained.next()),
+            "the second tuple is absent within the completed open interval");
+    for (const auto key : keys) {
+        auto boundary = take(PagedTableCursor::open(owner, "pairs", *file, {}, &cache));
+        require(take(boundary.find_bigint_pair(key)).has_value(), "gap endpoints remain exact live hits");
+    }
+    const auto compare = [&](PagedTableReadLimits limits, Key key) {
+        const auto query = [&](PagedTableBindingCache* reused) -> Result<std::optional<Row>> {
+            auto source = PagedTableCursor::open(owner, "pairs", *file, limits, reused);
+            if (!source) {
+                return std::unexpected(std::move(source.error()));
+            }
+            return source->find_bigint_pair(key);
+        };
+        const auto plain = query(nullptr);
+        const auto reused = query(&cache);
+        require(plain.has_value() == reused.has_value(),
+                "pair reuse preserves the ordinary admission outcome");
+        if (plain) {
+            require(plain->has_value() == reused->has_value() &&
+                        (!*plain || (**plain).values == (**reused).values),
+                    "pair reuse preserves the ordinary complete row or absence");
+        } else {
+            require(plain.error().code == reused.error().code &&
+                        plain.error().message == reused.error().message,
+                    "pair reuse preserves the first checked rejection");
+        }
+    };
+    for (std::uint64_t pages = 0; pages <= 20; ++pages) {
+        compare({.max_page_reads = pages}, later_miss);
+        compare({.max_page_reads = pages}, lower);
+    }
+    compare({.max_row_visits = 2}, later_miss);
+    compare({.row_bytes = 26}, later_miss);
+    compare({.row_bytes = 26}, upper);
+}
+
 /// A checked positional append must preserve the owning evaluator's outcomes and prefix transfer.
 void checked_positional_bigint_extension() {
     const paged::SchemaDefinition schema{
@@ -3117,6 +3188,7 @@ int main() try {
     reject_partial_packed_row();
     recover_composite_keys();
     read_bigint_pair_index();
+    verify_native_pair_witnesses();
     checked_positional_bigint_extension();
     transform_private_mutations();
     paged_distinct_comparison_trace();

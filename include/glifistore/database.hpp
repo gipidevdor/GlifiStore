@@ -237,7 +237,7 @@ struct DatabaseOptions {
     bool enable_cow_commit = false;
     /// Coalesce overlapping exact-hit point UPDATE commits with disjoint table/key pairs.
     bool enable_group_commit = false;
-    /// Acknowledge bounded fresh redo before synchronizing its home checkpoint.
+    /// Defer home synchronization for bounded fresh redo, or retirement for fully synchronized fallback.
     bool enable_deferred_checkpoint = false;
 };
 

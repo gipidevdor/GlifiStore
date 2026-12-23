@@ -1,0 +1,5 @@
+Unaccepted smoke prior bulk-deferred: all-cells-verified, post-commit WAL 0 B
+Unaccepted smoke candidate bulk-deferred: all-cells-verified, post-commit WAL 17048072 B
+Unaccepted smoke prior bulk-cow-deferred: all-cells-verified, post-commit WAL 0 B
+Unaccepted smoke candidate bulk-cow-deferred: all-cells-verified, post-commit WAL 160 B
+Unaccepted smoke candidate bulk-reference: all-cells-verified, post-commit WAL 11840912 B

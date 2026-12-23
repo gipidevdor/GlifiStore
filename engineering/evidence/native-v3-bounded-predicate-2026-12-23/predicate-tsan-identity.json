@@ -1,0 +1,75 @@
+{
+  "probe": {
+    "path": "/private/var/tmp/glifistore-predicate.7oVtYm/bounded-predicate-probe.cpp",
+    "sha256": "25e72a6c2ea5e033813a6db10dc10f0dfb59603a2e9ba75f62f0062302946a7f"
+  },
+  "runner_sha256": "bf84354a71db547a146f53fd1da5d5969467ce20efcd323dbceaa3ba5eae9505",
+  "source_manifest": {
+    "path": "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-bounded-predicate-2026-12-23/candidate-source-sha256.txt",
+    "sha256": "21e5c1172b0c652d042e85d1b614a1a5b237b307006d414f65f5f49db6be5854"
+  },
+  "build_cache": {
+    "GLIFISTORE_THREAD_SANITIZER": "TRUE",
+    "GLIFISTORE_SANITIZERS": "FALSE",
+    "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+    "CMAKE_BUILD_TYPE": "Debug"
+  },
+  "compiler": "Apple clang version 21.0.0 (clang-2100.5.3.3)\nTarget: arm64-apple-darwin27.3.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "archives": {
+    "/private/var/tmp/glifistore-predicate.7oVtYm/race-build/libglifistore_engine.a": "7c6e54a4b608b818acdd270d5ff0530d0a9f6058f6034cb104ca9935fbef7236",
+    "/private/var/tmp/glifistore-predicate.7oVtYm/race-build/libglifistore_storage.a": "842d9668d7c87e2620f84f0ae3beca1e90113b299207ce8dea699f0d3ac4d739",
+    "/private/var/tmp/glifistore-predicate.7oVtYm/race-build/libglifistore_grammar.a": "e3240a17b4e425591ec0bc33e1efcf8495d4f4536375cba97a361d98dc7d4c1d",
+    "/private/var/tmp/glifistore-predicate.7oVtYm/race-build/libglifistore_foundation.a": "4e80ebd0bfd610cc2fd1bb108d5b97895dd0a2e6c0ca737871c69dac8dad5aaf"
+  },
+  "reference_library": {
+    "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib": "71fe46b392955c6149b0b35d8d5008989dc41457c8c7d0091201d11d9a2a0d6b"
+  },
+  "fixture": {
+    "rows_per_table": 1000,
+    "updates": 32,
+    "participants": 8,
+    "mode": "group-deferred",
+    "max_attempts_per_shape": 4
+  },
+  "instrumentation": "undefined TSan runtime symbols present in each linked native archive",
+  "link_argv": [
+    "/usr/bin/c++",
+    "-std=c++23",
+    "-O1",
+    "-g",
+    "-arch",
+    "arm64",
+    "-fsanitize=thread",
+    "-fno-omit-frame-pointer",
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror",
+    "-Wconversion",
+    "-Wshadow",
+    "-Wold-style-cast",
+    "-Wimplicit-fallthrough",
+    "-Werror=unused-result",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/src",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/include",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/benchmarks",
+    "-isystem",
+    "/opt/homebrew/opt/sqlite/include",
+    "/private/var/tmp/glifistore-predicate.7oVtYm/bounded-predicate-probe.cpp",
+    "/private/var/tmp/glifistore-predicate.7oVtYm/race-build/libglifistore_engine.a",
+    "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
+    "/private/var/tmp/glifistore-predicate.7oVtYm/race-build/libglifistore_storage.a",
+    "/private/var/tmp/glifistore-predicate.7oVtYm/race-build/libglifistore_grammar.a",
+    "/private/var/tmp/glifistore-predicate.7oVtYm/race-build/libglifistore_foundation.a",
+    "-framework",
+    "CoreFoundation",
+    "-o",
+    "/private/var/tmp/glifistore-predicate.7oVtYm/predicate-tsan-probe"
+  ],
+  "binary": {
+    "path": "/private/var/tmp/glifistore-predicate.7oVtYm/predicate-tsan-probe",
+    "sha256": "e3aeaf067ae7a027f89c2f214930ad905bd10442ba767ec593ab715fb335109b",
+    "format": "/private/var/tmp/glifistore-predicate.7oVtYm/predicate-tsan-probe: Mach-O 64-bit executable arm64",
+    "dependencies": "/private/var/tmp/glifistore-predicate.7oVtYm/predicate-tsan-probe:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t@rpath/libclang_rt.tsan_osx_dynamic.dylib (compatibility version 0.0.0, current version 0.0.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+  }
+}

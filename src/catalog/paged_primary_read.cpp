@@ -306,10 +306,10 @@ read_bound_paged_primary_row(const paged::Anchor& anchor, const paged::TableDesc
     return paged::page_error(ErrorCode::limit, "cannot allocate paged primary row");
 }
 
-Result<std::optional<Row>>
-read_bound_paged_pair_row(const paged::Anchor& anchor, const paged::TableDescriptor& table,
-                          const paged::SchemaDefinition& schema, paged::BigintPairKey key,
-                          const PagedCatalogPageReader& reader, std::size_t row_bytes) try {
+Result<std::optional<Row>> read_bound_paged_pair_row(
+    const paged::Anchor& anchor, const paged::TableDescriptor& table, const paged::SchemaDefinition& schema,
+    paged::BigintPairKey key, const PagedCatalogPageReader& reader, std::size_t row_bytes,
+    PagedPrimaryLocation* location, const paged::PrimaryIndexNodeReader* open_index) try {
     const auto binding = paged::bigint_pair_index_binding(table.table_id, table.schema_version,
                                                           schema.columns, schema.primary_key_columns);
     if (!reader || !paged::valid_anchor(anchor) || !binding || table.primary_index.is_null()) {
@@ -317,8 +317,18 @@ read_bound_paged_pair_row(const paged::Anchor& anchor, const paged::TableDescrip
     }
     auto allowance = std::numeric_limits<std::uint64_t>::max();
     const PagedCatalogPageReader checked = read_checked_point_page(anchor, reader, allowance);
-    const auto found =
-        paged::lookup_bigint_pair_index(table.primary_index, anchor.identity, *binding, key, checked);
+    const auto checked_open =
+        [&](paged::PageRef ref, paged::PageImage& scratch,
+            const paged::PrimaryIndexPageReader& overflow) -> Result<paged::PrimaryIndexView> {
+        assert(open_index);
+        if (auto admitted = admit_point_page(anchor, ref, scratch.size(), allowance); !admitted) {
+            return std::unexpected(std::move(admitted.error()));
+        }
+        return (*open_index)(ref, scratch, overflow);
+    };
+    const paged::PrimaryIndexNodeReader checked_index = std::cref(checked_open);
+    const auto found = paged::lookup_bigint_pair_index(table.primary_index, anchor.identity, *binding, key,
+                                                       checked, open_index ? &checked_index : nullptr);
     if (!found) {
         return std::unexpected(found.error());
     }
@@ -332,6 +342,9 @@ read_bound_paged_pair_row(const paged::Anchor& anchor, const paged::TableDescrip
     if (resolved->row.values[binding->key_column] != Value{key[0]} ||
         resolved->row.values[*binding->second_key_column] != Value{key[1]}) {
         return paged::page_error(ErrorCode::corruption, "paged primary key does not resolve to its live row");
+    }
+    if (location) {
+        *location = {resolved->id, resolved->segment};
     }
     return std::move(resolved->row);
 } catch (const std::bad_alloc&) {

@@ -12,6 +12,73 @@ models and the interpretation of retained measurements in English, see
 @ref book_verification. The complete campaign report reproduces the retained
 source tables and their original terminology.
 
+## Bounded primary predicates, installed retirement, pair index and JOIN pipelines, 23 December 2026 {#performance_bounded_predicates}
+
+The [qualification record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md) binds the exact prior revision
+`e4eaa61778a197b414dfc7f7d25bacf2b0c3286d` and candidate source manifest
+`21e5c1172b0c652d042e85d1b614a1a5b237b307006d414f65f5f49db6be5854`.
+The [complete report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/results.md) contains 621 accepted observations:
+355 ordinary system measurements over 25 profiles, 258 dedicated measurements,
+and eight additional alternating 1-GiB diagnostic observations.
+
+| Workload and boundary | Prior | Candidate | Reference |
+| --- | ---: | ---: | ---: |
+| 100k × 30 bulk deferred acknowledgement (ms) | 83.092 | 75.313 | 8.566 |
+| 1M × 30 COW deferred commit plus checkpoint (ms) | 570.40 | 561.88 | 154.75 |
+| 100k × 3 per table, eight writers, disjoint range UPDATE/s including final checkpoint | 76.00 | 367.52 | 254.43 |
+| Same with independent membership changes (UPDATE/s) | 62.11 | 218.63 | 206.99 |
+| 100k compound primary hits (µs) | 27.604 | 15.709 | 7.104 |
+| 100k compound first miss (ms) | 13.245 | 5.722 | 0.0077 |
+| 100k compound repeated miss (µs) | 12,663 | 1.625 | 5.084 |
+| 100k broad three-table JOIN warm delta (ms) | 112.357 | 83.902 | 30.313 |
+| 100k broad three-table JOIN warm consolidated (ms) | 117.917 | 89.418 | 30.313 |
+| 1M × 30 ordinary delta SQL load (rows/s) | 356,852 | 350,472 | 312,022 |
+| 1M × 30 ordinary delta commit plus checkpoint (ms) | 602.433 | 579.702 | 113.753 |
+
+The [bulk report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/bulk-retirement-results.md) measures acknowledgement and
+retirement separately. The million-row COW deferred paired durable ratio is
+1.023; the small and medium acknowledgement improves, with no systematic
+million-row improvement. At one million rows the metadata marker is 160 bytes
+and the ordinary deferred record is 187,248,256 bytes.
+
+The [bounded predicates report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/predicate-results.md) verifies three hits
+and three absences per UPDATE on two tables. All 48 candidate observations have
+zero conflicts. With 100k rows and eight writers in the steady workload, the
+same-mode grouped COW rate rises to 310.71 UPDATE/s (4.088 paired ratio).
+The deferred profile reaches 367.52 UPDATE/s (1.479 paired ratio against the
+reference). The stale profile has 218.63 UPDATE/s versus 206.99. Four update
+generations replace 32 per test; peak RSS is 15.06/15.33 MiB versus 10.00/10.02.
+Single-writer and ordinary mixed service gaps remain. The ordinary eight-client
+mixed service measures 88.77/90.77 write operations per second versus 250.06.
+
+The [compound index report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/pair-results.md) distinguishes first and
+subsequent absence queries. At 100k rows, post-mutation main extent shrinks
+25.391 to 17.063 MiB, and attributed writes 90.520 to 65.770 MiB. The durable
+DELETE time increases 48.485 to 54.107 ms with its conservative predecessor
+census; the first negative query still requires authoritative traversal.
+
+The [JOIN report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/join-pipeline-results.md) records 90 native observations.
+At 100k broad, paired warm ratios are 0.746 delta and 0.766 consolidated;
+eight query scratch writes decrease from 203.313 to 105.313 MiB in both layouts.
+Peak RSS is 18.469/18.641 MiB versus 20.375. The selective consolidated warm
+query at 100k remains 13.550 ms. Across the ordinary analytic workload, peak
+RSS decreases 37.438 to 28.797 MiB in delta and 37.688 to 29.141 MiB in
+consolidated, versus 26.562 MiB.
+
+The ordinary million-row consolidated load is 348,782 rows/s; commit and
+checkpoint take 593.037 ms. Peak RSS is 15.141/15.719 MiB versus 11.812 and
+file size 129.812/240.500 MiB versus 89.723. The initial single 1-GiB delta
+load pair measures 4.366→7.410 s. Four additional alternating diagnostic
+pairs yield a median ratio of 0.997 for complete load with identical bytes
+written in every pair. The initial slowdown remains recorded and does not
+recur systematically. [Large diagnostic](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/large-diagnostic-results.md).
+
+Native Release, ASan/UBSan and coverage each pass 129/129 tests; both installed
+consumers pass. ThreadSanitizer passes all 49 inventory cases and two exact
+range group-deferred witnesses. All enabled native static-analysis targets
+pass. The fuzz harnesses complete 10,563 bounded runs without failure artifacts.
+The protected gate is inconclusive on host 26C91 versus required 26B131.
+
 ## Deferred home checkpoints, independent exact-hit groups, mixed placement and physical pair indexing, 23 December 2026 {#performance_deferred_home}
 
 The measured predecessor is `44b885394fc28fb303d2b00d9f654b9938e2e2eb`
@@ -169,7 +236,7 @@ The measured candidate source manifest is
 The ordinary system matrix independently accepts 355 observations across
 25 profiles and replays all 3,386 statistics on Apple M4, arm64, 16 GiB
 and macOS 27.3.1 (26C91). The
-[qualification record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md)
+[qualification record](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md)
 and @ref performance_results "complete results" retain the measured
 boundaries, independent oracles, paired ratios and raw process telemetry.
 
@@ -2053,6 +2120,12 @@ samples and simultaneous client throughput each retain their own definition.
 
 ## Verification and release status {#performance_verification}
 
+The latest bounded-predicate iteration passes 129/129 Release, ASan/UBSan and
+instrumented coverage tests, 49/49 ThreadSanitizer inventory cases and 10,563
+bounded fuzz runs. All 621 local observations are retained with exact candidate
+source identity and independent report validation. The protected admission
+remains inconclusive on host 26C91 versus required 26B131.
+
 The deferred-home, independent exact-hit publication, mixed placement and
 physical pair-index iteration accepts 606 native timing observations. The
 final Release and ASan/UBSan profiles each pass 129/129 tests and their
@@ -2089,7 +2162,7 @@ counted-directory codec and rank-path executions. The evidence records
 remaining unmapped branch directions and physical qualification obligations.
 The final verification source manifest is
 `c6b2f1bf81cd2cb6dde5ae3abea4db45fa15e5b5f9efeb9e9c00c9f62ee98e63`.
-The [qualification record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md)
+The [qualification record](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md)
 retains the measured source, exact final correction, binary equality proof,
 raw observations and verification logs. The protected host gate remains
 inconclusive.

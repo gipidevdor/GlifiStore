@@ -12,7 +12,9 @@ bounded prefix of strictly fresh successors using full logical redo. Each target
 is alternating, at base generation + 1; each frame names its consecutive fresh
 address, with the final frame the sole RootSet. Both roots have empty allocation
 credits and ledgers. Reused destinations, reclamation and other modes remain on
-existing publication routes. The logical full-frame quota, actual padded length,
+existing publication routes; [installed-record retirement](v3-installed-redo-retirement.md)
+refines their acknowledgement after a fully synchronized home boundary. The
+logical full-frame quota, actual padded length,
 maximum eight records and one MiB cap all apply. The private page plan and ordinary
 ordered checks, including immediate root roles and exact predecessor witnesses,
 remain authoritative. Compact frame storage is permitted under the ordinary

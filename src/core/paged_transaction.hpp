@@ -40,7 +40,7 @@ class PagedWorkingCatalog {
     [[nodiscard]] Result<QueryResult> stage(const sql::Statement& statement,
                                             std::span<const Value> parameters,
                                             PagedTableBindingCache& bindings,
-                                            bool* exact_hit_update = nullptr);
+                                            bool* bounded_primary_update = nullptr);
 
     [[nodiscard]] Result<void> stage_consolidation(std::set<std::string, std::less<>>& observed);
 
@@ -49,7 +49,7 @@ class PagedWorkingCatalog {
 
     [[nodiscard]] bool empty() const noexcept;
 
-    /// Under exclusive write authority, combine compatible exact-hit histories into one generation.
+    /// Under exclusive write authority, combine compatible bounded primary UPDATE histories into one generation.
     /// The caller verifies each member's observation admission; a disengaged result delegates them.
     [[nodiscard]] static Result<std::optional<PreparedPagedWrite>>
     plan_group(const storage::paged::File& file, const storage::paged::RootEpoch& latest,

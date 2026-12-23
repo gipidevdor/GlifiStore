@@ -76,4 +76,4 @@ Preparation and durable times are medians of the four operations in each observa
 | process_disk_writes | bytes | 1,172,996,096 | 737,280 | 114,688 | 0.001 | 6.429 |
 | process_disk_reads | bytes | 0 | 0 | 0 | — | — |
 
-[Raw accepted records](rank-raw.jsonl) · [Complete paired statistics](rank-summary.csv) · [Commands](rank-commands.jsonl) · [Environment and binary digests](rank-environment.json).
+[Raw accepted records](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/rank-raw.jsonl) · [Complete paired statistics](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/rank-summary.csv) · [Commands](rank-commands.jsonl) · [Environment and binary digests](rank-environment.json).

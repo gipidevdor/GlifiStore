@@ -41,6 +41,13 @@ plan_bigint_primary_insert(const Anchor& base, PageRef root, PrimaryIndexBinding
                            std::uint64_t row_id, std::span<const PageRef> destinations,
                            const PrimaryIndexPageReader& reader);
 
+/// Prepare the same checked insertion using the two-coordinate signed order and pair fanout.
+[[nodiscard]] Result<PrimaryIndexInsertPlan> plan_bigint_pair_insert(const Anchor& base, PageRef root,
+                                                                     PrimaryIndexBinding binding,
+                                                                     BigintPairKey key, std::uint64_t row_id,
+                                                                     std::span<const PageRef> destinations,
+                                                                     const PrimaryIndexPageReader& reader);
+
 /// Prepare removal of the exact key-to-row mapping without modifying the base index.
 /// The images occupy a fresh destination prefix, leaf to root and left before right.
 /// A collapsed root can retain an earlier image. Removing the final key needs no image.
@@ -48,6 +55,12 @@ plan_bigint_primary_insert(const Anchor& base, PageRef root, PrimaryIndexBinding
 plan_bigint_primary_erase(const Anchor& base, PageRef root, PrimaryIndexBinding binding, std::int64_t key,
                           std::uint64_t expected_row_id, std::span<const PageRef> destinations,
                           const PrimaryIndexPageReader& reader);
+
+/// Prepare the same exact removal and branch repair for a two-coordinate key.
+[[nodiscard]] Result<PrimaryIndexErasePlan>
+plan_bigint_pair_erase(const Anchor& base, PageRef root, PrimaryIndexBinding binding, BigintPairKey key,
+                       std::uint64_t expected_row_id, std::span<const PageRef> destinations,
+                       const PrimaryIndexPageReader& reader);
 
 /// Copy a typed inline path without changing its interior occupancy.
 /// Decline external fences, an empty nonroot leaf or a larger fence that cannot fit.

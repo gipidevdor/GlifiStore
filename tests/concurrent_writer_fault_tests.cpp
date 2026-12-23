@@ -485,6 +485,39 @@ void point_rebase_work_bound() {
         require(!exceeded && exceeded.error().code == ErrorCode::limit,
                 "the next row exceeds the same total-work budget independently of rank");
     }
+
+    const auto range_parsed = take(
+        sql::parse("UPDATE edits SET amount = CASE WHEN ? IS JSON AND ? IS JSON AND ? IS JSON AND ? IS JSON "
+                   "AND ? IS JSON AND ? IS JSON AND ? IS JSON AND ? IS JSON THEN amount + 1 ELSE 0 END "
+                   "WHERE id >= 1 AND id <= 2"));
+    const auto& range = std::get<sql::Update>(range_parsed);
+    const auto prepare_range = [&](std::size_t count, bool last) {
+        const detail::PagedDmlTable source{schema, StorageMode::row, count, 0, count};
+        const detail::PagedDmlPrimaryProbe probe =
+            [&](const Value& key) -> Result<std::optional<detail::PagedDmlProbeRow>> {
+            if (key == Value{2}) {
+                return std::nullopt;
+            }
+            require(key == Value{1}, "the bounded range visits only its normalized keys");
+            const auto rank = last ? count - 1 : 0;
+            return detail::PagedDmlProbeRow{{rank + 1, Row{{Value{1}, Value{10}}}}, rank};
+        };
+        return detail::prepare_paged_range_update(source, range, parameters, probe, 2, true);
+    };
+    const auto small_range = take(prepare_range(1, false));
+    require(small_range && small_range->rows.size() == 1 && small_range->rebase_rows > 1 &&
+                small_range->rebase_rows < detail::kMaxRows,
+            "successful actual range work retains a nontrivial cardinality ceiling");
+    for (const auto last : {false, true}) {
+        const auto boundary = take(prepare_range(small_range->rebase_rows, last));
+        require(boundary && boundary->rows.size() == 1 &&
+                    boundary->rows.front().values.values[1] == Value{11} &&
+                    boundary->rebase_rows == small_range->rebase_rows,
+                "the range result and work admission hold at the exact final row count");
+        const auto exceeded = prepare_range(small_range->rebase_rows + 1, last);
+        require(!exceeded && exceeded.error().code == ErrorCode::limit,
+                "the next range row exceeds the original work budget independently of rank");
+    }
 }
 
 /// Generalize exact-hit dependencies only across independent rows and their actual owner.
@@ -2013,8 +2046,8 @@ void multi_table_group_commit(const glifistore::test::ScratchDirectory& scratch)
             auto right = take(db.begin_transaction());
             // Both callers update two tables, including the same numeric key in different tables.
             take(left.execute("UPDATE a SET amount = amount + 1 WHERE id = 2"));
-            take(left.execute("UPDATE b SET other = other + 3 WHERE id = 3"));
-            take(right.execute("UPDATE a SET amount = amount + 1 WHERE id = 1"));
+            take(left.execute("UPDATE b SET other = other + 3 WHERE id >= 3 AND id <= 4"));
+            take(right.execute("UPDATE a SET amount = amount + 1 WHERE id >= 0 AND id <= 1"));
             take(right.execute("UPDATE b SET amount = amount + 2 WHERE id = 2"));
             // Different live count and rank geometry in each table before the group's admission.
             take(db.execute("INSERT INTO a VALUES (3, 30)"));
@@ -2119,19 +2152,25 @@ void group_prepare_allocation_failure(const glifistore::test::ScratchDirectory& 
             "the original private contexts can retry after pre-arm failure");
 }
 
-/// Overlapping writes to the same key retain the ordinary conflict and invocation order.
-void overlapping_group_keys(const glifistore::test::ScratchDirectory& scratch) {
+/// Overlap and newly filled holes both decline the group without losing independent writers.
+void overlapping_group_keys(const glifistore::test::ScratchDirectory& scratch, bool phantom = false) {
     using namespace glifistore;
     namespace group = detail::group_commit_testing;
-    current_case = "group same-key fallback";
-    const auto path = scratch.path() / "group-conflict.gsdb";
+    current_case = phantom ? "group range phantom fallback" : "group same-key fallback";
+    const auto path = scratch.path() / (phantom ? "group-phantom.gsdb" : "group-conflict.gsdb");
     const auto db = take(Database::open(path, {.max_workers = 1, .enable_group_commit = true}));
     take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
-    take(db.execute("INSERT INTO edits VALUES (1, 10)"));
+    take(db.execute(phantom ? "INSERT INTO edits VALUES (1, 10), (3, 30)"
+                            : "INSERT INTO edits VALUES (1, 10)"));
     auto first = take(db.begin_transaction());
     auto second = take(db.begin_transaction());
-    take(first.execute("UPDATE edits SET amount = 11 WHERE id = 1"));
-    take(second.execute("UPDATE edits SET amount = 12 WHERE id = 1"));
+    take(first.execute(phantom ? "UPDATE edits SET amount = 11 WHERE id >= 1 AND id <= 2"
+                               : "UPDATE edits SET amount = 11 WHERE id = 1"));
+    take(second.execute(phantom ? "UPDATE edits SET amount = 31 WHERE id = 3"
+                                : "UPDATE edits SET amount = 12 WHERE id = 1"));
+    if (phantom) {
+        take(db.execute("INSERT INTO edits VALUES (2, 20)"));
+    }
     GroupRendezvous rendezvous(2);
     Result<void> first_result;
     Result<void> second_result;
@@ -2150,11 +2189,20 @@ void overlapping_group_keys(const glifistore::test::ScratchDirectory& scratch) {
     rendezvous.resume.release();
     leader.join();
     follower.join();
-    success(std::move(first_result));
-    require(!second_result && second_result.error().code == ErrorCode::conflict,
-            "the incompatible second member follows the ordinary predecessor conflict route");
-    require(query_rows(db, "edits", "id, amount") == Rows{{Value{1}, Value{11}}},
-            "only the first independent publication changes the overlapping row");
+    if (phantom) {
+        require(!first_result && first_result.error().code == ErrorCode::conflict,
+                "the first member observes a newly filled range hole");
+        success(std::move(second_result));
+        require(query_rows(db, "edits", "id, amount") ==
+                    Rows{{Value{1}, Value{10}}, {Value{2}, Value{20}}, {Value{3}, Value{31}}},
+                "the rejected range leaves both original hits and phantom unchanged");
+    } else {
+        success(std::move(first_result));
+        require(!second_result && second_result.error().code == ErrorCode::conflict,
+                "the incompatible second member follows the ordinary predecessor conflict route");
+        require(query_rows(db, "edits", "id, amount") == Rows{{Value{1}, Value{11}}},
+                "only the first independent publication changes the overlapping row");
+    }
 }
 
 } // namespace
@@ -2176,6 +2224,7 @@ int main(int argc, char** argv) {
             bounded_group_commit(scratch);
             multi_table_group_commit(scratch);
             overlapping_group_keys(scratch);
+            overlapping_group_keys(scratch, true);
             group_prepare_allocation_failure(scratch);
             return 0;
         }

@@ -23,7 +23,7 @@ Minimo e massimo descrivono la dispersione delle mediane per serie. La velocità
 è la mediana dei rapporti appaiati precedente/candidato per la stessa rappresentazione.
 Il riferimento usa il proprio adapter con preparazione nativa per ciascuna chiamata.
 
-[Osservazioni](packed-join-raw.jsonl) · [Tabella numerica](packed-join-summary.csv) ·
+[Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/packed-join-raw.jsonl) · [Tabella numerica](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/packed-join-summary.csv) ·
 [Comandi](packed-join-commands.jsonl) · [Ambiente e digest](packed-join-environment.json)
 
 | Righe sorgente | Profilo | Revisione | Layout | Apertura µs | Prima query µs | Warm µs, mediana | Min–max µs | Picco RSS MiB | Crescita picco MiB | Scritture MiB | Accelerazione appaiata |

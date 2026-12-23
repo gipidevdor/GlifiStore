@@ -2154,12 +2154,24 @@ void deferred_home_recovery(const Scratch& scratch) {
     require(file->reusable_root_destination() == fixture.first.original.descriptor(reused).root,
             "ordinary predecessor reuse remains admitted with a deferred prefix");
     success(file->commit(fixture.first.original.descriptor(reused), reused_images));
-    require(read_file(log).empty(),
-            "incompatible reused publication drains the prefix before ordinary retirement");
+    auto installed_prefix =
+        aligned_redo(redo(fixture.first.original.identity, fixture.first.target, reused, reused_images, 1));
+    require(read_file(log) == installed_prefix,
+            "reused publication drains deferred home and starts an installed redo prefix");
+    const TestRoot next_reused{5, reused.high_water, fixture.first.target.root, 1};
+    const std::array<TestImage, 1> next_images{
+        alternating_root_set(fixture.first.original.identity, next_reused, reused, {4, 3})};
+    require(file->reusable_root_destination() == fixture.first.original.descriptor(next_reused).root,
+            "the next reused predecessor remains compatible with installed redo");
+    success(file->commit(fixture.first.original.descriptor(next_reused), next_images));
+    installed_prefix.append_range(
+        aligned_redo(redo(fixture.first.original.identity, reused, next_reused, next_images, 1)));
+    require(read_file(log) == installed_prefix,
+            "compatible installed-redo fallback retains its preceding complete record");
     file.reset();
     file = take(paged::File::open(path));
-    require(take(file->anchor()) == fixture.first.original.descriptor(reused),
-            "ordinary successor after deferred checkpoint reopens exactly");
+    require(take(file->anchor()) == fixture.first.original.descriptor(next_reused) && read_file(log).empty(),
+            "installed redo after deferred checkpoint reopens exactly");
     file.reset();
 
     write_file(path, base);
@@ -2178,7 +2190,9 @@ void deferred_home_recovery(const Scratch& scratch) {
     many.push_back(
         alternating_root_set(fixture.first.original.identity, large, fixture.first.target, {4, 3}));
     success(file->commit(fixture.first.original.descriptor(large), many));
-    require(read_file(log).empty(), "large fresh COW fallback settles the pending deferred home boundary");
+    require(read_file(log) ==
+                intent_metadata(fixture.first.original.identity, fixture.first.target, large, many, 3),
+            "large COW fallback settles deferred home, then retains just its installed marker");
     file.reset();
     file = take(paged::File::open(path));
     require(take(file->anchor()) == fixture.first.original.descriptor(large),
@@ -3333,6 +3347,172 @@ void interrupted_deferred_home(const Scratch& scratch) {
         file.reset();
         expect_pair(path, target, {});
     }
+}
+
+/// A fully synchronized fallback can defer just its existing single-record retirement.
+void interrupted_installed_retirement(const Scratch& scratch, const RecoveryFixture& mirrored) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const TailIntentFixture fixture;
+    const auto path = scratch.path("installed-retirement-cuts");
+    const auto log = wal_path(path);
+    const auto base = fixture.base_main();
+    const auto target = fixture.target_main(false);
+    const auto descriptor = fixture.descriptor();
+    const auto ordinary =
+        redo(fixture.original.identity, fixture.original.base, fixture.target, fixture.images);
+    const auto marker = fixture.cow_wal();
+    const auto sealed = fixture.sealed_wal();
+    // The logical record fits exactly, while its required retained-mode alignment cannot fit.
+    const auto quota = static_cast<std::uint64_t>(ordinary.size());
+    const paged::Limits ordinary_limits{.wal_bytes = quota, .enable_deferred_checkpoint = true};
+    const paged::Limits cow_limits{
+        .wal_bytes = quota, .enable_cow_commit = true, .enable_deferred_checkpoint = true};
+    const paged::Limits sealed_limits{.wal_bytes = quota,
+                                      .enable_tail_intent = true,
+                                      .tail_intent_min_frames = 1,
+                                      .enable_deferred_checkpoint = true};
+    auto staged = take(paged::StagedPageImages::create(fixture.images.size()));
+    success(staged.append(std::span{fixture.images}));
+    const auto prepare = [&](const paged::Limits& selected) {
+        write_file(path, base);
+        write_file(log, {});
+        return take(paged::File::open(path, selected));
+    };
+
+    struct Trace {
+        const std::filesystem::path& path;
+        const std::filesystem::path& log;
+        bool armed = false;
+        std::array<char, 8> order{};
+        std::size_t count = 0;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& trace = *static_cast<Trace*>(context);
+            if (event.boundary == before) {
+                if (event.operation == write && event.path == trace.log) {
+                    trace.armed = true;
+                }
+                if (event.operation == sync && trace.armed &&
+                    (event.path == trace.path || event.path == trace.log)) {
+                    if (trace.count < trace.order.size()) {
+                        trace.order[trace.count] = event.path == trace.path ? 'M' : 'W';
+                    }
+                    ++trace.count;
+                }
+            }
+            return {};
+        }
+    };
+
+    const auto exercise = [&](const paged::Limits& limits, const std::vector<std::byte>& record,
+                              std::string_view commit_order, bool cow) {
+        auto file = prepare(limits);
+        const auto snapshot = take(file->pin_root_epoch());
+        Trace trace{path, log};
+        fault::Observer observer{&trace, Trace::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            success(file->commit(descriptor, staged));
+            require(trace.count == commit_order.size() &&
+                        std::string_view{trace.order.data(), trace.count} == commit_order,
+                    "fallback acknowledges only after its complete home synchronization sequence");
+            expect_pair(path, target, record);
+            TestImage observed;
+            success(file->read_snapshot_page(*snapshot, snapshot->anchor().root, paged::PageKind::root_set,
+                                             observed));
+            require(observed == fixture.original.migrated.front(),
+                    "retained installed fallback preserves the preceding root epoch");
+            success(file->checkpoint());
+        }
+        require(trace.count == commit_order.size() + 1 && trace.order[commit_order.size()] == 'W',
+                "checkpoint only synchronizes retirement of the already durable fallback");
+        expect_pair(path, target, {});
+        file.reset();
+
+        for (const auto& cut : {CutPoint{"installed-retire-before", true, resize, before, 0, 1, 0, true},
+                                CutPoint{"installed-retire-after", true, resize, after, 0, 1, 0, true},
+                                CutPoint{"installed-sync-before", true, sync, before, 0, 1, 0, true},
+                                CutPoint{"installed-sync-after", true, sync, after, 0, 1, 0, true}}) {
+            for (const bool reopen : {false, true}) {
+                file = prepare(limits);
+                success(file->commit(descriptor, staged));
+                Injection injection{cut, log};
+                fault::Observer cut_observer{&injection, Injection::observe};
+                {
+                    const fault::ObserverScope scope(cut_observer);
+                    const auto failed = file->checkpoint();
+                    require(injection.fired && !failed && failed.error().code == ErrorCode::io &&
+                                take(file->anchor()) == descriptor,
+                            "failed retirement rejects definitely while preserving the acknowledged epoch");
+                }
+                const bool record_present = !read_file(log).empty();
+                expect_pair(path, target, record_present ? record : std::vector<std::byte>{});
+                if (reopen) {
+                    file.reset();
+                    file = take(paged::File::open(path));
+                } else {
+                    success(file->checkpoint());
+                }
+                require(take(file->anchor()) == descriptor,
+                        "retirement interruption never regresses a synchronized fallback");
+                file.reset();
+                expect_pair(path, reopen && record_present && !cow ? fixture.target_main(true) : target, {});
+            }
+        }
+    };
+    exercise(ordinary_limits, ordinary, "WM", false);
+    exercise(cow_limits, marker, "WM", true);
+    exercise(sealed_limits, sealed, "WMWM", false);
+
+    // Mirrored ordinary transport keeps both home synchronization barriers and exact full redo.
+    write_file(path, mirrored.base_main());
+    write_file(log, {});
+    auto file = take(paged::File::open(path, ordinary_limits));
+    Trace mirrored_trace{path, log};
+    fault::Observer mirrored_observer{&mirrored_trace, Trace::observe};
+    {
+        const fault::ObserverScope scope(mirrored_observer);
+        success(file->commit(wire_anchor(mirrored, mirrored.target), mirrored.added));
+        require(mirrored_trace.count == 3 &&
+                    std::string_view{mirrored_trace.order.data(), mirrored_trace.count} == "WMM",
+                "mirrored fallback retains both home barriers before acknowledgement");
+        expect_pair(path, mirrored.target_main(), mirrored.complete_wal());
+        success(file->checkpoint());
+    }
+    require(mirrored_trace.count == 4 && mirrored_trace.order[3] == 'W',
+            "mirrored fallback defers only retirement");
+    file.reset();
+
+    // A later COW arm may not reuse any byte while the previous marker's retirement is pending.
+    file = prepare(cow_limits);
+    success(file->commit(descriptor, staged));
+    const TestRoot fourth{4, 8, 8, 1};
+    const std::array<TestImage, 3> next{
+        page(fixture.original.identity, 7, 6, 4, std::array{std::byte{0x76}}),
+        page(fixture.original.identity, 3, 7, 4, std::array{std::byte{0x64}}),
+        alternating_root_set(fixture.original.identity, fourth, fixture.target, {7, 4})};
+    const auto next_descriptor = fixture.original.descriptor(fourth);
+    const CutPoint drain_cut{"installed-next-arm", true, sync, before, 0, 1, 0, false};
+    Injection failed_drain{drain_cut, log};
+    fault::Observer drain_observer{&failed_drain, Injection::observe};
+    {
+        const fault::ObserverScope scope(drain_observer);
+        const auto rejected = file->commit(next_descriptor, next);
+        require(failed_drain.fired && !rejected && rejected.error().code == ErrorCode::io &&
+                    take(file->anchor()) == descriptor,
+                "a later COW arm waits for the previous marker's retirement sync");
+    }
+    expect_pair(path, target, {});
+    success(file->commit(next_descriptor, next));
+    require(read_file(log) == intent_metadata(fixture.original.identity, fixture.target, fourth, next, 3),
+            "the next marker is installed only after successful prior retirement");
+    file.reset();
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == next_descriptor && read_file(log).empty(),
+            "ordinary reopen recovers the later fully synchronized COW marker");
+    std::cout
+        << "V3 installed retirement witness: WM ordinary/COW, WMM mirrored, WMWM sealed; W checkpoint\n";
 }
 
 /// An interrupted private append remains retryable; an interrupted install replays the canonical WAL.
@@ -4848,6 +5028,7 @@ int main() {
         interrupted_alternating_commit(scratch);
         interrupted_retained_redo(scratch);
         interrupted_deferred_home(scratch);
+        interrupted_installed_retirement(scratch, fixture);
         interrupted_tail_intent(scratch);
         interrupted_cow_intent(scratch);
         interrupted_compact_wal(scratch);

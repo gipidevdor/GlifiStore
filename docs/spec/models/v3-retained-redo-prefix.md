@@ -24,7 +24,10 @@ The locked WAL owner has exactly one of these states:
   and at most the owner's admitted WAL quota. Every record has already completed both
   full synchronization requests.
 * A retirement awaiting a successful full synchronization of the empty
-  file. No new record may be armed before this obligation settles.
+  file. An [installed-record fallback](v3-installed-redo-retirement.md) may
+  also enter this state immediately after fully synchronized home publication
+  with one ordinary or intent record. No new record may be armed before this
+  obligation settles.
 * The ordinary terminal indeterminate outcome after an armed failure.
 
 Each retained record has the original checked 128-byte header, ordered

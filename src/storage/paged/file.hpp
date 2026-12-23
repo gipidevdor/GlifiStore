@@ -37,7 +37,7 @@ struct Limits {
     bool enable_cow_commit = false;
     /// Internal dispatch threshold for the COW metadata intent (the wire admits any positive extent).
     std::uint64_t cow_commit_min_frames = 1;
-    /// Acknowledge bounded fresh redo before synchronizing its home checkpoint.
+    /// Defer home synchronization for bounded fresh redo, or retirement for fully synchronized fallback.
     bool enable_deferred_checkpoint = false;
 
     /// Full logical and page-aligned physical admission even without compact storage.

@@ -370,13 +370,7 @@ Result<PageImage> encode_bigint_node(PageRef ref, Identity identity, PrimaryInde
             put(body, slot + 4, entry.row_id);
             key = entry.key;
         } else {
-            const auto child = [&] {
-                if constexpr (pair) {
-                    return entry.page;
-                } else {
-                    return entry.ref;
-                }
-            }();
+            const auto child = entry.ref;
             if (!valid_child(ref, child)) {
                 return std::unexpected(
                     Error{ErrorCode::invalid_argument, "invalid paged primary index child"});

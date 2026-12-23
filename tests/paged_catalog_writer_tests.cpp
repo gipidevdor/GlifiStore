@@ -2443,6 +2443,69 @@ void bigint_pair_index_through_sql(const std::filesystem::path& directory) {
             "whole-table delete removes the tuple root");
 }
 
+/// Both normal SQL entry points publish directory tombstones and a bounded pair-index copy.
+void pair_delete_path_copy_sql(const std::filesystem::path& directory) {
+    constexpr std::int64_t count = 2600;
+    const auto path = directory / "pair-delete-copy.gsdb";
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1}));
+        take(db.execute("CREATE TABLE pairs (a BIGINT NOT NULL, b BIGINT NOT NULL, payload BIGINT NOT NULL, "
+                        "PRIMARY KEY(b,a))"));
+        auto load = take(db.begin_transaction());
+        for (std::int64_t start = 0; start < count; start += 100) {
+            std::string sql = "INSERT INTO pairs VALUES ";
+            std::vector<Value> values;
+            for (std::int64_t i = start; i < std::min(start + 100, count); ++i) {
+                if (i != start) {
+                    sql += ',';
+                }
+                sql += "(?,?,?)";
+                values.insert(values.end(), {Value{i % 10}, Value{i / 10}, Value{i}});
+            }
+            take(load.execute(sql, values));
+        }
+        success(load.commit());
+        auto pinned = take(db.begin_transaction());
+        const auto prior = std::filesystem::file_size(path);
+        require(take(db.execute("DELETE FROM pairs WHERE a=0 AND b=60")).affected_rows == 1,
+                "direct pair erase removes its selected row");
+        const auto direct = std::filesystem::file_size(path);
+        require(direct - prior <= 9 * paged::kPageBytes,
+                "ordered direct DELETE copies a bounded fresh directory and pair path");
+        auto mutation = take(db.begin_transaction());
+        require(take(mutation.execute("DELETE FROM pairs WHERE a=1 AND b=120")).affected_rows == 1,
+                "explicit pair erase removes its selected row");
+        success(mutation.commit());
+        require(std::filesystem::file_size(path) - direct <= 9 * paged::kPageBytes,
+                "explicit DELETE publishes only the bounded copied paths");
+        require(take(db.query("SELECT payload FROM pairs WHERE a=0 AND b=60")).rows.empty() &&
+                    take(db.query("SELECT payload FROM pairs WHERE a=1 AND b=120")).rows.empty(),
+                "both exact pair slots are absent from the successor");
+        require(take(pinned.query("SELECT payload FROM pairs WHERE a=0 AND b=60")).rows.front().values ==
+                        std::vector<Value>{Value{std::int64_t{600}}} &&
+                    take(pinned.query("SELECT payload FROM pairs WHERE a=1 AND b=120")).rows.front().values ==
+                        std::vector<Value>{Value{std::int64_t{1201}}},
+                "a pinned snapshot retains both removed mappings and row bytes");
+        pinned.rollback();
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto census = take(detail::read_paged_catalog(*file));
+        require(census.live_rows == count - 2 && census.primary_keys == count - 2 && census.tombstones == 2,
+                "reopen checks the two preserved tombstone identities and surviving pair mappings");
+    }
+    const auto reopened = take(Database::open(path));
+    const auto rows = take(reopened.query("SELECT b,a,payload FROM pairs ORDER BY b,a"));
+    require(rows.rows.size() == count - 2, "pair delete oracle has exact survivor cardinality");
+    std::size_t ordinal = 0;
+    for (std::int64_t i = 0; i < count; ++i) {
+        if (i != 600 && i != 1201) {
+            require(rows.rows[ordinal++].values == std::vector<Value>{Value{i / 10}, Value{i % 10}, Value{i}},
+                    "every nonselected pair retains its original payload");
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -2481,6 +2544,7 @@ int main(int argc, char** argv) try {
     erase_at_full_name_probe_budget(scratch.path());
     stage_sql_successors(scratch.path());
     bigint_pair_index_through_sql(scratch.path());
+    pair_delete_path_copy_sql(scratch.path());
     raw_consolidation_exact_content(scratch.path());
     erase_through_public_sql(scratch.path());
     packed_directory_runs(scratch.path());

@@ -1,6 +1,6 @@
 # Reclamation incrementale per sottografo immutato
 
-[CSV completo](reclamation-summary.csv) · [Dati grezzi](reclamation-raw.jsonl) · [Comandi](reclamation-commands.jsonl) · [Identità probe](reclamation-probe-identity.json)
+[CSV completo](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/reclamation-summary.csv) · [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/reclamation-raw.jsonl) · [Comandi](reclamation-commands.jsonl) · [Identità probe](reclamation-probe-identity.json)
 
 Ogni coppia parte dalla copia byte per byte dello stesso file precedente, con 30 colonne. Il primo censimento recupera 255 pagine; una successiva INSERT disgiunta da 1 MiB consuma crediti, quindi il secondo censimento misura il riuso della prova completa di un sottografo. Tutte le celle e il payload sono verificati dopo riapertura, con file finale e WAL identici. Le metriche di I/O sono attribuite al processo, e il picco RSS include la storia del processo. Il riferimento è la stessa operazione sulla revisione precedente.
 

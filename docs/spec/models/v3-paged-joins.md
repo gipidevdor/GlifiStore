@@ -146,10 +146,60 @@ constant physical coordinate work and no O(W) payload copy. A lane read
 has a checked pair lookup and a source lane lookup; a full row read visits
 W lanes. Matching and source staging retain their original bounds,
 including the right-key ordering and immutable source extent. Outer,
-nullable, generic mixed-width, derived-operand, private transaction and
-dependent shapes preserve the ordinary row stage. The optional
+nullable, generic mixed-width, direct private transaction and dependent
+shapes preserve the ordinary row stage. The independent pair pipeline
+below admits bounded private derived and joined operands. The optional
 acquisition either installs an empty owner or leaves the ordinary route,
 without replaying input.
+
+### Independent pair pipelines [I]
+
+The pair coordinate strategy can consume an already completed independent
+derived or joined relation as well as a named source. Retain the same
+nonnullable BIGINT, unmerged INNER or CROSS contract, no active correlation,
+and no direct transaction-private source. A pair stage can reference children
+with depth at most two, producing a maximum three-level coordinate tree.
+The planner considers the previous product upper bound for named-only
+operands. With a private operand it additionally requires at least one source
+extent beyond the dense resident output-row allowance. The conservative
+selection avoids allocating retained child owners for short derived windows.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Both operands complete, immutable and cost-admitted | Keep named rows in the statement catalog. Move private operand owners into stable exclusive owners only after allocation of each destination succeeds. | The same valid complete source bag; allocation decline leaves the ordinary materializing matcher with the already prepared operands. |
+| Coordinate preparation succeeds | Bind the retained source addresses and depth; use the ordinary matcher with its original row/cell limit, comparison order and work counter. | Each accepted pair owns the same checked two source ordinals. No SQL work charge is removed. |
+| Coordinate preparation declines | Use the ordinary complete-row emitter against the same staged sources. | No repeated scan or logical work; private owners retire at the original child boundary. |
+| Nonempty complete pair stage | Transfer exclusive ownership of the private child sources to the coordinate parent; named children are borrowed through the statement catalog. | Immutable source owners remain reachable until the last downstream demand. |
+| Empty complete stage or rejection | Retire the unused coordinate state and private children, or discard the entire unpublished stage on failure. | Empty ordinary stage or original error, with no dangling read. |
+| Read a lane or complete row | Check the reached coordinates, visit the containing child for a lane, or split the output span and copy each checked child row for a full dense transfer. | Original typed cells, result order and failure accounting. |
+
+Child ownership does not cross the statement, cache lane, or public result
+boundary. Pair admission retains original logical width work and preserves the
+first logical SQL failure, with private physical-transfer failures reported at
+their actual reached operations. All persistent row and schema checks precede
+this strategy. An admitted depth D is at most three. For M pairs, W lanes,
+and source-stage cardinalities and extents M_i and B_i, preparation retains
+O(M) coordinate cells and the admitted child owners O(sum(M_i + B_i)) rather
+than an additional O(MW) payload. The total retained child tree has at most
+2^(D+1)-1 nodes plus named owners. A single lane traverses at most D checked
+coordinate lookups and native signed keys do not box values at each level. A
+full dense copy traverses at most that bounded tree and visits W cells.
+With P coordinate cells per page, the sequential append writes O(ceil(M/P))
+coordinate pages; an arbitrary lane lookup faults at most D coordinate pages
+plus the ordinary reached leaf row decoding. A leaf of width W_i faults at
+most ceil(W_i/P)+1 dense cell pages or one ordinary bounded row frame. A
+complete row demand visits at most one coordinate page per reached tree node
+plus those leaf row decodings, with W leaf cells in total. The retained child
+scratch extents remain bounded by their ordinary complete-stage owners. Output
+matching and coordinate writes preserve the ordinary bounds; an allocation
+decline adds only bounded owner preparation. The original global SQL work and
+row/cell limits cap every stage. Resident row
+leases remain held until their actual owner's last demand retires. Verify
+broad and short nested joins, zero resident credit, both association orders,
+empty and duplicate inputs, projection errors, and depth fallback. The
+[paged native JOIN and pair pipeline tests](../../../tests/engine_tests.cpp)
+exercise this ownership and compare complete results and first failures with
+the ordinary memory executor, including fragmented small primary sources.
 
 ### Terminal SUM proof over a completed pair stage
 
@@ -468,18 +518,32 @@ under the identical retained file/epoch and descriptor, healthy owner,
 schema and sufficient original allowances. Settle the exact retained page,
 row, cell and resident extent and transition the cursor to its ordinary
 ended state before lending the immutable native cells and live identities.
-The statement retains the entry through its cursor while transferring
-those cells to the existing private JOIN stage in encounter order. The
-ended cursor and same remaining page allowance preserve any later staged
-primary lookup. No SQL work charge, comparison, output or match path
+The statement retains the entry through its cursor and borrows
+those cells in encounter order. The ended cursor and same remaining page
+allowance preserve any later staged primary lookup. No SQL work charge, comparison, output or match path
 changes. An incompatible owner or allowance stays fresh and walks the
 ordinary source; no input beyond the original admitted sequence is lent.
-Capture and transfer require O(RC) work for R live rows and C lanes, and
+Capture requires O(RC) work for R live rows and C lanes, and
 the entry retains at most 128×16 signed cells and 128 RowIds (17 KiB of
 payload capacity) within the existing four-entry, per-lane binding cache.
 Reuse avoids the earlier checked page reads; failed capture adds at most
 that fixed bounded storage and traversal. Each new epoch has a separate
 binding and proof.
+
+A completed small dense binding may also be borrowed directly by the named
+source stage [I]. After ordinary cursor reuse admits its exact row, cell, byte
+and page extents, validate the row sequence extent and, where needed, the
+increasing live RowIds and signed primary monotonicity. Retain the borrowed
+spans through the cursor's immutable binding owner. The completed stage cannot
+append or promote this representation; it resolves cells by checked ordinal
+and uses the borrowed RowId order for staged primary probes. The binding's
+payload already belongs to the bounded lane cache, so no additional resident
+row lease or private spill is needed. A cold incomplete capture and any cursor
+reuse decline keep their original materializing routes. A successful borrow
+has O(R) validation work for R live rows, O(1) statement-owned span metadata,
+and O(1) cell reads; a primary lookup uses O(log(R+1)) identity comparisons
+before its existing checked row probe. The cursor is declared before the row
+stage and retires after it, including on exceptional unwinding.
 
 An unmerged source with a unary signed primary key can witness the
 ordinary monotone range strategy. While reading checked rows, compare live

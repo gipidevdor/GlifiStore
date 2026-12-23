@@ -67,7 +67,9 @@ read_bound_paged_primary_row(const storage::paged::Anchor& anchor,
 [[nodiscard]] Result<std::optional<Row>>
 read_bound_paged_pair_row(const storage::paged::Anchor& anchor, const storage::paged::TableDescriptor& table,
                           const storage::paged::SchemaDefinition& schema, std::array<std::int64_t, 2> key,
-                          const PagedCatalogPageReader& reader, std::size_t row_bytes);
+                          const PagedCatalogPageReader& reader, std::size_t row_bytes,
+                          PagedPrimaryLocation* location = nullptr,
+                          const storage::paged::PrimaryIndexNodeReader* open_index = nullptr);
 
 /// Borrow the current checkpoint. The caller serializes access to the file during this call.
 [[nodiscard]] Result<std::optional<Row>>

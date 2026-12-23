@@ -223,12 +223,16 @@ use lexicographic signed order. The leaf and branch capacities are 582 and
 
 Complete logical replacement emits an index private to the successor
 generation. An ordered row-backed DELETE can retain unchanged records and
-rebuild the surviving tuple tree. Layout-only consolidation can retain
+rebuild the surviving tuple tree. An exact single-row erasure can copy the
+qualified directory and tuple-index paths after complete ordinary selection
+and predecessor admission. The [pair-index refinement](models/v3-pair-index-refinement.md)
+defines the shared fixed-key mutation and owner-bound absence proofs.
+Layout-only consolidation can retain
 its qualified root. Compound-key files with a null index root retain their
 ordinary checked constraint route. Existing scalar versions 1 and 2 have
 unchanged wire contracts. Readers that predate mode 3 reject a reached pair
-node. Other tuple domains, prefix and range strategies, incremental pair
-path-copying and separately declared secondary indexes remain open.
+node. Other tuple domains, prefix and range strategies, general incremental
+pair updates and separately declared secondary indexes remain open.
 [Pair index decision](../adr/0095-v3-bigint-pair-primary-index.md) ·
 [Operational model](models/v3-bigint-pair-primary-index.md).
 
@@ -385,8 +389,8 @@ over the virtual canonical ordered frames. No padding, frame images, seal
 or trailing extension is admitted. The public dispatch is optional and
 admits any positive fresh extent. The marker is synchronized before any
 fresh main transfer; the target parity anchor and complete transferred
-images share one main synchronization. The marker must be retired and
-synchronized before acknowledgement. See [COW intent](models/v3-cow-intent.md).
+images share one main synchronization. The immediate-retirement profile
+retires and synchronizes the marker before acknowledgement. See [COW intent](models/v3-cow-intent.md).
 
 Publication mode 4 uses the complete logical redo and aligned bounded prefix
 framing of mode 1. Each record admits only a strictly fresh tail with the
@@ -397,6 +401,10 @@ anchor synchronization is deferred until checkpoint or prefix rollover.
 Recovery checks all complete records and their target boundaries through
 the exact fresh-page overlay, then replays the complete prefix. See
 [deferred home checkpoints](models/v3-deferred-home-checkpoint.md).
+The optional deferred profile can also retain a completely synchronized
+ordinary or metadata-intent publication until explicit checkpoint or the next
+arm. Compatible installed mode-1 records may share their existing bounded
+prefix in this profile. See [installed redo retirement](models/v3-installed-redo-retirement.md).
 
 ## Publication and WAL classification
 
@@ -460,7 +468,7 @@ For the admitted fresh-tail intent, fully synchronize the prepared
 aligned intent, transfer and recheck the complete fresh main tail and
 synchronize its data, append and synchronize the commit seal, write and
 synchronize the target parity anchor, and retire and synchronize WAL.
-A successful acknowledgement completes five full synchronization requests,
+An immediate-retirement acknowledgement completes five full synchronization requests,
 with complete main images transferred once. The existing stable base
 addresses remain intact before and after the seal. A retained prefix
 must be drained before a new intent can arm. All other shapes retain

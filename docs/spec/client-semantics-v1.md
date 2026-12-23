@@ -172,22 +172,24 @@ transaction retain the original snapshot plus that transaction's own changes.
 Failed database-dependent statements conservatively record observations as well.
 At most 256 distinct table names may be observed per transaction; excess returns
 `limit` before applying a new statement. File-backed transactions restricted to
-successful exact-hit, unchanged-key sparse BIGINT point updates can
-validate a bounded set of stable row identities and record versions under the
-original and latest roots. Exact schema and selected row identities, versions
+successful unchanged-key sparse BIGINT primary equality or bounded primary-range
+UPDATEs can validate stable row identities, record versions and enumerated
+absences under the original and latest roots. Exact schema and selected row identities, versions
 and values must match, with checked placement and the current cardinality
 within each statement's successful work allowance. Independent inserts or
 deletes can change the key index and encounter ranks. The total is bounded to
-64 edited table/key pairs. A SELECT, failed observation, miss, range, other
-mutation or unsupported shape retains table validation. Commit persistence and
+64 observed table/key pairs, including holes. A newly present observed key
+conflicts. Each admitted written table requires a net replacement. A SELECT,
+failed observation, other mutation or unsupported predicate retains table validation. Commit persistence and
 publication remain ordered under one writer authority. See
 [table validation](models/concurrent-table-writers.md) and
-[row-version validation](models/v3-row-version-validation.md).
+[row-version validation](models/v3-row-version-validation.md) and
+[bounded primary predicate validation](models/v3-bounded-predicate-validation.md).
 Read-only transactions must not manufacture a new write generation.
 
 `DatabaseOptions::enable_group_commit` admits at most eight overlapping
-writers with exact-hit unchanged-key histories across one or more tables and
-at most 64 distinct table/key pairs in the group. The leader validates actual row and snapshot
+writers with successful bounded unchanged-key primary UPDATE histories across
+one or more tables and at most 64 distinct observed table/key pairs in the group. The leader validates actual row and snapshot
 owners and publishes the union once before any member acknowledges. Incompatible
 requests retain their ordinary independent outcomes in the captured order.
 The optional common preparation result follows the [group model](models/v3-bounded-group-commit.md).
@@ -218,6 +220,12 @@ settles the latest home boundary and then retires the WAL; reopen replays the
 entire checked chain. A failed checkpoint is retryable without losing an
 acknowledged epoch. Earlier retained readers continue resolving their qualified
 main pages. [Deferred home checkpoint](models/v3-deferred-home-checkpoint.md).
+When a different transport completes its required main synchronization, this
+profile may acknowledge before retiring the already installed WAL record.
+Compatible installed mode-1 records may share a bounded prefix. A single
+fallback record retains a mandatory retirement obligation before the next arm.
+Explicit checkpoint settles that record without another main barrier.
+[Installed redo retirement](models/v3-installed-redo-retirement.md).
 
 The optional large fresh-tail intent profile permits only a complete,
 disjoint fresh physical extension. It synchronizes the prepared intent,

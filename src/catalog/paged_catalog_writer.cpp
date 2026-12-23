@@ -368,7 +368,14 @@ template <typename Child, typename MeasureBranch, typename EncodeBranch, typenam
         }
         level.swap(upper);
     }
-    return level.empty() ? paged::PageRef{} : level.front().page;
+    if (level.empty()) {
+        return paged::PageRef{};
+    }
+    if constexpr (std::same_as<Child, paged::BigintPairIndexChild>) {
+        return level.front().ref;
+    } else {
+        return level.front().page;
+    }
 }
 
 /// Pack bounded leaf groups and pass their separators to the shared branch builder.
@@ -2785,6 +2792,91 @@ namespace {
     return true;
 }
 
+/// Stage one checked pair tombstone and fixed-width index path using only fresh destinations.
+/// The caller has already checked the complete predecessor relation and selected the exact RowId.
+[[nodiscard]] Result<std::optional<paged::TableDescriptor>>
+try_pair_erase(CatalogWriter& writer, const paged::File& file, const paged::RootEpoch& epoch,
+               const paged::TableDescriptor& table, const paged::SchemaDefinition& schema,
+               paged::PrimaryIndexBinding binding, paged::BigintPairKey key, std::uint64_t row_id) {
+    if (!table.segment_manifest.is_null() || table.primary_index.is_null() || table.row_directory.is_null() ||
+        epoch.roots().credit_count != 0) {
+        return std::nullopt;
+    }
+    const auto& base = epoch.anchor();
+    if (row_id == 0 || row_id > table.row_id_high_water) {
+        return paged::page_error(ErrorCode::corruption, "paged pair erase identity differs from its table");
+    }
+    constexpr auto frames = paged::kMaxRowDirectoryEraseImages + paged::kMaxPrimaryIndexEraseImages;
+    std::array<paged::PageRef, frames> destinations;
+    for (std::size_t i = 0; i < destinations.size(); ++i) {
+        const auto next = writer.next(i);
+        if (!next || next->id <= base.high_water) {
+            // No private image has been staged. The ordinary replacement may still fit.
+            return std::nullopt;
+        }
+        destinations[i] = *next;
+    }
+    auto allowance = kSqlMutationPointReadLimits.max_page_reads;
+    const PagedCatalogPageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
+                                              std::span<std::byte> bytes) -> Result<void> {
+        if (allowance == 0) {
+            return paged::page_error(ErrorCode::limit, "paged pair erase read budget exhausted");
+        }
+        --allowance;
+        return file.read_snapshot_page(epoch, ref, kind, bytes);
+    };
+    PagedPrimaryLocation witness;
+    auto row = read_bound_paged_pair_row(base, table, schema, key, reader,
+                                         kMaxCatalogBytes + paged::kMaxRowValueStreamBytes, &witness);
+    if (!row) {
+        return std::unexpected(std::move(row.error()));
+    }
+    if (!*row || witness.row_id != row_id || witness.segment) {
+        return paged::page_error(ErrorCode::corruption, "paged pair erase witness differs");
+    }
+    const auto entry =
+        paged::lookup_row_directory(table.row_directory, base.identity, table.table_id, row_id, reader);
+    if (!entry) {
+        return std::unexpected(entry.error());
+    }
+    if (!*entry || !std::holds_alternative<paged::RowRecordLocation>((**entry).location)) {
+        return paged::page_error(ErrorCode::corruption, "paged pair erase directory witness differs");
+    }
+    const auto reserved = std::span<const paged::PageRef>{destinations};
+    auto directory =
+        paged::plan_row_erase(base, table.row_directory, table.table_id, table.schema_version, row_id,
+                              (**entry).version, reserved.first(paged::kMaxRowDirectoryEraseImages), reader);
+    if (!directory) {
+        return std::unexpected(std::move(directory.error()));
+    }
+    auto index = paged::plan_bigint_pair_erase(
+        base, table.primary_index, binding, key, row_id,
+        reserved.subspan(directory->images.size(), paged::kMaxPrimaryIndexEraseImages), reader);
+    if (!index) {
+        return std::unexpected(std::move(index.error()));
+    }
+    std::size_t emitted = 0;
+    for (auto* images : {&directory->images, &index->images}) {
+        for (auto& image : *images) {
+            auto added = writer.append([&](paged::PageRef ref) -> Result<paged::PageImage> {
+                if (ref != destinations[emitted]) {
+                    return paged::page_error(ErrorCode::corruption, "paged pair erase destination differs");
+                }
+                return std::move(image);
+            });
+            if (!added) {
+                return std::unexpected(std::move(added.error()));
+            }
+            ++emitted;
+        }
+    }
+    auto descriptor = table;
+    descriptor.advance_logical_revision(writer.generation);
+    descriptor.row_directory = directory->directory_root;
+    descriptor.primary_index = index->index_root;
+    return descriptor;
+}
+
 [[nodiscard]] Result<paged::PageRef>
 write_deleted_directory(CatalogWriter& writer, const paged::File& file,
                         const std::shared_ptr<const paged::RootEpoch>& epoch,
@@ -2867,6 +2959,22 @@ plan_catalog_paged_delete(const paged::File& file, std::shared_ptr<const paged::
     CatalogWriter writer(*base, roots, file.reusable_root_destination(), limits,
                          (limits.wal_bytes - framing_bytes) / paged::kWalFrameBytes);
     const auto retained = selection->visited - selection->affected;
+    if (statement.where && pair_binding && selection->affected == 1 && selection->selected_pair &&
+        !descriptor.primary_index.is_null() && !segmented) {
+        auto erased = try_pair_erase(writer, file, *epoch, descriptor, schema, *pair_binding,
+                                     selection->selected_pair->second, selection->selected_pair->first);
+        if (!erased) {
+            return std::unexpected(std::move(erased.error()));
+        }
+        if (*erased) {
+            auto target = finish_table_mutation(writer, *metadata, *table, **erased, roots);
+            if (!target) {
+                return std::unexpected(std::move(target.error()));
+            }
+            affected = 1;
+            return PagedCatalogCommitPlan(file, *base, *target, std::move(writer).release_images());
+        }
+    }
     const bool rewrite = selection->affected != 0 || segmented;
     const auto directory_frames = rewrite ? fixed_tree_pages(retained, paged::kMaxRowDirectoryLeafEntries,
                                                              paged::kMaxCountedRowDirectoryBranchEntries)
@@ -5619,6 +5727,52 @@ try_sparse_table_replacement(const paged::File& file, const paged::RootEpoch& la
             return std::unexpected(std::move(target.error()));
         }
         return SparseTableReplacement{*target, std::move(writer).release_images(), descriptor.row_directory};
+    }
+    if (point.pair_key && point.kind == Kind::erase) {
+        const auto binding =
+            paged::bigint_pair_index_binding(previous.table.table_id, previous.table.schema_version,
+                                             source.columns, source.primary_key_columns);
+        if (!binding || previous.table.primary_index.is_null() || source.consolidated_rows != 0 ||
+            source.row_id_high_water != previous.table.row_id_high_water) {
+            return std::nullopt;
+        }
+        auto measured = measure_paged_catalog(file, latest);
+        if (!measured) {
+            return std::unexpected(std::move(measured.error()));
+        }
+        const auto table_extent = static_cast<std::size_t>(&previous - metadata.tables.data());
+        if (table_extent >= measured->tables.size() ||
+            measured->tables[table_extent].table_id != previous.table.table_id ||
+            measured->tables[table_extent].rows != source.row_count + 1) {
+            return paged::page_error(ErrorCode::corruption, "paged pair erase successor count differs");
+        }
+        const PagedCatalogPageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
+                                                  std::span<std::byte> bytes) {
+            return file.read_snapshot_page(latest, ref, kind, bytes);
+        };
+        auto schema = paged::read_schema(previous.table.schema, base.identity,
+                                         {previous.table.table_id, previous.table.schema_version},
+                                         kCatalogSchemaBytes, reader);
+        if (!schema) {
+            return std::unexpected(std::move(schema.error()));
+        }
+        const auto limits = file.limits();
+        constexpr auto overhead = paged::kWalHeaderBytes + paged::kWalFooterBytes;
+        CatalogWriter writer(base, roots, file.reusable_root_destination(), limits,
+                             (limits.wal_bytes - overhead) / paged::kWalFrameBytes);
+        auto erased = try_pair_erase(writer, file, latest, previous.table, *schema, *binding, *point.pair_key,
+                                     point.row_id);
+        if (!erased) {
+            return std::unexpected(std::move(erased.error()));
+        }
+        if (!*erased) {
+            return std::nullopt;
+        }
+        auto target = finish_table_mutation(writer, metadata, previous, **erased, roots);
+        if (!target) {
+            return std::unexpected(std::move(target.error()));
+        }
+        return SparseTableReplacement{*target, std::move(writer).release_images(), (**erased).row_directory};
     }
     if (!replacement.primary || source.columns.size() > kMaxPagedPrimaryPointColumns) {
         return std::nullopt;

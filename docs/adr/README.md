@@ -89,6 +89,9 @@ work required to adopt the paged HTAP design in live SQL.
 - [0094 Independent exact-hit publication](0094-v3-independent-exact-hit-publication.md)
 - [0095 Persistent BIGINT-pair primary index](0095-v3-bigint-pair-primary-index.md)
 - [0096 Mixed-coordinate consolidation](0096-v3-mixed-coordinate-consolidation.md)
+- [0097 Deferred retirement of synchronized publications](0097-v3-installed-redo-retirement.md)
+- [0098 Fixed-key path copies and checked pair index refinement](0098-v3-pair-index-refinement.md)
+- [0099 Bounded primary predicate validation](0099-v3-bounded-predicate-validation.md)
 
 The [decision archive](https://github.com/gipidevdor/GlifiStore/tree/8a004c20f530151a4fdf59fbe01f997856e1c95d/docs/adr)
 preserves the original records for retired components.

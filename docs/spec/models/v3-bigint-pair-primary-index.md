@@ -46,8 +46,10 @@ compound keys with no root still undergo ordinary uniqueness verification.
 The indexed SQL route admits only exact nonfallible equality of both key members
 and simple column projection under the same high-water work guard as unary point
 selection. Binding occurs before lookup. A hit resolves the live row and verifies
-both typed coordinates. A miss traverses the authoritative row directory through the ordinary
-checked record decoder, under the same row, cell, byte and read budgets.
+both typed coordinates. A first miss traverses the authoritative row directory through the checked
+record decoder, under the same row, cell, byte and read budgets. A matching
+native [pair gap witness](v3-pair-index-refinement.md) can reuse an earlier
+complete directory observation after the index probe.
 Unsupported predicates, projections, and parameter shapes use ordinary selection.
 Source rows and index pages retain their generation owner through every read.
 
@@ -75,5 +77,7 @@ extra and wrong-row entries through a cursor, callback census, native census
 and recovery. [Writer tests](../../../tests/paged_catalog_writer_tests.cpp)
 exercise arbitrary tuple order, a branch boundary, duplicate rollback,
 snapshot retention, logical mutation, consolidation, reclamation and reopen.
-General tuple domains, secondary-index DDL, prefix/range probes and pair
-path-copy mutations remain open.
+[Pair path-copy mutation and retained miss witnesses](v3-pair-index-refinement.md)
+extend the bounded primitive to single selected row-backed erasure. General tuple
+domains, secondary-index DDL, prefix/range probes and key-changing pair updates
+remain open.

@@ -284,7 +284,7 @@ struct PreparedPagedGeneration {
         const auto* extent = database.paged_catalog_extent ? &*database.paged_catalog_extent : nullptr;
         auto plan = transaction.paged_working->plan_commit(*latest, transaction.observed_tables, extent,
                                                            &database.paged_checkpoint,
-                                                           transaction.exact_hit_updates_only);
+                                                           transaction.bounded_primary_updates_only);
         if (!plan) {
             if (plan.error().code == ErrorCode::conflict) {
                 context.reset();
@@ -398,7 +398,7 @@ struct PreparedPagedGeneration {
 /// Admit only histories for which the existing narrower row dependency proof is complete.
 [[nodiscard]] bool may_group_commit(const detail::TransactionState& transaction) noexcept {
     return transaction.database->enable_group_commit && transaction.paged_working &&
-           !transaction.paged_working->empty() && transaction.exact_hit_updates_only &&
+           !transaction.paged_working->empty() && transaction.bounded_primary_updates_only &&
            !transaction.observed_tables.empty() &&
            transaction.observed_tables.size() <= detail::kMaxSparseUpdateBatch;
 }
@@ -1274,9 +1274,9 @@ template <typename Mutation>
         return std::unexpected(std::move(statement.error()));
     }
     const auto& parsed = statement->get();
-    const auto exact_hit_updates_only = transaction->exact_hit_updates_only;
-    // Any database-dependent attempt closes the finer validation route until its exact hit is proven.
-    transaction->exact_hit_updates_only = false;
+    const auto bounded_primary_updates_only = transaction->bounded_primary_updates_only;
+    // Any database-dependent attempt closes the finer validation route until its bounded predicate is proven.
+    transaction->bounded_primary_updates_only = false;
     if (const auto* select = std::get_if<sql::Select>(&parsed)) {
         if (auto observed = observe_select(transaction->observed_tables, *select); !observed) {
             return std::unexpected(std::move(observed.error()));
@@ -1340,11 +1340,11 @@ template <typename Mutation>
                 if (auto observed = observe(transaction->observed_tables, table); !observed) {
                     return std::unexpected(std::move(observed.error()));
                 }
-                bool exact_hit = false;
-                auto result =
-                    transaction->paged_working->stage(parsed, parameters, lane.scalar.bindings, &exact_hit);
-                if (result && exact_hit && exact_hit_updates_only) {
-                    transaction->exact_hit_updates_only = true;
+                bool bounded_primary = false;
+                auto result = transaction->paged_working->stage(parsed, parameters, lane.scalar.bindings,
+                                                                &bounded_primary);
+                if (result && bounded_primary && bounded_primary_updates_only) {
+                    transaction->bounded_primary_updates_only = true;
                 }
                 return result;
             });
@@ -2120,7 +2120,7 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
         return std::unexpected(std::move(transaction.error()));
     }
     auto& context = *transaction->state_;
-    context.exact_hit_updates_only = false;
+    context.bounded_primary_updates_only = false;
     if (context.paged_snapshot) {
         auto staged = with_paged_read<void>(*state_, [&](detail::PagedReadLane&) -> Result<void> {
             if (auto ready = prepare_paged_working(context); !ready) {

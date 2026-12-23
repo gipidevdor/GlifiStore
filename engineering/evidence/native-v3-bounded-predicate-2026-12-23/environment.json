@@ -1,0 +1,318 @@
+{
+  "arms": {
+    "prior": {
+      "revision": "e4eaa61778a197b414dfc7f7d25bacf2b0c3286d",
+      "build": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      },
+      "binaries": {
+        "glifistore_reference_concurrency": {
+          "path": "/private/var/tmp/glifistore-predicate.7oVtYm/prior-build/glifistore_reference_concurrency",
+          "sha256": "22a92cb5d0841ef92b9db29866639baf77aeeac728f3ef3915f5db3ce54782a4",
+          "linkage": "/private/var/tmp/glifistore-predicate.7oVtYm/prior-build/glifistore_reference_concurrency:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+        },
+        "glifistore_reference_large": {
+          "path": "/private/var/tmp/glifistore-predicate.7oVtYm/prior-build/glifistore_reference_large",
+          "sha256": "fc0a463dd865ec8bf652e677e8e59618533654cba4b0cab4d32e5a5c1dede6e7",
+          "linkage": "/private/var/tmp/glifistore-predicate.7oVtYm/prior-build/glifistore_reference_large:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+        },
+        "glifistore_reference_scale": {
+          "path": "/private/var/tmp/glifistore-predicate.7oVtYm/prior-build/glifistore_reference_scale",
+          "sha256": "e3fc4e6e77fdb690684ab6a281798da73ce317c5f19f9b03d52852039c44fed8",
+          "linkage": "/private/var/tmp/glifistore-predicate.7oVtYm/prior-build/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+        },
+        "glifistore_reference_workloads": {
+          "path": "/private/var/tmp/glifistore-predicate.7oVtYm/prior-build/glifistore_reference_workloads",
+          "sha256": "efc3eb9463fa68bf10cbcc3fc3fb87b3eb557d5db3557b9af5c82220fd608bed",
+          "linkage": "/private/var/tmp/glifistore-predicate.7oVtYm/prior-build/glifistore_reference_workloads:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+        }
+      },
+      "archives": {
+        "libglifistore_engine.a": "18e28950655b4c11c88355d24118780d2c4f1feabb082961c1c83b7f74d82045",
+        "libglifistore_storage.a": "d5c54ee349366c29f07d5f50051d8d45f0ac7bcb58abba93a3b5a9de8389df7d",
+        "libglifistore_grammar.a": "bf5721e4499ebb4fd8911f87bfab16e2f9e5a7e89754098050955924d813dba9",
+        "libglifistore_foundation.a": "3188121a20e58cddb8e5b04118e528cd5843f3d5c6efaf3b34c4457f15192894"
+      },
+      "compile_commands_sha256": "4fecab9fb14b434a26847f872e9df5057f8af05da0653f3c437531e649a0f29f",
+      "source_manifest_sha256": "0777269b821044a4e739d8867f68c2204a97fa4cebc7f7afa842f8ff6aaa2ffb"
+    },
+    "candidate": {
+      "revision": "e4eaa61778a197b414dfc7f7d25bacf2b0c3286d",
+      "build": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      },
+      "binaries": {
+        "glifistore_reference_concurrency": {
+          "path": "/private/var/tmp/glifistore-predicate.7oVtYm/candidate-build/glifistore_reference_concurrency",
+          "sha256": "1d4bb1e91194c9ee7bbbcbde6c2426b5f023dc8083c8f52f248726d11c36ef7d",
+          "linkage": "/private/var/tmp/glifistore-predicate.7oVtYm/candidate-build/glifistore_reference_concurrency:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+        },
+        "glifistore_reference_large": {
+          "path": "/private/var/tmp/glifistore-predicate.7oVtYm/candidate-build/glifistore_reference_large",
+          "sha256": "0c6a162ee7fb0c29abe213a7069d500c4ca755646ebd0b79e77efbc9659e8533",
+          "linkage": "/private/var/tmp/glifistore-predicate.7oVtYm/candidate-build/glifistore_reference_large:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+        },
+        "glifistore_reference_scale": {
+          "path": "/private/var/tmp/glifistore-predicate.7oVtYm/candidate-build/glifistore_reference_scale",
+          "sha256": "fc72223d610de1356cb4b34621847acccf032b9a289461da0e1079287d23da7e",
+          "linkage": "/private/var/tmp/glifistore-predicate.7oVtYm/candidate-build/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+        },
+        "glifistore_reference_workloads": {
+          "path": "/private/var/tmp/glifistore-predicate.7oVtYm/candidate-build/glifistore_reference_workloads",
+          "sha256": "4c2d23afccf7ef9f6e09c272f62bd5a048c6d97d20ff2249e89be96bc07aa411",
+          "linkage": "/private/var/tmp/glifistore-predicate.7oVtYm/candidate-build/glifistore_reference_workloads:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+        }
+      },
+      "archives": {
+        "libglifistore_engine.a": "6979429d07ca3bca7646a2b7cce251f9e0db3ea91c6c9e3e246296b666ee6473",
+        "libglifistore_storage.a": "4fea3b59f4eebe64972db4b4f6a40d6bf16da8e4dc52fee4356fea5b14fdf451",
+        "libglifistore_grammar.a": "48c498fbd533a5aeb5e008b614eed47d2f68b793c43d7f70c2e6ee7bddc7ec94",
+        "libglifistore_foundation.a": "ad1a0d6972d46cf099d70051f28e71654a9cb9715c05aaa5f649855036baf8ed"
+      },
+      "compile_commands_sha256": "b75e9e350690e82694f87e9ea877832d5f3cf9691164c0492943b10d7b070f50",
+      "source_manifest_sha256": "21e5c1172b0c652d042e85d1b614a1a5b237b307006d414f65f5f49db6be5854"
+    }
+  },
+  "profiles": [
+    [
+      "read",
+      [
+        "10000",
+        "256",
+        "1"
+      ],
+      3
+    ],
+    [
+      "read",
+      [
+        "10000",
+        "256",
+        "2"
+      ],
+      3
+    ],
+    [
+      "read",
+      [
+        "10000",
+        "256",
+        "4"
+      ],
+      3
+    ],
+    [
+      "read",
+      [
+        "10000",
+        "256",
+        "8"
+      ],
+      3
+    ],
+    [
+      "mixed",
+      [
+        "10000",
+        "32",
+        "2"
+      ],
+      3
+    ],
+    [
+      "mixed",
+      [
+        "10000",
+        "32",
+        "4"
+      ],
+      3
+    ],
+    [
+      "mixed",
+      [
+        "10000",
+        "32",
+        "8"
+      ],
+      3
+    ],
+    [
+      "mixed",
+      [
+        "1000",
+        "128",
+        "2"
+      ],
+      3
+    ],
+    [
+      "scale",
+      [
+        "1000",
+        "3"
+      ],
+      3
+    ],
+    [
+      "scale",
+      [
+        "10000",
+        "3"
+      ],
+      3
+    ],
+    [
+      "scale",
+      [
+        "10000",
+        "30"
+      ],
+      3
+    ],
+    [
+      "scale",
+      [
+        "100000",
+        "30"
+      ],
+      3
+    ],
+    [
+      "scale",
+      [
+        "1000000",
+        "30"
+      ],
+      3
+    ],
+    [
+      "crud",
+      [
+        "1000",
+        "100"
+      ],
+      3
+    ],
+    [
+      "crud",
+      [
+        "10000",
+        "20"
+      ],
+      3
+    ],
+    [
+      "crud",
+      [
+        "100000",
+        "3"
+      ],
+      3
+    ],
+    [
+      "recovery",
+      [
+        "1000",
+        "1",
+        "1"
+      ],
+      3
+    ],
+    [
+      "recovery",
+      [
+        "10000",
+        "1",
+        "1"
+      ],
+      3
+    ],
+    [
+      "analytic",
+      [
+        "1000",
+        "20"
+      ],
+      3
+    ],
+    [
+      "analytic",
+      [
+        "10000",
+        "8"
+      ],
+      3
+    ],
+    [
+      "analytic",
+      [
+        "100000",
+        "3"
+      ],
+      3
+    ],
+    [
+      "text",
+      [
+        "1000",
+        "100"
+      ],
+      3
+    ],
+    [
+      "text",
+      [
+        "10000",
+        "20"
+      ],
+      3
+    ],
+    [
+      "large",
+      [
+        "32"
+      ],
+      1
+    ],
+    [
+      "large",
+      [
+        "1024"
+      ],
+      1
+    ]
+  ],
+  "mode": "full",
+  "large_mib": 1024,
+  "only": null,
+  "macos": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91",
+  "host": "Mac16,3",
+  "ram_bytes": 17179869184,
+  "processors": 10,
+  "compiler": "Apple clang version 21.0.0 (clang-2100.5.3.3)\nTarget: arm64-apple-darwin27.3.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "runner_sha256": "13095f7fbc2358b8710e2c17a6a78f6218c4bec7a6f8dabc743a5a0f6af0b2e4",
+  "campaign_oracle_sha256": "73e1f24fa333bf34653e4f4888b1f3238ca9d844125fcb20e74fe98504182f51",
+  "support_sha256": {
+    "reference_campaign.py": "ea69422715154b05b6489fb460c8e537c084d802f9e0c4ac7a40ed0b15d5498a",
+    "reference_serial_oracle.py": "a6bee817e6ef5cee3a34b32f474308a737b5d68e83a0505032cf297040a30a27",
+    "validate_reference_campaign.py": "6518261270dc0fe128ed3937426188267424ac7cb7419abf0f98ce4592be50a1",
+    "paired_reference_iteration.py": "80d592f85b4357c02ea18b7f52dc6abc87ac8682b71df347431c4fb7c948dfb3",
+    "validate_paired_reference_iteration.py": "542c093c121efd9fa4378ae9fee035cbf7dcbb5f427c3532a1db6b5f33c37085",
+    "reference_campaign_report.py": "879ac31d744d46322c0aa4d5db73d0e887a5216a7d50c157ed42dbaa65629531"
+  },
+  "scratch": "/private/var/tmp/glifistore-predicate.7oVtYm",
+  "volume": "/dev/disk3s5  965595304 403052904 512840680    45%    /System/Volumes/Data"
+}

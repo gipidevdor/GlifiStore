@@ -1,0 +1,7 @@
+1000 rows narrow: 15 observed
+1000 rows broad: 30 observed
+10000 rows narrow: 45 observed
+10000 rows broad: 60 observed
+100000 rows narrow: 75 observed
+100000 rows broad: 90 observed
+{"accepted": 90, "summary_rows_verified": 42, "status": "verified"}

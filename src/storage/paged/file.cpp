@@ -1233,6 +1233,7 @@ struct File::Impl {
     std::size_t retained_wal_records = 0;
     std::uint64_t retained_wal_bytes = 0;
     std::uint64_t retained_wal_logical_bytes = 0;
+    // Also set upon acknowledgement of one fully installed fallback record.
     bool retirement_pending = false;
     std::optional<DeferredCheckpointBase> deferred_base;
     // A verified, unreadable predecessor may be undergoing physical replacement.
@@ -1441,7 +1442,7 @@ struct File::Impl {
     install_tail_intent(const WalHeader& header, const WalHeaderImage& prepared_header,
                         const WalFooterImage& prepared_footer, const TailCommitSealImage& seal,
                         std::uint32_t expected_digest, const PageImage& anchor_bytes, const Read& read,
-                        const Window& window, std::size_t window_frames) {
+                        const Window& window, std::size_t window_frames, bool retire) {
         if (auto cleared = wal.resize(0); !cleared) {
             return cleared;
         }
@@ -1483,10 +1484,10 @@ struct File::Impl {
                 return synced;
             }
         }
-        // The provisional COW marker remains durable throughout the joint data/anchor barrier.
-        // Successful acknowledgement still requires synchronized sidecar retirement.
+        // The synchronized marker retains its ordinary recovery authority throughout the home barriers.
+        // Retirement may follow acknowledgement only when all required home synchronization succeeds.
         return install_anchors(anchor_bytes, static_cast<std::size_t>(header.target.generation % 2),
-                               header.target.mode);
+                               header.target.mode, retire);
     }
 
     /// Install the already durable target under exclusive file access.
@@ -2729,11 +2730,13 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
     const auto stored_log_extent = *stored;
     const auto prefix_cap = std::min(state.limits.wal_bytes, kRetainedWalBytes);
     const auto retain_installed =
-        !metadata_intent && state.limits.retain_small_redo && target.mode == AnchorMode::alternating &&
-        *log_extent <= prefix_cap && retained_wal_extent(stored_log_extent) <= prefix_cap &&
-        consumed.empty() && locations->reserved().empty() && locations->reclaimed().empty() &&
+        !metadata_intent && (state.limits.retain_small_redo || state.limits.enable_deferred_checkpoint) &&
+        target.mode == AnchorMode::alternating && *log_extent <= prefix_cap &&
+        retained_wal_extent(stored_log_extent) <= prefix_cap && consumed.empty() &&
+        locations->reserved().empty() && locations->reclaimed().empty() &&
         (reused.empty() || (reused.size() == 1 && !retired.is_null() && reused.front() == retired.id));
     const auto retain = defer_home || retain_installed;
+    const auto defer_retirement = state.limits.enable_deferred_checkpoint && !retain;
     const auto retained_extent = retain ? retained_wal_extent(stored_log_extent) : std::uint64_t{0};
     if (!metadata_intent) {
         header.publication = defer_home ? WalPublication::deferred_home
@@ -2816,7 +2819,7 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
         if (metadata_intent) {
             return state.install_tail_intent(header, *log_header, intent_footer, intent_seal,
                                              intent_digest.ordered_crc, *anchor_bytes, read, window,
-                                             window_frames);
+                                             window_frames, !defer_retirement);
         }
         if (locations->record_offset == 0) {
             if (auto cleared = state.wal.resize(0); !cleared) {
@@ -2859,7 +2862,7 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
         }
         return state.install_physical(header, *locations, *anchor_bytes,
                                       static_cast<std::size_t>(target.generation % 2), target.mode,
-                                      live_images, replay_scratch, !retain);
+                                      live_images, replay_scratch, !retain && !defer_retirement);
     };
     auto installed = [&]() -> Result<void> {
         const CommitReadOverlap window_scope(overlap ? read_gate : nullptr);
@@ -2882,6 +2885,11 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
     }
     if (initial_deferred) {
         state.deferred_base = initial_deferred;
+    }
+    if (defer_retirement) {
+        // The full home barrier succeeded. Before releasing the gate, record the mandatory
+        // retirement of this exact installed record. Every later arm settles it first.
+        state.retirement_pending = true;
     }
     state.adopt(target, *target_roots, *locations, std::move(target_epoch));
     return {};

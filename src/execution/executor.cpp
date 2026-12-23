@@ -1369,6 +1369,7 @@ struct TerminalGroupOrder {
 class PagedJoinRows {
     static constexpr unsigned kPairFieldBits = 20;
     static constexpr auto kPairFieldMask = (std::uint64_t{1} << kPairFieldBits) - 1;
+    static constexpr std::size_t kMaxPairDepth = 3;
     static_assert(kMaxRows <= kPairFieldMask);
 
     struct PairFold {
@@ -1488,7 +1489,11 @@ class PagedJoinRows {
     struct PairedRows {
         const PagedJoinRows* left;
         const PagedJoinRows* right;
+        // The coordinate pages retire before either exclusively owned child.
+        std::unique_ptr<PagedJoinRows> owned_left;
+        std::unique_ptr<PagedJoinRows> owned_right;
         PagedSqlCells coordinates;
+        std::size_t depth;
         std::size_t count = 0;
         mutable std::optional<std::size_t> cached_row{};
         mutable std::pair<std::size_t, std::size_t> cached_pair{};
@@ -1523,6 +1528,9 @@ class PagedJoinRows {
         if (override_) {
             return override_->row_count;
         }
+        if (borrowed_small_) {
+            return borrowed_small_->row_ids.size();
+        }
         if (pairs_) {
             return pairs_->count;
         }
@@ -1543,23 +1551,52 @@ class PagedJoinRows {
         return dense_stride_ != 0 && !pairs_;
     }
 
-    /// Borrow completed committed named operands, which outlive this private intermediate.
+    /// Consider coordinate storage only for complete operands and an admitted bounded tree.
+    [[nodiscard]] bool prefers_pairs(const PagedJoinRows& left, const PagedJoinRows& right,
+                                     bool private_operand) const noexcept {
+        if (left.override_ || right.override_ || pair_depth(left) >= kMaxPairDepth ||
+            pair_depth(right) >= kMaxPairDepth || left.size() == 0 || right.size() == 0) {
+            return false;
+        }
+        const auto resident_rows = ResidentOperatorRows::kMaxBytes / (sizeof(Row) + width_ * sizeof(Value));
+        if (left.size() <= resident_rows / right.size()) {
+            return false;
+        }
+        // Small derived windows are cheaper to materialize than to retain a private child tree.
+        const auto dense_rows = ResidentOperatorRows::kMaxBytes / (width_ * sizeof(std::int64_t));
+        return !private_operand || std::max(left.size(), right.size()) > dense_rows;
+    }
+
+    /// Borrow completed operands; the caller retains private children after matching succeeds.
     void prefer_pair_storage(const PagedJoinRows& left, const PagedJoinRows& right, std::size_t row_limit,
                              std::optional<PairFoldColumns> fold) {
-        assert(!override_ && offsets_ && size() == 0 && !point_source_ && !primary_ &&
+        assert(!override_ && !borrowed_small_ && offsets_ && size() == 0 && !point_source_ && !primary_ &&
                row_limit <= max_rows_);
-        assert(!left.override_ && !right.override_ && !left.pairs_ && !right.pairs_ &&
-               width_ == left.width_ + right.width_);
-        const auto resident_rows = ResidentOperatorRows::kMaxBytes / (sizeof(Row) + width_ * sizeof(Value));
-        if (left.size() == 0 || right.size() == 0 || left.size() <= resident_rows / right.size()) {
-            return;
-        }
+        assert(prefers_pairs(left, right, false) && width_ == left.width_ + right.width_);
         if (auto coordinates = PagedSqlCells::open(row_limit)) {
-            pairs_.emplace(PairedRows{&left, &right, std::move(*coordinates)});
+            pairs_.emplace(PairedRows{&left,
+                                      &right,
+                                      {},
+                                      {},
+                                      std::move(*coordinates),
+                                      1 + std::max(pair_depth(left), pair_depth(right))});
             if (fold && right.size() <= PairFold::kMaxRightRows) {
                 pairs_->fold.emplace(PairFold{*fold});
             }
         }
+    }
+
+    /// The successful matcher has finished borrowing its distinct private children.
+    void retain_pair_operands(std::unique_ptr<PagedJoinRows> left,
+                              std::unique_ptr<PagedJoinRows> right) noexcept {
+        assert(pairs_ && !pairs_->owned_left && !pairs_->owned_right);
+        assert((!left || pairs_->left == left.get()) && (!right || pairs_->right == right.get()));
+        if (pairs_->count == 0) {
+            pairs_.reset();
+            return;
+        }
+        pairs_->owned_left = std::move(left);
+        pairs_->owned_right = std::move(right);
     }
 
     /// Record only keys already checked by the signed resident matcher.
@@ -1625,13 +1662,13 @@ class PagedJoinRows {
     }
 
     [[nodiscard]] MemoryPrimaryKeyProbe probe_primary(std::size_t column, const Value& key) const {
-        assert(point_column() == column && row_ids_.size() == size());
+        assert(point_column() == column && (borrowed_small_ || row_ids_.size() == size()));
         if (std::holds_alternative<std::monostate>(key)) {
             return {true, {}};
         }
         Value scratch;
         if (const auto identity = checked_result(point_source_->find_staged_primary_identity(key))) {
-            const auto ordinal = row_ids_.ordinal_of(*identity);
+            const auto ordinal = staged_identity(*identity);
             if (!ordinal || value(*ordinal, column, scratch) != key) {
                 fail("paged primary index differs from its staged row", ErrorCode::corruption);
             }
@@ -1643,6 +1680,25 @@ class PagedJoinRows {
             }
         }
         return {true, {}};
+    }
+
+    /// Borrow the immutable native binding after the cursor has admitted its exact ended state.
+    void borrow_small_dense(PagedTableCursor::SmallDenseSource source) {
+        assert(stores_dense_rows() && size() == 0 && !has_spooled_payload() && !borrowed_small_);
+        const auto count = source.row_ids.size();
+        if (width_ == 0 || count > max_rows_ || source.cells.size() % width_ != 0 ||
+            source.cells.size() / width_ != count) {
+            fail("private SQL source differs from its retained extent", ErrorCode::corruption);
+        }
+        if (point_source_ && count != 0 &&
+            (source.row_ids.front() == 0 ||
+             std::ranges::adjacent_find(source.row_ids, std::greater_equal{}) != source.row_ids.end())) {
+            fail("SQL row identities are out of order or exceed their extent", ErrorCode::corruption);
+        }
+        for (std::size_t row = 0; row < count && primary_; ++row) {
+            observe_primary(source.cells[row * width_ + *primary_]);
+        }
+        borrowed_small_ = source;
     }
 
     void append(Row row, std::uint64_t row_id = 0) {
@@ -1711,6 +1767,13 @@ class PagedJoinRows {
     /// Copy an admitted nonnullable operand without allocating boxed row values.
     void copy_bigints(std::size_t ordinal, std::span<std::int64_t> output) const {
         assert(ordinal < size() && output.size() == width_);
+        if (pairs_) {
+            const auto [left, right] = pair_at(ordinal);
+            const auto left_width = pairs_->left->width_;
+            pairs_->left->copy_bigints(left, output.first(left_width));
+            pairs_->right->copy_bigints(right, output.subspan(left_width));
+            return;
+        }
         if (stores_dense_rows()) {
             std::ranges::copy(dense_row(ordinal), output.begin());
             return;
@@ -1792,21 +1855,8 @@ class PagedJoinRows {
     /// Borrow completed resident rows. A spooled cell copies into the caller's scratch.
     [[nodiscard]] const Value& value(std::size_t ordinal, std::size_t column, Value& scratch) const {
         assert(ordinal < size() && column < width_);
-        if (pairs_) {
-            const auto [left, right] = pair_at(ordinal);
-            const auto left_width = pairs_->left->width_;
-            const auto& cell = column < left_width
-                                   ? pairs_->left->value(left, column, scratch)
-                                   : pairs_->right->value(right, column - left_width, scratch);
-            const auto* key = std::get_if<std::int64_t>(&cell);
-            if (!key) {
-                fail("private JOIN pair source has invalid BIGINT cell", ErrorCode::corruption);
-            }
-            scratch = *key;
-            return scratch;
-        }
-        if (dense_stride_ != 0) {
-            scratch = dense_row(ordinal)[column];
+        if (pairs_ || dense_stride_ != 0) {
+            scratch = bigint_value(ordinal, column);
             return scratch;
         }
         if (!spools_rows()) {
@@ -1820,6 +1870,26 @@ class PagedJoinRows {
         return scratch;
     }
 
+    /// Resolve a checked nonnullable cell without boxing at each coordinate level.
+    [[nodiscard]] std::int64_t bigint_value(std::size_t ordinal, std::size_t column) const {
+        assert(ordinal < size() && column < width_);
+        if (pairs_) {
+            const auto [left, right] = pair_at(ordinal);
+            const auto left_width = pairs_->left->width_;
+            return column < left_width ? pairs_->left->bigint_value(left, column)
+                                       : pairs_->right->bigint_value(right, column - left_width);
+        }
+        if (dense_stride_ != 0) {
+            return dense_row(ordinal)[column];
+        }
+        Value scratch;
+        const auto* key = std::get_if<std::int64_t>(&value(ordinal, column, scratch));
+        if (!key) {
+            fail("private JOIN pair source has invalid BIGINT cell", ErrorCode::corruption);
+        }
+        return *key;
+    }
+
   private:
     static_assert(PagedSqlCells::kMaxDenseEntries == kMaxCells);
 
@@ -1829,6 +1899,9 @@ class PagedJoinRows {
 
     [[nodiscard]] std::span<const std::int64_t> dense_row(std::size_t ordinal) const {
         assert(stores_dense_rows() && ordinal < size());
+        if (borrowed_small_) {
+            return borrowed_small_->cells.subspan(ordinal * width_, width_);
+        }
         if (!has_spooled_payload()) {
             return dense_resident_.row(ordinal);
         }
@@ -1848,7 +1921,7 @@ class PagedJoinRows {
         if (dense_stride_ != 0) {
             return has_spooled_payload()
                        ? (column < dense_cache_.size() ? std::optional{dense_cache_[column]} : std::nullopt)
-                       : std::optional{dense_resident_.row(ordinal)[column]};
+                       : std::optional{dense_row(ordinal)[column]};
         }
         const auto& cells = spool_ ? cache_.values : resident_[ordinal].values;
         if (column < cells.size()) {
@@ -1860,13 +1933,28 @@ class PagedJoinRows {
     }
 
     void admit_row(std::uint64_t row_id) {
-        assert(!override_ && !pairs_);
+        assert(!override_ && !pairs_ && !borrowed_small_);
         if (size() >= max_rows_) {
             fail("private SQL row count exceeds limit", ErrorCode::limit);
         }
         if (point_source_) {
             row_ids_.append(row_id);
         }
+    }
+
+    [[nodiscard]] static std::size_t pair_depth(const PagedJoinRows& rows) noexcept {
+        return rows.pairs_ ? rows.pairs_->depth : 0;
+    }
+
+    [[nodiscard]] std::optional<std::size_t> staged_identity(std::uint64_t identity) const {
+        if (!borrowed_small_) {
+            return row_ids_.ordinal_of(identity);
+        }
+        const auto ids = borrowed_small_->row_ids;
+        const auto found = std::ranges::lower_bound(ids, identity);
+        return found != ids.end() && *found == identity
+                   ? std::optional{static_cast<std::size_t>(found - ids.begin())}
+                   : std::nullopt;
     }
 
     void observe_primary(std::optional<std::int64_t> key) {
@@ -2014,6 +2102,7 @@ class PagedJoinRows {
     const std::size_t consolidated_;
     PagedTableCursor* const point_source_;
     std::optional<PagedSelectTable> override_;
+    std::optional<PagedTableCursor::SmallDenseSource> borrowed_small_;
     std::optional<PairedRows> pairs_;
     PagedJoinRowIds row_ids_;
     std::optional<std::int64_t> last_primary_;
@@ -2159,11 +2248,7 @@ class PagedJoinSources {
                                 dense_source);
             if (dense_source) {
                 if (const auto retained = cursor.reuse_or_observe_small_dense_source()) {
-                    const auto width = schema.columns.size();
-                    for (std::size_t row = 0; row < retained->row_ids.size(); ++row) {
-                        source.rows->append_dense(retained->cells.subspan(row * width, width),
-                                                  point_source ? retained->row_ids[row] : 0);
-                    }
+                    source.rows->borrow_small_dense(*retained);
                     return *source.rows;
                 }
                 std::vector<std::int64_t> scratch(schema.columns.size());
@@ -10430,6 +10515,10 @@ template <typename Debit>
         if (lane != 0) {
             debit();
         }
+        if (input.paged_join && (input.paged_join->stores_dense_rows() || input.paged_join->stores_pairs())) {
+            tuple[lane] = input.paged_join->bigint_value(row, keys[lane].column(right_side));
+            continue;
+        }
         Value scratch;
         const auto& cell = input.value(row, keys[lane].column(right_side), scratch);
         if (const auto* integer = std::get_if<std::int64_t>(&cell)) {
@@ -10930,7 +11019,7 @@ class SignedJoinMatchRuns {
 /// Materialize accepted pairs only. All candidate cell reads borrow the retained source tables.
 void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRows& second,
                       SubqueryScope& query, std::size_t* cardinality, PagedJoinRows* paged = nullptr,
-                      bool borrow_named_pairs = false, std::optional<PairFoldColumns> fold = std::nullopt) {
+                      bool borrow_pairs = false, std::optional<PairFoldColumns> fold = std::nullopt) {
     const auto& left = stage.left->table();
     const auto& right = stage.right->table();
     const auto kind = stage.source.join.kind;
@@ -10976,7 +11065,7 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
         platform::has_qualified_comparison_work();
     const bool reuse_small_runs = small_signed_keys && first_count >= DeltaRows::kRowsPerBlock &&
                                   first_count / second_count >= SignedJoinMatchRuns::kRecentRuns;
-    if (borrow_named_pairs) {
+    if (borrow_pairs) {
         assert(paged && !cardinality && first.paged_join && second.paged_join);
         paged->prefer_pair_storage(*first.paged_join, *second.paged_join, row_limit,
                                    reuse_small_runs ? fold : std::nullopt);
@@ -11187,6 +11276,10 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
         stage.types[pair.left_width + keys.front().right] == Type::integer) {
         const auto read = [](const InputRows& input, std::size_t row,
                              std::size_t column) -> std::optional<std::int64_t> {
+            if (input.paged_join &&
+                (input.paged_join->stores_dense_rows() || input.paged_join->stores_pairs())) {
+                return input.paged_join->bigint_value(row, column);
+            }
             Value scratch;
             const auto& value = input.value(row, column, scratch);
             if (const auto* key = std::get_if<std::int64_t>(&value)) {
@@ -11539,21 +11632,44 @@ void materialize_paged_join(RelationPlan& stage, SubqueryScope& query, const Cor
     }
     const ActiveCorrelation active(stage.bindings, rows);
     std::optional<PagedJoinRows> left;
-    const InputRows first{paged_join_operand(*stage.left, query, rows, left)};
+    const auto* first = &paged_join_operand(*stage.left, query, rows, left);
     if (stage.dependent_right) {
-        build_dependent_join(stage, first, query, rows, output);
+        build_dependent_join(stage, InputRows{*first}, query, rows, output);
     } else {
         std::optional<PagedJoinRows> right;
-        const InputRows second{paged_join_operand(*stage.right, query, rows, right)};
+        const auto* second = &paged_join_operand(*stage.right, query, rows, right);
         const auto kind = stage.source.join.kind;
-        const bool borrow_named_pairs = output && !cardinality && !rows && stage.captures.empty() &&
-                                        stage.left->base && stage.right->base &&
-                                        (kind == sql::Join::Kind::inner || kind == sql::Join::Kind::cross) &&
-                                        stage.merges.empty() && stage.local.delta.stores_bigints() &&
-                                        !query.paged_join->overrides(stage.left->source.table) &&
-                                        !query.paged_join->overrides(stage.right->source.table);
-        build_join_stage(stage, first, second, query, cardinality, output, borrow_named_pairs,
-                         borrow_named_pairs ? fold : std::nullopt);
+        bool borrow_pairs = output && !cardinality && !rows && stage.dependencies.empty() &&
+                            (kind == sql::Join::Kind::inner || kind == sql::Join::Kind::cross) &&
+                            stage.merges.empty() && stage.local.delta.stores_bigints() &&
+                            output->prefers_pairs(*first, *second, left.has_value() || right.has_value());
+        std::unique_ptr<PagedJoinRows> owned_left;
+        std::unique_ptr<PagedJoinRows> owned_right;
+        if (borrow_pairs) {
+            // A stable address is needed only for a retained private operand. Allocation
+            // decline keeps both completed source bags in this scope, even after one move.
+            static_assert(std::is_nothrow_move_constructible_v<PagedJoinRows>);
+            try {
+                if (left) {
+                    owned_left = std::make_unique<PagedJoinRows>(std::move(*left));
+                    left.reset();
+                    first = owned_left.get();
+                }
+                if (right) {
+                    owned_right = std::make_unique<PagedJoinRows>(std::move(*right));
+                    right.reset();
+                    second = owned_right.get();
+                }
+            } catch (const std::bad_alloc&) {
+                borrow_pairs = false;
+            }
+        }
+        build_join_stage(stage, InputRows{*first}, InputRows{*second}, query, cardinality, output,
+                         borrow_pairs,
+                         borrow_pairs && stage.left->base && stage.right->base ? fold : std::nullopt);
+        if (output && output->stores_pairs()) {
+            output->retain_pair_operands(std::move(owned_left), std::move(owned_right));
+        }
     }
 }
 
@@ -13191,6 +13307,10 @@ Result<PagedDmlResult> transform_paged_dml(const PagedDmlTable& source, const sq
                                            : nullptr;
         const auto* point_key =
             argument && !std::holds_alternative<std::monostate>(*argument) ? argument : nullptr;
+        const auto pair =
+            deletion && source.base_rows == 0
+                ? storage::paged::bigint_pair_index_binding(1, 1, table.columns, table.primary_key_columns)
+                : std::nullopt;
         std::size_t work = kStatementWorkBudget;
         std::size_t text_budget = kMaxStatementTextBytes;
         std::vector<Value> replacements;
@@ -13225,6 +13345,15 @@ Result<PagedDmlResult> transform_paged_dml(const PagedDmlTable& source, const sq
                 result.point = PagedDmlPoint{.key = std::move(row.values.values[primary_column]),
                                              .row_id = row.id,
                                              .ordinal = ordinal};
+            } else if (pair && result.affected_rows == 1) {
+                const auto* first = std::get_if<std::int64_t>(&row.values.values[pair->key_column]);
+                const auto* second = std::get_if<std::int64_t>(&row.values.values[*pair->second_key_column]);
+                if (first && second) {
+                    result.point = PagedDmlPoint{.key = {},
+                                                 .row_id = row.id,
+                                                 .ordinal = ordinal,
+                                                 .pair_key = std::array{*first, *second}};
+                }
             } else {
                 result.point.reset();
             }
@@ -15353,6 +15482,8 @@ Result<PagedDeleteSelection> prepare_paged_delete(PagedTableCursor& cursor, cons
     bind_predicate(statement.where, table, parameters, parameter_count, bindings);
     auto work = kStatementWorkBudget;
     PagedDeleteSelection result;
+    const auto pair =
+        storage::paged::bigint_pair_index_binding(1, 1, table.columns, cursor.schema().primary_key_columns);
     while (auto row = checked_result(cursor.next())) {
         const InputRows input{std::span<const Row>{&*row, 1}};
         const Evaluation context{&table, &input, parameters, nullptr, &work, 0, &bindings};
@@ -15365,6 +15496,15 @@ Result<PagedDeleteSelection> prepare_paged_delete(PagedTableCursor& cursor, cons
                 (*result.removed)[result.visited] = true;
             }
             ++result.affected;
+            if (pair && result.affected == 1) {
+                const auto* first = std::get_if<std::int64_t>(&row->values[pair->key_column]);
+                const auto* second = std::get_if<std::int64_t>(&row->values[*pair->second_key_column]);
+                if (first && second) {
+                    result.selected_pair.emplace(cursor.last_row_id(), std::array{*first, *second});
+                }
+            } else {
+                result.selected_pair.reset();
+            }
         }
         ++result.visited;
     }
@@ -15695,6 +15835,7 @@ prepare_paged_range_update(const PagedDmlTable& source, const sql::Update& state
     if (parameter_count != parameters.size()) {
         fail("SQL parameter count mismatch");
     }
+    result.rebase_rows = source.rows + std::min(kMaxRows - source.rows, work / BoundSelectRange::kWork);
     return result;
 } catch (ExecutionFailure& failure) {
 

@@ -461,8 +461,8 @@ struct TransactionState {
     std::shared_ptr<PagedWorkingCatalog> paged_working;
     std::set<std::string, std::less<>> observed_tables;
     std::set<std::string, std::less<>> written_tables;
-    // Narrow V3 row-version validation is admitted only by successful exact-hit UPDATEs.
-    bool exact_hit_updates_only = true;
+    // Narrow V3 row-version validation is admitted only by successful bounded primary-predicate UPDATEs.
+    bool bounded_primary_updates_only = true;
 };
 
 /// The caller owns this request and its context until the synchronized commit result returns.
@@ -524,6 +524,7 @@ struct PagedDeleteSelection {
     std::size_t visited = 0;
     std::size_t affected = 0;
     std::unique_ptr<std::bitset<kMaxRows>> removed;
+    std::optional<std::pair<std::uint64_t, std::array<std::int64_t, 2>>> selected_pair;
 };
 
 /// Evaluate the ordinary DELETE predicate over one checked row at a time.

@@ -4,6 +4,27 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-NATIVE-V3-BOUNDED-PREDICATE-20261223",
+      "directory": "engineering/evidence/native-v3-bounded-predicate-2026-12-23",
+      "accepted_source_manifest": "candidate-source-sha256.txt",
+      "results": [
+        "paired-raw.jsonl.gz",
+        "paired-summary.csv",
+        "bulk-retirement-raw.jsonl",
+        "bulk-retirement-summary.csv",
+        "predicate-raw.jsonl",
+        "predicate-summary.csv",
+        "predicate-ratios.csv",
+        "pair-raw.jsonl",
+        "pair-summary.csv",
+        "join-pipeline-raw.jsonl",
+        "join-pipeline-summary.csv",
+        "large-diagnostic-raw.jsonl",
+        "large-diagnostic-summary.csv"
+      ],
+      "accepted_source": "sha256:21e5c1172b0c652d042e85d1b614a1a5b237b307006d414f65f5f49db6be5854"
+    },
+    {
       "evidence_id": "GFS-EVID-NATIVE-V3-DEFERRED-HOME-20261223",
       "directory": "engineering/evidence/native-v3-deferred-home-2026-12-23",
       "accepted_source_manifest": "candidate-source-sha256.txt",
@@ -19,24 +40,6 @@
         "pair-summary.csv"
       ],
       "accepted_source": "sha256:86ff91fc93eede87fb14e508849500ccdbb99b86996bfc824f88c236402b5d9f"
-    },
-    {
-      "evidence_id": "GFS-EVID-NATIVE-V3-CHECKED-RANK-REACHABILITY-20261223",
-      "directory": "engineering/evidence/native-v3-checked-rank-reachability-2026-12-23",
-      "accepted_source_manifest": "candidate-source-sha256.txt",
-      "results": [
-        "paired-raw.jsonl.gz",
-        "paired-summary.csv",
-        "cold-writer-raw.jsonl",
-        "cold-writer-summary.csv",
-        "reclamation-raw.jsonl",
-        "reclamation-summary.csv",
-        "packed-join-raw.jsonl",
-        "packed-join-summary.csv",
-        "rank-raw.jsonl",
-        "rank-summary.csv"
-      ],
-      "accepted_source": "sha256:e09013a0a47f134c63c341ff4b1ebe2ed74ae6a97ca7031f5c4db53e9e0fe2a8"
     }
   ]
 }

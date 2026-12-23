@@ -76,7 +76,7 @@ struct BigintPairIndexEntry {
 
 struct BigintPairIndexChild {
     BigintPairKey minimum;
-    PageRef page;
+    PageRef ref;
 };
 
 struct PrimaryIndexExternalKey {

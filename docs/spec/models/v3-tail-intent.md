@@ -110,7 +110,11 @@ acknowledge immediately after the seal synchronization with home data
 already readable, but would need a separate pending-anchor/retirement
 owner and checkpoint model before the next commit can reuse the sidecar
 or the old anchor root. A large synchronous final checkpoint is the
-comparison boundary here.
+comparison boundary here. The optional [installed-record retirement](v3-installed-redo-retirement.md)
+profile introduced by [ADR 0097](../../adr/0097-v3-installed-redo-retirement.md)
+retains all preparation, seal and anchor barriers, then acknowledges the
+synchronized target before retirement. The immediate-checkpoint comparison
+still includes all five barriers.
 
 ## Recovery, exact authority and fault cuts
 

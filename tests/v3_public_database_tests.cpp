@@ -2739,10 +2739,11 @@ void row_version_rebase(const std::filesystem::path& path, bool consolidated) {
         reject(coarse_read.commit(), ErrorCode::conflict, "ordinary query retains table validation");
 
         auto missed = take(db.begin_transaction());
-        require(take(missed.execute(increment, 99)).affected_rows == 0, "miss has no exact-hit witness");
+        require(take(missed.execute(increment, 99)).affected_rows == 0, "observe the exact missing key");
         take(missed.execute(increment, 4));
         take(db.execute(increment, 9));
-        reject(missed.commit(), ErrorCode::conflict, "absence observation retains table validation");
+        success(missed.commit());
+        require(amount(db, 4) == Value{43}, "the original absence and independent row remain valid");
 
         auto failed = take(db.begin_transaction());
         reject(failed.execute("UPDATE edits SET amount = 1 / 0 WHERE id = 1"), ErrorCode::invalid_argument,
@@ -2757,9 +2758,79 @@ void row_version_rebase(const std::filesystem::path& path, bool consolidated) {
         success(changed_membership.commit());
     }
     const auto reopened = take(Database::open(path));
-    require(amount(reopened, 1) == Value{11} && amount(reopened, 4) == Value{43} &&
+    require(amount(reopened, 1) == Value{11} && amount(reopened, 4) == Value{44} &&
                 amount(reopened, 9) == Value{94} && amount(reopened, 99) == Value{99},
             "reopen retains both admitted updates and all independently committed values");
+}
+
+/// A bounded primary predicate retains original hits and every enumerated hole.
+void bounded_predicate_rebase(const std::filesystem::path& path) {
+    constexpr auto range = "UPDATE edits SET amount = amount + 1 WHERE id >= 1 AND id <= 5";
+    constexpr auto point = "UPDATE edits SET amount = amount + 1 WHERE id = ?";
+    const auto observe = [](auto& owner) {
+        return take(owner.query("SELECT id, amount FROM edits ORDER BY id")).rows;
+    };
+    const auto expected = std::vector<Row>{
+        {{Value{1}, Value{11}}}, {{Value{2}, Value{20}}}, {{Value{3}, Value{31}}}, {{Value{5}, Value{51}}},
+        {{Value{7}, Value{70}}}, {{Value{8}, Value{80}}}, {{Value{9}, Value{94}}}};
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1}));
+        take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+        take(db.execute("INSERT INTO edits VALUES (9, 90), (1, 10), (5, 50), (3, 30)"));
+        auto older = take(db.begin_transaction());
+        auto pinned = take(db.begin_transaction());
+        const auto old_rows = observe(pinned);
+        require(take(older.execute(range)).affected_rows == 3, "stage every original range hit");
+        take(db.execute("INSERT INTO edits VALUES (7, 70)"));
+        take(db.execute(point, 9));
+        success(older.commit());
+        require(std::ranges::equal(observe(pinned), old_rows, {}, &Row::values, &Row::values),
+                "range publication retains the earlier snapshot");
+        pinned.rollback();
+
+        auto phantom = take(db.begin_transaction());
+        require(take(phantom.execute(range)).affected_rows == 3, "the range originally has two holes");
+        take(db.execute("INSERT INTO edits VALUES (2, 20)"));
+        reject(phantom.commit(), ErrorCode::conflict, "a newly filled range hole conflicts the whole update");
+
+        auto absent_point = take(db.begin_transaction());
+        require(take(absent_point.execute(point, 8)).affected_rows == 0, "key eight is originally absent");
+        take(absent_point.execute(point, 9));
+        take(db.execute("INSERT INTO edits VALUES (8, 80)"));
+        reject(absent_point.commit(), ErrorCode::conflict, "a newly filled exact miss also conflicts");
+
+        auto aba = take(db.begin_transaction());
+        require(take(aba.execute(point, 6)).affected_rows == 0, "key six is originally absent");
+        take(aba.execute(point, 9));
+        take(db.execute("INSERT INTO edits VALUES (6, 60)"));
+        take(db.execute("DELETE FROM edits WHERE id = 6"));
+        success(aba.commit());
+
+        auto repeated = take(db.begin_transaction());
+        take(repeated.execute(point, 9));
+        for (int repeat = 0; repeat < 3; ++repeat) {
+            require(take(repeated.execute(point, 6)).affected_rows == 0, "repeated absence is one key");
+        }
+        take(db.execute(point, 1));
+        take(db.execute("UPDATE edits SET amount = amount - 1 WHERE id = 1"));
+        success(repeated.commit());
+
+        auto capped = take(db.begin_transaction());
+        require(take(capped.execute("UPDATE edits SET amount = amount + 1 WHERE id >= -54 AND id <= 9"))
+                        .affected_rows == expected.size(),
+                "the bounded range consumes all 64 predicate keys");
+        take(capped.execute(point, 100));
+        take(db.execute("INSERT INTO edits VALUES (101, 101)"));
+        reject(capped.commit(), ErrorCode::conflict,
+               "more than 64 combined dependencies retain table validation");
+        take(db.execute("DELETE FROM edits WHERE id = 101"));
+        take(db.execute(point, 9));
+        require(std::ranges::equal(observe(db), expected, {}, &Row::values, &Row::values),
+                "all admitted and rejected transaction outcomes are exact");
+    }
+    const auto reopened = take(Database::open(path));
+    require(std::ranges::equal(observe(reopened), expected, {}, &Row::values, &Row::values),
+            "recovery retains complete bounded-predicate outcomes");
 }
 
 /// Check the public checkpoint boundary and a close with retained durable redo.
@@ -2846,6 +2917,7 @@ int main() try {
     sparse_structural_empty_roots(scratch.path() / "structural-empty.gsdb");
     row_version_rebase(scratch.path() / "row-version-rebase.gsdb", false);
     row_version_rebase(scratch.path() / "column-row-version-rebase.gsdb", true);
+    bounded_predicate_rebase(scratch.path() / "bounded-predicate-rebase.gsdb");
     logical_layout_dependencies(scratch.path() / "logical-layout-revisions.gsdb", false);
     logical_layout_dependencies(scratch.path() / "logical-layout-staged.gsdb", true);
     retained_redo_public_checkpoint(scratch.path() / "retained-redo-checkpoint.gsdb");

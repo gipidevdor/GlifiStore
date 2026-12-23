@@ -1543,6 +1543,12 @@ struct PagedTableBindingCache::Entry {
         PagedPrimaryLocation location;
         std::array<std::int64_t, kMaxColumns> values{};
         std::size_t width;
+        std::optional<std::int64_t> second_key{};
+
+        [[nodiscard]] bool matches(std::int64_t first,
+                                   std::optional<std::int64_t> second = {}) const noexcept {
+            return key == first && second_key == second;
+        }
 
         [[nodiscard]] Row copy_row() const {
             Row row;
@@ -1551,6 +1557,30 @@ struct PagedTableBindingCache::Entry {
                 row.values.emplace_back(value);
             }
             return row;
+        }
+    };
+
+    /// One complete negative directory census bounds the absent tuple by its closest neighbors.
+    struct PairGap {
+        std::optional<paged::BigintPairKey> lower;
+        std::optional<paged::BigintPairKey> upper;
+        std::uint64_t page_reads{};
+        std::uint64_t visit_allowance{};
+        std::size_t row_budget{};
+
+        void observe(paged::BigintPairKey actual, paged::BigintPairKey query) noexcept {
+            assert(actual != query);
+            if (actual < query) {
+                if (!lower || actual > *lower) {
+                    lower = actual;
+                }
+            } else if (!upper || actual < *upper) {
+                upper = actual;
+            }
+        }
+
+        [[nodiscard]] bool contains(paged::BigintPairKey query) const noexcept {
+            return (!lower || *lower < query) && (!upper || query < *upper);
         }
     };
 
@@ -1568,6 +1598,8 @@ struct PagedTableBindingCache::Entry {
     // Cursor lookup and mutation of this entry are confined to its lane or exclusive file authority.
     mutable std::array<std::optional<Point>, 2> points{};
     mutable std::size_t next_point{};
+    mutable std::array<std::optional<PairGap>, 4> pair_gaps{};
+    mutable std::size_t next_pair_gap{};
     mutable std::optional<ObservedRange> observed_range;
     mutable std::optional<ObservedTextRange> observed_text_range;
     mutable std::optional<SmallDenseSource> small_dense_source;
@@ -1578,9 +1610,11 @@ struct PagedTableBindingCache::Entry {
     }
 
     /// A known key with a tighter allowance still follows its original physical read.
-    [[nodiscard]] bool admits_point_memo(std::int64_t key) const noexcept {
-        return (points[0] || points[1]) &&
-               std::ranges::none_of(points, [key](const auto& point) { return point && point->key == key; });
+    [[nodiscard]] bool admits_point_memo(std::int64_t key,
+                                         std::optional<std::int64_t> second = {}) const noexcept {
+        return (points[0] || points[1]) && std::ranges::none_of(points, [&](const auto& point) {
+                   return point && point->matches(key, second);
+               });
     }
 
     void touch_point(std::size_t slot) const noexcept {
@@ -1591,8 +1625,8 @@ struct PagedTableBindingCache::Entry {
     /// Replace the less recently reached slot, preserving a previously checked key's identity.
     void retain_point(Point value) const noexcept {
         static_assert(std::is_nothrow_move_constructible_v<Point>);
-        const auto existing =
-            std::ranges::find_if(points, [&](const auto& point) { return point && point->key == value.key; });
+        const auto existing = std::ranges::find_if(
+            points, [&](const auto& point) { return point && point->matches(value.key, value.second_key); });
         const auto slot =
             existing == points.end() ? next_point : static_cast<std::size_t>(existing - points.begin());
         points[slot].emplace(std::move(value));
@@ -2644,10 +2678,104 @@ struct PagedTableCursor::Impl {
                                                 schema().primary_key_columns);
     }
 
+    /// Visit the authoritative directory after a checked index miss. The callback settles each full row.
+    template <std::invocable<const LocatedRecord&> Match>
+        requires std::same_as<std::invoke_result_t<const Match&, const LocatedRecord&>, Result<bool>>
+    [[nodiscard]] Result<void> walk_absent(const Match& match) {
+        for (;;) {
+            auto record = next_record();
+            if (!record) {
+                return std::unexpected(std::move(record.error()));
+            }
+            if (!*record) {
+                finish_text_order_observation();
+                return {};
+            }
+            auto matches = match(**record);
+            if (!matches) {
+                return std::unexpected(std::move(matches.error()));
+            }
+            if (*matches) {
+                return corrupt("paged index omits a matching live row");
+            }
+        }
+    }
+
+    /// Both fixed-width domains can reuse the complete checked inline BIGINT decoder.
+    template <typename OwningMatch, typename NativeMatch>
+        requires std::same_as<std::invoke_result_t<const OwningMatch&, const Row&>, bool> &&
+                 std::same_as<std::invoke_result_t<const NativeMatch&, std::span<const std::int64_t>>, bool>
+    [[nodiscard]] Result<void> verify_absent_bigints(const OwningMatch& owning, const NativeMatch& native) {
+        const auto decode = [&](const LocatedRecord& record) {
+            return decode_record(record).transform([&](Row&& row) { return owning(row); });
+        };
+        const auto width = schema().columns.size();
+        if (width > paged::kMaxInlineBigintRowColumns || !projected_bigints) {
+            return walk_absent(decode);
+        }
+        std::array<std::int64_t, paged::kMaxInlineBigintRowColumns> scratch{};
+        const auto values = std::span{scratch}.first(width);
+        return walk_absent([&](const LocatedRecord& record) -> Result<bool> {
+            if (!record.image ||
+                !paged::decode_inline_bigint_row(record.image->bytes, values, row_budget())) {
+                return decode(record);
+            }
+            if (auto admitted = admit_checked_extent(width * kCatalogBigintCellBytes); !admitted) {
+                return std::unexpected(std::move(admitted.error()));
+            }
+            return native(values);
+        });
+    }
+
     [[nodiscard]] Result<std::optional<Row>> find_pair(paged::PrimaryIndexBinding binding,
                                                        paged::BigintPairKey key) {
+        const bool retain = file && retained_binding && !rewound && file->owns_epoch_owner(epoch);
+        const auto available = limits.max_page_reads;
+        using Entry = PagedTableBindingCache::Entry;
+        const bool can_retain_hit =
+            retain && projected_bigints && schema().columns.size() <= Entry::Point::kMaxColumns;
+        if (can_retain_hit) {
+            for (std::size_t slot = 0; slot < retained_binding->points.size(); ++slot) {
+                const auto& point = retained_binding->points[slot];
+                if (point && point->matches(key[0], key[1]) && point->page_reads <= available &&
+                    point->width * kCatalogBigintCellBytes <= row_budget()) {
+                    if (auto healthy = file->anchor(); !healthy) {
+                        return std::unexpected(std::move(healthy.error()));
+                    }
+                    limits.max_page_reads -= point->page_reads;
+                    auto row = point->copy_row();
+                    auto extent = measure_catalog_append(std::span<const Row>{&row, 1}, resident_bytes);
+                    if (!extent) {
+                        return std::unexpected(std::move(extent.error()));
+                    }
+                    retained_binding->touch_point(slot);
+                    return std::optional{std::move(row)};
+                }
+            }
+        }
+        auto* memo = can_retain_hit && point_pages && retained_binding->admits_point_memo(key[0], key[1])
+                         ? point_pages.get()
+                         : nullptr;
+        PagedTableBindingCache::PointPages::IndexObservation observation(memo, retained_binding, epoch);
+        if (memo && available != 0) {
+            if (auto healthy = file->anchor(); !healthy) {
+                return std::unexpected(std::move(healthy.error()));
+            }
+        }
+        const auto open =
+            [&](paged::PageRef ref, paged::PageImage& scratch,
+                const paged::PrimaryIndexPageReader& reader) -> Result<paged::PrimaryIndexView> {
+            if (auto admitted = admit_read(ref, scratch.size()); !admitted) {
+                return std::unexpected(std::move(admitted.error()));
+            }
+            return memo ? memo->read_index(*file, *epoch, ref, binding, scratch, reader)
+                        : file->read_snapshot_primary_index(*epoch, ref, binding, scratch, reader);
+        };
+        const paged::PrimaryIndexNodeReader open_index = std::cref(open);
+        PagedPrimaryLocation location;
         auto row =
-            read_bound_paged_pair_row(epoch->anchor(), table, schema(), key, checked_reader, row_budget());
+            read_bound_paged_pair_row(epoch->anchor(), table, schema(), key, checked_reader, row_budget(),
+                                      can_retain_hit ? &location : nullptr, file ? &open_index : nullptr);
         if (!row) {
             return row;
         }
@@ -2656,50 +2784,63 @@ struct PagedTableCursor::Impl {
             if (!extent) {
                 return std::unexpected(std::move(extent.error()));
             }
+            if (can_retain_hit && (**row).values.size() == schema().columns.size()) {
+                Entry::Point point{
+                    key[0], available - limits.max_page_reads, location, {}, (**row).values.size(), key[1]};
+                std::ranges::transform((**row).values, point.values.begin(),
+                                       [](const Value& value) { return std::get<std::int64_t>(value); });
+                retained_binding->retain_point(std::move(point));
+            }
+            observation.accept();
             return row;
         }
-        for (;;) {
-            auto record = next_record();
-            if (!record) {
-                return std::unexpected(std::move(record.error()));
-            }
-            if (!*record) {
-                return std::nullopt;
-            }
-            auto decoded = decode_record(**record);
-            if (!decoded) {
-                return std::unexpected(std::move(decoded.error()));
-            }
-            if (decoded->values[binding.key_column] == Value{key[0]} &&
-                decoded->values[*binding.second_key_column] == Value{key[1]}) {
-                return corrupt("paged index omits a matching live row");
+        Entry::PairGap learned;
+        const auto start = limits.max_page_reads;
+        if (retain) {
+            for (const auto& proof : retained_binding->pair_gaps) {
+                if (proof && proof->page_reads <= start && proof->visit_allowance == limits.max_row_visits &&
+                    proof->row_budget == row_budget() && proof->contains(key)) {
+                    limits.max_page_reads -= proof->page_reads;
+                    observation.accept();
+                    return std::nullopt;
+                }
             }
         }
+        const auto matches = [&](paged::BigintPairKey actual) {
+            if (actual == key) {
+                return true;
+            }
+            if (retain) {
+                learned.observe(actual, key);
+            }
+            return false;
+        };
+        auto absent = verify_absent_bigints(
+            [&](const Row& row) {
+                return matches({std::get<std::int64_t>(row.values[binding.key_column]),
+                                std::get<std::int64_t>(row.values[*binding.second_key_column])});
+            },
+            [&](std::span<const std::int64_t> values) {
+                return matches({values[binding.key_column], values[*binding.second_key_column]});
+            });
+        if (!absent) {
+            return std::unexpected(std::move(absent.error()));
+        }
+        if (retain) {
+            learned.page_reads = start - limits.max_page_reads;
+            learned.visit_allowance = limits.max_row_visits;
+            learned.row_budget = row_budget();
+            retained_binding->pair_gaps[retained_binding->next_pair_gap] = learned;
+            retained_binding->next_pair_gap =
+                (retained_binding->next_pair_gap + 1) % retained_binding->pair_gaps.size();
+        }
+        observation.accept();
+        return std::nullopt;
     }
 
     /// Prove absence using the directory, reusing native scratch for exact inline BIGINT records.
     [[nodiscard]] Result<void> verify_absent_primary(const Value& key,
                                                      std::optional<PagedTextPrimaryGap>& gap) {
-        const auto walk =
-            [&]<std::invocable<const LocatedRecord&> Match>(const Match& match) -> Result<void> {
-            for (;;) {
-                auto record = next_record();
-                if (!record) {
-                    return std::unexpected(std::move(record.error()));
-                }
-                if (!*record) {
-                    finish_text_order_observation();
-                    return {};
-                }
-                auto matches = match(**record);
-                if (!matches) {
-                    return std::unexpected(std::move(matches.error()));
-                }
-                if (*matches) {
-                    return corrupt("paged index omits a matching live row");
-                }
-            }
-        };
         if (const auto* text = std::get_if<std::string>(&key)) {
             begin_text_order_observation(*primary_column);
             const auto matches = [&](std::string_view value) {
@@ -2713,7 +2854,7 @@ struct PagedTableCursor::Impl {
                 return order == 0;
             };
             const bool can_borrow = inline_text && inline_text->supports(*primary_column);
-            return walk([&](const LocatedRecord& record) -> Result<bool> {
+            return walk_absent([&](const LocatedRecord& record) -> Result<bool> {
                 if (can_borrow) {
                     if (const auto value = read_inline_text(record, *primary_column);
                         value && fits_inline_text(value->stream_bytes)) {
@@ -2732,25 +2873,14 @@ struct PagedTableCursor::Impl {
                 });
             });
         }
-        const auto decode_key = [&](const LocatedRecord& record) {
-            return decode_record(record).transform(
-                [&](Row&& row) { return row.values[*primary_column] == key; });
-        };
         const auto* integer = std::get_if<std::int64_t>(&key);
-        const auto width = schema().columns.size();
-        if (!integer || width > paged::kMaxInlineBigintRowColumns || !projected_bigints) {
-            return walk(decode_key);
+        const auto owning = [&](const Row& row) { return row.values[*primary_column] == key; };
+        if (!integer) {
+            return walk_absent([&](const LocatedRecord& record) {
+                return decode_record(record).transform([&](Row&& row) { return owning(row); });
+            });
         }
-        std::array<std::int64_t, paged::kMaxInlineBigintRowColumns> scratch{};
-        const auto values = std::span{scratch}.first(width);
-        return walk([&](const LocatedRecord& record) -> Result<bool> {
-            if (!record.image ||
-                !paged::decode_inline_bigint_row(record.image->bytes, values, row_budget())) {
-                return decode_key(record);
-            }
-            if (auto admitted = admit_checked_extent(width * kCatalogBigintCellBytes); !admitted) {
-                return std::unexpected(std::move(admitted.error()));
-            }
+        return verify_absent_bigints(owning, [&](std::span<const std::int64_t> values) {
             return values[*primary_column] == *integer;
         });
     }
@@ -2765,7 +2895,7 @@ struct PagedTableCursor::Impl {
         const auto& points = retained_binding->points;
         for (std::size_t slot = 0; slot < points.size(); ++slot) {
             const auto& point = points[slot];
-            if (point && point->key == *integer && point->page_reads <= page_reads &&
+            if (point && point->matches(*integer) && point->page_reads <= page_reads &&
                 point->width * kCatalogBigintCellBytes <= byte_budget) {
                 return slot;
             }
@@ -3022,8 +3152,10 @@ Result<PagedTableCursor> PagedTableCursor::bind_source(std::shared_ptr<const pag
         impl->primary_column && impl->schema().columns[*impl->primary_column].type == SqlType::text;
     const bool bigint_memo = impl->projected_bigints && impl->schema().columns.size() <=
                                                             PagedTableBindingCache::Entry::Point::kMaxColumns;
-    if (impl->retained_binding && impl->primary_column && impl->schema().primary_key_columns.empty() &&
-        (text_index || bigint_memo)) {
+    const bool pair_memo = bigint_memo && impl->indexed_pair().has_value();
+    if (impl->retained_binding && ((impl->primary_column && impl->schema().primary_key_columns.empty() &&
+                                    (text_index || bigint_memo)) ||
+                                   pair_memo)) {
         assert(bindings);
         try {
             if (!bindings->point_pages_ && (text_index || impl->retained_binding->has_distinct_points())) {

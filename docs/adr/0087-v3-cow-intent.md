@@ -37,3 +37,8 @@ adoption requires exact native correctness, fault and performance
 witnesses. Storage may install an independently prepared single group
 successor under the same protocol; logical participant validation,
 grouping and failure settlement belong to their own transaction model.
+
+[ADR 0097](0097-v3-installed-redo-retirement.md) later permits optional
+acknowledgement after the same complete home barrier, with a retained
+marker and mandatory retirement before any successor. Its scope and
+post-synchronization assumptions are specified separately.

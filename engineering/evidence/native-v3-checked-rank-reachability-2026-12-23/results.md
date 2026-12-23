@@ -3,7 +3,7 @@
 355 osservazioni indipendenti accettate in 25 profili completi.
 Revisione di base `4cf2405963b5f9bee1638f368d498d20704279dd`. Manifesto candidato `e09013a0a47f134c63c341ff4b1ebe2ed74ae6a97ca7031f5c4db53e9e0fe2a8`.
 
-[Tabella CSV completa](paired-summary.csv) · [Dati grezzi](paired-raw.jsonl.gz) · [Ambiente e identità](environment.json) · [Comandi](commands.jsonl) · [Esito](outcome.json)
+[Tabella CSV completa](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/paired-summary.csv) · [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/paired-raw.jsonl.gz) · [Ambiente e identità](environment.json) · [Comandi](commands.jsonl) · [Esito](outcome.json)
 
 Le osservazioni ruotano i cinque bracci sullo stesso host Apple nativo Release, con i medesimi input, confini e oracoli. I confronti sono mediane separate delle osservazioni indipendenti. C/P mostra la mediana dei rapporti candidato/precedente delle coppie, seguita dal minimo e massimo osservati. Per le latenze e le risorse un rapporto sotto 1 indica riduzione. Per il throughput un rapporto sopra 1 indica incremento. Le misure di CPU, energia e traffico I/O sono attribuite al processo. P95 e P99 descrivono le popolazioni di campioni ammesse. Le misure di recupero riguardano il processo, e la grande estensione riguarda partizioni distinte, con cache fisica gestita dal sistema operativo.
 
@@ -2356,7 +2356,7 @@ Le osservazioni ruotano i cinque bracci sullo stesso host Apple nativo Release, 
 
 Le campagne dedicate aggiungono 360 osservazioni accettate alle 355 di sistema; tutte le 715 osservazioni temporali sono state indipendentemente validate. I testimoni I/O nativi sono controlli separati.
 
-[Dati grezzi cold writer](cold-writer-raw.jsonl) · [CSV cold writer](cold-writer-summary.csv) · [Ambiente cold writer](cold-writer-environment.json) · [Comandi cold writer](cold-writer-commands.jsonl)
+[Dati grezzi cold writer](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/cold-writer-raw.jsonl) · [CSV cold writer](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/cold-writer-summary.csv) · [Ambiente cold writer](cold-writer-environment.json) · [Comandi cold writer](cold-writer-commands.jsonl)
 
 ## Prima preparazione a catalogo freddo e scritture raggruppate
 
@@ -2396,7 +2396,7 @@ Le osservazioni grezze mantengono tutte le distribuzioni, gli esiti e la telemet
 
 ## Reclamation incrementale per sottografo immutato
 
-[CSV completo](reclamation-summary.csv) · [Dati grezzi](reclamation-raw.jsonl) · [Comandi](reclamation-commands.jsonl) · [Identità probe](reclamation-probe-identity.json)
+[CSV completo](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/reclamation-summary.csv) · [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/reclamation-raw.jsonl) · [Comandi](reclamation-commands.jsonl) · [Identità probe](reclamation-probe-identity.json)
 
 Ogni coppia parte dalla copia byte per byte dello stesso file precedente, con 30 colonne. Il primo censimento recupera 255 pagine; una successiva INSERT disgiunta da 1 MiB consuma crediti, quindi il secondo censimento misura il riuso della prova completa di un sottografo. Tutte le celle e il payload sono verificati dopo riapertura, con file finale e WAL identici. Le metriche di I/O sono attribuite al processo, e il picco RSS include la storia del processo. Il riferimento è la stessa operazione sulla revisione precedente.
 
@@ -2514,7 +2514,7 @@ Minimo e massimo descrivono la dispersione delle mediane per serie. La velocità
 è la mediana dei rapporti appaiati precedente/candidato per la stessa rappresentazione.
 Il riferimento usa il proprio adapter con preparazione nativa per ciascuna chiamata.
 
-[Osservazioni](packed-join-raw.jsonl) · [Tabella numerica](packed-join-summary.csv) ·
+[Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/packed-join-raw.jsonl) · [Tabella numerica](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/packed-join-summary.csv) ·
 [Comandi](packed-join-commands.jsonl) · [Ambiente e digest](packed-join-environment.json)
 
 | Righe sorgente | Profilo | Revisione | Layout | Apertura µs | Prima query µs | Warm µs, mediana | Min–max µs | Picco RSS MiB | Crescita picco MiB | Scritture MiB | Accelerazione appaiata |
@@ -2640,4 +2640,4 @@ Preparation and durable times are medians of the four operations in each observa
 | process_disk_writes | bytes | 1,172,996,096 | 737,280 | 114,688 | 0.001 | 6.429 |
 | process_disk_reads | bytes | 0 | 0 | 0 | — | — |
 
-[Raw accepted records](rank-raw.jsonl) · [Complete paired statistics](rank-summary.csv) · [Commands](rank-commands.jsonl) · [Environment and binary digests](rank-environment.json).
+[Raw accepted records](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/rank-raw.jsonl) · [Complete paired statistics](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/rank-summary.csv) · [Commands](rank-commands.jsonl) · [Environment and binary digests](rank-environment.json).

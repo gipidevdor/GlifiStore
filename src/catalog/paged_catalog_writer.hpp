@@ -56,6 +56,7 @@ struct PagedPointWrite {
     Value key;
     std::uint64_t row_id;
     std::size_t ordinal;
+    std::optional<storage::paged::BigintPairKey> pair_key{};
 };
 
 /// One checked row-backed logical placement captured by a private catalog checkpoint.
