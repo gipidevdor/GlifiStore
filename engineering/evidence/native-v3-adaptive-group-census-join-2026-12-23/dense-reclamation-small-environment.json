@@ -1,0 +1,13 @@
+{
+  "probe_sha256": {
+    "prior": "00ab411fe4ef7482b659c8af420498e0532c8f87e3cbe30c7370f9670aeddb71",
+    "candidate": "d9a0bac48e544622896fef7333951d491c5b857f1b7aa9554753026b5ff8f71c"
+  },
+  "runner_sha256": "27b776f4d980541a84ad1d5017e95c4d0353d6a91d691df9fc1ca3d21db1413f",
+  "build_identity_sha256": "c6ead353265b8446a280b1df5e113d9a992fb335bda0f0f8c19bfa31afb9534d",
+  "sizes": [
+    128
+  ],
+  "pairs_per_size": 4,
+  "columns": 30
+}

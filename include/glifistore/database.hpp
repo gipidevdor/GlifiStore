@@ -235,7 +235,7 @@ struct DatabaseOptions {
     bool enable_tail_intent = false;
     /// Admit metadata-only COW intent for fresh-tail durable commits.
     bool enable_cow_commit = false;
-    /// Coalesce overlapping exact-hit point UPDATE commits with disjoint table/key pairs.
+    /// Coalesce compatible bounded primary-predicate UPDATE and DELETE commits.
     bool enable_group_commit = false;
     /// Defer home synchronization for bounded fresh redo, or retirement for fully synchronized fallback.
     bool enable_deferred_checkpoint = false;
@@ -243,6 +243,12 @@ struct DatabaseOptions {
     /// Disable to retain ordinary bulk redo unless explicit enable_cow_commit requests COW.
     /// An explicitly selected sealed intent excludes this automatic policy.
     bool enable_large_cow_commit = true;
+    /// Automatically select the bounded small deferred redo profile for admitted commits.
+    /// Explicit retained-redo, sealed-tail and COW preferences take precedence.
+    bool enable_small_deferred_commit = true;
+    /// Admit existing bounded group publication when prospective compatible writers overlap.
+    /// The explicit group preference retains its original admission policy.
+    bool enable_automatic_group_commit = true;
 };
 
 /// @brief Move-only reader for a completed SQL statement result.

@@ -432,11 +432,10 @@ template <typename Visit>
     if (!cache) {
         return walk_reachable_content(owner, roots, read);
     }
-    ReachableTableReplay replay;
+    ReachableContentReplay replay;
     try {
-        replay = [&](const TableReachabilityCache::Witness& witness) -> Result<bool> {
-            const auto occupied = witness.ids();
-            if (witness.read_count > kMaxMaintenancePageReads - reads ||
+        replay = [&](std::span<const std::uint32_t> occupied, std::size_t visits) -> Result<bool> {
+            if (visits > kMaxMaintenancePageReads - reads ||
                 std::ranges::binary_search(occupied, owner.root.id) ||
                 std::ranges::any_of(credits(roots), [&](const auto id) {
                     return std::ranges::binary_search(occupied, id);
@@ -444,7 +443,7 @@ template <typename Visit>
                 // Ordinary traversal owns the exact first reached coordinate or budget error.
                 return false;
             }
-            reads += witness.read_count;
+            reads += visits;
             for (const auto id : occupied) {
                 if (auto marked = visit(id); !marked) {
                     return std::unexpected(std::move(marked.error()));
@@ -2747,7 +2746,7 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
     const auto stored_log_extent = *stored;
     const auto prefix_cap = std::min(state.limits.wal_bytes, kRetainedWalBytes);
     const auto retain_installed =
-        !metadata_intent && (state.limits.retain_small_redo || state.limits.enable_deferred_checkpoint) &&
+        !metadata_intent && (state.limits.retain_small_redo || state.limits.defer_small_checkpoint()) &&
         target.mode == AnchorMode::alternating && *log_extent <= prefix_cap &&
         retained_wal_extent(stored_log_extent) <= prefix_cap && consumed.empty() &&
         locations->reserved().empty() && locations->reclaimed().empty() &&

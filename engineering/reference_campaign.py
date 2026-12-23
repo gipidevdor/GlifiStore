@@ -26,10 +26,53 @@ ROOT = Path(__file__).resolve().parents[1]
 ORACLE = ROOT / "engineering/evidence/native-v3-paged-reference-2026-12-13/run.py"
 ENGINES = ("delta", "consolidated", "reference")
 MIB = 1024 * 1024
+NATIVE_IMMEDIATE_CHECKPOINT = "immediate-v0"
+NATIVE_EXPLICIT_CHECKPOINT = "explicit-checkpoint-v1"
 SOURCE_PATHS = ("CMakeLists.txt", "CMakePresets.json", "cmake", "grammar", "include", "src",
                 "benchmarks", "engineering/reference_campaign.py",
                 "engineering/reference_serial_oracle.py",
                 str(ORACLE.relative_to(ROOT)))
+
+
+def native_checkpoint_contract(source):
+    # The exact source manifest covers this declaration. The native executable
+    # also emits the same version, so a mismatched arm cannot select its own policy.
+    path = source / "benchmarks/reference_concurrency.cpp"
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > MIB:
+        raise ValueError("unsafe native checkpoint contract source")
+    prefix = "constexpr std::string_view kNativeCheckpointContract ="
+    declarations = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+                    if line.strip().startswith(prefix)]
+    if not declarations:
+        return NATIVE_IMMEDIATE_CHECKPOINT
+    if declarations != [f'{prefix} "{NATIVE_EXPLICIT_CHECKPOINT}";']:
+        raise ValueError("unrecognized native checkpoint contract declaration")
+    return NATIVE_EXPLICIT_CHECKPOINT
+
+
+def validate_concurrent_checkpoint(record, engine, workload, contract, require):
+    require(contract in (NATIVE_IMMEDIATE_CHECKPOINT, NATIVE_EXPLICIT_CHECKPOINT),
+            "unrecognized native checkpoint contract")
+    explicit = engine != "reference" and contract == NATIVE_EXPLICIT_CHECKPOINT
+    if explicit:
+        require(record.get("native_checkpoint_contract") == contract,
+                "native checkpoint observation differs from its measured source")
+    else:
+        require("native_checkpoint_contract" not in record, "unexpected native checkpoint observation version")
+    checkpoint = record["checkpoint_ns"]
+    require(type(checkpoint) is int and 0 <= checkpoint <= 2 ** 63 - 1 and
+            (checkpoint > 0) == (engine == "reference" or (explicit and workload != "recovery")),
+            "checkpoint boundary differs from the measured arm")
+    require(type(record["wal_bytes"]) is int and record["wal_bytes"] == 0,
+            "concurrent observation did not retire its final WAL")
+    if workload == "recovery":
+        wal = record["wal_before_reopen_bytes"]
+        require(type(wal) is int and 0 <= wal <= 2 ** 64 - 1 and
+                (wal > 0) == (engine == "reference" or explicit),
+                "process-exit fixture WAL differs from the measured arm")
+        if explicit:
+            require(wal <= MIB and wal % (16 * 1024) == 0,
+                    "native recovery did not retain the bounded aligned redo prefix")
 
 
 def profiles(mode, large_mib):
@@ -108,7 +151,8 @@ def validate_process(record, require):
     require(metrics["current_rss_bytes"] <= metrics["peak_rss_bytes"], "invalid process RSS extent")
 
 
-def validate_record(oracle, record, engine, workload, coordinates, scratch):
+def validate_record(oracle, record, engine, workload, coordinates, scratch,
+                    native_contract=NATIVE_IMMEDIATE_CHECKPOINT):
     require, number = oracle["require"], oracle["number"]
     require(record.get("engine") == engine and record.get("status") == "ok", "trial did not succeed")
     validate_process(record, require)
@@ -130,6 +174,7 @@ def validate_record(oracle, record, engine, workload, coordinates, scratch):
     else:
         require(record.get("oracle") == "verified" and record["operations_per_client"] == int(coordinates[1]) and
                 record["participants"] == int(coordinates[2]), "concurrent outcome mismatch")
+        validate_concurrent_checkpoint(record, engine, workload, native_contract, require)
         if workload != "recovery":
             attempts = 0
             for kind in ("read", "write"):
@@ -228,7 +273,8 @@ def measurements(record, workload):
     return metrics
 
 
-def run_trial(args, oracle, workload, coords, engine, output, commands, ordinal):
+def run_trial(args, oracle, workload, coords, engine, output, commands, ordinal,
+              native_contract=NATIVE_IMMEDIATE_CHECKPOINT):
     with tempfile.TemporaryDirectory(prefix="reference-campaign-", dir=args.scratch) as fresh:
         fixture = Path(fresh)
         argv = argument_vector(args.build / binary_for(workload), engine, workload, coords, fixture / "trial")
@@ -239,7 +285,7 @@ def run_trial(args, oracle, workload, coords, engine, output, commands, ordinal)
             if process.stderr.strip():
                 raise ValueError(f"unexpected stderr: {process.stderr.strip()}")
             record = oracle["checked_json"](process.stdout)
-            validate_record(oracle, record, engine, workload, coords, fixture)
+            validate_record(oracle, record, engine, workload, coords, fixture, native_contract)
             record["allocated_bytes"] = allocation(fixture)
             return record, None
         except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
@@ -296,6 +342,7 @@ def main():
         require(command(("lipo", "-archs", str(binary))) == "arm64", "non-native benchmark")
         binaries[name] = oracle["binary_manifest"](binary)
     source = manifest(command, sha)
+    native_contract = native_checkpoint_contract(ROOT)
     args.output.mkdir()
     source_path = args.output / "candidate-source-sha256.txt"
     source_path.write_text(source, encoding="utf-8")
@@ -304,7 +351,7 @@ def main():
                    "host": command(("sysctl", "-n", "hw.model")), "ram_bytes": int(command(("sysctl", "-n", "hw.memsize"))),
                    "processors": int(command(("sysctl", "-n", "hw.ncpu"))), "macos": command(("sw_vers",)),
                    "volume": command(("df", "-P", str(args.scratch))).splitlines()[-1],
-                   "plan": plan, "argv": list(sys.argv)}
+                   "plan": plan, "argv": list(sys.argv), "native_checkpoint_contract": native_contract}
     (args.output / "environment.json").write_text(json.dumps(environment, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     groups, expected_runs = defaultdict(list), {}
     ordinal = failures = accepted = 0
@@ -317,7 +364,8 @@ def main():
                 for position, engine in enumerate(ENGINES[repeat % len(ENGINES):] + ENGINES[:repeat % len(ENGINES)]):
                     ordinal += 1
                     print(f"{profile} {repeat + 1}/{repeats} {engine}", flush=True)
-                    record, diagnostic = run_trial(args, oracle, workload, coords, engine, args.output, commands, ordinal)
+                    record, diagnostic = run_trial(args, oracle, workload, coords, engine, args.output,
+                                                   commands, ordinal, native_contract)
                     metadata = {"profile": profile, "pair": repeat + 1, "position": position, "engine": engine}
                     if record is None:
                         failures += 1

@@ -42,8 +42,9 @@ def support_identity(sha):
                                            for module in (paired, paired_validation, comprehensive_report)}
 
 
-def metrics_for(oracle, record, workload, coords, engine):
-    metrics = validation.validate_record(oracle, record, workload, coords, engine)
+def metrics_for(oracle, record, workload, coords, engine,
+                native_contract=campaign.NATIVE_IMMEDIATE_CHECKPOINT):
+    metrics = validation.validate_record(oracle, record, workload, coords, engine, native_contract)
     return metrics | {name: float(value) for name, value in
                       comprehensive_report.derived_measurements(record, workload).items()}
 
@@ -57,7 +58,8 @@ def summarize(writer, workload, coords, samples, pairs):
     paired.summarize(writer, workload, (*coords, *("",) * (3 - len(coords))), samples, pairs)
 
 
-def run_trial(oracle, binary, engine, workload, coords, scratch, commands):
+def run_trial(oracle, binary, engine, workload, coords, scratch, commands,
+              native_contract=campaign.NATIVE_IMMEDIATE_CHECKPOINT):
     with tempfile.TemporaryDirectory(prefix=SCRATCH_PREFIX, dir=scratch) as fresh:
         fixture = Path(fresh)
         argv = campaign.argument_vector(binary, engine, workload, coords, fixture / "trial")
@@ -66,7 +68,7 @@ def run_trial(oracle, binary, engine, workload, coords, scratch, commands):
         validation.require(not result.stderr.strip() and len(result.stdout) <= validation.MAX_LINE,
                            "unexpected diagnostic or oversized system observation")
         record = validation.checked_json(result.stdout)
-        campaign.validate_record(oracle, record, engine, workload, coords, fixture)
+        campaign.validate_record(oracle, record, engine, workload, coords, fixture, native_contract)
         record["allocated_bytes"] = campaign.allocation(fixture)
         return record
 
@@ -118,10 +120,13 @@ def run(args):
                 shift = repeat % len(paired.ARMS)
                 for position, (arm, engine) in enumerate(paired.ARMS[shift:] + paired.ARMS[:shift]):
                     print(f"{workload} {'x'.join(coords)} {repeat + 1}/{pairs} {arm} {engine}", flush=True)
-                    binary = builds["prior" if arm == "reference" else arm] / campaign.binary_for(workload)
+                    binary_arm = "prior" if arm == "reference" else arm
+                    binary = builds[binary_arm] / campaign.binary_for(workload)
+                    native_contract = arms[binary_arm]["native_checkpoint_contract"]
                     try:
-                        record = run_trial(oracle, binary, engine, workload, coords, args.scratch, commands)
-                        metrics = metrics_for(oracle, record, workload, coords, engine)
+                        record = run_trial(oracle, binary, engine, workload, coords, args.scratch, commands,
+                                           native_contract)
+                        metrics = metrics_for(oracle, record, workload, coords, engine, native_contract)
                         if engine == "reference":
                             reference_identity(reference, record, workload, require)
                     except (ValueError, KeyError, TypeError, OverflowError, OSError, subprocess.SubprocessError) as error:
@@ -179,7 +184,9 @@ def verify(output, prior_source):
                             and record.get("workload_profile") == workload and
                             validation.integer(record["pair"], "pair", 1) == repeat + 1 and
                             validation.integer(record["position"], "position") == position, "system observation coordinates differ")
-                    metrics = metrics_for(oracle, record, workload, coords, engine)
+                    native_contract = env["arms"]["prior" if arm == "reference" else arm].get(
+                        "native_checkpoint_contract", campaign.NATIVE_IMMEDIATE_CHECKPOINT)
+                    metrics = metrics_for(oracle, record, workload, coords, engine, native_contract)
                     if engine == "reference":
                         reference_identity(reference, record, workload, require)
                     samples[arm, engine].append(metrics)

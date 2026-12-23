@@ -89,7 +89,7 @@ compare cold and retained pair hits, strict gap endpoints, both missing coordina
 and exact and competing read, row and visit budgets. [Catalog writer tests](../../../tests/paged_catalog_writer_tests.cpp)
 exercise both direct and explicit SQL pair DELETE routes, bound file growth,
 inspect reopened tombstone count and verify every survivor plus the pinned pair.
-The earlier [paired native measurements](../../../engineering/evidence/native-v3-bounded-predicate-2026-12-23/pair-results.md)
+The earlier [paired native measurements](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/pair-results.md)
 record 27 accepted observations, including the cold/retained miss separation,
 explicit DELETE storage gains and the then-required additional commit census
 latency. Full release qualification remains subject to its independent

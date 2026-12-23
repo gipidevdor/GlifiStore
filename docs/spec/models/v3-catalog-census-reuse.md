@@ -25,12 +25,13 @@ proof protects the reached bytes and stable file health. Callback readers,
 recovering memory catalogs, and external-key indexes use ordinary validation.
 No cached page crosses a table, file owner, generation or measurement.
 
-For an inline unary BIGINT index, retain at most one checked frame per
+For an inline unary or pair BIGINT index, retain at most one checked frame per
 active lookup depth. Its immutable image, `PageRef`, file identity and
 schema/index binding own the borrowed node view together. Every row still
 uses the ordinary checked lookup with the same typed comparator, routed
 slot, expected height, inherited lower and upper fences and exact RowId
-comparison. A frame hit charges the ordinary logical page-read admission
+comparison, or the exact successor refinement below. A frame hit charges
+the ordinary logical page-read admission
 without repeating its immutable body decode or physical transfer. An absent
 or mismatched frame reopens the requested page with the existing checked
 reader. A failed optional allocation selects the ordinary scratch frame.
@@ -72,6 +73,58 @@ settled after the exact unary index lookup, preserving row/cell limits,
 byte-limit order and the full comparison for every actual row. Nullable and
 variable-width schemas and compound-key observations keep their original
 row callback and deferred constraints.
+
+## Exact same-leaf successor and typed pair census
+
+The immutable inline index interpretation also covers lexicographically
+ordered signed BIGINT pairs. A complete preceding exact row hit with retained
+frames at every lookup depth enables an adjacent same-leaf lookup under the
+same measurement owner. Both keys use the index's declared coordinate order.
+The branch fences and leaf order previously checked on the actual path imply
+that a key exactly equal to the next slot in that leaf has the same branch
+route and height. The cached leaf yields that slot's checked RowId.
+
+| State and guard | Action | Result |
+| --- | --- | --- |
+| Completed consecutive exact lookup, every frame retained and bound, next leaf slot present | Compare the next slot's complete key with the row's actual key. | If equal, debit all pages of that exact path in one logical read-budget operation. The row still verifies the returned RowId and its canonical byte/cell/row budget before any measurement can succeed. |
+| Successful adjacent exact hit | Advance the last path's leaf ordinal by one. All other coordinates and the distinct node count remain unchanged. | The ordinary consecutive coverage witness advances with no additional comparison over ancestor fences. |
+| A slot boundary, inversion, skipped slot, different key or unretained frame | Select the ordinary checked lookup with its previous page admission, edge and exact-key checks. | Re-establish the retained-frame witness only after an exact hit. If coverage is declined, keep the ordinary final traversal. |
+| Insufficient path allowance | Reject with the same page-read budget diagnostic as the ordinary cached traversal. | All frames on this previously checked immutable path would require only logical debit; there is no intervening page-open or external-key failure to hide. |
+| Nonnullable fixed-width row-backed indexed pair table during native measurement | Validate every reached row locator and entire inline carrier, obtain both declared key coordinates through the existing checked projection, and run exact index verification. | Charge the same canonical row bytes and cells through the fixed-width visitor, retaining the strict encounter-order fact as two typed coordinates. A malformed or unsupported carrier runs the ordinary row decoder in encounter order and uses the same typed pair observation. |
+| Native file measurement or recovery under its exact current or retained root | Read each reached row page into its private record scratch through the existing typed File reader. | Preserve envelope, expected table and schema, slot geometry, locator and record checks and read debit; bypass the duplicate envelope decode/copy of the ordinary generic reader. Callback readers retain their original route. |
+
+The same-leaf shortcut is private to the verified native census. No
+construction, index, directory, row payload or extent trust is inferred on
+reopen from persisted counts or checksums. Every reached row is still
+validated. The first unproved negative point lookup still needs its complete
+independent directory confirmation because an untrusted index may omit a
+matching live row. Exact pair ordering needs only two retained coordinates,
+and a non-monotone observation permanently declines its strict-order fact.
+An index key mismatch still precedes the row-footprint debit and a later
+malformed record. Any rejection destroys the private scan, so no advanced
+slot, extent or partial page-read count escapes.
+
+For `L` reached leaves, `I` reachable index nodes, `H` maximum lookup
+depth, `F` maximum checked node occupancy, and `R` consecutive matching rows with all private frames
+available, every leaf performs at most one ordinary lookup at entry.
+Within its leaf, each row compares one typed key, charges constant
+integer work and advances exactly one ordinal. Comparison work is
+`O(R + L H log(F) + I F)` including the checked node openings and
+closure observation. Native index I/O remains `O(I)`; retained memory is
+the existing bounded frame array and constant extra typed state. A
+declined successor costs one bounded key comparison, with the original
+worst-case per-row lookup and optional final traversal thereafter. These
+bounds include the necessary full row-byte validation and directory page
+I/O as separately described below.
+
+The native fixtures must compare canonical extent, order facts, read-budget
+boundaries and first failures with the ordinary scanner on multiple leaves
+and branch levels. Include both fixed key domains, reversed encounter
+order, missing or extra entries between same-leaf hits, wrong mapped RowId
+before a later malformed row, all three inline carriers, and exact retained
+owner/recovery checks. Native measurements must separate the complete cold
+checkpoint from later bounded pair mutation preparation and the first
+unproved SELECT miss.
 
 ## Bounds and refinement obligations
 
@@ -129,3 +182,53 @@ at 100,000 rows rises from 108.250 to 178.750 µs in the group/COW profile;
 its complete throughput remains below the reference. The source identity,
 independent replay and matched ratios are retained in the
 [cold writer report](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/cold-writer-results.md).
+
+## Same-leaf and typed pair qualification
+
+The [native reader fixture](../../../tests/paged_catalog_reader_tests.cpp)
+compares both unary and pair domains over two branch levels with multiple
+entries in each leaf, signed tuple coordinates, repeated leading keys,
+ordinary, compact and exceptional narrow carriers, complete and inverted
+encounter order, extra and missing same-leaf slots, and a wrongly mapped
+adjacent RowId preceding a malformed later record. A separate malformed
+selected carrier exercises the ordinary fallback. The fixture compares the
+first reached error at every logical page allowance through the ordinary
+traversal's end and verifies canonical extent, strict pair order, pinned
+predecessor reads, independently reopened successor and full recovery.
+
+The [reopened](../../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/pair-results.md)
+and [retained-checkpoint](../../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/pair-retained-checkpoint-results.md)
+campaigns retain 36 matched observations each, with exact prior and
+candidate native archives and the same three-BIGINT pair fixture, query
+inputs, controls and full value oracle through one million rows. The
+reopened profile completes its original point probes before the first
+mutation. Its first UPDATE includes full checkpoint admission. The
+retained-checkpoint profile independently times an exact missing-pair
+DELETE and rollback before measuring the successful mutations.
+
+| Rows | Prior first UPDATE (ms) | Candidate first UPDATE (ms) | Paired candidate/prior | Prior checkpoint warmup (ms) | Candidate checkpoint warmup (ms) | Paired candidate/prior |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 0.495 | 0.209 | 0.427 | 0.464 | 0.170 | 0.367 |
+| 10,000 | 3.939 | 0.821 | 0.208 | 3.838 | 0.786 | 0.205 |
+| 100,000 | 40.956 | 7.179 | 0.174 | 41.275 | 7.355 | 0.183 |
+| 1,000,000 | 475.179 | 72.782 | 0.153 | 474.389 | 70.922 | 0.150 |
+
+The million-row separate checkpoint establishment has paired ratio
+0.14950 and the first prepared UPDATE has ratio 0.15317. The bounded
+preparation after that checkpoint measures 97.125 µs for UPDATE and
+108.875 µs for DELETE, versus previous medians of 105.041 and 103.375 µs.
+The external reference medians are 18.333 and 23.708 µs. Durable UPDATE
+plus checkpoint is 15.739 ms and DELETE plus checkpoint is 12.857 ms;
+their paired ratios are 0.947 and 1.153. The isolated 1k reopened load
+has paired ratio 1.069, while the subsequent DELETE prepare controls at
+10k and 100k increase by 12.3% and 16.2%, with absolute median increases
+of approximately 3 and 11 µs. The retained million-row process peak RSS
+changes from 14.344 to 14.375 MiB against 9.531 MiB reference; final
+main extent 84.063 MiB and attributed writes 219.711 MiB are unchanged.
+Complete cold pair verification remains linear. The first unproved
+reopened miss is 57.496 ms in the million-row reopened profile versus
+60.299 ms previously and 5.667 µs reference. Repeated absence on the
+checked retained interval takes 1.833 µs versus 5.000 µs reference.
+These measured boundaries qualify the admitted exact successor and
+fixed row visitor refinements while retaining the cost of independently
+verifying untrusted cold rows.

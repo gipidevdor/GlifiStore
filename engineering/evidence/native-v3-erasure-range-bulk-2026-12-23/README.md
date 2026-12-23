@@ -106,9 +106,13 @@ All schedules verify exact cells and reopen, retain deferred WAL semantics
 and emit no race diagnostics. Their instrumented timings are excluded from
 the Release measurements.
 
+## Archive of retained measurements
+
+The full historical population is archived at [the published Git revision](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md) `189874f1e7c71f7783b82c4f9c540b000d3f7851`. The fifteen registered raw and summary files are available at that revision. The local reports, probe sources and correctness evidence are preserved.
+
 ## Paired performance results
 
-[Complete report](results.md) · [Reproduction commands](reproduction-measurements.sh).
+[Complete report](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/results.md) · [Reproduction commands](reproduction-measurements.sh).
 The 765 accepted observations comprise the 355-observation, 25-profile
 ordinary system matrix, 72 bulk, 96 mixed structural, 54 compound index,
 180 projected range and JOIN, and eight alternating 1-GiB diagnostic
@@ -116,7 +120,7 @@ observations. Independent validators reproduce 3,386 statistics for the
 ordinary matrix and the complete populations and statistics of the dedicated
 profiles.
 
-The 1M × 30 [bulk control](bulk-consumption-results.md) measures 693.712 to
+The 1M × 30 [bulk control](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/bulk-consumption-results.md) measures 693.712 to
 555.306 ms for commit plus checkpoint (paired ratio 0.798), with attributed
 writes of 547.191 to 368.617 MiB (0.674) and peak RSS of 14.031 to 14.016 MiB.
 The forced ordinary control takes 654.531 ms with the original write volume.
@@ -129,7 +133,7 @@ admitted large automatic policy produces the observed reduction in WAL
 traffic and ordinary bulk latency. A general improvement for every arm or
 short input is unproved.
 
-The [structural writer report](erasure-results.md) verifies all 48 candidate
+The [structural writer report](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/erasure-results.md) verifies all 48 candidate
 observations without conflicts, including independent membership changes.
 At 100k and eight writers, the grouped COW steady workload reaches 419.83
 mutations/s (3.300 paired ratio against the prior 127.22). Group-deferred
@@ -141,18 +145,18 @@ mutation generations versus 20 for the predecessor. Peak RSS is 14.92 and
 throughput gap and the ordinary mixed-client workload measures 88.50/85.41
 write operations/s versus 249.51.
 
-In the [compound index reopen report](pair-results.md) at 100k, durable
+In the [compound index reopen report](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-results.md) at 100k, durable
 key-changing UPDATE takes 46.819→17.151 ms (paired ratio 0.3506) and DELETE
 53.353→14.450 ms (0.2730). The final extent falls from 17.0625 to 8.7500 MiB,
 with a 0.25 MiB mutation tail, and attributed writes from 65.770 to 41.035
-MiB. Peak RSS remains 14.375 MiB. The [canonical construction first miss](pair-canonical-results.md)
+MiB. Peak RSS remains 14.375 MiB. The [canonical construction first miss](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-canonical-results.md)
 falls from 5,542.083 to 142.833 µs (paired ratio 0.0262). After lazy reopen,
 its first miss still takes 5.7302 ms and private UPDATE/DELETE preparation
 110.253/70.204 ms. The two measured boundaries remain separate. The
 canonical 100k profile records a paired load increase of 12.1%, UPDATE
 preparation of 9.1% and DELETE preparation of 11.2%.
 
-The [projected JOIN report](join-pipeline-results.md) measures the 100k
+The [projected JOIN report](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/join-pipeline-results.md) measures the 100k
 consolidated six-lane warm narrow JOIN from 13.622666 ms to 82.917 µs
 (0.00608669 paired ratio). The two-lane variant changes from 8.483500 ms to
 62.208 µs (0.00733282), and direct ordered projection from 9.030583 ms to
@@ -169,7 +173,7 @@ The ordinary million-row matrix confirms SQL load throughput of
 0.391/0.373 ms versus 1.046 and repeated point lookup 2.625/2.458 µs versus
 21.583. Eight concurrent readers reach 451,657/369,211 op/s versus 370,830.
 The 1-GiB consolidated single pair shows 4.749→7.235 s. Four additional
-[alternating diagnostic pairs](large-diagnostic-results.md) yield 1.015
+[alternating diagnostic pairs](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/large-diagnostic-results.md) yield 1.015
 median paired ratio for complete load with the same effective write
 volume, and the initial slowdown does not recur systematically.
 

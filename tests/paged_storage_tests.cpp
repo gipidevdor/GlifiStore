@@ -6,11 +6,15 @@
 #include "execution/paged_row_spool.hpp"
 #include "glifistore/database.hpp"
 #include "scratch_directory.hpp"
+#include "storage/paged/catalog_tree.hpp"
 #include "storage/paged/file.hpp"
 #include "storage/paged/reachability.hpp"
 #include "storage/paged/reclamation_census.hpp"
 #include "storage/paged/replay.hpp"
 #include "storage/paged/row_cursor.hpp"
+#include "storage/paged/row_values.hpp"
+#include "storage/paged/schema.hpp"
+#include "storage/paged/table_descriptor.hpp"
 #include "vfs/native_file.hpp"
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
@@ -2023,7 +2027,7 @@ struct DeferredHomeFixture {
     }
 };
 
-void deferred_home_recovery(const Scratch& scratch) {
+void deferred_home_recovery(const Scratch& scratch, bool automatic) {
     const DeferredHomeFixture fixture;
     const auto path = scratch.path("deferred-home-recovery");
     const auto log = wal_path(path);
@@ -2031,7 +2035,8 @@ void deferred_home_recovery(const Scratch& scratch) {
     const auto target = fixture.installed();
     const auto provisional = fixture.provisional();
     const auto archive = fixture.archive();
-    const paged::Limits limits{.enable_deferred_checkpoint = true};
+    const paged::Limits limits{.enable_deferred_checkpoint = !automatic,
+                               .enable_small_deferred_commit = automatic};
     auto staged = take(paged::StagedPageImages::create(fixture.first.images.size()));
     success(staged.append(std::span{fixture.first.images}));
 
@@ -2824,6 +2829,195 @@ void checked_table_reachability_cache() {
     require(cache.find(later, descriptor, 1) == nullptr, "descriptor address reuse retires the witness");
 }
 
+/// Verify qualified page/schema ownership, exact dense locators and the retained entry cap.
+void checked_row_page_reachability_cache() {
+    constexpr auto capacity = paged::TableReachabilityCache::kMaxRowPages;
+    const RetiredRootFixture fixture;
+    const auto anchor = fixture.descriptor(TestRoot{1, capacity + 4, capacity + 4});
+    const auto later = fixture.descriptor(TestRoot{2, capacity + 5, capacity + 5});
+    const paged::PageRef schema{1, 1};
+    const paged::PageRef record{2, 1};
+    paged::TableReachabilityCache cache;
+    const auto remember = [&](paged::PageRef ref) {
+        cache.remember_row_page({anchor, ref, schema, 1, 1, 100, 1, 3, 4});
+    };
+    remember(record);
+    const auto* proof = cache.find_row_page(later, record, schema, 1, 1, 3);
+    require(proof && proof->matches(1, 100, 1) && proof->matches(4, 103, 1) && !proof->matches(0, 100, 1) &&
+                !proof->matches(5, 104, 1) && !proof->matches(2, 100, 1) && !proof->matches(4, 103, 2),
+            "complete dense page proof admits only its exact slot, RowId and version relation");
+    auto foreign = later;
+    ++foreign.identity.high;
+    require(!cache.find_row_page(foreign, record, schema, 1, 1, 3) &&
+                !cache.find_row_page(later, {record.id, 2}, schema, 1, 1, 3) &&
+                !cache.find_row_page(later, record, {schema.id, 2}, 1, 1, 3) &&
+                !cache.find_row_page(later, record, schema, 1, 2, 3) &&
+                !cache.find_row_page(later, record, schema, 1, 1, 4),
+            "page witness remains bound to actual owner, schema incarnation and width");
+    cache.invalidate(std::array<std::uint64_t, 1>{3});
+    require(cache.find_row_page(later, record, schema, 1, 1, 3),
+            "disjoint address reuse preserves the immutable page relation");
+    cache.invalidate(std::array<std::uint64_t, 1>{record.id});
+    require(!cache.find_row_page(later, record, schema, 1, 1, 3),
+            "physical record reuse retires its exact page witness");
+    for (std::uint64_t id = 2; id < capacity + 2; ++id) {
+        remember({id, 1});
+    }
+    const paged::PageRef extra{capacity + 2, 1};
+    remember(extra);
+    require(!cache.find_row_page(later, extra, schema, 1, 1, 3) &&
+                cache.find_row_page(later, record, schema, 1, 1, 3),
+            "bounded page cache declines a new address without evicting an existing proof");
+    cache.invalidate(std::array<std::uint64_t, 1>{record.id});
+    remember(extra);
+    require(cache.find_row_page(later, extra, schema, 1, 1, 3),
+            "retiring an address returns one bounded page-witness slot");
+    cache.invalidate(std::array<std::uint64_t, 1>{schema.id});
+    require(!cache.find_row_page(later, extra, schema, 1, 1, 3) &&
+                !cache.find_row_page(later, {3, 1}, schema, 1, 1, 3),
+            "schema root reuse retires the associated bounded page-witness set");
+}
+
+/// Compare reached errors, logical page debits and occupied sets across actual encoded graph snapshots.
+void dense_row_reachability_graph() {
+    using glifistore::Column;
+    using glifistore::SqlType;
+    constexpr std::size_t unlimited = 64;
+    const RetiredRootFixture fixture;
+    const auto identity = fixture.descriptor(fixture.first).identity;
+    const paged::PageRef schema{1, 1};
+    const paged::PageRef row{2, 1};
+    const std::array columns{Column{"a", SqlType::bigint, false, false},
+                             Column{"b", SqlType::bigint, false, false},
+                             Column{"c", SqlType::bigint, false, false}};
+    const auto definition = take(paged::encode_schema_definition("sample", columns, kPageBytes));
+    const auto bytes = take(paged::encode_inline_bigint_row(std::array<std::int64_t, 3>{1, 2, 3}));
+    const std::array records{paged::RowRecordImage{4095, 1, bytes}, paged::RowRecordImage{4096, 1, bytes}};
+    std::vector<paged::PageImage> pages{
+        take(paged::encode_schema_chunk(schema, identity, {1, 1}, definition.size(), 0, {}, definition)),
+        take(paged::encode_row_page(row, identity, 1, 1, records)),
+    };
+
+    struct Snapshot {
+        paged::Anchor anchor;
+        paged::RootSet roots;
+    };
+
+    const auto snapshot = [&](std::uint64_t generation, std::span<const paged::RowDirectoryEntry> entries) {
+        const paged::PageRef directory{pages.size() + 1, generation};
+        const paged::PageRef descriptor{directory.id + 1, generation};
+        const paged::PageRef names{descriptor.id + 1, generation};
+        const paged::PageRef catalog{names.id + 1, generation};
+        const paged::PageRef root{catalog.id + 1, generation};
+        pages.push_back(take(paged::encode_row_directory_leaf(directory, identity, 1, entries)));
+        pages.push_back(take(paged::encode_table_descriptor(
+            descriptor, identity,
+            {1, 1, generation, 4096, glifistore::StorageMode::row, schema, directory, {}, {}})));
+        const std::array named{paged::CatalogNameEntry{"sample", 1, descriptor}};
+        pages.push_back(take(paged::encode_catalog_name_leaf(names, identity, named)));
+        pages.push_back(
+            take(glifistore::detail::encode_catalog_identity_root(catalog, identity, {1, names})));
+        const paged::Anchor anchor{generation, root.id, identity, root};
+        const paged::RootSet roots{.generation = generation, .high_water = root.id, .catalog = catalog};
+        pages.push_back(take(paged::encode_root_set(anchor, roots)));
+        return Snapshot{anchor, roots};
+    };
+    const std::array entries{paged::RowDirectoryEntry{4095, 1, paged::RowRecordLocation{row, 1}},
+                             paged::RowDirectoryEntry{4096, 1, paged::RowRecordLocation{row, 2}}};
+    const auto initial = snapshot(1, entries);
+    auto forged = entries;
+    forged.front().location = paged::RowRecordLocation{row, 2};
+    const auto invalid = snapshot(2, forged);
+    const auto valid = snapshot(3, entries);
+    auto malformed = bytes;
+    malformed[8] = std::byte{0};
+    const paged::PageRef damaged_row{pages.size() + 1, 4};
+    const std::array damaged_records{paged::RowRecordImage{4095, 1, malformed}, records.back()};
+    pages.push_back(take(paged::encode_row_page(damaged_row, identity, 1, 1, damaged_records)));
+    auto damaged_entries = entries;
+    damaged_entries.front().location = paged::RowRecordLocation{damaged_row, 1};
+    const auto damaged = snapshot(4, damaged_entries);
+
+    struct Observation {
+        glifistore::Result<void> result;
+        std::vector<std::uint64_t> occupied;
+        std::size_t logical{};
+        std::size_t physical{};
+    };
+
+    const auto observe = [&](const Snapshot& owner, paged::TableReachabilityCache* cache,
+                             std::size_t budget) {
+        Observation observed;
+        const paged::ReachablePageReader read = [&](paged::PageRef ref, paged::PageKind kind,
+                                                    std::span<std::byte> output) -> glifistore::Result<void> {
+            if (!paged::valid_content_ref(owner.anchor, ref)) {
+                return paged::page_error(ErrorCode::corruption, "test graph reference escapes its root");
+            }
+            if (observed.logical == budget) {
+                return paged::page_error(ErrorCode::limit, "test graph read budget exhausted");
+            }
+            ++observed.logical;
+            ++observed.physical;
+            observed.occupied.push_back(ref.id);
+            const auto& image = pages.at(ref.id - 1);
+            const auto decoded = paged::decode_page(image);
+            if (!decoded || decoded->ref != ref || decoded->kind != kind || decoded->identity != identity) {
+                return paged::page_error(ErrorCode::corruption, "test graph page owner differs");
+            }
+            std::ranges::copy(image, output.begin());
+            return {};
+        };
+        const paged::ReachableContentReplay replay = [&](std::span<const std::uint32_t> ids,
+                                                         std::size_t reads) -> glifistore::Result<bool> {
+            if (reads > budget - observed.logical) {
+                return false;
+            }
+            observed.logical += reads;
+            observed.occupied.insert(observed.occupied.end(), ids.begin(), ids.end());
+            return true;
+        };
+        observed.result = paged::walk_reachable_content(owner.anchor, owner.roots, read, cache, replay);
+        std::ranges::sort(observed.occupied);
+        const auto duplicates = std::ranges::unique(observed.occupied);
+        observed.occupied.erase(duplicates.begin(), duplicates.end());
+        return observed;
+    };
+    const auto same_failure = [](const Observation& left, const Observation& right, ErrorCode code) {
+        return !left.result && !right.result && left.result.error().code == code &&
+               left.result.error().code == right.result.error().code &&
+               left.result.error().message == right.result.error().message && left.logical == right.logical &&
+               left.occupied == right.occupied;
+    };
+    paged::TableReachabilityCache cache;
+    success(observe(initial, &cache, unlimited).result);
+    require(cache.find_row_page(initial.anchor, row, schema, 1, 1, columns.size()),
+            "complete reached inline page established a dense proof");
+    const auto cold_invalid = observe(invalid, nullptr, unlimited);
+    const auto warm_invalid = observe(invalid, &cache, unlimited);
+    require(same_failure(cold_invalid, warm_invalid, ErrorCode::corruption) &&
+                cold_invalid.physical == warm_invalid.physical + 1 &&
+                warm_invalid.result.error().message == "paged row graph locator differs from its record",
+            "cached immutable page rejects a forged later locator with the same exact graph error and debit");
+    const auto cold_limit = observe(invalid, nullptr, 5);
+    const auto warm_limit = observe(invalid, &cache, 5);
+    require(same_failure(cold_limit, warm_limit, ErrorCode::limit),
+            "declined page replay preserves the preceding read-limit diagnostic over a bad locator");
+    const auto cold_valid = observe(valid, nullptr, unlimited);
+    const auto warm_valid = observe(valid, &cache, unlimited);
+    const auto table_replay = observe(valid, &cache, unlimited);
+    require(cold_valid.result && warm_valid.result && table_replay.result &&
+                cold_valid.logical == warm_valid.logical && cold_valid.logical == table_replay.logical &&
+                cold_valid.occupied == warm_valid.occupied && cold_valid.occupied == table_replay.occupied &&
+                cold_valid.physical == warm_valid.physical + 1 && table_replay.physical < warm_valid.physical,
+            "a containing table captured using page replay preserves every logical address and read");
+    const auto cold_damaged = observe(damaged, nullptr, unlimited);
+    const auto warm_damaged = observe(damaged, &cache, unlimited);
+    require(same_failure(cold_damaged, warm_damaged, ErrorCode::corruption) &&
+                cold_damaged.physical == warm_damaged.physical &&
+                !cache.find_row_page(damaged.anchor, damaged_row, schema, 1, 1, columns.size()),
+            "new malformed inline carrier uses its ordinary reached decoder and establishes no proof");
+}
+
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
 /// Compare an exact live-owner subgraph reuse with an independent reopened graph walk.
 void incremental_reclamation_selection(const Scratch& scratch) {
@@ -2883,6 +3077,8 @@ void incremental_reclamation_selection(const Scratch& scratch) {
         std::size_t reads{};
         std::size_t changed_reclaimed{};
         std::size_t changed_reads{};
+        std::size_t replayed_reclaimed{};
+        std::size_t replayed_reads{};
     };
 
     const auto run = [&](const std::filesystem::path& path, bool reopen) {
@@ -2904,6 +3100,8 @@ void incremental_reclamation_selection(const Scratch& scratch) {
         measure(observed.reclaimed, observed.reads);
         take(db->execute("UPDATE retained_data SET v=v+1 WHERE id=8192"));
         measure(observed.changed_reclaimed, observed.changed_reads);
+        take(db->execute("UPDATE small_data SET v=v+1 WHERE id=1"));
+        measure(observed.replayed_reclaimed, observed.replayed_reads);
         const auto result = take(db->query("SELECT COUNT(*),SUM(v) FROM retained_data"));
         const std::vector<Value> expected{rows, rows * (rows + 1) / 2 * 3 + 1};
         require(result.rows.size() == 1 && result.rows.front().values == expected,
@@ -2913,15 +3111,19 @@ void incremental_reclamation_selection(const Scratch& scratch) {
     const auto in_owner = run(warm, false);
     const auto independent = run(cold, true);
     require(in_owner.initial == independent.initial && in_owner.reclaimed == independent.reclaimed &&
-                in_owner.changed_reclaimed == independent.changed_reclaimed,
+                in_owner.changed_reclaimed == independent.changed_reclaimed &&
+                in_owner.replayed_reclaimed == independent.replayed_reclaimed,
             "both maintenance schedules reclaim identical address counts");
-    require(in_owner.reads < independent.reads && in_owner.changed_reads == independent.changed_reads,
-            "unchanged table replays its graph while a new descriptor requires a fresh checked traversal");
+    require(
+        in_owner.reads < independent.reads && in_owner.changed_reads < independent.changed_reads &&
+            in_owner.replayed_reads < independent.replayed_reads,
+        "changed-table dense page proof and its containing whole-table capture both reduce physical reads");
     require(read_file(warm) == read_file(cold) && read_file(wal_path(warm)) == read_file(wal_path(cold)),
             "incremental and independent census publish identical canonical database and WAL bytes");
     std::cout << "Paged incremental reclamation exact-byte witness: unchanged table " << independent.reads
-              << " -> " << in_owner.reads << " main reads; changed table " << in_owner.changed_reads
-              << " reads\n";
+              << " -> " << in_owner.reads << " main reads; changed table " << independent.changed_reads
+              << " -> " << in_owner.changed_reads << " reads; reconstructed table "
+              << independent.replayed_reads << " -> " << in_owner.replayed_reads << " reads\n";
 }
 #endif
 
@@ -3213,7 +3415,7 @@ struct Injection {
 };
 
 /// Observe real native barriers and verify that interruption leaves every acknowledged generation recoverable.
-void interrupted_deferred_home(const Scratch& scratch) {
+void interrupted_deferred_home(const Scratch& scratch, bool automatic) {
     using enum fault::Boundary;
     using enum fault::Operation;
     const DeferredHomeFixture fixture;
@@ -3222,7 +3424,8 @@ void interrupted_deferred_home(const Scratch& scratch) {
     const auto base = fixture.first.base_main();
     const auto target = fixture.installed();
     const auto archive = fixture.archive();
-    const paged::Limits limits{.enable_deferred_checkpoint = true};
+    const paged::Limits limits{.enable_deferred_checkpoint = !automatic,
+                               .enable_small_deferred_commit = automatic};
     auto staged = take(paged::StagedPageImages::create(fixture.first.images.size()));
     success(staged.append(std::span{fixture.first.images}));
     const auto prepare = [&] {
@@ -3266,7 +3469,8 @@ void interrupted_deferred_home(const Scratch& scratch) {
     require(trace.count == 4 && std::string_view{trace.order.data(), trace.count} == "WMMW",
             "deferred multi-generation checkpoint installs both anchors before retirement");
     std::cout
-        << "V3 deferred checkpoint witness: one WAL sync per fresh append; WMMW for append plus checkpoint\n";
+        << "V3 " << (automatic ? "automatic small" : "explicit")
+        << " deferred checkpoint witness: one WAL sync per fresh append; WMMW for append plus checkpoint\n";
     file.reset();
     expect_pair(path, target, {});
 
@@ -3329,6 +3533,37 @@ void interrupted_deferred_home(const Scratch& scratch) {
             expect_pair(path, target, {});
         }
     }
+
+    // A reused successor needs the preceding fresh prefix settled before it arms.
+    // Failure in that checkpoint retains the already acknowledged epoch and the retry obligation.
+    file = prepare();
+    const TestRoot reused{4, fixture.first.target.high_water, fixture.first.original.base.root, 1};
+    const auto reused_anchor = fixture.first.original.descriptor(reused);
+    const std::array<TestImage, 1> reused_images{
+        alternating_root_set(fixture.first.original.identity, reused, fixture.first.target, {4, 3})};
+    CutPoint drain_cut{"deferred-next-arm-checkpoint-sync", false, sync, before, 0, 1, 0, true};
+    Injection drain_injection{drain_cut, path};
+    fault::Observer drain_observer{&drain_injection, Injection::observe};
+    {
+        const fault::ObserverScope scope(drain_observer);
+        const auto rejected = file->commit(reused_anchor, reused_images);
+        require(drain_injection.fired && !rejected && rejected.error().code == ErrorCode::io &&
+                    take(file->anchor()) == fixture.first.descriptor(),
+                "failed prior checkpoint remains definite and leaves the acknowledged epoch readable");
+    }
+    expect_file_exact(log, fixture.first_archive());
+    TestImage prior_root;
+    success(file->read_page(fixture.first.descriptor().root, paged::PageKind::root_set, prior_root));
+    require(prior_root == fixture.first.images.back(), "prior deferred epoch keeps exact transferred data");
+    success(file->commit(reused_anchor, reused_images));
+    expect_file_exact(log, aligned_redo(redo(fixture.first.original.identity, fixture.first.target, reused,
+                                             reused_images, 1)));
+    file.reset();
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == reused_anchor && read_file(log).empty(),
+            "same successor retries after settling the earlier checkpoint and recovers exactly");
+    file.reset();
+
     for (const auto& cut : {CutPoint{"deferred-recovery-home", false, write, before, base.size(), 1, 7, true},
                             CutPoint{"deferred-recovery-anchor", false, write, before, 0, 1, 45, true},
                             CutPoint{"deferred-recovery-sync", false, sync, before, 0, 2, 0, true}}) {
@@ -3347,6 +3582,140 @@ void interrupted_deferred_home(const Scratch& scratch) {
         file.reset();
         expect_pair(path, target, {});
     }
+}
+
+/// Verify automatic small-prefix dispatch at its actual byte bounds and explicit preferences.
+void automatic_small_checkpoint_dispatch(const Scratch& scratch) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    using paged::Limits;
+    constexpr auto frames = (paged::kRetainedWalBytes - kWalHeaderBytes - kFooterBytes) / kFrameBytes;
+    static_assert(frames == 63);
+    const Limits automatic{.enable_small_deferred_commit = true};
+    require(
+        Limits{}.deferred_frame_limit() == 0 && automatic.deferred_frame_limit() == frames &&
+            Limits{.retain_small_redo = true, .enable_small_deferred_commit = true}.deferred_frame_limit() ==
+                0 &&
+            Limits{.enable_cow_commit = true, .enable_small_deferred_commit = true}.deferred_frame_limit() ==
+                0 &&
+            Limits{.enable_tail_intent = true, .enable_small_deferred_commit = true}.deferred_frame_limit() ==
+                0 &&
+            Limits{.enable_cow_commit = true,
+                   .enable_deferred_checkpoint = true,
+                   .enable_small_deferred_commit = true}
+                    .deferred_frame_limit() == frames,
+        "automatic prefix policy preserves the exact explicit dispatch priorities");
+
+    const AlternatingFixture fixture;
+    const auto path = scratch.path("automatic-small-checkpoint");
+    const auto log = wal_path(path);
+    const auto base = fixture.base_main();
+    const auto prepare = [&](const Limits& limits) {
+        write_file(path, base);
+        write_file(log, {});
+        return take(paged::File::open(path, limits));
+    };
+
+    struct Trace {
+        const std::filesystem::path& path;
+        const std::filesystem::path& log;
+        std::uint64_t bytes = 0;
+        std::array<char, 8> order{};
+        std::size_t count = 0;
+        bool armed = false;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& trace = *static_cast<Trace*>(context);
+            if (event.boundary != before) {
+                return {};
+            }
+            if (event.operation == write && event.path == trace.log) {
+                trace.armed = true;
+                trace.bytes += event.requested;
+            } else if (trace.armed && event.operation == sync &&
+                       (event.path == trace.log || event.path == trace.path)) {
+                if (trace.count < trace.order.size()) {
+                    trace.order[trace.count] = event.path == trace.log ? 'W' : 'M';
+                }
+                ++trace.count;
+            }
+            return {};
+        }
+    };
+
+    const auto exercise = [&](TestRoot target, std::span<const TestImage> images, const Limits& limits,
+                              std::span<const std::byte> archive, std::uint64_t bytes,
+                              std::string_view order) {
+        auto source = take(paged::StagedPageImages::create(images.size()));
+        success(source.append(images));
+        auto file = prepare(limits);
+        Trace trace{path, log};
+        fault::Observer observer{&trace, Trace::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            success(file->commit(fixture.descriptor(target), source));
+        }
+        require(trace.bytes == bytes && trace.count == order.size() &&
+                    std::string_view{trace.order.data(), trace.count} == order,
+                "small policy chooses exact bytes and acknowledgement synchronization order");
+        expect_file_exact(log, archive);
+        // Close without checkpoint. An ordinary owner recovers the exact retained generation.
+        file.reset();
+        expect_file_exact(log, archive);
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) == fixture.descriptor(target) && read_file(log).empty(),
+                "small automatic prefix reopens under the original low-level defaults");
+        TestImage observed;
+        success(file->read_page(fixture.descriptor(target).root, paged::PageKind::root_set, observed));
+        require(observed == images.back(), "reopen preserves exact automatic target RootSet bytes");
+    };
+
+    for (const auto count : {frames, frames + 1}) {
+        const TestRoot target{3, fixture.base.high_water + count, fixture.base.high_water + count, 1};
+        std::vector<TestImage> images;
+        images.reserve(static_cast<std::size_t>(count));
+        for (auto id = fixture.base.high_water + 1; id < target.root; ++id) {
+            const std::array payload{static_cast<std::byte>(id & 255U)};
+            images.push_back(take(
+                paged::encode_page(paged::PageKind::row, {id, 3}, wire_identity(fixture.identity), payload)));
+        }
+        images.push_back(alternating_root_set(fixture.identity, target, fixture.base));
+        const auto full_extent = take(paged::wal_extent(count));
+        if (count == frames) {
+            const auto prefix = aligned_redo(redo(fixture.identity, fixture.base, target, images, 4));
+            require(prefix.size() == paged::kRetainedWalBytes,
+                    "maximum full-frame small prefix occupies exactly the retained bound");
+            exercise(target, images, automatic, prefix, full_extent, "W");
+        } else {
+            exercise(target, images, automatic, {}, full_extent, "WMW");
+        }
+    }
+
+    const TailIntentFixture small;
+    const auto full_extent = take(paged::wal_extent(small.images.size()));
+    const auto prefix =
+        aligned_redo(redo(small.original.identity, small.original.base, small.target, small.images, 4));
+    const auto installed =
+        aligned_redo(redo(small.original.identity, small.original.base, small.target, small.images, 1));
+    exercise(small.target, small.images, {}, {}, full_extent, "WMW");
+    exercise(small.target, small.images, {.retain_small_redo = true, .enable_small_deferred_commit = true},
+             installed, full_extent, "WM");
+    exercise(small.target, small.images, {.enable_cow_commit = true, .enable_small_deferred_commit = true},
+             {}, paged::kTailIntentMetadataBytes, "WMW");
+    exercise(small.target, small.images,
+             {.enable_tail_intent = true, .tail_intent_min_frames = 1, .enable_small_deferred_commit = true},
+             {}, paged::kTailIntentMetadataBytes + paged::kTailCommitSealBytes, "WMWMW");
+    exercise(
+        small.target, small.images,
+        {.enable_cow_commit = true, .enable_deferred_checkpoint = true, .enable_small_deferred_commit = true},
+        prefix, full_extent, "W");
+    auto file = prepare({.wal_bytes = full_extent - 1, .enable_small_deferred_commit = true});
+    const auto rejected = file->commit(fixture.descriptor(small.target), small.images);
+    require(!rejected && rejected.error().code == ErrorCode::limit,
+            "automatic small policy preserves the logical quota before arm");
+    expect_pair(path, base, {});
+    std::cout
+        << "V3 automatic small checkpoint witness: 63 frames W, 64 WMW; explicit mode priorities exact\n";
 }
 
 /// A fully synchronized fallback can defer just its existing single-record retirement.
@@ -3808,7 +4177,7 @@ void automatic_large_cow_dispatch(const Scratch& scratch) {
                 !Limits{.enable_tail_intent = true, .enable_large_cow_commit = true}.cow_frame_threshold() &&
                 Limits{.enable_cow_commit = true, .enable_large_cow_commit = true}.cow_frame_threshold() == 1,
             "automatic policy and explicit preferences retain their exact admission thresholds");
-    const Limits automatic{.enable_large_cow_commit = true};
+    const Limits automatic{.enable_large_cow_commit = true, .enable_small_deferred_commit = true};
     const TestRoot large{3, fixture.base.high_water + frames, fixture.base.high_water + frames, 1};
     const auto full_extent = take(paged::wal_extent(frames));
     {
@@ -5337,13 +5706,16 @@ int main() {
         alternating_anchor_recovery(scratch);
         compact_wal_recovery(scratch);
         retained_redo_prefix(scratch);
-        deferred_home_recovery(scratch);
+        deferred_home_recovery(scratch, false);
+        deferred_home_recovery(scratch, true);
         tail_intent_recovery(scratch);
         cow_intent_recovery(scratch);
         compact_wal_alternating_peer(scratch);
         recover_reclaimed_pages(scratch);
         live_reclamation_selection(scratch);
         checked_table_reachability_cache();
+        checked_row_page_reachability_cache();
+        dense_row_reachability_graph();
         reclamation_census_windows();
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         incremental_reclamation_selection(scratch);
@@ -5353,7 +5725,9 @@ int main() {
         interrupted_native_commit(scratch, fixture);
         interrupted_alternating_commit(scratch);
         interrupted_retained_redo(scratch);
-        interrupted_deferred_home(scratch);
+        interrupted_deferred_home(scratch, false);
+        interrupted_deferred_home(scratch, true);
+        automatic_small_checkpoint_dispatch(scratch);
         interrupted_installed_retirement(scratch, fixture);
         interrupted_tail_intent(scratch);
         interrupted_cow_intent(scratch);

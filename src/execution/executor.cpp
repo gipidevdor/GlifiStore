@@ -11589,6 +11589,9 @@ void materialize_relation(RelationPlan& plan, SubqueryScope& query, const Correl
 QueryResult execute_query(PreparedQuery& plan, SubqueryScope& query, const CorrelationRow* rows,
                           bool independent_join_operand = false, PagedJoinRows* destination = nullptr);
 
+[[nodiscard]] bool try_projected_join_range(const PreparedQuery& plan, SubqueryScope& query,
+                                            std::optional<PagedJoinRows>& destination_owner);
+
 void build_dependent_join(RelationPlan& stage, const InputRows& first, SubqueryScope& query,
                           const CorrelationRow* rows, PagedJoinRows* output = nullptr);
 
@@ -11609,8 +11612,10 @@ const PagedJoinRows& paged_join_operand(RelationPlan& operand, SubqueryScope& qu
     owner.emplace(width, kMaxQueryBytes, kMaxQueryRows, &query.paged_join->resident_budget(), std::nullopt, 0,
                   nullptr, PagedJoinRows::Access::indexed, dense);
     if (operand.derived) {
-        static_cast<void>(
-            execute_query(*operand.derived, query, rows, !rows && !operand.source.lateral, &*owner));
+        const bool independent = !rows && !operand.source.lateral;
+        if (!independent || !try_projected_join_range(*operand.derived, query, owner)) {
+            static_cast<void>(execute_query(*operand.derived, query, rows, independent, &*owner));
+        }
     } else {
         materialize_paged_join(operand, query, rows, &*owner, nullptr, fold);
     }
@@ -11686,20 +11691,31 @@ void materialize_paged_join(RelationPlan& stage, SubqueryScope& query, const Cor
     return true;
 }
 
-/// Normalize a bounded signed interval without arithmetic at an excluded extreme.
+/// Normalize signed endpoints without arithmetic at an excluded extreme.
 [[nodiscard]] std::optional<PagedTableCursor::DenseBigintRange>
-bounded_dense_bigint_range(std::size_t column, const RangeEndpoints<std::int64_t>& bounds,
-                           bool lower_inclusive, bool upper_inclusive) noexcept {
+normalized_dense_bigint_range(std::size_t column, const RangeEndpoints<std::int64_t>& bounds,
+                              bool lower_inclusive, bool upper_inclusive) noexcept {
     if ((!lower_inclusive && bounds.lower == std::numeric_limits<std::int64_t>::max()) ||
         (!upper_inclusive && bounds.upper == std::numeric_limits<std::int64_t>::min())) {
         return std::nullopt;
     }
     const auto lower = bounds.lower + (lower_inclusive ? 0 : 1);
     const auto upper = bounds.upper - (upper_inclusive ? 0 : 1);
-    if (lower > upper || bigint_key_distance(lower, upper) >= PagedJoinRangeCache::kMaxRows) {
+    if (lower > upper) {
         return std::nullopt;
     }
     return PagedTableCursor::DenseBigintRange{column, lower, upper};
+}
+
+/// The selected-row cache and direct reread retain their original bounded key span.
+[[nodiscard]] std::optional<PagedTableCursor::DenseBigintRange>
+bounded_dense_bigint_range(std::size_t column, const RangeEndpoints<std::int64_t>& bounds,
+                           bool lower_inclusive, bool upper_inclusive) noexcept {
+    const auto range = normalized_dense_bigint_range(column, bounds, lower_inclusive, upper_inclusive);
+    if (!range || bigint_key_distance(range->lower, range->upper) >= PagedJoinRangeCache::kMaxRows) {
+        return std::nullopt;
+    }
+    return range;
 }
 
 [[nodiscard]] bool map_retained_join_lanes(std::span<const std::size_t> retained,
@@ -11878,31 +11894,34 @@ bounded_dense_bigint_range(std::size_t column, const RangeEndpoints<std::int64_t
 /// Validate the same inline carriers and retain complete cells only for a matching monotone range.
 [[nodiscard]] bool collect_complete_join_range(PagedTableCursor& cursor,
                                                const PagedTableCursor::DenseBigintRange& range,
-                                               std::span<const SelectProjection> projections,
-                                               PagedJoinRows& candidates, PagedJoinRange& retained) {
+                                               PagedJoinRange& retained,
+                                               std::invocable<std::span<std::int64_t>> auto&& read) {
     using Step = PagedTableCursor::DenseBigintStep;
     std::array<std::int64_t, storage::paged::kMaxInlineBigintRowColumns> scratch{};
     const auto cells = std::span{scratch}.first(retained.projections.size());
+    const auto primary = std::ranges::lower_bound(retained.projections, range.column);
+    assert(primary != retained.projections.end() && *primary == range.column);
+    const auto key_slot = static_cast<std::size_t>(primary - retained.projections.begin());
+    try {
+        const auto count = static_cast<std::size_t>(bigint_key_distance(range.lower, range.upper)) + 1;
+        retained.values.reserve(count * cells.size());
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
     std::int64_t previous = 0;
     const auto consolidated = cursor.consolidated_rows();
     for (;;) {
-        const auto step = checked_result(cursor.next_dense_bigints(cells, range));
+        const auto step = checked_result(read(cells));
         if (step == Step::end) {
             return true;
         }
-        const auto key = cells[range.column];
+        const auto key = cells[key_slot];
         if ((retained.live != 0 && key <= previous) || (consolidated != 0 && retained.live == consolidated)) {
             return false;
         }
         previous = key;
         ++retained.live;
         if (step == Step::selected) {
-            Row projected;
-            projected.values.reserve(projections.size());
-            for (const auto& projection : projections) {
-                projected.values.emplace_back(cells[projection.column]);
-            }
-            candidates.append(std::move(projected));
             assert(cells.size() <= retained.values.capacity() - retained.values.size());
             retained.values.insert(retained.values.end(), cells.begin(), cells.end());
         }
@@ -11910,7 +11929,10 @@ bounded_dense_bigint_range(std::size_t column, const RangeEndpoints<std::int64_t
 }
 
 /// Verify an eligible independent range on projected page lanes and transfer only its retained rows.
-bool try_projected_join_range(const PreparedQuery& plan, SubqueryScope& query, PagedJoinRows& destination) {
+bool try_projected_join_range(const PreparedQuery& plan, SubqueryScope& query,
+                              std::optional<PagedJoinRows>& destination_owner) {
+    assert(destination_owner && destination_owner->size() == 0);
+    auto& destination = *destination_owner;
     const auto& prepared = plan.prepared;
     const auto& statement = plan.statement();
     const auto& table = *plan.table;
@@ -12009,15 +12031,41 @@ bool try_projected_join_range(const PreparedQuery& plan, SubqueryScope& query, P
         }
         auto retained = prepare_complete_join_range(*cursor, name, epoch, *range, *bounds, *narrow, width, {},
                                                     lanes.size() == cursor->schema().columns.size());
+        bool projected_range = false;
+        if (!retained && cursor->schema().columns.size() <= PagedTableCursor::kMaxDenseRangeColumns) {
+            retained = prepare_complete_join_range(*cursor, name, epoch, *range, *bounds, *narrow, width,
+                                                   lanes, true);
+            projected_range = retained.has_value();
+        }
         if (retained) {
-            PagedJoinRows candidates{width, kMaxQueryBytes, kMaxQueryRows,
-                                     &query.paged_join->resident_budget()};
-            if (!collect_complete_join_range(*cursor, *narrow, prepared.projections, candidates, *retained) ||
-                !charge_projected_join_range(retained->live, candidates.size(), width, query.work)) {
+            std::array<std::size_t, PagedJoinRangeCache::kMaxProjections> lane_slots{};
+            const auto output_lanes = std::span{lane_slots}.first(width);
+            if (!map_retained_join_lanes(retained->projections, prepared.projections, output_lanes)) {
                 return false;
             }
-            for (std::size_t ordinal = 0; ordinal < candidates.size(); ++ordinal) {
-                destination.append(candidates.read_row(ordinal));
+            if (projected_range) {
+                if (auto admitted = cursor->prepare_projected_bigints(lanes, projection_mode); !admitted) {
+                    throw ExecutionFailure{std::move(admitted.error())};
+                }
+                if (auto admitted = cursor->prepare_projected_dense_range(*narrow); !admitted) {
+                    throw ExecutionFailure{std::move(admitted.error())};
+                }
+            }
+            const auto collected =
+                projected_range
+                    ? collect_complete_join_range(*cursor, *narrow, *retained,
+                                                  [&](std::span<std::int64_t> cells) {
+                                                      return cursor->next_projected_dense_range(cells);
+                                                  })
+                    : collect_complete_join_range(*cursor, *narrow, *retained,
+                                                  [&](std::span<std::int64_t> cells) {
+                                                      return cursor->next_dense_bigints(cells, *narrow);
+                                                  });
+            if (!collected ||
+                !replay_retained_join_rows(retained->values, retained->projections.size(), retained->live,
+                                           {0, retained->values.size() / retained->projections.size()},
+                                           output_lanes, query.work, destination)) {
+                return false;
             }
             cache.entries[cache.next].emplace(std::move(*retained));
             cache.next = (cache.next + 1) % PagedJoinRangeCache::kMaxEntries;
@@ -12027,7 +12075,6 @@ bool try_projected_join_range(const PreparedQuery& plan, SubqueryScope& query, P
     if (auto admitted = cursor->prepare_projected_bigints(lanes, projection_mode); !admitted) {
         throw ExecutionFailure{std::move(admitted.error())};
     }
-    cursor->observe_projected_bigint_order(range->column);
     const auto lane_for = [&](std::size_t ordinal) {
         return static_cast<std::size_t>(std::ranges::lower_bound(lanes, ordinal) - lanes.begin());
     };
@@ -12039,29 +12086,69 @@ bool try_projected_join_range(const PreparedQuery& plan, SubqueryScope& query, P
     }
     const auto limit = std::min(kMaxQueryRows, kMaxQueryCells / width);
     const auto consolidated = cursor->consolidated_rows();
-    PagedJoinRows candidates{width, kMaxQueryBytes, kMaxQueryRows, &query.paged_join->resident_budget()};
+    const bool dense = destination.stores_dense_rows();
+    PagedJoinRows candidates{width,         kMaxQueryBytes,
+                             kMaxQueryRows, &query.paged_join->resident_budget(),
+                             std::nullopt,  0,
+                             nullptr,       PagedJoinRows::Access::indexed,
+                             dense};
+    std::vector<std::int64_t> projected(dense ? width : 0);
     std::size_t live = 0;
     std::optional<std::int64_t> previous;
-    Row scratch;
-    while (checked_result(cursor->next_projected_bigints_into(scratch))) {
+    const auto accept = [&](std::int64_t key, bool selected,
+                            const std::invocable<std::size_t> auto& read_cell) {
         ++live;
-        const auto key = std::get<std::int64_t>(scratch.values[key_lane]);
         if ((previous && key <= *previous) || (consolidated != 0 && live > consolidated)) {
             return false;
         }
         previous = key;
-        if (!range->matches_bigint(key, *bounds)) {
-            continue;
+        if (!selected) {
+            return true;
         }
         if (candidates.size() == limit) {
             return false;
         }
-        Row projected;
-        projected.values.reserve(width);
-        for (const auto lane : output_lanes) {
-            projected.values.push_back(scratch.values[lane]);
+        if (dense) {
+            std::ranges::transform(output_lanes, projected.begin(), read_cell);
+            candidates.append_dense(std::span<const std::int64_t>{projected});
+        } else {
+            Row row;
+            row.values.reserve(width);
+            for (const auto lane : output_lanes) {
+                row.values.emplace_back(read_cell(lane));
+            }
+            candidates.append(std::move(row));
         }
-        candidates.append(std::move(projected));
+        return true;
+    };
+    const auto normalized =
+        normalized_dense_bigint_range(range->column, *bounds, range->lower_inclusive, range->upper_inclusive);
+    if (normalized && cursor->schema().columns.size() <= PagedTableCursor::kMaxDenseRangeColumns) {
+        if (auto admitted = cursor->prepare_projected_dense_range(*normalized); !admitted) {
+            throw ExecutionFailure{std::move(admitted.error())};
+        }
+        std::array<std::int64_t, PagedTableCursor::kMaxDenseRangeColumns> scratch{};
+        const auto cells = std::span{scratch}.first(lanes.size());
+        const auto read_cell = [&](std::size_t lane) { return cells[lane]; };
+        for (;;) {
+            const auto next = checked_result(cursor->next_projected_dense_range(cells));
+            if (next == PagedTableCursor::DenseBigintStep::end) {
+                break;
+            }
+            if (!accept(cells[key_lane], next == PagedTableCursor::DenseBigintStep::selected, read_cell)) {
+                return false;
+            }
+        }
+    } else {
+        cursor->observe_projected_bigint_order(range->column);
+        Row scratch;
+        const auto read_cell = [&](std::size_t lane) { return std::get<std::int64_t>(scratch.values[lane]); };
+        while (checked_result(cursor->next_projected_bigints_into(scratch))) {
+            const auto key = read_cell(key_lane);
+            if (!accept(key, range->matches_bigint(key, *bounds), read_cell)) {
+                return false;
+            }
+        }
     }
     if (!charge_projected_join_range(live, candidates.size(), width, query.work)) {
         return false;
@@ -12089,21 +12176,20 @@ bool try_projected_join_range(const PreparedQuery& plan, SubqueryScope& query, P
             for (const auto& projection : prepared.projections) {
                 retained->projections.push_back(projection.column);
             }
-            retained->values.reserve(candidates.size() * width);
+            retained->values.resize(candidates.size() * width);
         } catch (const std::bad_alloc&) {
             // Optional reuse does not change ordinary result admission.
             retained.reset();
         }
     }
-    for (std::size_t ordinal = 0; ordinal < candidates.size(); ++ordinal) {
-        auto row = candidates.read_row(ordinal);
-        if (retained) {
-            for (const auto& cell : row.values) {
-                retained->values.push_back(std::get<std::int64_t>(cell));
-            }
+    if (retained) {
+        for (std::size_t ordinal = 0; ordinal < candidates.size(); ++ordinal) {
+            candidates.copy_bigints(ordinal, std::span{retained->values}.subspan(ordinal * width, width));
         }
-        destination.append(std::move(row));
     }
+    // The independently prepared destination has no borrower until this operand returns.
+    static_assert(std::is_nothrow_move_constructible_v<PagedJoinRows>);
+    destination_owner.emplace(std::move(candidates));
     if (retained) {
         static_assert(std::is_nothrow_move_constructible_v<PagedJoinRange>);
         cache.entries[cache.next].emplace(std::move(*retained));
@@ -12275,10 +12361,6 @@ scan_ranked_dense_input(PagedJoinSources& sources, const std::string& name, cons
 /// Evaluate a prepared block without rebinding SQL, catalog names or column types.
 QueryResult execute_query(PreparedQuery& plan, SubqueryScope& query, const CorrelationRow* rows,
                           bool independent_join_operand, PagedJoinRows* destination) {
-    if (query.paged_join && independent_join_operand && destination &&
-        try_projected_join_range(plan, query, *destination)) {
-        return {};
-    }
     const ActiveCorrelation active(plan.prepared.bindings, rows);
     std::optional<PagedJoinRows> paged_input;
     std::optional<PrivateJoinRows> private_input;
@@ -13715,9 +13797,9 @@ void collect_paged_group_counts(std::span<const std::size_t> columns, bool unary
 
 /// Derive compact coordinates from the already admitted expression and projection inputs.
 bool prepare_paged_lanes(PagedTableCursor& cursor, const sql::Select& statement, Table& table,
-                         PreparedSelect& prepared) {
+                         PreparedSelect& prepared, bool narrow_ordered) {
     using Projection = PagedTableCursor::BigintProjection;
-    const auto mode = prepared.group_query || !prepared.group_indices.empty()
+    const auto mode = prepared.group_query || !prepared.group_indices.empty() || narrow_ordered
                           ? Projection::include_row_records
                           : Projection::segment_only;
     if (!cursor.supports_projected_bigints(mode)) {
@@ -14130,9 +14212,17 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
         const auto grouping_column =
             prepared.group_indices.size() == 1 ? std::optional{prepared.group_indices.front()} : std::nullopt;
         const bool terminal_count = counts_query_without_rows(statement, prepared);
+        const auto ordered_narrow =
+            ordered_key
+                ? bounded_dense_bigint_range(ordered_key->primary,
+                                             RangeEndpoints{ordered_key->lower, ordered_key->upper},
+                                             ordered_key->lower_inclusive, ordered_key->upper_inclusive)
+                : std::nullopt;
+        const bool typed_ordered_range =
+            ordered_narrow && table.columns.size() <= PagedTableCursor::kMaxDenseRangeColumns;
         const bool projected = !point && !pair_point && !terminal_count &&
-                               prepare_paged_lanes(cursor, statement, table, prepared);
-        if (projected && ordered_key) {
+                               prepare_paged_lanes(cursor, statement, table, prepared, typed_ordered_range);
+        if (projected && ordered_key && !typed_ordered_range) {
             cursor.observe_projected_bigint_order(ordered_key->primary);
         }
         if (projected && bigint) {
@@ -14508,8 +14598,7 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                 const InputRows input{std::span<const Row>{&row, 1}};
                 append(Evaluation{&table, &input, parameters, nullptr, &work, 0, &prepared.bindings});
             };
-            const auto narrow =
-                bounded_dense_bigint_range(key.primary, bounds, key.lower_inclusive, key.upper_inclusive);
+            const auto& narrow = ordered_narrow;
             const auto bind_monotone = [&] {
                 std::optional<PagedOrderedRange::Monotone> monotone;
                 if (pending && !key.descending && key.offset == 0 && !key.fetch) {
@@ -14560,28 +14649,24 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                 return true;
             };
             if (!try_constructed_window()) {
-                if (projected) {
-                    scan(
-                        [&](const Evaluation& evaluation, std::size_t) {
-                            append(evaluation);
-                            return remaining != std::uint64_t{0};
-                        },
-                        true);
-                } else {
-                    constexpr std::size_t kMinSelectiveColumns = 8;
-                    if (narrow && cells.size() >= kMinSelectiveColumns) {
-                        using Step = PagedTableCursor::DenseBigintStep;
+                constexpr std::size_t kMinSelectiveColumns = 8;
+                if (narrow && (typed_ordered_range || (!projected && cells.size() >= kMinSelectiveColumns))) {
+                    using Step = PagedTableCursor::DenseBigintStep;
+                    const auto key_slot = projected
+                                              ? find_column(table, cursor.schema().columns[key.primary].name)
+                                              : key.primary;
+                    const auto scan_range = [&](const auto& read_range) {
                         auto monotone = bind_monotone();
                         std::int64_t previous = 0;
                         const auto consolidated = cursor.consolidated_rows();
                         for (;;) {
-                            const auto step = checked_result(cursor.next_dense_bigints(cells, *narrow));
+                            const auto step = checked_result(read_range());
                             if (step == Step::end) {
                                 break;
                             }
                             consume_work(work, BoundSelectRange::kWork);
                             if (monotone) {
-                                const auto value = cells[key.primary];
+                                const auto value = cells[key_slot];
                                 if ((monotone->live != 0 && value <= previous) ||
                                     (consolidated != 0 && monotone->live == consolidated)) {
                                     monotone.reset();
@@ -14597,12 +14682,27 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                         if (monotone) {
                             pending->monotone = std::move(monotone);
                         }
+                    };
+                    if (projected) {
+                        if (auto admitted = cursor.prepare_projected_dense_range(*narrow); !admitted) {
+                            throw ExecutionFailure{std::move(admitted.error())};
+                        }
+                        scan_range([&] { return cursor.next_projected_dense_range(cells); });
                     } else {
-                        while (checked_result(cursor.next_dense_bigints(cells))) {
-                            consume_work(work, BoundSelectRange::kWork);
-                            if (range.matches_bigint(cells[key.primary], bounds)) {
-                                project();
-                            }
+                        scan_range([&] { return cursor.next_dense_bigints(cells, *narrow); });
+                    }
+                } else if (projected) {
+                    scan(
+                        [&](const Evaluation& evaluation, std::size_t) {
+                            append(evaluation);
+                            return remaining != std::uint64_t{0};
+                        },
+                        true);
+                } else {
+                    while (checked_result(cursor.next_dense_bigints(cells))) {
+                        consume_work(work, BoundSelectRange::kWork);
+                        if (range.matches_bigint(cells[key.primary], bounds)) {
+                            project();
                         }
                     }
                 }
@@ -15939,6 +16039,128 @@ Result<std::optional<PagedPointDelete>> prepare_paged_point_delete(const PagedDm
     // A checked fixed-width equality has no fallible per-row coercion or secondary work.
     // Every ordinary comparison is still charged, for either a hit or a miss.
     consume_work(work, source.rows * kComparisonPredicateWork);
+    if (parameter_count != parameters.size()) {
+        fail("SQL parameter count mismatch");
+    }
+    return result;
+} catch (ExecutionFailure& failure) {
+
+    return std::unexpected(std::move(failure.error));
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+namespace {
+
+bool dense_pair_mutation_schema(const storage::paged::SchemaDefinition& schema) noexcept {
+    return schema.columns.size() <= kMaxPagedPrimaryPointColumns &&
+           std::ranges::all_of(schema.columns, ColumnSegment::stores_dense_bigints) &&
+           storage::paged::bigint_pair_index_binding(1, 1, schema.columns, schema.primary_key_columns)
+               .has_value();
+}
+
+} // namespace
+
+bool admits_paged_pair_point(const storage::paged::SchemaDefinition& schema, const sql::Expr& predicate,
+                             std::span<const Value> parameters) {
+    if (!dense_pair_mutation_schema(schema)) {
+        return false;
+    }
+    Table table;
+    table.columns = schema.columns;
+    table.primary_key_columns = schema.primary_key_columns;
+    return bind_composite_point_key(table, predicate, parameters, true).has_value();
+}
+
+Result<std::optional<PagedPairPointMutation>>
+prepare_paged_pair_point_mutation(const PagedDmlTable& source, const sql::Statement& statement,
+                                  std::span<const Value> parameters, const PagedDmlPairProbe& probe) try {
+    const auto* update = std::get_if<sql::Update>(&statement);
+    const auto* erase = std::get_if<sql::Delete>(&statement);
+    if ((!update && !erase) || !probe || source.rows > kMaxRows || source.rows > source.row_id_high_water ||
+        source.base_rows != 0 || source.physical_segment || !dense_pair_mutation_schema(source.schema)) {
+        return std::nullopt;
+    }
+    Table table;
+    table.columns = source.schema.columns;
+    table.primary_key_columns = source.schema.primary_key_columns;
+    const auto& predicate = update ? update->where : erase->where;
+    const auto bound = bind_composite_point_key(table, predicate, parameters, true);
+    if (!bound || bound->degree != 2 || source.rows > kStatementWorkBudget / bound->work()) {
+        return std::nullopt;
+    }
+    for (const auto& parameter : parameters) {
+        validate_value(parameter);
+    }
+    std::size_t parameter_count = 0;
+    ExpressionBindings bindings;
+    std::vector<std::size_t> columns;
+    if (update) {
+        bind_update(*update, table, parameters, parameter_count, bindings,
+                    [&](std::size_t column) { columns.push_back(column); });
+    } else {
+        bind_predicate(predicate, table, parameters, parameter_count, bindings);
+    }
+    auto work = kStatementWorkBudget;
+    consume_work(work, source.rows * bound->work());
+    // The total fixed assignment charge must fit before the selected row can move ahead
+    // of the ordinary encounter suffix. All actual assignment failures retain their order.
+    if (update && !fixed_bigint_update_work(*update, parameters, work)) {
+        return std::nullopt;
+    }
+    PagedPairPointMutation result;
+    const auto* first = std::get_if<std::int64_t>(bound->components[0]);
+    const auto* second = std::get_if<std::int64_t>(bound->components[1]);
+    if (source.rows != 0 && first && second) {
+        const auto key = std::array{*first, *second};
+        auto found = probe(key);
+        if (!found) {
+            // Replay the ordinary iterator on a failed optional physical probe.
+            return std::nullopt;
+        }
+        if (*found) {
+            auto& row = **found;
+            const auto& ordinals = table.primary_key_columns;
+            if (row.id == 0 || row.id > source.row_id_high_water ||
+                row.values.values.size() != table.columns.size() ||
+                !std::ranges::all_of(
+                    row.values.values,
+                    [](const Value& value) { return std::holds_alternative<std::int64_t>(value); }) ||
+                std::get<std::int64_t>(row.values.values[ordinals[0]]) != key[0] ||
+                std::get<std::int64_t>(row.values.values[ordinals[1]]) != key[1]) {
+                return std::nullopt;
+            }
+            result.row_id = row.id;
+            result.original_key = key;
+            if (update) {
+                const InputRows input{std::span<const Row>{&row.values, 1}};
+                const Evaluation context{&table, &input, parameters, nullptr, &work, 0, &bindings};
+                auto text_budget = kMaxStatementTextBytes;
+                std::vector<Value> replacements;
+                replacements.reserve(columns.size());
+                for (std::size_t index = 0; index < columns.size(); ++index) {
+                    replacements.push_back(evaluate_update_value(
+                        update->assignments[index], table.columns[columns[index]], context, text_budget));
+                }
+                for (std::size_t index = 0; index < columns.size(); ++index) {
+                    row.values.values[columns[index]] = std::move(replacements[index]);
+                }
+                const auto next = std::array{std::get<std::int64_t>(row.values.values[ordinals[0]]),
+                                             std::get<std::int64_t>(row.values.values[ordinals[1]])};
+                if (next != key) {
+                    const auto duplicate = probe(next);
+                    if (!duplicate) {
+                        return std::nullopt;
+                    }
+                    if (*duplicate) {
+                        fail("duplicate PRIMARY KEY", ErrorCode::constraint);
+                    }
+                }
+                result.replacement.emplace(std::move(row));
+            }
+        }
+    }
     if (parameter_count != parameters.size()) {
         fail("SQL parameter count mismatch");
     }

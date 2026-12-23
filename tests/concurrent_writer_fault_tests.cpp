@@ -690,7 +690,7 @@ void point_append_commit(const glifistore::test::ScratchDirectory& scratch) {
                                 (successful ? "append" : "append-" + std::to_string(trace.target)));
         const auto path = fixture.path / "database.gsdb";
         {
-            const auto database = take(Database::open(path));
+            const auto database = take(Database::open(path, {.enable_small_deferred_commit = false}));
             take(database.execute("CREATE TABLE items (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
             take(database.execute("INSERT INTO items VALUES (-2, 22), (-1, 24)"));
             auto writer = take(database.begin_transaction());
@@ -755,7 +755,7 @@ void structural_batch_fault(const glifistore::test::ScratchDirectory& scratch) {
                          {Value{5}, Value{50}},
                          {Value{8}, Value{80}}};
     {
-        const auto db = take(Database::open(path));
+        const auto db = take(Database::open(path, {.enable_small_deferred_commit = false}));
         take(db.execute("CREATE TABLE items (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
         take(db.execute("INSERT INTO items VALUES (1,10),(2,20),(3,30),(4,40),(5,50)"));
     }
@@ -773,7 +773,7 @@ void structural_batch_fault(const glifistore::test::ScratchDirectory& scratch) {
     };
     const auto original = inspect(1);
     {
-        const auto db = take(Database::open(path));
+        const auto db = take(Database::open(path, {.enable_small_deferred_commit = false}));
         auto pinned = take(db.begin_transaction());
         auto edit = take(db.begin_transaction());
         take(edit.execute("UPDATE items SET amount = 41 WHERE id = 4"));
@@ -831,7 +831,7 @@ void keyless_paged_append_commit(const glifistore::test::ScratchDirectory& scrat
     auto target = base;
     target.insert(target.end(), {{Value{2}, Value{wide}}, {Value{3}, Value{wide}}, {Value{4}, Value{wide}}});
     {
-        const auto db = take(Database::open(path));
+        const auto db = take(Database::open(path, {.enable_small_deferred_commit = false}));
         take(db.execute("CREATE TABLE notes (id BIGINT NOT NULL, payload TEXT) STORAGE ROW"));
         take(db.execute("INSERT INTO notes VALUES (1, 'base')"));
     }
@@ -858,7 +858,7 @@ void keyless_paged_append_commit(const glifistore::test::ScratchDirectory& scrat
     const auto original = inspect(1);
     {
         // The reopened native descriptor names the final main path for the home-write cut.
-        const auto db = take(Database::open(path));
+        const auto db = take(Database::open(path, {.enable_small_deferred_commit = false}));
         auto pinned = take(db.begin_transaction());
         const auto main_before = bytes(path);
         const auto wal_before = bytes(wal);
@@ -947,7 +947,7 @@ void column_overlay_commit(const glifistore::test::ScratchDirectory& scratch) {
     auto base_wal = base_path;
     base_wal += ".wal";
     {
-        const auto database = take(Database::open(base_path));
+        const auto database = take(Database::open(base_path, {.enable_small_deferred_commit = false}));
         take(database.execute("CREATE TABLE cells (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL, "
                               "previous BIGINT NOT NULL) STORAGE COLUMN"));
         take(database.execute("INSERT INTO cells VALUES (-2, 22, -22), (5, 24, -24), (20, 26, -26)"));
@@ -979,7 +979,7 @@ void column_overlay_commit(const glifistore::test::ScratchDirectory& scratch) {
         require(std::filesystem::copy_file(base_path, path), "copy the same durable base for every cut");
         require(std::filesystem::copy_file(base_wal, wal), "copy the matching empty WAL for every cut");
         {
-            const auto database = take(Database::open(path));
+            const auto database = take(Database::open(path, {.enable_small_deferred_commit = false}));
             auto pinned = take(database.begin_transaction());
             auto writer = take(database.begin_transaction());
             require(take(writer.execute("UPDATE cells SET amount = previous, previous = amount WHERE id = 5"))
@@ -1233,7 +1233,7 @@ void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirecto
     const Directory fixture(scratch.path() / (mixed ? "typed-paged-consolidation" : "paged-consolidation"));
     const auto path = fixture.path / "database.gsdb";
     constexpr std::int64_t rows = 769; // Three full BIGINT column blocks and a partial tail.
-    const DatabaseOptions options{.enable_paged_consolidation = true};
+    const DatabaseOptions options{.enable_paged_consolidation = true, .enable_small_deferred_commit = false};
 
     const auto count = [](auto& owner, std::string_view table) {
         return take(owner.query("SELECT COUNT(*) FROM " + std::string(table))).rows.at(0).values.at(0);
@@ -1342,7 +1342,7 @@ void run_retained_placement_fault(const glifistore::test::ScratchDirectory& scra
     const std::string payload(50'000, 'p');
     const Rows expected{{Value{1}, payload}, {Value{2}, Value{std::string{"tail"}}}};
     {
-        const auto db = take(Database::open(path));
+        const auto db = take(Database::open(path, {.enable_small_deferred_commit = false}));
         take(db.execute("CREATE TABLE retained (id BIGINT PRIMARY KEY NOT NULL, payload TEXT NOT NULL) "
                         "STORAGE HYBRID"));
         take(db.execute("INSERT INTO retained VALUES (1, ?), (2, 'tail')", payload));
@@ -1354,7 +1354,7 @@ void run_retained_placement_fault(const glifistore::test::ScratchDirectory& scra
     };
     const auto [before, previous] = inspect();
     {
-        const auto db = take(Database::open(path));
+        const auto db = take(Database::open(path, {.enable_small_deferred_commit = false}));
         auto pinned = take(db.begin_transaction());
         require(query_rows(pinned, "retained", "id, payload") == expected,
                 "the checked predecessor exposes its original overflow before publication");
@@ -1552,7 +1552,7 @@ void run_durable_read_overlap(const glifistore::test::ScratchDirectory& scratch,
     current_case = std::string(scenario.name);
     const Directory fixture(scratch.path() / scenario.name);
     const auto path = fixture.path / "database.gsdb";
-    const DatabaseOptions options{.max_workers = 2};
+    const DatabaseOptions options{.max_workers = 2, .enable_small_deferred_commit = false};
     {
         const auto db = take(Database::open(path, options));
         take(db.execute(scenario.consolidated
@@ -1892,11 +1892,16 @@ void bounded_group_commit(const glifistore::test::ScratchDirectory& scratch) {
         std::string_view name;
         Cut cut;
         bool cow;
+        bool automatic = false;
     };
 
-    constexpr std::array cases{Scenario{"ordinary", Cut::none, false}, Scenario{"cow", Cut::none, true},
+    constexpr std::array cases{Scenario{"ordinary", Cut::none, false},
+                               Scenario{"cow", Cut::none, true},
                                Scenario{"wal-cut", Cut::wal_write, false},
-                               Scenario{"main-cut", Cut::main_sync, false}};
+                               Scenario{"main-cut", Cut::main_sync, false},
+                               Scenario{"auto-ordinary", Cut::none, false, true},
+                               Scenario{"auto-wal-cut", Cut::wal_write, false, true},
+                               Scenario{"auto-main-cut", Cut::main_sync, false, true}};
     for (const auto& scenario : cases) {
         const auto cut = scenario.cut;
         current_case = "group publication " + std::string(scenario.name);
@@ -1925,8 +1930,10 @@ void bounded_group_commit(const glifistore::test::ScratchDirectory& scratch) {
             target.back()[1] = Value{std::get<std::int64_t>(original.back()[1]) + 1};
         }
         {
-            const auto db = take(Database::open(
-                path, {.max_workers = 1, .enable_cow_commit = scenario.cow, .enable_group_commit = true}));
+            const auto db = take(Database::open(path, {.max_workers = 1,
+                                                       .enable_cow_commit = scenario.cow,
+                                                       .enable_group_commit = !scenario.automatic,
+                                                       .enable_small_deferred_commit = false}));
             auto pinned = take(db.begin_transaction());
             std::vector<Transaction> transactions;
             transactions.reserve(capacity);
@@ -2009,6 +2016,71 @@ void bounded_group_commit(const glifistore::test::ScratchDirectory& scratch) {
     }
 }
 
+/// A prospective registration is bounded and disappears with the disqualified private history.
+void automatic_group_registration(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace group = detail::group_commit_testing;
+    current_case = "automatic group registration lifetime and capacity";
+    const auto path = scratch.path() / "automatic-group-registration.gsdb";
+    const auto db = take(Database::open(path, {.max_workers = 1}));
+    take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+    constexpr std::string_view update = "UPDATE edits SET amount = amount + 1 WHERE id = ?";
+    constexpr auto capacity = detail::kMaxGroupCommitRegistrations;
+    for (std::uint32_t key = 1; key <= capacity + 2; ++key) {
+        take(db.execute("INSERT INTO edits VALUES (?, ?)", static_cast<std::int64_t>(key),
+                        static_cast<std::int64_t>(key * 10)));
+    }
+    std::size_t queued = 0;
+    group::Observer event{&queued, [](void* count) noexcept { ++*static_cast<std::size_t*>(count); },
+                          nullptr};
+    const group::ObserverScope scope(event);
+    // Read-only, failed and abandoned prospective histories cannot make the single writer wait.
+    auto read_only = take(db.begin_transaction());
+    take(read_only.query("SELECT amount FROM edits WHERE id = 1"));
+    auto disqualified = take(db.begin_transaction());
+    take(disqualified.execute(update, std::int64_t{1}));
+    take(disqualified.query("SELECT amount FROM edits WHERE id = 1"));
+    auto rejected = take(db.begin_transaction());
+    take(rejected.execute(update, std::int64_t{2}));
+    const auto bad = rejected.execute("UPDATE edits SET missing = 1 WHERE id = 2");
+    require(!bad, "a rejected database-dependent statement closes the bounded history");
+    auto abandoned = take(db.begin_transaction());
+    take(abandoned.execute(update, std::int64_t{3}));
+    abandoned.rollback();
+    auto single = take(db.begin_transaction());
+    take(single.execute(update, std::int64_t{4}));
+    success(single.commit());
+    require(queued == 0, "single writer avoids collection despite inactive potential owners");
+    disqualified.rollback();
+    rejected.rollback();
+    read_only.rollback();
+
+    std::vector<Transaction> held;
+    held.reserve(capacity);
+    for (std::uint32_t key = 1; key <= capacity; ++key) {
+        auto member = take(db.begin_transaction());
+        take(member.execute(update, static_cast<std::int64_t>(key)));
+        held.push_back(std::move(member));
+    }
+    auto overflow = take(db.begin_transaction());
+    take(overflow.execute(update, static_cast<std::int64_t>(capacity + 1)));
+    success(overflow.commit());
+    require(queued == 0, "a full prospective registration count declines the extra hint");
+    held.clear();
+    auto after = take(db.begin_transaction());
+    take(after.execute(update, static_cast<std::int64_t>(capacity + 2)));
+    success(after.commit());
+    require(queued == 0, "destroying every private owner releases the complete count");
+    const auto rows = take(db.query("SELECT id, amount FROM edits ORDER BY id"));
+    require(rows.rows.size() == capacity + 2, "registration does not change relation cardinality");
+    for (std::uint32_t index = 0; index < capacity + 2; ++index) {
+        const auto key = static_cast<std::int64_t>(index + 1);
+        const auto changed = key == 4 || index >= capacity;
+        require(rows.rows[index].values == std::vector<Value>{Value{key}, Value{key * 10 + changed}},
+                "only committed private histories change their exact cells");
+    }
+}
+
 /// Independent exact-hit histories across tables share a single catalog/root publication.
 void multi_table_group_commit(const glifistore::test::ScratchDirectory& scratch) {
     using namespace glifistore;
@@ -2040,7 +2112,9 @@ void multi_table_group_commit(const glifistore::test::ScratchDirectory& scratch)
             return take(file->anchor()).generation;
         }();
         {
-            const auto db = take(Database::open(path, {.max_workers = 1, .enable_group_commit = true}));
+            const auto db = take(Database::open(
+                path,
+                {.max_workers = 1, .enable_group_commit = true, .enable_small_deferred_commit = false}));
             auto pinned = take(db.begin_transaction());
             auto left = take(db.begin_transaction());
             auto right = take(db.begin_transaction());
@@ -2135,7 +2209,9 @@ void structural_group_commit(const glifistore::test::ScratchDirectory& scratch) 
             return take(file->anchor()).generation;
         }();
         {
-            const auto db = take(Database::open(path, {.max_workers = 1, .enable_group_commit = true}));
+            const auto db = take(Database::open(
+                path,
+                {.max_workers = 1, .enable_group_commit = true, .enable_small_deferred_commit = false}));
             auto pinned = take(db.begin_transaction());
             auto first = take(db.begin_transaction());
             auto second = take(db.begin_transaction());
@@ -2363,6 +2439,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--group-commit") {
             cold_catalog_census(scratch);
             bounded_group_commit(scratch);
+            automatic_group_registration(scratch);
             multi_table_group_commit(scratch);
             structural_group_commit(scratch);
             autocommit_erasure_group(scratch);

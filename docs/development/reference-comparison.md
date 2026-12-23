@@ -32,6 +32,13 @@ Only optimized, uninstrumented samples are eligible for performance review.
 Review retained compile commands, configuration and source identity before
 accepting measurements; compiler indicators cannot detect every toolchain flag.
 
+The historical standalone point and bulk comparison explicitly disables
+automatic small deferred commits on its native file owner. Its native commit
+indicator therefore retains the original immediate redo-retirement boundary.
+The public database API defaults to bounded automatic small deferred commits
+on eligible writes. The comprehensive comparison accounts for the complete
+checkpoint boundary under that default through its own versioned measurements.
+
 ## Scale comparison
 
 With the optional comparison enabled, explicitly build `glifistore_reference_scale`
@@ -60,13 +67,105 @@ to request the opt-in fixed-width route. The record includes
 handles unsupported shapes. Add `--one-worker` for a single-participant control
 within that opt-in profile.
 
+## Adaptive group admission, checked census and projected JOIN ownership
+
+The [native qualification record](../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/README.md)
+and [complete 887-observation report](../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/results.md)
+retain 355 ordinary system measurements across 25 profiles, 524 dedicated
+observations and eight additional alternating 1-GiB diagnostic observations
+on the same Apple arm64 host, comparing exact native predecessor and
+candidate sources. The four dedicated campaigns measure durable
+concurrency, broad and narrow JOINs, reopened and retained-checkpoint compound
+keys, and immutable row-page reclamation. The native source manifests, link
+identities and complete exact result oracles are retained.
+
+| Ordinary system indicator and boundary | Prior delta | Candidate delta | Prior consolidated | Candidate consolidated | External reference |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SQL load, 1M × 30 (rows/s) | 352,527 | 352,874 | 355,434 | 349,578 | 311,406 |
+| Complete durable load, 1M × 30 (rows/s), consolidation included when requested | 297,699 | 296,120 | 225,018 | 222,627 | 300,798 |
+| Commit and checkpoint, 1M × 30 (ms) | 548.887 | 543.141 | 526.374 | 526.581 | 114.117 |
+| Peak process RSS, 1M × 30 (MiB) | 15.047 | 15.172 | 15.703 | 15.750 | 11.844 |
+| Main file extent, 1M × 30 (MiB) | 129.812 | 129.812 | 240.516 | 240.516 | 89.723 |
+| Reopen, 1M × 30 (ms) | 0.385 | 0.325 | 0.395 | 0.380 | 1.017 |
+| Repeated point lookup, 1M × 30 (µs) | 2.292 | 2.292 | 2.333 | 2.250 | 21.917 |
+| Eight concurrent readers, 10k rows (operations/s) | 446,050 | 440,999 | 361,008 | 366,126 | 357,448 |
+| Eight mixed clients, 10k rows (writes/s with checkpoint) | 181.22 | 195.84 | 185.61 | 183.55 | 251.92 |
+| Eight mixed clients, 10k rows (write P95, ms) | 15.077 | 14.997 | 15.062 | 15.889 | 4.158 |
+
+The ordinary partitioned 1-GiB consolidated load measures 5.369→7.949 s.
+The [four further alternating diagnostic pairs](../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/large-diagnostic-results.md)
+have a median paired ratio of 0.9949 (range 0.6378–1.0064) and identical
+median attributed writes. The initial result remains in the ordinary matrix
+and its magnitude does not recur in the diagnostic population. The ordinary
+consolidated commit cost, durable load throughput and process residency
+remain behind the reference at one million rows. The dedicated simultaneous
+writer results below measure a distinct concurrency shape.
+
+| Dedicated measured boundary | Prior | Candidate | External reference |
+| --- | ---: | ---: | ---: |
+| 100k rows, eight concurrent writers, steady, final checkpoint included | 151.6 mutations/s | 603.5 mutations/s | 235.5 mutations/s |
+| 100k rows, eight writers, independent membership edits, final checkpoint included | 118.5 mutations/s | 276.2 mutations/s | 202.8 mutations/s |
+| 100k rows, broad projected JOIN, warm delta | 83.103 ms | 45.246 ms | 30.430 ms |
+| 100k rows, broad projected JOIN, warm consolidated | 91.369 ms | 50.529 ms | 30.430 ms |
+| 1M rows, first reopened compound UPDATE preparation | 475.179 ms | 72.782 ms | — |
+| 1M rows, rolled-back compound checkpoint admission | 474.388 ms | 70.922 ms | — |
+| 999,999 × 30 rows, cold reclaim and checkpoint | 399.392 ms | 101.761 ms | — |
+| 999,999 × 30 rows, changed-table reclaim and checkpoint | 375.237 ms | 44.783 ms | — |
+
+The [240-observation writer campaign](../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/adaptive-group-results.md)
+includes individual and explicit group modes on the candidate as controls,
+one to eight simultaneous clients, and exact reopened relations. Eight
+steady clients resolve 32 bounded mutations in four main mutation
+generations without conflicts. Single-writer automatic/individual paired
+throughput ratios at 10k and 100k rows are 0.984 and 0.978, and the 100k
+single-writer stale commit P99 increases 18.6% against the previous ordinary
+default. The prospective registration may spend the existing bounded
+collection interval.
+
+The [180-observation JOIN campaign](../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/join-pipeline-results.md)
+retains four query shapes through 100k source rows, including narrow windows
+and direct projection controls. At 100k the broad shape's process-attributed
+writes fall from 105.313 to 49.094 MiB over eight calls in both layouts.
+Peak process RSS falls from 18.516/18.719 to 17.984/18.328 MiB (delta/consolidated).
+The reference measures 20.391 MiB and retains its lower broad latency.
+
+The [compound reopen](../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/pair-results.md)
+and [retained-checkpoint control](../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/pair-retained-checkpoint-results.md)
+retain 72 observations through one million rows. The cold missing-pair query
+still takes approximately 57.5 ms, versus 5.7 µs in the reference. The
+retained million-row UPDATE preparation remains approximately 97 µs, while
+the retained DELETE durable latency increases from 11.733 to 12.857 ms.
+The million-row retained-checkpoint RSS is 14.375 MiB against 14.344 MiB
+previously and attributed writes remain 219.711 MiB.
+
+The [24 reclamation observations](../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/dense-reclamation-results.md)
+and [eight small diagnostic observations](../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/dense-reclamation-small-results.md)
+verify canonical final native bytes, pinned-reader rejection and exact credit
+selection. At 999,999 rows the cold maintenance peak RSS grows from 10.36 to
+11.75 MiB and the changed-table phase from 11.73 to 13.16 MiB. The repeated
+128-row diagnostic has a paired median cold latency ratio of 1.124 and
+identical attributed writes. These storage operations compare exact native
+sources under their checkpoint contract.
+
+The dedicated timings retain their own setup, durable checkpoint, query and
+process RSS boundaries. The [reproduction script](../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/reproduction-measurements.sh)
+checks the exact source inventories before linking fresh probes and records
+new identities for reproduction. The protected host requirement remains a
+separate qualification boundary.
+
+The ordinary delta grouped JOIN control regresses at every scale. The 1k median changes 125.584→166.250 µs (paired ratio 1.324), 10k 2.647→3.054 ms (1.155), and 100k 20.279→24.105 ms (1.189, range 1.152–1.210) versus 23.534 ms for the reference. The 100k consolidated median is 22.259 ms versus 22.128 before. At 100k the complete delta analytical profile has identical attributed writes and a paired user CPU ratio of 1.058. The base-table grouped JOIN is distinct from the derived broad JOIN transfer. The cause of the recurring delta regression remains open. Ordinary mixed read P99 rises 333.125→363.625 µs in delta and 458.542→519.541 in consolidated (paired ratios 1.099/1.133). The 1k missing TEXT point P99 changes 2.791→6.250 µs and 2.417→5.583 µs, versus 7.958 µs for the reference. The full report preserves all other controls.
+
+## Automatic bounded redo, compound preparation and typed ranges
+
+The [preceding native qualification record](../../engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/README.md) and [full 759-observation report](../../engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/results.md) combine the 25-profile ordinary system matrix, automatic and explicit small redo controls, reopened and retained-checkpoint compound-key mutations through one million rows, checked typed range and JOIN probes, and eight alternating 1-GiB diagnostic observations. Complete durable retirement, acknowledgement, cold proof acquisition, warm query execution, process RSS and file extent retain distinct boundaries. The versioned concurrent benchmark contracts bind the previous immediate and current explicit checkpoint observations to their measured source. The pinned host build remains a separate protected performance admission requirement.
+
 ## Consuming bulk COW, structural erasure and projected ranges
 
-The [current native qualification record](../../engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md) and [full 765-observation report](../../engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/results.md) retain the 25-profile ordinary system matrix, bulk controls through one million rows by thirty columns, mixed primary erasure histories, reopened and canonical compound-index profiles, projected JOIN ranges and a repeated 1-GiB diagnostic. Each comparison retains its exact source, environment, operation boundary and independent oracle. The pinned host build remains a separate protected performance admission requirement.
+The [preceding native qualification record](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md) and [full 765-observation report](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/results.md) retain the 25-profile ordinary system matrix, bulk controls through one million rows by thirty columns, mixed primary erasure histories, reopened and canonical compound-index profiles, projected JOIN ranges and a repeated 1-GiB diagnostic. Each comparison retains its exact source, environment, operation boundary and independent oracle. The pinned host build remains a separate protected performance admission requirement.
 
 ## Bounded predicates, pair-index reuse and deferred retirement
 
-The [preceding native qualification record](../../engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md) and [full 621-observation report](../../engineering/evidence/native-v3-bounded-predicate-2026-12-23/results.md) retain the 25-profile ordinary matrix, dedicated bulk, primary predicate, pair-index and JOIN campaigns and four additional paired large-data diagnostics. The tested host and exact prior and candidate sources are recorded. The protected performance gate remains inconclusive; the ordinary and optional profiles retain separate measurement boundaries.
+The [preceding native qualification record](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md) and [full 621-observation report](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/results.md) retain the 25-profile ordinary matrix, dedicated bulk, primary predicate, pair-index and JOIN campaigns and four additional paired large-data diagnostics. The tested host and exact prior and candidate sources are recorded. The protected performance gate remains inconclusive; the ordinary and optional profiles retain separate measurement boundaries.
 
 
 ## Comprehensive native indicators

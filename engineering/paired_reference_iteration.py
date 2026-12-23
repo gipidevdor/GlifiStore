@@ -63,7 +63,8 @@ def attest(source, build, oracle, names):
     archive_hashes = {name: sha(build / name) for name in ARCHIVES}
     return {"revision": command(("git", "rev-parse", "HEAD"), source),
             "build": oracle["check_release"](source, build / names[0]), "binaries": identities,
-            "archives": archive_hashes, "compile_commands_sha256": sha(build / "compile_commands.json")}
+            "archives": archive_hashes, "compile_commands_sha256": sha(build / "compile_commands.json"),
+            "native_checkpoint_contract": campaign.native_checkpoint_contract(source)}
 
 
 def trial(oracle, binary, engine, workload, coords, scratch, commands):

@@ -40,6 +40,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -1582,6 +1583,179 @@ void checked_catalog_census_closure() {
     }
 }
 
+/// Same-leaf successors preserve exact typed hits and logical charges through two branch levels.
+template <bool Pair> void checked_same_leaf_census() {
+    using Key = std::conditional_t<Pair, paged::BigintPairKey, std::int64_t>;
+    using IndexEntry = std::conditional_t<Pair, paged::BigintPairIndexEntry, paged::BigintPrimaryIndexEntry>;
+    using Child = std::conditional_t<Pair, paged::BigintPairIndexChild, paged::BigintPrimaryIndexChild>;
+    enum class Scenario { complete, inverted, extra, missing, malformed_record, competing_key };
+    const test::ScratchDirectory scratch;
+    constexpr std::size_t row_count = 8;
+    const std::array columns{
+        Column{"id", SqlType::bigint, !Pair, false}, Column{"v1", SqlType::bigint, false, false},
+        Column{"v2", SqlType::bigint, false, false}, Column{"v3", SqlType::bigint, false, false},
+        Column{"v4", SqlType::bigint, false, false}, Column{"v5", SqlType::bigint, false, false},
+        Column{"v6", SqlType::bigint, false, false}, Column{"v7", SqlType::bigint, false, false}};
+    constexpr std::array<std::size_t, 2> pair_columns{1, 0};
+    constexpr std::array<std::int64_t, row_count> coordinates{-40, -30, -20, -10, 0, 10, 20, 30};
+    const auto key_at = [](std::int64_t coordinate) -> Key {
+        if constexpr (Pair) {
+            return {coordinate < 0 ? -1 : 0, coordinate};
+        } else {
+            return coordinate;
+        }
+    };
+    const paged::PrimaryIndexBinding binding{1, kSchemaVersion, SqlType::bigint, Pair ? 1U : 0U,
+                                             Pair ? std::optional{0U} : std::nullopt};
+    for (const auto scenario : {Scenario::complete, Scenario::inverted, Scenario::extra, Scenario::missing,
+                                Scenario::malformed_record, Scenario::competing_key}) {
+        Fixture fixture;
+        const auto definition =
+            schema(fixture, "same_leaf", columns, 1,
+                   Pair ? std::span<const std::size_t>{pair_columns} : std::span<const std::size_t>{});
+        const auto row_page = fixture.next();
+        std::array<std::vector<std::byte>, row_count> owned;
+        std::vector<paged::RowRecordImage> records;
+        std::vector<paged::RowDirectoryEntry> locations;
+        const auto encounter = [scenario](std::size_t ordinal) {
+            return scenario == Scenario::inverted ? row_count - ordinal - 1 : ordinal;
+        };
+        for (std::size_t row = 0; row < row_count; ++row) {
+            const auto coordinate = coordinates[encounter(row)];
+            std::array<std::int64_t, 8> values{};
+            for (std::size_t column = 0; column < values.size(); ++column) {
+                values[column] = coordinate + static_cast<std::int64_t>(column);
+            }
+            if constexpr (Pair) {
+                values[1] = key_at(coordinate)[0];
+            }
+            if (row == 1) {
+                owned[row].resize(paged::compact_bigint_row_extent(values.size()));
+                require(paged::try_encode_compact_bigint_row(values, owned[row]),
+                        "same-leaf hit checks the compact fixed carrier");
+            } else if (row == 2) {
+                values.back() = std::numeric_limits<std::int64_t>::min();
+                owned[row].resize(paged::narrow_bigint_row_extent(values.size(), true));
+                require(paged::try_encode_narrow_bigint_row(values, owned[row]) == owned[row].size(),
+                        "same-leaf hit checks the exceptional narrow carrier");
+            } else {
+                owned[row] = take(paged::encode_inline_bigint_row(values));
+            }
+            if ((row == 3 && scenario == Scenario::malformed_record) ||
+                (row + 1 == row_count && scenario == Scenario::competing_key)) {
+                owned[row][owned[row].size() - paged::kInlineBigintCellBytes] = std::byte{0};
+            }
+            records.push_back({row + 1, kGeneration, owned[row]});
+            locations.push_back({row + 1, kGeneration,
+                                 paged::RowRecordLocation{row_page, static_cast<std::uint16_t>(row + 1)}});
+        }
+        require(fixture.add(paged::encode_row_page(row_page, kDatabase, 1, kSchemaVersion, records)) ==
+                    row_page,
+                "all row carriers retain exact checked locators");
+        const auto directory =
+            fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, 1, locations));
+        std::array<Child, 4> leaves{};
+        for (std::size_t leaf = 0; leaf < leaves.size(); ++leaf) {
+            const auto first = leaf * 2;
+            std::vector<IndexEntry> entries{{key_at(coordinates[first]), encounter(first) + 1}};
+            if (leaf == 0 && scenario == Scenario::extra) {
+                entries.push_back({key_at(-35), 1});
+            }
+            if (leaf != 0 || scenario != Scenario::missing) {
+                const auto row_id =
+                    leaf == 0 && scenario == Scenario::competing_key ? 3 : encounter(first + 1) + 1;
+                entries.push_back({key_at(coordinates[first + 1]), row_id});
+            }
+            const auto image = [&] {
+                if constexpr (Pair) {
+                    return paged::encode_bigint_pair_index_leaf(fixture.next(), kDatabase, binding, entries);
+                } else {
+                    return paged::encode_bigint_primary_index_leaf(fixture.next(), kDatabase, binding,
+                                                                   entries);
+                }
+            };
+            const auto ref = fixture.add(image());
+            leaves[leaf] = {entries.front().key, ref};
+        }
+        const auto append_branch = [&](std::uint8_t height, std::span<const Child> children) {
+            if constexpr (Pair) {
+                return fixture.add(paged::encode_bigint_pair_index_branch(fixture.next(), kDatabase, binding,
+                                                                          height, children));
+            } else {
+                return fixture.add(paged::encode_bigint_primary_index_branch(fixture.next(), kDatabase,
+                                                                             binding, height, children));
+            }
+        };
+        const std::array branches{Child{leaves[0].minimum, append_branch(1, std::span{leaves}.first(2))},
+                                  Child{leaves[2].minimum, append_branch(1, std::span{leaves}.last(2))}};
+        const auto index = append_branch(2, branches);
+        const auto descriptor = fixture.add(paged::encode_table_descriptor(
+            fixture.next(), kDatabase,
+            {1, kSchemaVersion, kGeneration, row_count, StorageMode::row, definition, directory, index, {}}));
+        const std::array names{paged::CatalogNameEntry{"same_leaf", 1, descriptor}};
+        fixture.catalog_root(fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names)),
+                             1);
+        const auto path = scratch.path() / (std::to_string(std::to_underlying(scenario)) + ".gsdb");
+        auto file = take(paged::File::create(path, kDatabase));
+        success(file->commit(fixture.anchor, fixture.pages));
+        const auto epoch = take(file->pin_root_epoch());
+        const auto ordinary = fixture.read();
+        const auto maximum_reads = fixture.page_reads;
+        for (std::uint64_t budget = 0; budget <= maximum_reads; ++budget) {
+            const auto reference = read_paged_catalog(*file, {.max_page_reads = budget});
+            const auto current = detail::measure_paged_catalog(*file, budget);
+            const auto retained = detail::measure_paged_catalog(*file, *epoch, budget);
+            require(reference.has_value() == current.has_value() &&
+                        reference.has_value() == retained.has_value(),
+                    "same-leaf reuse settles the original page debit at every boundary");
+            if (!reference) {
+                require(current.error().code == reference.error().code &&
+                            current.error().message == reference.error().message &&
+                            retained.error().code == reference.error().code &&
+                            retained.error().message == reference.error().message,
+                        "same-leaf reuse preserves the ordinary first reached diagnostic");
+            }
+        }
+        const auto current = detail::measure_paged_catalog(*file);
+        if (scenario == Scenario::complete || scenario == Scenario::inverted) {
+            const auto recovered = take(detail::recover_paged_catalog(*file));
+            require(
+                ordinary && current && ordinary->live_rows == row_count &&
+                    current->bytes == recovered.canonical_catalog_extent &&
+                    current->cells == row_count * columns.size() && current->tables.size() == 1 &&
+                    current->tables.front().ordered_composite_keys ==
+                        (Pair && scenario == Scenario::complete),
+                "fixed carriers and index ties preserve the complete logical extent and ordered-pair fact");
+            const auto prior = epoch->anchor();
+            const paged::PageRef next_root{prior.high_water + 1U, prior.generation + 1U};
+            const paged::Anchor next{next_root.birth, next_root.id, prior.identity, next_root};
+            auto roots = epoch->roots();
+            roots.generation = next.generation;
+            roots.high_water = next.high_water;
+            roots.previous_root = prior.root;
+            const std::array<paged::PageImage, 1> images{take(paged::encode_root_set(next, roots))};
+            success(file->commit(next, images));
+            const auto retained = take(detail::measure_paged_catalog(*file, *epoch));
+            require(retained.anchor == prior && retained.bytes == current->bytes &&
+                        retained.cells == current->cells,
+                    "native row-page ownership and index coverage remain valid on the pinned old root");
+            file.reset();
+            const auto reopened = take(paged::File::open(path));
+            const auto extent = take(detail::measure_paged_catalog(*reopened));
+            require(extent.anchor == next && extent.bytes == current->bytes && extent.cells == current->cells,
+                    "reopening the successor independently verifies all retained rows");
+        } else {
+            require(!ordinary && !current && current.error().code == ordinary.error().code &&
+                        current.error().message == ordinary.error().message,
+                    "omitted, extra and wrongly mapped slots or malformed rows cannot complete the census");
+            if (scenario == Scenario::competing_key) {
+                require(current.error().message == "paged primary key does not resolve to its live row",
+                        "the wrong adjacent RowId precedes the malformed later payload");
+            }
+        }
+    }
+}
+
 /// Bind metadata eagerly and expose only checked rows and errors reached by the pull source.
 void read_table_cursor() {
     auto fixture = fixture_for();
@@ -1770,11 +1944,134 @@ void observed_projected_range_limits() {
     constexpr std::array<std::size_t, 2> wider{0, 1};
     constexpr Cursor::DenseBigintRange range{1, 42, 44};
     constexpr Cursor::ConstructedRange expected{count, 142, 145};
+    constexpr Cursor::DenseBigintRange crossed{1, 154, 158};
+    constexpr Cursor::DenseBigintRange broad{1, std::numeric_limits<std::int64_t>::min(),
+                                             std::numeric_limits<std::int64_t>::max()};
+    constexpr Cursor::ConstructedRange cross_extent{count, 254, 259};
+    using Step = Cursor::DenseBigintStep;
+    detail::PagedTableBindingCache typed_bindings;
+    const auto typed_open = [&] {
+        return take(Cursor::open(epoch, "projected_range", *file, {}, &typed_bindings));
+    };
+    auto typed = typed_open();
+    rejects(typed.prepare_projected_dense_range(crossed), ErrorCode::invalid_argument,
+            "typed selection requires its checked projection first");
+    success(typed.prepare_projected_bigints(lanes));
+    rejects(typed.prepare_projected_dense_range({2, crossed.lower, crossed.upper}),
+            ErrorCode::invalid_argument, "typed selection binds the original primary ordinal");
+    success(typed.prepare_projected_dense_range(crossed));
+    Row scratch_row;
+    rejects(typed.next_projected_bigints_into(scratch_row), ErrorCode::invalid_argument,
+            "a typed scan cannot certify an ordinary materialized projection");
+    std::array<std::int64_t, 1> short_cells{};
+    rejects(typed.next_projected_dense_range(short_cells), ErrorCode::invalid_argument,
+            "a short typed destination never advances the cursor");
+    const auto check_typed = [&](Cursor& reader, const Cursor::DenseBigintRange& bound) {
+        std::array<std::int64_t, lanes.size()> cells{};
+        for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+            const auto key = first_key + static_cast<std::int64_t>(ordinal);
+            const auto step = take(reader.next_projected_dense_range(cells));
+            require(cells.front() == key && step == (bound.contains(key) ? Step::selected : Step::outside),
+                    "the typed projection observes every key and excludes only the bound interval");
+            if (step == Step::selected) {
+                require(cells.back() == static_cast<std::int64_t>(ordinal) * 7,
+                        "typed selected cells cross the checked raw tile boundary exactly");
+            }
+        }
+        require(take(reader.next_projected_dense_range(cells)) == Step::end &&
+                    !reader.completed_projected_replay_fits(),
+                "the typed range settles terminal locators without a materialized replay witness");
+    };
+    check_typed(typed, crossed);
+    auto typed_proof = typed_open();
+    require(typed_proof.constructed_range(crossed, lanes) == cross_extent &&
+                !typed_proof.constructed_range(crossed, wider),
+            "typed completion retains exactly its checked projection extent");
+    const auto typed_rows = typed_proof.read_constructed_range(crossed, cross_extent, lanes);
+    require(typed_rows && typed_rows->size() == 5 && typed_rows->row(0).front() == crossed.lower &&
+                typed_rows->row(4).back() == 258 * 7,
+            "the projected direct typed reread preserves both sides of the tile boundary");
+    success(typed.rewind());
+    success(typed.prepare_projected_dense_range(crossed));
+    check_typed(typed, crossed);
+    auto complete_projection = typed_open();
+    success(complete_projection.prepare_projected_bigints(lanes));
+    rejects(complete_projection.prepare_projected_dense_range({1, broad.upper, broad.lower}),
+            ErrorCode::invalid_argument, "reversed native endpoints leave the fresh projection available");
+    success(complete_projection.prepare_projected_dense_range(broad));
+    check_typed(complete_projection, broad);
+    auto direct_proof = typed_open();
+    require(!direct_proof.constructed_range(broad, lanes) &&
+                direct_proof.constructed_range(crossed, lanes) == cross_extent,
+            "broad sequential admission preserves the independently bounded direct result proof");
+
+    // Both carriers use the identical checked callback and page-debit boundary.
+    std::size_t requested_pages = 0;
+    const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+        ++requested_pages;
+        return file->read_snapshot_page(*epoch, ref, kind, bytes);
+    };
+    auto ordinary_projection = take(Cursor::open(epoch, "projected_range", read));
+    success(ordinary_projection.prepare_projected_bigints(lanes));
+    std::size_t ordinary_rows = 0;
+    while (take(ordinary_projection.next_projected_bigints_into(scratch_row))) {
+        ++ordinary_rows;
+    }
+    require(ordinary_rows == count, "ordinary projection reaches the same live rows");
+    const auto ordinary_pages = std::exchange(requested_pages, 0);
+    auto typed_projection = take(Cursor::open(epoch, "projected_range", read));
+    success(typed_projection.prepare_projected_bigints(lanes));
+    success(typed_projection.prepare_projected_dense_range(broad));
+    check_typed(typed_projection, broad);
+    require(requested_pages == ordinary_pages, "typed and ordinary projection issue the same page debit");
+    const std::array limits{
+        detail::PagedTableReadLimits{.max_page_reads = ordinary_pages - 1},
+        detail::PagedTableReadLimits{.max_row_visits = count - 1},
+        detail::PagedTableReadLimits{.row_bytes = columns.size() * paged::kInlineBigintCellBytes - 1}};
+    for (const auto& bound : limits) {
+        auto scalar = take(Cursor::open(epoch, "projected_range", read, bound));
+        auto compact = take(Cursor::open(epoch, "projected_range", read, bound));
+        success(scalar.prepare_projected_bigints(lanes));
+        success(compact.prepare_projected_bigints(lanes));
+        success(compact.prepare_projected_dense_range(broad));
+        std::array<std::int64_t, lanes.size()> cells{};
+        std::size_t prefix = 0;
+        for (;;) {
+            const auto before = scalar.next_projected_bigints_into(scratch_row);
+            const auto after = compact.next_projected_dense_range(cells);
+            require(before.has_value() == after.has_value(),
+                    "both projections reach errors at equal ordinals");
+            if (!before) {
+                require(before.error().code == ErrorCode::limit &&
+                            before.error().code == after.error().code &&
+                            before.error().message == after.error().message && prefix < count,
+                        "typed projection preserves the ordinary first resource failure");
+                break;
+            }
+            require(*before && *after != Step::end &&
+                        cells.front() == std::get<std::int64_t>(scratch_row.values.front()),
+                    "successful prefix keys agree before bounded rejection");
+            ++prefix;
+        }
+    }
+
+    auto typed_widened = typed_open();
+    success(typed_widened.prepare_projected_bigints(wider));
+    success(typed_widened.prepare_projected_dense_range({1, 1000, 2000}));
+    std::array<std::int64_t, wider.size()> widened_cells{};
+    const auto typed_error = typed_widened.next_projected_dense_range(widened_cells);
+    auto ordinary_widened = typed_open();
+    success(ordinary_widened.prepare_projected_bigints(wider));
+    const auto ordinary_error = ordinary_widened.next_projected_bigints_into(scratch_row);
+    require(!typed_error && !ordinary_error && typed_error.error().code == ErrorCode::corruption &&
+                typed_error.error().code == ordinary_error.error().code &&
+                typed_error.error().message == ordinary_error.error().message,
+            "typed widening reports the same first ordinary corruption before any selected row");
+
     const auto open = [&] { return take(Cursor::open(epoch, "projected_range", *file, {}, &bindings)); };
     auto learner = open();
     success(learner.prepare_projected_bigints(lanes));
     learner.observe_projected_bigint_order(1);
-    Row scratch_row;
     std::size_t visited = 0;
     while (take(learner.next_projected_bigints_into(scratch_row))) {
         const auto ordinal = static_cast<std::int64_t>(visited++);
@@ -1824,6 +2121,14 @@ void observed_projected_range_limits() {
                 joined.rows.front().values == std::vector<Value>{Value{43}, Value{1001}} &&
                 joined.rows.back().values == std::vector<Value>{Value{44}, Value{1008}},
             "independent derived windows reuse different covered intervals without widening their lanes");
+    detail::PagedJoinRangeCache cold_ranges;
+    detail::PagedOrderedRangeCache cold_ordered;
+    detail::PagedTableBindingCache cold_bindings;
+    const auto cold_joined =
+        take(detail::run_paged_query(*file, epoch, join, {}, cold_ranges, cold_ordered, cold_bindings, pool));
+    require(cold_joined.columns == joined.columns &&
+                std::ranges::equal(cold_joined.rows, joined.rows, {}, &Row::values, &Row::values),
+            "cold selective JOIN acquisition and direct covered reuse agree on every cell");
 
     require(!fresh.read_constructed_range(range, expected, wider), "widened direct reading declines");
     std::array<std::int64_t, 3> all{};
@@ -2008,6 +2313,42 @@ void observed_dense_row_versions(bool consolidated) {
         require(rows->row(index).front() == id && rows->row(index).back() == id % 8,
                 "mixed-version selected rows keep their signed primary identity and exact payload");
     }
+
+    detail::PagedTableBindingCache ordered_bindings;
+    detail::PagedScalarSelectCache ordered_cache;
+    const auto ordered_cursor = [&] {
+        return take(Cursor::open(epoch, "observed_versions", *file, {}, &ordered_bindings));
+    };
+    auto cold = ordered_cursor();
+    require(!cold.constructed_range(range, lanes), "a fresh SQL owner has no complete typed range proof");
+    const auto select = std::get<sql::Select>(
+        take(sql::parse("SELECT id,tier FROM observed_versions WHERE id>=253 AND id<=259 ORDER BY id")));
+    const auto first = take(detail::run_paged_select(cold, select, {}, *epoch, ordered_cache));
+    require(first.rows.size() == rows->size(), "cold typed SQL scans its exact selected interval");
+    for (std::size_t ordinal = 0; ordinal < first.rows.size(); ++ordinal) {
+        require(std::ranges::equal(first.rows[ordinal].values, rows->row(ordinal), {},
+                                   [](const Value& cell) { return std::get<std::int64_t>(cell); }),
+                "the typed ordered SQL projector preserves every selected lane");
+    }
+    auto warm = ordered_cursor();
+    require(warm.constructed_range(range, lanes) == expected,
+            "both row and segment narrow SQL scans learn the same exact dense range extent");
+    constexpr Cursor::DenseBigintRange later{0, 257, 261};
+    const auto changed = std::get<sql::Select>(
+        take(sql::parse("SELECT tier,id AS row_key,id AS copy_id FROM observed_versions WHERE id>=257 AND "
+                        "id<=261 ORDER BY row_key")));
+    const auto result = take(detail::run_paged_select(warm, changed, {}, *epoch, ordered_cache));
+    require(result.columns == std::vector<std::string>{"tier", "row_key", "copy_id"} &&
+                result.rows.size() == 5,
+            "a later typed ordered range keeps projected labels and duplicate cells");
+    for (std::size_t ordinal = 0; ordinal < result.rows.size(); ++ordinal) {
+        const auto id = later.lower + static_cast<std::int64_t>(ordinal);
+        require(result.rows[ordinal].values == std::vector<Value>{Value{id % 8}, Value{id}, Value{id}},
+                "a changed short interval keeps exact projected order and duplicate values");
+    }
+    if (platform::has_qualified_comparison_work()) {
+        require(warm.constructed_range(later).has_value(), "the qualified window reuses its checked owner");
+    }
 }
 
 /// A compact cursor keeps the original row authority and charges all source cells.
@@ -2016,7 +2357,7 @@ void projected_dense_cursor() {
     constexpr std::uint64_t table_id = 1;
     constexpr std::uint64_t segment_id = 17;
     const std::array columns{Column{"a", SqlType::bigint, false, false},
-                             Column{"b", SqlType::bigint, false, false},
+                             Column{"b", SqlType::bigint, true, false},
                              Column{"c", SqlType::bigint, false, false}};
     const auto schema_ref = schema(fixture, "projected", columns, table_id);
     std::vector<paged::PageRef> column_pages;
@@ -2049,17 +2390,15 @@ void projected_dense_cursor() {
         paged::RowDirectoryEntry{4, kGeneration, paged::RowRecordLocation{row, 1}}};
     const auto directory =
         fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, table_id, entries));
-    const auto descriptor = fixture.add(paged::encode_table_descriptor(fixture.next(), kDatabase,
-                                                                       {table_id,
-                                                                        kSchemaVersion,
-                                                                        kGeneration,
-                                                                        4,
-                                                                        StorageMode::hybrid,
-                                                                        schema_ref,
-                                                                        directory,
-                                                                        {},
-                                                                        manifest,
-                                                                        1}));
+    const std::array keys{Value{20}, Value{50}};
+    const std::array index_entries{paged::PrimaryIndexEntry{std::cref(keys[0]), 2},
+                                   paged::PrimaryIndexEntry{std::cref(keys[1]), 4}};
+    const auto index = fixture.add(paged::encode_primary_index_leaf(
+        fixture.next(), kDatabase, {table_id, kSchemaVersion, SqlType::bigint, 1}, index_entries));
+    const auto descriptor = fixture.add(
+        paged::encode_table_descriptor(fixture.next(), kDatabase,
+                                       {table_id, kSchemaVersion, kGeneration, 4, StorageMode::hybrid,
+                                        schema_ref, directory, index, manifest, 1}));
     const std::array names{paged::CatalogNameEntry{"projected", table_id, descriptor}};
     fixture.catalog_root(fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names)),
                          table_id);
@@ -2257,6 +2596,20 @@ void projected_dense_cursor() {
             "native unary scratch preserves the earliest corruption in an omitted record lane");
     rejects(typed_invalid.next_projected_bigint_into(native_value), ErrorCode::closed,
             "rejected unary projection closes the cursor");
+    auto range_invalid = take(detail::PagedTableCursor::open(epoch, "projected", invalid_record.reader()));
+    success(range_invalid.prepare_projected_bigints(
+        lane, detail::PagedTableCursor::BigintProjection::include_row_records));
+    success(range_invalid.prepare_projected_dense_range(outside));
+    std::array<std::int64_t, lane.size()> selected_values{};
+    require(take(range_invalid.next_projected_dense_range(selected_values)) == DenseStep::outside &&
+                selected_values.front() == 20,
+            "typed range checks its mixed segment prefix before excluding it");
+    const auto range_error = range_invalid.next_projected_dense_range(selected_values);
+    require(!range_error && range_error.error().code == full_error.error().code &&
+                range_error.error().message == full_error.error().message,
+            "typed projection preserves malformed omitted inline tags on excluded rows");
+    rejects(range_invalid.next_projected_dense_range(selected_values), ErrorCode::closed,
+            "rejected typed range closes its cursor");
     rejects(filtered.next_dense_bigints(dense, outside), ErrorCode::closed,
             "a failed selective read closes the cursor");
 }
@@ -3509,6 +3862,8 @@ int main() try {
     observed_text_ranges(true);
     recover_sql_catalog();
     checked_catalog_census_closure();
+    checked_same_leaf_census<false>();
+    checked_same_leaf_census<true>();
     read_table_cursor();
     recover_dense_column_tiles();
     reject_partial_packed_row();

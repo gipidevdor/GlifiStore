@@ -1,0 +1,15 @@
+Test project /private/var/tmp/glifistore-next.wne1hy2y/race-build
+    Start 130: native_format
+1/2 Test #130: native_format ....................   Passed    4.36 sec
+    Start  29: paged_group_coordinates
+2/2 Test  #29: paged_group_coordinates ..........   Passed   46.88 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+concurrency    =  46.88 sec*proc (1 test)
+quick          =  51.24 sec*proc (2 tests)
+storage        =  46.88 sec*proc (1 test)
+tooling        =   4.36 sec*proc (1 test)
+
+Total Test time (real) =  51.25 sec

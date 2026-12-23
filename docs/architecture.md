@@ -164,6 +164,21 @@ dirty groups through the same immutable directory authority.
 [Public SQL publication](spec/models/v3-public-sql-publication.md) ·
 [Explicit consolidation](spec/models/v3-paged-consolidation.md)
 
+A complete checked two-BIGINT pair index and its exact predecessor owner
+can prepare a single admitted UPDATE or DELETE through bounded key and row
+paths. The private overlay retains only the selected row and reconstructs
+the ordinary successor if a subsequent operation requires it. Selected
+ordered ranges and independent JOIN operands read the required typed lanes
+through the same checked paged cursor. The exact owner, projection mask,
+logical work and error order govern reuse. [Pair mutation preparation](spec/models/v3-bounded-pair-preparation.md) ·
+[Projected SELECT ranges](spec/models/v3-paged-ordered-and-aggregate-select.md) ·
+[JOIN pipelines](spec/models/v3-paged-joins.md).
+Consecutive exact BIGINT primary hits can reuse a checked unchanged leaf
+descent during the independent catalog census, debiting the ordinary logical
+page visits. A broad independent projected JOIN range transfers its complete
+private typed row owner directly to the derived operand after the full checked
+scan and window charge. [Checked census](spec/models/v3-catalog-census-reuse.md).
+
 The ordinary writer protocol admits destination pages before arming the WAL. It synchronizes
 the complete WAL, installs the after-images and synchronizes the target
 anchor in its parity slot. Alternating mode retains the exact base anchor.
@@ -177,12 +192,16 @@ partial native transfers. [Alternating anchor model](spec/models/v3-alternating-
 [Bounded commit transfers](spec/models/v3-bulk-commit-transfer.md) ·
 [Native observations](../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md)
 
-The optional `enable_deferred_checkpoint` profile bounds a strictly fresh
-redo chain to eight records and one MiB. Its complete synchronized redo
+The default `enable_small_deferred_commit` policy admits the checked small
+redo profiles when no explicit retained-redo, sealed-tail or COW preference
+takes precedence. The explicit `enable_deferred_checkpoint` profile also
+admits deferred retirement of other fully installed successors. The strictly
+fresh deferred redo chain is bounded to eight records and one MiB. Its complete synchronized redo
 and completed home transfer permit SQL acknowledgement before the main
 anchor barrier. Checkpoint synchronizes the latest home boundary and then
 retires the chain. Recovery validates and replays all complete records.
-[Deferred home checkpoint](spec/models/v3-deferred-home-checkpoint.md).
+[Deferred home checkpoint](spec/models/v3-deferred-home-checkpoint.md) ·
+[Automatic small deferred commit](spec/models/v3-automatic-small-deferred-commit.md).
 
 With `enable_cow_commit`, or the default `enable_large_cow_commit` policy
 for at least 4,096 complete logical frames, an admitted fresh contiguous tail uses a
@@ -201,7 +220,11 @@ credits through the same WAL protocol and leaves the file high water intact.
 Bounded qualified table subgraph witnesses can contribute their previously
 checked occupancy and original logical work when the current descriptor is
 unchanged. A publication that overwrites an old address retires intersecting
-witnesses. [Explicit reclamation](spec/models/v3-page-reclamation.md) ·
+witnesses. The bounded dense fixed-width row-page proof can survive a compatible
+path-copy descriptor change and composes with the containing table proof.
+The current graph and allocation checks still govern every reached locator.
+[Dense row reachability](spec/models/v3-dense-row-reachability.md) ·
+[Explicit reclamation](spec/models/v3-page-reclamation.md) ·
 [Incremental reachability](spec/models/v3-incremental-reachability.md)
 
 ## Transactions
@@ -244,6 +267,9 @@ row, cell and byte extents under the current owner.
 With `enable_group_commit`, up to eight overlapping compatible callers
 with at most 64 disjoint observed table/key pairs share one durable publication under
 the same writer authority. A group containing erasure changes one table.
+The adaptive group preference also admits the established bounded publisher
+when prospective compatible mutations overlap, while the individual path remains
+available for a single writer. [Adaptive group admission](spec/models/v3-automatic-group-admission.md).
 The ordinary table dependency guard governs
 other SQL histories. Unbounded predicates, SELECT dependencies and complete
 serializable isolation remain separate verification obligations.

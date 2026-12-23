@@ -1137,11 +1137,13 @@ struct ColumnSegmentReader::Impl {
         return unpack_tile(frame, group->blocks[index], first, column);
     }
 
-    /// Certify every block in schema order while keeping its checked raw bytes borrowed.
-    [[nodiscard]] Result<void> bind_range_tile(std::uint64_t first) {
+    /// Certify every demanded block in schema order while borrowing its checked raw bytes.
+    template <std::ranges::sized_range Ordinals>
+    [[nodiscard]] Result<void> bind_range_tile(std::uint64_t first, const Ordinals& ordinals,
+                                               bool projected) {
         first_dense_tile = kUnreadOrdinal;
         first_range_tile = kUnreadOrdinal;
-        for (std::size_t column = 0; column < frames.size(); ++column) {
+        for (const auto column : ordinals) {
             auto& frame = frames[column];
             if (!frame) {
                 frame = std::make_unique<ColumnFrame>(coordinate_cell_bytes(columns[column].type));
@@ -1159,13 +1161,21 @@ struct ColumnSegmentReader::Impl {
             frame->checked.emplace(*block);
         }
         first_range_tile = first;
+        range_tile_projected = projected;
         return {};
     }
 
+    [[nodiscard]] Result<void> bind_range_tile(std::uint64_t first) {
+        return bind_range_tile(first, std::views::iota(std::size_t{0}, frames.size()), false);
+    }
+
+    template <std::ranges::sized_range Ordinals>
     [[nodiscard]] Result<bool> copy_range_row(std::uint64_t first, std::size_t lane,
-                                              std::span<std::int64_t> output, const DenseBigintRange& range) {
-        if (first_range_tile != first) {
-            if (auto bound = bind_range_tile(first); !bound) {
+                                              std::span<std::int64_t> output, const DenseBigintRange& range,
+                                              const Ordinals& ordinals, std::size_t key_slot,
+                                              bool projected) {
+        if (first_range_tile != first || range_tile_projected != projected) {
+            if (auto bound = bind_range_tile(first, ordinals, projected); !bound) {
                 return std::unexpected(std::move(bound.error()));
             }
         }
@@ -1183,16 +1193,21 @@ struct ColumnSegmentReader::Impl {
         if (!key) {
             return std::unexpected(key.error());
         }
-        output[range.column] = *key;
+        output[key_slot] = *key;
         if (!range.contains(*key)) {
             return false;
         }
-        for (std::size_t column = 0; column < output.size(); ++column) {
+        std::size_t slot = 0;
+        for (const auto column : ordinals) {
+            if (slot == key_slot) {
+                ++slot;
+                continue;
+            }
             const auto value = cell(column);
             if (!value) {
                 return std::unexpected(value.error());
             }
-            output[column] = *value;
+            output[slot++] = *value;
         }
         return true;
     }
@@ -1341,6 +1356,20 @@ struct ColumnSegmentReader::Impl {
     std::size_t witness_size = 0;
     std::uint64_t first_dense_tile = kUnreadOrdinal;
     std::uint64_t first_range_tile = kUnreadOrdinal;
+
+    struct RangeProjection {
+        std::array<std::size_t, kMaxParallelColumns> ordinals;
+        std::size_t width;
+        std::size_t key;
+        std::size_t key_slot;
+
+        [[nodiscard]] std::span<const std::size_t> lanes() const noexcept {
+            return std::span{ordinals}.first(width);
+        }
+    };
+
+    std::optional<RangeProjection> range_projection;
+    bool range_tile_projected = false;
     const bool raw_dense_range;
 };
 
@@ -1599,7 +1628,8 @@ Result<void> ColumnSegmentReader::verify_dense_row_storage(const RowDirectoryEnt
         return std::unexpected(ordinal.error());
     }
     const auto first = *ordinal / kTileRows * kTileRows;
-    return impl_->first_range_tile == first ? Result<void>{} : impl_->bind_range_tile(first);
+    return impl_->first_range_tile == first && !impl_->range_tile_projected ? Result<void>{}
+                                                                            : impl_->bind_range_tile(first);
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot inspect paged dense segment row");
@@ -1699,7 +1729,8 @@ Result<bool> ColumnSegmentReader::copy_dense_row(const RowDirectoryEntry& entry,
     const auto lane = static_cast<std::size_t>(*ordinal % kTileRows);
     const auto first = *ordinal - lane;
     if (range && impl_->raw_dense_range) {
-        return impl_->copy_range_row(first, lane, output, *range);
+        return impl_->copy_range_row(first, lane, output, *range,
+                                     std::views::iota(std::size_t{0}, output.size()), range->column, false);
     }
     if (impl_->first_dense_tile == first) {
         if (range) {
@@ -1727,6 +1758,49 @@ Result<bool> ColumnSegmentReader::copy_dense_row(const RowDirectoryEntry& entry,
         impl_->first_dense_tile = first;
     }
     return !range || range->contains(output[range->column]);
+} catch (const std::bad_alloc&) {
+
+    return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");
+}
+
+Result<void> ColumnSegmentReader::prepare_dense_range_projection(std::span<const std::size_t> ordinals,
+                                                                 std::size_t key) {
+    if (!impl_) {
+        return page_error(ErrorCode::closed, "paged BIGINT column segment is closed");
+    }
+    if (impl_->range_projection || !impl_->raw_dense_range || ordinals.empty() ||
+        ordinals.size() > kMaxParallelColumns || ordinals.back() >= impl_->shape.columns ||
+        std::ranges::adjacent_find(ordinals, std::ranges::greater_equal{}) != ordinals.end()) {
+        return page_error(ErrorCode::invalid_argument, "invalid paged dense range projection");
+    }
+    const auto position = std::ranges::lower_bound(ordinals, key);
+    if (position == ordinals.end() || *position != key) {
+        return page_error(ErrorCode::invalid_argument, "paged dense range projection omits its key");
+    }
+    Impl::RangeProjection projection{
+        {}, ordinals.size(), key, static_cast<std::size_t>(position - ordinals.begin())};
+    std::ranges::copy(ordinals, projection.ordinals.begin());
+    impl_->range_projection.emplace(std::move(projection));
+    return {};
+}
+
+Result<bool> ColumnSegmentReader::copy_projected_dense_range_row(const RowDirectoryEntry& entry,
+                                                                 std::span<std::int64_t> output,
+                                                                 const DenseBigintRange& range) try {
+    if (!impl_) {
+        return page_error(ErrorCode::closed, "paged BIGINT column segment is closed");
+    }
+    const auto& projection = impl_->range_projection;
+    if (!projection || output.size() != projection->width || range.column != projection->key) {
+        return page_error(ErrorCode::invalid_argument, "paged dense range differs from its bound projection");
+    }
+    const auto ordinal = impl_->checked_ordinal(entry);
+    if (!ordinal) {
+        return std::unexpected(ordinal.error());
+    }
+    const auto lane = static_cast<std::size_t>(*ordinal % kTileRows);
+    return impl_->copy_range_row(*ordinal - lane, lane, output, range, projection->lanes(),
+                                 projection->key_slot, true);
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot read paged BIGINT column segment row");

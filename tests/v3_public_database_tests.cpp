@@ -3060,11 +3060,11 @@ void retained_redo_public_checkpoint(const std::filesystem::path& path) {
 }
 
 /// A durable SQL commit can expose its new snapshot before its physical anchor checkpoint.
-void deferred_home_public_checkpoint(const std::filesystem::path& path) {
+void deferred_home_public_checkpoint(const std::filesystem::path& path, bool explicit_profile) {
     const auto wal = std::filesystem::path(path.string() + ".wal");
     constexpr auto query = "SELECT amount FROM edits WHERE id = 1";
     {
-        const auto db = take(Database::open(path, {.enable_deferred_checkpoint = true}));
+        const auto db = take(Database::open(path, {.enable_deferred_checkpoint = explicit_profile}));
         take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
         take(db.execute("INSERT INTO edits VALUES (1, 10)"));
         success(db.checkpoint());
@@ -3084,10 +3084,81 @@ void deferred_home_public_checkpoint(const std::filesystem::path& path) {
         take(db.execute("UPDATE edits SET amount = amount + 1 WHERE id = 1"));
         require(read_bytes(wal).at(111) == 4, "close can leave a complete deferred prefix");
     }
-    const auto reopened = take(Database::open(path));
+    const auto reopened = take(Database::open(path, {.enable_small_deferred_commit = false}));
     require(take(reopened.query(query)).rows.at(0).values.at(0) == Value{14} &&
                 std::filesystem::file_size(wal) == 0,
             "ordinary reopen replays the deferred prefix and settles its checkpoint");
+    take(reopened.execute("UPDATE edits SET amount = amount + 1 WHERE id = 1"));
+    require(std::filesystem::file_size(wal) == 0 &&
+                take(reopened.query(query)).rows.at(0).values.at(0) == Value{15},
+            "explicitly disabling automatic admission restores the installed publication boundary");
+}
+
+/// A checked sparse mixed-write sequence retains one fresh deferred prefix across all three operations.
+void automatic_mixed_deferred_prefix(const std::filesystem::path& path) {
+    constexpr std::int64_t rows = 100;
+    const auto wal = std::filesystem::path(path.string() + ".wal");
+    const auto verify = [&](const Database& db) {
+        const auto result = take(db.query("SELECT id,v1,v2 FROM sample ORDER BY id"));
+        require(result.rows.size() == static_cast<std::size_t>(rows),
+                "mixed deferred prefix preserves the complete live row extent");
+        std::size_t ordinal = 0;
+        for (std::int64_t key = 1; key <= rows; ++key) {
+            if (key == 2) {
+                continue;
+            }
+            const auto update = static_cast<std::int64_t>(key == 1);
+            const std::array<Value, 3> wanted{key, key * 2 + update, -key - update};
+            require(std::ranges::equal(result.rows.at(ordinal++).values, wanted),
+                    "mixed deferred prefix preserves every surviving and updated cell");
+        }
+        const std::array<Value, 3> inserted{103, 206, -103};
+        require(std::ranges::equal(result.rows.at(ordinal).values, inserted),
+                "mixed deferred prefix preserves all inserted cells");
+    };
+    {
+        const auto db = take(Database::open(path, {.enable_small_deferred_commit = true}));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute(
+            "CREATE TABLE sample (id BIGINT PRIMARY KEY NOT NULL,v1 BIGINT NOT NULL,v2 BIGINT NOT NULL)"));
+        for (std::int64_t key = 1; key <= rows; ++key) {
+            take(seed.execute("INSERT INTO sample VALUES (?,?,?)", key, key * 2, -key));
+        }
+        success(seed.commit());
+        success(db.checkpoint());
+        const auto base_anchors = read_bytes(path).substr(0, paged::kDataOffset);
+        std::string prefix;
+        std::optional<paged::Anchor> previous;
+        for (const std::string_view sql :
+             {"UPDATE sample SET v1=v1+1,v2=v2-1 WHERE id=1", "DELETE FROM sample WHERE id=2",
+              "INSERT INTO sample VALUES (103,206,-103)"}) {
+            auto edit = take(db.begin_transaction());
+            require(take(edit.execute(sql)).affected_rows == 1, "mixed deferred mutation changes one row");
+            success(edit.commit());
+            auto archive = read_bytes(wal);
+            require(archive.starts_with(prefix) && archive.size() - prefix.size() >= paged::kWalHeaderBytes &&
+                        archive.size() <= paged::kRetainedWalBytes,
+                    "eligible mixed mutation appends to the exact preceding synchronized prefix");
+            const auto header_bytes = std::as_bytes(std::span<const char>{archive.data(), archive.size()});
+            const auto header =
+                take(paged::decode_wal_header(header_bytes.subspan(prefix.size(), paged::kWalHeaderBytes)));
+            const auto stored = take(paged::wal_stored_extent(header));
+            require(header.deferred_home() && (!previous || header.base == *previous) &&
+                        header.frame_count == header.target.high_water - header.base.high_water &&
+                        header.target.root.id == header.target.high_water &&
+                        stored <= paged::kRetainedWalBytes &&
+                        paged::retained_wal_extent(stored) == archive.size() - prefix.size() &&
+                        read_bytes(path).substr(0, paged::kDataOffset) == base_anchors,
+                    "three unary sparse writes retain consecutive fresh records without home checkpoint");
+            previous = header.target;
+            prefix = std::move(archive);
+        }
+        verify(db);
+    }
+    const auto reopened = take(Database::open(path, {.enable_small_deferred_commit = false}));
+    verify(reopened);
+    require(std::filesystem::file_size(wal) == 0,
+            "ordinary reopen recovers and retires the complete mixed deferred prefix");
 }
 
 } // namespace
@@ -3122,7 +3193,9 @@ int main(int argc, char** argv) try {
     logical_layout_dependencies(scratch.path() / "logical-layout-revisions.gsdb", false);
     logical_layout_dependencies(scratch.path() / "logical-layout-staged.gsdb", true);
     retained_redo_public_checkpoint(scratch.path() / "retained-redo-checkpoint.gsdb");
-    deferred_home_public_checkpoint(scratch.path() / "deferred-home-checkpoint.gsdb");
+    deferred_home_public_checkpoint(scratch.path() / "deferred-home-checkpoint.gsdb", true);
+    deferred_home_public_checkpoint(scratch.path() / "automatic-small-checkpoint.gsdb", false);
+    automatic_mixed_deferred_prefix(scratch.path() / "automatic-mixed-checkpoint.gsdb");
     bounded_primary_range_update(scratch.path() / "bounded-primary-range.gsdb");
     gapped_segment_duplicate_insert(scratch.path() / "gapped-segment-duplicate.gsdb");
     ordered_point_append(scratch.path() / "ordered-point-append.gsdb");

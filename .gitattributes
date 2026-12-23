@@ -124,3 +124,11 @@ engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/checked-fuzz-consol
 engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/checked-fuzz-paged_file.log -text whitespace=-blank-at-eol
 engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/checked-fuzz-sql_frontend.log -text whitespace=-blank-at-eol
 engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/release-native-detail.log -text whitespace=-blank-at-eof
+engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/checked-fuzz-console.log -text whitespace=-blank-at-eof
+engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/checked-fuzz-paged_file.log -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/checked-fuzz-sql_frontend.log -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/pair-candidate-smoke.log -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/pair-prior-smoke.log -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/checked-fuzz-paged_file.log -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/checked-fuzz-sql_frontend.log -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/tsan-test-inventory.json -text whitespace=-blank-at-eol

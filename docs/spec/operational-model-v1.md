@@ -91,6 +91,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | V3 persisted two-BIGINT tuple primary index | [Pair primary index](models/v3-bigint-pair-primary-index.md), [ADR 0095](../adr/0095-v3-bigint-pair-primary-index.md) |
 | Fixed signed tuple-index path copies and checked absence reuse | [Pair-index refinement](models/v3-pair-index-refinement.md), [ADR 0098](../adr/0098-v3-pair-index-refinement.md) |
 | Pair completeness and single-row replacement publication | [Pair publication witness](models/v3-pair-publication-witness.md), [ADR 0101](../adr/0101-v3-pair-publication-witness.md) |
+| Bounded checked pair mutation preparation | [Pair preparation](models/v3-bounded-pair-preparation.md), [ADR 0104](../adr/0104-v3-bounded-pair-preparation.md) |
 | Adaptive mutation and composite append preparation | [Bulk writes](models/parallel-write-preparation.md), [composite append](models/parallel-composite-append.md); `src/core/database.cpp`, `src/execution/executor.cpp` |
 | Result rows and borrowed typed access | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/types.hpp` |
 | Native reference measurement, serial workloads, concurrent clients and process-exit recovery | [Campaign](models/native-reference-campaign.md), [serial workloads](models/native-reference-workloads.md), [concurrent clients](models/native-reference-concurrency.md), [native telemetry](models/native-benchmark-telemetry.md); `benchmarks/reference_workloads.cpp`, `benchmarks/reference_concurrency.cpp`, `benchmarks/reference_large.cpp`, `src/platform/benchmark_process_metrics.hpp`, `engineering/reference_campaign.py` |
@@ -154,6 +155,9 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Bounded fresh redo acknowledgement and deferred home checkpoint | [Deferred home checkpoint](models/v3-deferred-home-checkpoint.md), [ADR 0093](../adr/0093-v3-deferred-home-checkpoint.md) |
 | Deferred retirement after synchronized home publication | [Installed redo retirement](models/v3-installed-redo-retirement.md), [ADR 0097](../adr/0097-v3-installed-redo-retirement.md) |
 | Consuming staging and automatic large fresh-tail publication | [Consuming staged publication](models/v3-consuming-staged-publication.md), [ADR 0100](../adr/0100-v3-consuming-staged-publication.md) |
+| Automatic bounded small redo selection | [Small deferred commit](models/v3-automatic-small-deferred-commit.md), [ADR 0103](../adr/0103-v3-automatic-small-deferred-commit.md) |
+| Adaptive bounded group admission | [Automatic group admission](models/v3-automatic-group-admission.md), [ADR 0105](../adr/0105-v3-automatic-group-admission.md) |
+| Checked dense row-page maintenance | [Dense row reachability](models/v3-dense-row-reachability.md), [ADR 0106](../adr/0106-v3-dense-row-reachability.md) |
 | Large fresh-tail publication with separate commit seal | [Tail intent](models/v3-tail-intent.md), [ADR 0084](../adr/0084-v3-tail-intent.md) |
 | Fresh-tail publication with a metadata-only COW intent | [COW intent](models/v3-cow-intent.md), [ADR 0087](../adr/0087-v3-cow-intent.md) |
 | Bounded dirty column group path copies | [Incremental column groups](models/v3-incremental-column-groups.md), [ADR 0088](../adr/0088-v3-incremental-column-groups.md) |

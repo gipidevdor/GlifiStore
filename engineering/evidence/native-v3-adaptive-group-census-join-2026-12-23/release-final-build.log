@@ -1,0 +1,81 @@
+[0/2] Re-checking globbed directories...
+[1/79] Checking mandatory pinned native formatting
+-- Checked 230 native source files with clang-format 21.1.8 (check)
+[2/79] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 230 owned source files
+[3/79] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_primary_read.cpp.o
+[4/79] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_validation.cpp.o
+[5/79] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/memory_primary_key.cpp.o
+[6/79] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/paged_row_spool.cpp.o
+[7/79] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[8/79] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_catalog_reader.cpp.o
+[9/79] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/paged_table.cpp.o
+[10/79] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/core/memory_primary_key.cpp.o
+[11/79] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/paged_transaction.cpp.o
+[12/79] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/core/database.cpp.o
+[13/79] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_catalog_writer.cpp.o
+[14/79] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/catalog_validation.cpp.o
+[15/79] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_primary_read.cpp.o
+[16/79] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/execution/paged_row_spool.cpp.o
+[17/79] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_catalog_reader.cpp.o
+[18/79] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/execution/paged_table.cpp.o
+[19/79] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_catalog_writer.cpp.o
+[20/79] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/core/paged_transaction.cpp.o
+[21/79] Building CXX object CMakeFiles/glifistore_relational_integration_tests.dir/tests/relational_integration_tests.cpp.o
+[22/79] Building CXX object CMakeFiles/glifistore_catalog_tests.dir/tests/catalog_tests.cpp.o
+[23/79] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[24/79] Linking CXX static library libglifistore_engine.a
+[25/79] Building CXX object CMakeFiles/glifistore_v3_public_database_tests.dir/tests/v3_public_database_tests.cpp.o
+[26/79] Building CXX object CMakeFiles/glifistore_paged_catalog_reader_tests.dir/tests/paged_catalog_reader_tests.cpp.o
+[27/79] Building CXX object CMakeFiles/glifistore_paged_catalog_writer_values_tests.dir/tests/paged_catalog_writer_values_tests.cpp.o
+[28/79] Building CXX object CMakeFiles/glifistore_capacity_tests.dir/tests/capacity_tests.cpp.o
+[29/79] Building CXX object CMakeFiles/glifistore_paged_catalog_writer_tests.dir/tests/paged_catalog_writer_tests.cpp.o
+[30/79] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/execution/executor.cpp.o
+[31/79] Building CXX object CMakeFiles/glifistore_concurrent_writer_tests.dir/tests/concurrent_writer_tests.cpp.o
+[32/79] Linking CXX static library libglifistore_fault_engine.a
+[33/79] Linking CXX executable glifistore
+[34/79] Linking CXX executable glifistore_foundation_tests
+[35/79] Linking CXX executable glifistore_scalar_tests
+[36/79] Linking CXX executable glifistore_sql_tests
+[37/79] Linking CXX executable glifistore_column_block_tests
+[38/79] Linking CXX executable glifistore_relational_integration_tests
+[39/79] Linking CXX executable glifistore_catalog_tests
+[40/79] Linking CXX executable glifistore_concurrency_tests
+[41/79] Linking CXX executable glifistore_publication_tests
+[42/79] Linking CXX executable glifistore_parallel_tests
+[43/79] Linking CXX executable glifistore_property_tests
+[44/79] Linking CXX executable glifistore_sql_metamorphic_tests
+[45/79] Linking CXX executable glifistore_vfs_tests
+[46/79] Linking CXX executable glifistore_v3_public_database_tests
+[47/79] Linking CXX executable glifistore_paged_wire_tests
+[48/79] Linking CXX executable glifistore_paged_allocation_tests
+[49/79] Linking CXX executable glifistore_paged_epoch_tests
+[50/79] Linking CXX executable glifistore_paged_rows_tests
+[51/79] Linking CXX executable glifistore_paged_row_cursor_tests
+[52/79] Linking CXX executable glifistore_paged_overflow_tests
+[53/79] Linking CXX executable glifistore_paged_table_descriptor_tests
+[54/79] Linking CXX executable glifistore_paged_protocol_model_tests
+[55/79] Linking CXX executable glifistore_paged_catalog_tree_tests
+[56/79] Linking CXX executable glifistore_paged_row_values_tests
+[57/79] Linking CXX executable glifistore_paged_schema_tests
+[58/79] Linking CXX executable glifistore_paged_primary_index_tests
+[59/79] Linking CXX executable glifistore_paged_row_update_tests
+[60/79] Linking CXX executable glifistore_paged_catalog_reader_tests
+[61/79] Linking CXX executable glifistore_paged_catalog_identity_tests
+[62/79] Linking CXX executable glifistore_paged_catalog_writer_tests
+[63/79] Linking CXX executable glifistore_paged_catalog_writer_values_tests
+[64/79] Linking CXX executable glifistore_paged_fault_tests
+[65/79] Linking CXX executable glifistore_capacity_tests
+[66/79] Linking CXX executable glifistore_sqllogictest
+[67/79] Linking CXX executable glifistore_concurrent_writer_tests
+[68/79] Linking CXX executable glifistore_reference_workloads
+[69/79] Linking CXX executable glifistore_reference_concurrency
+[70/79] Linking CXX executable glifistore_reference_large
+[71/79] Building CXX object CMakeFiles/glifistore_sqlite_comparison.dir/benchmarks/sqlite_comparison.cpp.o
+[72/79] Linking CXX executable glifistore_sqlite_comparison
+[73/79] Building CXX object CMakeFiles/glifistore_reference_scale.dir/benchmarks/reference_scale.cpp.o
+[74/79] Building CXX object CMakeFiles/glifistore_concurrent_writer_fault_tests.dir/tests/concurrent_writer_fault_tests.cpp.o
+[75/79] Linking CXX executable glifistore_reference_scale
+[76/79] Linking CXX executable glifistore_concurrent_writer_fault_tests
+[77/79] Building CXX object CMakeFiles/glifistore_engine_tests.dir/tests/engine_tests.cpp.o
+[78/79] Linking CXX executable glifistore_engine_tests

@@ -740,7 +740,8 @@ const std::array<Value, 2> kPointParameters{Value{kPointValue}, Value{kPointKey}
     Sample sample;
     const bool point_update = options.workload == Workload::point_update;
     {
-        auto database = Database::open(path, glifistore::DatabaseOptions{1});
+        // The historical comparison's native commit boundary includes immediate redo retirement.
+        auto database = Database::open(path, {.max_workers = 1, .enable_small_deferred_commit = false});
         if (!database) {
             return std::unexpected(database.error());
         }
@@ -776,7 +777,7 @@ const std::array<Value, 2> kPointParameters{Value{kPointValue}, Value{kPointKey}
         }
     }
     if (options.mode == Mode::file) {
-        auto reopened = Database::open(path, glifistore::DatabaseOptions{1});
+        auto reopened = Database::open(path, {.max_workers = 1, .enable_small_deferred_commit = false});
         if (!reopened) {
             return std::unexpected(reopened.error());
         }

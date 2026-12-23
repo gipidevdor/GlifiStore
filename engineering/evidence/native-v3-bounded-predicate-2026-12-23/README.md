@@ -86,9 +86,13 @@ Prima di accettare le misure, tutti i profili di compilazione e verifica sono
 terminati. Dopo le misure, le identità degli archivi Release e dei manifesti
 precedente e candidato coincidono con quelle iniziali.
 
+## Archivio delle misure
+
+La campagna storica completa è conservata nella [revisione Git immutabile](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md) `189874f1e7c71f7783b82c4f9c540b000d3f7851`. I tredici file di osservazioni e statistiche sono recuperabili da quel commit. I rapporti, i sorgenti dei probe, i comandi e le evidenze di correttezza rimangono in questo checkout.
+
 ## Risultati comparativi
 
-Il [rapporto completo](results.md) contiene 621 osservazioni accettate,
+Il [rapporto completo](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/results.md) contiene 621 osservazioni accettate,
 di cui 355 nella matrice generale, 45 bulk, 96 predicati, 27 indici composti,
 90 JOIN e 8 controlli diagnostici supplementari del carico delta da 1 GiB.
 La matrice generale rispetta i 25 profili, con 3.386 righe statistiche
@@ -109,7 +113,7 @@ protetti. I profili opzionali conservano i propri confini di misura.
 | Matrice ordinaria, 1M × 30, carico delta (righe/s) | 356.852 | 350.472 | 312.022 |
 | Matrice ordinaria, 1M × 30, commit e checkpoint delta (ms) | 602,433 | 579,702 | 113,753 |
 
-Il [rapporto bulk](bulk-retirement-results.md) distingue acknowledgement e
+Il [rapporto bulk](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/bulk-retirement-results.md) distingue acknowledgement e
 checkpoint: a 1M il vantaggio rispetto alla versione precedente non è
 sistematico nelle coppie (rapporto durevole 1,023 per COW deferred). I marker
 COW conservano 160 B di sidecar contro 187.248.256 B per il redo ordinario
@@ -117,7 +121,7 @@ differito. Le scritture attribuite in quell'intervallo scendono da 547,191
 MiB nel profilo ordinario a 368,617 MiB nel profilo COW; il commit bulk resta
 costoso rispetto al motore di riferimento.
 
-Nel [rapporto dei predicati](predicate-results.md), ciascun UPDATE sostituisce
+Nel [rapporto dei predicati](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/predicate-results.md), ciascun UPDATE sostituisce
 tre righe e osserva anche tre assenze. Tutti i 48 campioni candidati con
 e senza mutazioni indipendenti completano senza conflitto. A 100k con otto
 writer il rapporto appaiato group-COW è 4,088 rispetto al precedente con
@@ -126,7 +130,7 @@ deferred raggiunge rispettivamente 1,479 e 1,063 volte il throughput del
 riferimento. Il picco RSS è 15,06 e 15,33 MiB rispetto a 10,00 e 10,02.
 Il singolo writer mantiene un divario di throughput.
 
-Nel [rapporto composto](pair-results.md), a 100k il file dopo le mutazioni
+Nel [rapporto composto](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/pair-results.md), a 100k il file dopo le mutazioni
 scende da 25,391 a 17,063 MiB e le scritture attribuite da 90,520 a 65,770 MiB.
 Il commit DELETE aumenta da 48,485 a 54,107 ms per il censimento
 conservativo. La variazione del picco RSS è da 14,141 a 14,359 MiB.
@@ -134,7 +138,7 @@ Il primo miss continua ad attraversare la directory prima di poter riusare
 la prova. Le mutazioni che modificano la chiave seguono ancora il percorso
 di ricostruzione.
 
-Il [rapporto JOIN](join-pipeline-results.md) registra su 100k righe e otto
+Il [rapporto JOIN](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/join-pipeline-results.md) registra su 100k righe e otto
 interrogazioni ampie le scritture temporanee da 203,313 a 105,313 MiB in
 entrambi i layout. Il picco RSS delta da 18,641 a 18,469 MiB e consolidato da
 18,859 a 18,641 MiB rimane sotto i 20,375 MiB del riferimento. La latenza
@@ -147,7 +151,7 @@ Il picco RSS è 15,141/15,719 MiB contro 11,812. Il JOIN analitico ordinario
 insieme agli altri operatori riduce il picco RSS da 37,438 a 28,797 MiB in
 delta e da 37,688 a 29,141 MiB in consolidato, contro 26,562 MiB.
 La sola coppia standard del carico 1 GiB delta misura 4,366→7,410 s; la
-[diagnostica aggiuntiva](large-diagnostic-results.md) su quattro coppie
+[diagnostica aggiuntiva](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/large-diagnostic-results.md) su quattro coppie
 alternate restituisce un rapporto appaiato 0,997 per il carico totale,
 con volume di scrittura identico in ogni coppia. La regressione iniziale
 non si riproduce sistematicamente; il costo della sincronizzazione resta

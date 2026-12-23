@@ -70,4 +70,4 @@ This separate profile executes one first negative query immediately after the ac
 | process_disk_reads_mib | 0.0000 | 0.0000 | 0.0000 | — | — |
 | process_disk_writes_mib | 65.7695 | 41.0352 | 5.9141 | 0.6239 | 6.9386 |
 
-[Accepted observations](pair-canonical-raw.jsonl) · [Paired statistics](pair-canonical-summary.csv) · [Commands](pair-canonical-commands.jsonl) · [Environment](pair-canonical-environment.json).
+[Accepted observations](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-canonical-raw.jsonl) · [Paired statistics](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-canonical-summary.csv) · [Commands](pair-canonical-commands.jsonl) · [Environment](pair-canonical-environment.json).

@@ -1,0 +1,14 @@
+{
+  "runner_sha256": "71adf6f7f08997b17d0963d0f39fbf810ea5ca4fbc640703ac4eac9a2481bd1c",
+  "system_runner_sha256": "5200f36fcb2f1dd31b930176bc38d428aa391e7598412fb602c27e8becf51b41",
+  "binaries": {
+    "prior": {
+      "path": "/private/var/tmp/glifistore-next.wne1hy2y/prior-build/glifistore_reference_large",
+      "sha256": "1aad2d1db06e4f5d16956aa641c1b6c1081b9ce5a1c7181cb2857e986144170d"
+    },
+    "candidate": {
+      "path": "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/glifistore_reference_large",
+      "sha256": "24aea9b69874346442774f34dbd129a3dc81c485bb93bde1d09b255155a637c3"
+    }
+  }
+}

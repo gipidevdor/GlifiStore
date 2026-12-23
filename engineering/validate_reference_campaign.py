@@ -126,6 +126,9 @@ def validate_identity(output, environment, settings, plan, oracle, build):
     # rather than opening arbitrary paths listed in untrusted retained JSON.
     actual = campaign.manifest(oracle["command"], oracle["sha"])
     require(source.read_text(encoding="utf-8") == actual, "repository measured source inventory differs")
+    require(environment.get("native_checkpoint_contract", campaign.NATIVE_IMMEDIATE_CHECKPOINT) ==
+            campaign.native_checkpoint_contract(campaign.ROOT),
+            "native checkpoint contract differs from the measured source")
     source_files = len(actual.splitlines())
     require(source_files > 0, "empty source identity")
     revision = environment["git_head"]
@@ -244,7 +247,8 @@ def validate_scale(oracle, record, engine, rows, columns):
             "scale phase and query times exceed enclosing observation")
 
 
-def validate_concurrency(record, engine, workload, coords):
+def validate_concurrency(record, engine, workload, coords,
+                         native_contract=campaign.NATIVE_IMMEDIATE_CHECKPOINT):
     rows, operations, participants = map(int, coords)
     require(record.get("oracle") == "verified" and record.get("workload") == workload and
             integer(record["rows"], "concurrent rows", 64) == rows and
@@ -259,7 +263,13 @@ def validate_concurrency(record, engine, workload, coords):
     integer(record["main_bytes"], "concurrent main file length", 1)
     require(integer(record["wal_bytes"], "concurrent WAL extent") == 0, "concurrent WAL was not retired")
     checkpoint = integer(record["checkpoint_ns"], "checkpoint duration", 0, 2 ** 63 - 1)
-    require((engine == "reference") == (checkpoint > 0), "checkpoint boundary differs from the engine")
+    require(native_contract in (campaign.NATIVE_IMMEDIATE_CHECKPOINT, campaign.NATIVE_EXPLICIT_CHECKPOINT),
+            "unknown native checkpoint contract")
+    explicit = engine != "reference" and native_contract == campaign.NATIVE_EXPLICIT_CHECKPOINT
+    require(record.get("native_checkpoint_contract") == native_contract if explicit else
+            "native_checkpoint_contract" not in record, "native checkpoint observation version differs")
+    require((engine == "reference" or (explicit and workload != "recovery")) == (checkpoint > 0),
+            "checkpoint boundary differs from the measured arm")
     if workload == "recovery":
         require(operations == participants == 1, "recovery is not a one-child observation")
         require(duration(record["child_ns"], "recovery child time") == setup,
@@ -269,8 +279,11 @@ def validate_concurrency(record, engine, workload, coords):
         require(reopen + verify + checkpoint <= wall, "recovery subintervals exceed the observation")
         integer(record["main_before_reopen_bytes"], "main file before recovery", 1)
         wal_before = integer(record["wal_before_reopen_bytes"], "WAL before recovery")
-        require((engine == "reference") == (wal_before > 0),
+        require((engine == "reference" or explicit) == (wal_before > 0),
                 "process-exit fixture WAL condition differs from the modeled profile")
+        if explicit:
+            require(wal_before <= campaign.MIB and wal_before % (16 * 1024) == 0,
+                    "native recovery prefix is not within its aligned logical admission bound")
         return
     require(type(record["acknowledgment_lock_free"]) is bool, "missing native acknowledgment capability observation")
     writers = int(workload == "mixed")
@@ -386,7 +399,8 @@ def validate_derived(record, workload, metrics):
                 for value in metrics.values()), "negative or nonfinite derived measurement")
 
 
-def validate_record(oracle, record, workload, coords, engine):
+def validate_record(oracle, record, workload, coords, engine,
+                    native_contract=campaign.NATIVE_IMMEDIATE_CHECKPOINT):
     campaign.validate_process(record, require)
     integer(record["allocated_bytes"], "allocated fixture bytes", 1)
     if workload == "scale":
@@ -394,7 +408,7 @@ def validate_record(oracle, record, workload, coords, engine):
     elif workload in ("crud", "analytic", "text"):
         validate_serial(oracle, record, int(coords[0]), int(coords[1]), workload)
     elif workload in ("read", "mixed", "recovery"):
-        validate_concurrency(record, engine, workload, coords)
+        validate_concurrency(record, engine, workload, coords, native_contract)
     else:
         validate_large(record, engine, coords)
     metrics = campaign.measurements(record, workload)
@@ -443,6 +457,7 @@ def validate_campaign(output, build=None):
     require(output.is_dir() and not output.is_symlink(), "a retained evidence directory is required")
     oracle = runpy.run_path(str(campaign.ORACLE))
     environment = read_json(output / "environment.json")
+    native_contract = environment.get("native_checkpoint_contract", campaign.NATIVE_IMMEDIATE_CHECKPOINT)
     settings, plan = parse_invocation(environment)
     source_files, checked_binaries, missing_binaries = validate_identity(output, environment, settings, plan,
                                                                          oracle, build)
@@ -477,7 +492,7 @@ def validate_campaign(output, build=None):
                         failed += 1
                     else:
                         require(record.get("status") == "ok", f"unadmitted result at trial {observations}")
-                        metrics = validate_record(oracle, record, workload, coords, engine)
+                        metrics = validate_record(oracle, record, workload, coords, engine, native_contract)
                         if engine == "reference":
                             provenance = {}
                             if workload == "scale":

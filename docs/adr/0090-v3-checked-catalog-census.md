@@ -13,7 +13,7 @@ untrusted reopened file. Within the existing exact file/epoch and serialized
 access contract, reuse a bounded private checked primary-index frame at
 each active lookup depth for inline BIGINT keys. Each row still obtains
 its exact checked key and RowId through the ordinary index comparator and
-edge traversal. The first-to-last consecutive path proof covers every
+edge traversal or the exact successor proof below. The first-to-last consecutive path proof covers every
 reachable node and leaf slot, permitting the second index census to be
 omitted only after that complete proof; all other shapes keep the original
 full index walk. The logical page-read budget retains both the per-row
@@ -28,6 +28,18 @@ Retain no cached node or coverage observation outside the completed census;
 the existing independently measured extent/cache ownership governs
 successful publication preparation.
 
+The checked same-leaf successor refinement applies to both inline unary and
+two-BIGINT indexes. Given the exact preceding hit and fully retained path,
+an equal next slot has the same checked branch route. Debit the complete
+path and compare its checked RowId without repeating ancestor comparisons.
+An unavailable successor retains the ordinary lookup. Native row-backed
+pair measurement validates the entire inline carrier and uses its two
+declared key coordinates for exact lookup and strict ordering. Direct
+native row-page opening shares the existing file authority and retains all
+owner, extent and record checks. The model defines these guards and
+refinement witnesses without changing the persistent or transaction
+contract.
+
 ## Consequences
 
 The ordinary scanner stays authoritative for row and index verification,
@@ -39,3 +51,13 @@ commit synchronization or recovery protocol. General persisted extent
 proofs and skipping validation of untrusted reached payloads remain open.
 The implementation and tests must preserve read-budget accounting and first
 reached failures across accepted and declined paths.
+
+The updated native [pair qualification](../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/pair-retained-checkpoint-results.md)
+verifies all 72 reopened and retained-checkpoint observations through one
+million rows. Full checkpoint establishment falls from 474.389 to
+70.922 ms with paired median ratio 0.14950; the first mutation in the
+[reopened profile](../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/pair-results.md)
+observes 475.179 to 72.782 ms. Main extent and attributed bytes written
+are unchanged. The retained durable DELETE control has paired latency
+ratio 1.153. Full cold completeness and an unproved negative query
+still require their respective authoritative scans.

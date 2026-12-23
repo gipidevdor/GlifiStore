@@ -7127,6 +7127,16 @@ void derived_join_file_ranges(const Scratch& scratch) {
             "narrow range reuse distinguishes endpoint inclusivity");
     check(file, 0, 64);
     check(file, 0, 65);
+    const auto check_broad = [](const Database& owner) {
+        const auto expected = take(owner.query("SELECT id,v,v AS echo FROM joined_range"));
+        const auto actual =
+            take(owner.query("SELECT a.id,a.v,a.echo FROM "
+                             "(SELECT v AS echo,id,v FROM joined_range WHERE id>=0 AND id<1000) a"));
+        require(actual.columns == expected.columns &&
+                    std::ranges::equal(actual.rows, expected.rows, {}, &Row::values, &Row::values),
+                "broad derived range transfers repeated lanes in encounter order");
+    };
+    check_broad(file);
     require(join(file, 40, 40).rows.empty(), "empty derived operands admit an empty match sequence");
     require(join(file, 41, 40).rows.empty(), "a reversed range retains no candidate rows");
     {
@@ -7134,6 +7144,7 @@ void derived_join_file_ranges(const Scratch& scratch) {
         success(file.consolidate());
         check(file, 15, 35);
         check(delta, 15, 35);
+        check_broad(file);
     }
     take(file.execute("INSERT INTO joined_range VALUES (96,196,1096)"));
     check(file, 94, 97);
@@ -7160,6 +7171,16 @@ void derived_join_file_ranges(const Scratch& scratch) {
     require(join(file, 24, 25).rows.empty(), "an identical narrow interval binds the new epoch after commit");
     check(file, moved_id, moved_id + 1);
     check(predecessor, 24, 25);
+    check_broad(file);
+    take(file.execute("CREATE TABLE inverted_range (id BIGINT PRIMARY KEY NOT NULL,v BIGINT NOT NULL) "
+                      "STORAGE ROW"));
+    take(file.execute("INSERT INTO inverted_range VALUES (5,10),(1,20),(9,30),(7,40)"));
+    const auto inverted = take(file.query("SELECT s.id,s.v FROM (SELECT id,v FROM inverted_range "
+                                          "WHERE id>=0 AND id<1000) s"));
+    const auto ordinary_inverted = take(file.query("SELECT id,v FROM inverted_range"));
+    require(std::ranges::equal(inverted.rows, ordinary_inverted.rows, {}, &Row::values, &Row::values) &&
+                inverted.rows.size() == 4,
+            "broad typed candidate inversion discards its prefix before ordinary encounter fallback");
 }
 
 /// Check private coordinates across all owner states and through an indexed SELECT intermediate.
@@ -8260,12 +8281,22 @@ void paged_native_join_rows(const Scratch& scratch) {
     const std::string expression = "SELECT s.id,s.bucket FROM (SELECT id,CASE WHEN id=256 THEN NULL ELSE "
                                    "bucket END AS bucket FROM packed_fact) s LEFT JOIN packed_dim d "
                                    "ON s.bucket=d.id ORDER BY s.id";
+    const auto broad =
+        std::string("SELECT s.id,s.echo,t.factor,s.bucket FROM "
+                    "(SELECT bucket AS echo,id,bucket FROM packed_fact WHERE id>=10 AND id<250) s") +
+        joins + " ORDER BY s.id";
+    const auto broad_empty = std::string("SELECT s.id,s.bucket FROM (SELECT id,bucket FROM packed_fact "
+                                         "WHERE id>=250 AND id<10) s") +
+                             joins;
     const auto failing =
-        std::string("SELECT 1/(s.id-s.id) FROM (SELECT id,bucket FROM packed_fact) s") + joins;
+        std::string(
+            "SELECT 1/(s.id-s.id) FROM (SELECT id,bucket FROM packed_fact WHERE id>=0 AND id<257) s") +
+        joins;
     constexpr auto empty_group =
         "SELECT s.k,d.factor FROM (SELECT MAX(id) AS k FROM packed_fact WHERE id<0) s "
         "LEFT JOIN packed_dim d ON s.k=d.id";
-    const std::array queries{narrow, complete, extended, expression, std::string(empty_group)};
+    const std::array queries{narrow, complete,   extended, expression, std::string(empty_group),
+                             broad,  broad_empty};
 
     const auto seed = [](const Database& database) {
         take(database.execute("CREATE TABLE packed_fact (id BIGINT PRIMARY KEY NOT NULL,"
@@ -8300,12 +8331,18 @@ void paged_native_join_rows(const Scratch& scratch) {
                     std::vector<Value>{std::int64_t{256}, std::monostate{}, std::monostate{}} &&
                 expected[3].rows.back().values == std::vector<Value>{std::int64_t{256}, std::monostate{}} &&
                 expected[4].rows.size() == 1 &&
-                expected[4].rows.front().values == std::vector<Value>{std::monostate{}, std::monostate{}},
+                expected[4].rows.front().values == std::vector<Value>{std::monostate{}, std::monostate{}} &&
+                expected[5].rows.size() == 240 && expected[6].rows.empty(),
             "typed derived columns retain outer extension and scalar/aggregate NULL semantics");
     for (std::size_t row = 0; row < expected.front().rows.size(); ++row) {
         const auto id = static_cast<std::int64_t>(row) + 10;
         require(expected.front().rows[row].values == std::vector<Value>{id, id % 4, (id % 4) * 7, id % 8},
                 "the reference three-way derived result preserves the original projected lanes");
+    }
+    for (std::size_t row = 0; row < expected[5].rows.size(); ++row) {
+        const auto id = static_cast<std::int64_t>(row) + 10;
+        require(expected[5].rows[row].values == std::vector<Value>{id, id % 8, (id % 4) * 7, id % 8},
+                "the broad projected reference keeps repeated and reordered signed lanes");
     }
     const auto first_error = memory.query(failing);
     require(!first_error && first_error.error().message == "invalid BIGINT division",
@@ -8404,7 +8441,10 @@ void paged_pair_pipeline(const Scratch& scratch) {
                                    "(SELECT id,factor FROM pipeline_dim WHERE id=4) d"
                                    " JOIN pipeline_tier t ON d.factor=t.id";
     const auto failure = std::string("SELECT 1/(s.id-s.id)") + source + left + tier;
-    const std::array queries{ordinary, associated, deep, empty, small_hit, small_miss};
+    const auto broad = std::string("SELECT s.id,d.id,t.value FROM (SELECT id,bucket FROM pipeline_fact "
+                                   "WHERE id>=0 AND id<10000) s") +
+                       left + tier;
+    const std::array queries{ordinary, associated, deep, empty, small_hit, small_miss, broad};
     std::vector<QueryResult> expected;
     for (const auto& query : queries) {
         expected.push_back(take(memory.query(query)));
@@ -8429,8 +8469,9 @@ void paged_pair_pipeline(const Scratch& scratch) {
     require(visited == expected.front().rows.size() && expected[3].rows.empty() &&
                 expected[4].rows.size() == 1 &&
                 expected[4].rows.front().values == std::vector<Value>{std::int64_t{8}, std::int64_t{14}} &&
-                expected[5].rows.empty(),
-            "pair pipeline oracle consumes every match, including an empty stage");
+                expected[5].rows.empty() &&
+                std::ranges::equal(expected[6].rows, expected.front().rows, {}, &Row::values, &Row::values),
+            "pair pipeline oracle consumes every match, including a complete transferred broad operand");
     const auto expected_error = memory.query(failure);
     require(!expected_error && expected_error.error().message == "invalid BIGINT division",
             "ordinary pipeline reaches its first failing projection");

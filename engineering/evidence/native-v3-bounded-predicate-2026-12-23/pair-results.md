@@ -65,4 +65,4 @@ The reference uses the existing WAL FULL, fullfsync and checkpoint-fullfsync ada
 | process_disk_reads_mib | 0.0000 | 0.0000 | 0.0000 | — | — |
 | process_disk_writes_mib | 90.5195 | 65.7695 | 5.9141 | 0.7266 | 11.1209 |
 
-[Accepted observations](pair-raw.jsonl) · [Paired statistics](pair-summary.csv) · [Commands](pair-commands.jsonl) · [Environment](pair-environment.json).
+[Accepted observations](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/pair-raw.jsonl) · [Paired statistics](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/pair-summary.csv) · [Commands](pair-commands.jsonl) · [Environment](pair-environment.json).

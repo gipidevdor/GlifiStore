@@ -675,8 +675,20 @@ candidate owner receives only the requested projection and the bounded
 range cache can retain all checked selected cells for the other operand.
 For consolidated sources the direct route requires the exact construction
 or an observation covering all demanded lanes, and reads only those lanes.
-A fresh reopened consolidated owner first performs the original requested-lane
-scan or the admitted all-lane selective dense scan. A clean completed scan
+A fresh reopened consolidated owner first performs the checked requested-lane
+scan or the admitted all-lane selective dense scan. For a short admitted
+interval, the projected typed reader verifies each demanded raw tile in
+original ordinal order and exposes the checked key on every row; only
+selected lanes are copied into a bounded native rectangle. The inline row
+route checks all original tags and record extents. The collector checks
+strict encounter-key order before adding a match, so the normalized interval
+bounds its exact retained row count even before the existing SQL work charge.
+It transfers the completed rectangle through the same independent-range
+replay, without a duplicate owning candidate stage. An inversion or region
+admission decline destroys the private rectangle and retains ordinary
+fallback; a reached ordinary checked error still rejects the statement.
+Larger ranges and narrow shapes without a cache admission use the
+sequential projected candidate transfer below. A clean completed scan
 can retain the contiguous extent and checked lane mask for different future
 intervals on that exact binding. Failed direct
 speculation is discarded before that ordinary scan or its row-record
@@ -696,6 +708,100 @@ O(CW + MW) ordinal comparisons and output copies, with no source
 data-page I/O. Failed speculation on an encounter inversion adds at
 most one ordinary prefix scan before the existing fallback. The weak
 owner does not pin an epoch and a changed owner is a miss.
+
+### Transfer one completed broad projected owner [I]
+
+The independent derived operand already owns an empty indexed destination
+with its exact bound result width. It can prepare its selected bag directly
+using the same row representation and shared statement admission. This
+suppresses the separate generic stage and final copying traversal. The
+optional narrow signed interval/cache proof still uses its existing path.
+For larger finite intervals, a prepared native selective scan of a unary
+nonnullable BIGINT primary range and a checked source schema of at most
+32 nonnullable BIGINT lanes visits every live locator in encounter order.
+The normalized endpoints are signed and inclusive. Their distance does
+not authorize a proportional allocation or direct seek. The 128-key cap
+still governs bounded materialized range witnesses and direct rereads.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Independent projected operand, ordinary range binding succeeded and no cached/direct result produced | Prepare the original independent cursor and private candidate with the same destination width, byte and row limit, residency authority and indexed dense/generic representation. Bind output lanes once in projection order. | Destination stays empty and unborrowed. No source result has been emitted. |
+| Native projected lanes admitted and endpoints normalize to a nonempty signed interval | Use the checked projected dense reader, now supporting any normalized interval for sequential visitation. On every reached row check the original inline record and full admission, or the requested segment blocks in schema order and their locator witness. Only selected native lanes are necessary after comparing the key. | All reached key and selected cell values agree with the ordinary projected decoder. The original complete physical page, row, cell and byte debits and first reached source error remain authoritative. |
+| Wider source or empty/reversed/excluded-extreme interval | Keep the ordinary boxed projected reader; use the same key and encounter checks. | No relaxed column, endpoint, or corruption admission. |
+| Each reached key | Check increasing encounter keys and original consolidated prefix eligibility before the next selected row. Admit the original output row/cell cap before appending the exact selected projection. For dense destination write one signed span; generic destinations use the ordinary owning row. | Complete admitted candidate prefix in original encounter and requested projection order (including repeated lanes). No pointer to a cursor buffer escapes that step. |
+| Inversion, mixed placement or candidate exceeds its cap | Discard the private candidate, leave the original empty destination and ordinary source cursor intact, and use the original fallback. | No SQL work charge, destination row or new result witness from the abandoned attempt. |
+| Cursor completes, exact row count and work/window admission succeeds | Settle the original independent-range debit using the same live and selected counts. Optionally collect the existing bounded range witness from the candidate when its complete payload fits. Move the entire checked candidate into the independent operand's empty optional owner before any caller borrows it. | One complete immutable owning relation with its original resident lease or paged scratch, no duplicate payload transfer. The ordinary matcher and output limits continue unchanged. |
+| Source / private transfer fails, or destination retires | Reject with its reached failure and release the candidate and statement lease; on success retire the moved owner after its complete dependent demand. | No leaked reservation, retained partial result or database mutation. |
+
+The selective reader's demanded raw segment tiles retain their original
+validation before selection; unrequested consolidated lanes remain outside
+its authority. The ordinary inline codec still checks all source tags even
+on an excluded row. Extending the normalized range's comparison domain does
+not change either format's byte coverage, bound lane mask, or retained
+observation's required exact owner. The broad sequential reader can leave
+a bounded contiguous order proof as before. Matched cells populate the
+existing range cache only when their actual count and width fit its
+independent fixed limits. Independent source/candidate speculation is unchanged when
+work admission fails. Private physical transfer failures reflect the reached
+owner operations; omitted duplicate frame reads/writes can disappear, and
+no original source or logical SQL diagnostic is deferred past matching.
+
+For N live rows, C source columns, M matches, W output lanes, R admitted
+row limit, and P dense cells per private page, sequential visitation costs
+O(NC) checked source work (inline tags or requested segment tile validation),
+plus O(MW) selected-lane copies. Binding distinct/source output ordinals
+costs O(W log(W+1) + W log(C+1)); schema width is independently bounded.
+The exact candidate retains at most min(M,R) rows within the original
+cell and byte limits, one existing 128 KiB stage lease and fixed transfer
+windows; temporary native projections own O(C+W) cells. A dense spilled
+candidate writes O(ceil(MW/P)) private pages plus the page headers, under
+its existing cell extent and row allowance. Generic spilled rows retain
+the ordinary checked framed payload and ordinal directory. No second
+O(MW) row transfer or proportional scratch allocation occurs after a
+successful scan. The optional matched-cell witness retains at most 128
+rows and 8192 values. A failed speculative attempt adds at most one
+original bounded prefix scan/stage before ordinary fallback. The destination
+adoption is a nonthrowing owner move, with no row borrow before settlement.
+
+Require native regression against the ordinary memory/boxed matcher with
+broad and short intervals, repeated and reordered lanes, signed extremes,
+empty/reversed intervals, mixed placement and encounter inversion. Compare
+full typed and boxed cursor outputs, exact page/row/byte debit and first
+reached error on independently damaged carrier and limited prefixes. Exercise
+zero, partial and full shared credit, spilled candidate ownership, query
+result lifetime and rejection before outer projection. Retain the same
+paired broad JOIN measurement with cold/warm, delta/consolidated, narrow
+and direct-ordering controls, exact emitted cells and attributed writes/RSS.
+
+The [native broad owner campaign](../../../engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/join-pipeline-results.md)
+retains 180 exact observations and 84 independently reproduced summary
+rows against the preceding qualified source. At 100,000 rows the broad
+six-lane derived JOIN first-call medians fall from 89.481792 to 48.082917 ms
+in delta and 90.702750 to 53.904458 ms in consolidated placement. The warm
+medians fall from 83.103000 to 45.245917 ms and 91.368583 to 50.528708 ms,
+with paired ratios 0.545520 and 0.554241. The matched reference warm
+median is 30.430041 ms. Both layouts reduce eight-call attributed scratch
+writes from 105.3125 to 49.09375 MiB. Peak RSS falls from 18.515625 to
+17.984375 MiB in delta and 18.718750 to 18.328125 MiB in consolidated
+placement, versus 20.390625 MiB for the reference. At 10,000 rows the
+warm paired ratios are 0.527185 and 0.554342; attributed writes drop
+from 10.28125 to 4.9375 MiB. At 1,000 rows they are 0.250588 and 0.297781,
+with attributed scratch writes 0.5 to zero MiB. The delta warm median is
+0.275500 ms versus 0.305459 ms for the reference.
+
+The 1k/10k/100k narrow derived JOIN, two-lane projected JOIN and independent
+ordered projection controls retain cold/warm paired latency ratios within
+0.951786–1.065284. The largest increase is the 1,000-row delta full
+narrow warm median 37.666 to 41.125 µs. Reopen is measured separately.
+The 1,000-row delta broad reopen changes 0.282458 to 0.316792 ms and
+100,000-row consolidated broad reopen 0.327292 to 0.372375 ms, with paired
+ratios 1.122445 and 1.138638. These observations document the small
+control variations as well as the measured broad improvement. The
+100,000-row full narrow first query remains 7.408916/10.872875 ms versus
+0.091291 ms for the reference; this complete cold validation obligation
+is independent of the broad intermediate owner. Broad output sorting,
+remaining pair/source scratch, and general non-range or mixed-schema
+projection pipelines remain to be refined.
 
 Let `L` and `R` be live source counts, `J` the admitted JOIN rows and
 `B` the total bytes in staged inputs and JOIN outputs. Durable source I/O
@@ -721,4 +827,17 @@ captures and NULL extension, scalar cardinality errors, deferred expression
 evaluation, membership NULL rules, checked directory count followed by
 payload demand and the first reached failure before an outer result window.
 
-The [projected dense range qualification](../../../engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/join-pipeline-results.md) records 180 exact observations and independent summary replay. At 100k, consolidated warm narrow JOIN has paired ratio 0.00608669, the two-lane variant 0.00733282 and direct ordered projection 0.00484231. Cold proof acquisition, broad materialization and delta direct ordering retain their measured cost.
+The [typed selective range qualification](../../../engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/join-pipeline-results.md)
+records 180 exact observations and independent replay of 84 summary rows.
+At 100,000 rows, the cold consolidated two-lane derived JOIN changes from
+10.511875 ms to 9.391334 ms with paired ratio 0.909578. Its warm median is
+64.000 µs, compared with 40.333 µs delta and 29.291 µs reference. The
+six-lane narrow cold medians remain 7.465750 ms delta and 11.145209 ms
+consolidated. Cold source acquisition retains the complete locator and
+demanded data validation even when the interval returns 32 rows. Broad
+100,000-row JOIN warm medians are 83.281375 ms delta and 90.566708 ms
+consolidated against 30.398333 ms reference. Their peak RSS medians are
+18.484375, 18.734375 and 20.421875 MiB respectively. The two native broad
+paths retain 105.3125 MiB of attributed scratch writes over eight calls.
+Further broad materialization and cold validation cost reductions remain
+open under the same checked work and resource constraints.

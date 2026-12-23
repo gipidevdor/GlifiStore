@@ -141,7 +141,7 @@ class PagedSparseWriteWitness {
     std::size_t rows_;
 };
 
-/// Capability minted after one complete private pair mutation with a verified predecessor relation.
+/// Capability minted after one checked private pair mutation with a verified predecessor relation.
 class PagedPairMutationWitness {
   public:
     [[nodiscard]] const std::shared_ptr<const storage::paged::RootEpoch>& epoch() const noexcept {
@@ -168,15 +168,26 @@ class PagedPairMutationWitness {
         return successor_;
     }
 
+    [[nodiscard]] bool bounded_source() const noexcept {
+        return bounded_source_;
+    }
+
+    /// The bounded UPDATE owns its exact replacement independently of the lazy source.
+    [[nodiscard]] const PagedWriteRow* prepared_row() const noexcept {
+        return prepared_row_ ? &*prepared_row_ : nullptr;
+    }
+
   private:
     friend class PagedWorkingCatalog;
 
     PagedPairMutationWitness(std::shared_ptr<const storage::paged::RootEpoch> epoch,
                              storage::paged::TableDescriptor predecessor, std::size_t rows,
                              std::uint64_t row_id, storage::paged::BigintPairKey key,
-                             std::optional<storage::paged::BigintPairKey> successor = {}) noexcept
+                             std::optional<storage::paged::BigintPairKey> successor = {},
+                             bool bounded_source = false,
+                             std::optional<PagedWriteRow> prepared_row = {}) noexcept
         : epoch_(std::move(epoch)), predecessor_(predecessor), rows_(rows), row_id_(row_id), key_(key),
-          successor_(successor) {}
+          successor_(successor), bounded_source_(bounded_source), prepared_row_(std::move(prepared_row)) {}
 
     std::shared_ptr<const storage::paged::RootEpoch> epoch_;
     storage::paged::TableDescriptor predecessor_;
@@ -184,6 +195,8 @@ class PagedPairMutationWitness {
     std::uint64_t row_id_;
     storage::paged::BigintPairKey key_;
     std::optional<storage::paged::BigintPairKey> successor_;
+    bool bounded_source_;
+    std::optional<PagedWriteRow> prepared_row_;
 };
 
 inline constexpr std::size_t kMaxSparseUpdateBatch = 64;

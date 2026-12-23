@@ -68,9 +68,13 @@ records retain their owning validation.
 For F fixed page slots, index height H and directory height D, one selected
 pair mutation copies O((H+D+1)F) native coordinates and O(H+D+1) page images,
 with the existing checked alias and sibling costs. A key change has no more
-than two sorted index edits. The existing private row transform and exact
-uniqueness checks continue to inspect all source rows, with O(N) row visits
-and their existing sort/payload costs. A verified capability removes the
+than two sorted index edits. The ordinary full private row transform and
+exact uniqueness checks continue to inspect all source rows, with O(N) row
+visits and their existing sort/payload costs. The
+[bounded pair preparation](v3-bounded-pair-preparation.md) refinement can
+instead retain one exact selected row from a fully verified fixed-width
+predecessor, with the same logical predicate work and uniqueness outcomes.
+A verified capability removes the
 extra full catalog census from the successful explicit commit. A failed
 fresh-tail admission must occur before optional independent remeasurement;
 without a valid capability an admitted erasure may still require that census.
@@ -106,12 +110,12 @@ retain the original corruption diagnostic and corrected complete survivor
 result. The native `paged_pair_publication` profile runs these witnesses in
 both integrated Release and thread-sanitized suites.
 
-The [reopened profile](../../../engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-results.md)
-and [acknowledged-construction profile](../../../engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-canonical-results.md)
+The [reopened profile](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-results.md)
+and [acknowledged-construction profile](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-canonical-results.md)
 each retain 27 accepted, independently reconstructed observations. At 100,000
 rows the complete construction reduced the canonical first-miss paired latency
 ratio to 0.0262. The reopened profile measured durable pair UPDATE and DELETE
 ratios of 0.3506 and 0.2730 and a final main extent ratio of 0.5128. Its first
-unproved miss and full private mutation preparation remain the dominant
-linear costs. The observations qualify these specific fixed-width workloads
-under their measured setup and checkpoint boundaries.
+unproved miss and full private mutation preparation were the dominant linear
+costs in that campaign. The observations qualify these specific fixed-width
+workloads under their measured setup and checkpoint boundaries.

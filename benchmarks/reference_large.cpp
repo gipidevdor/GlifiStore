@@ -158,14 +158,13 @@ template <class Engine> void build_shard(const Options& options, std::uint64_t i
     accumulate(metrics.load_ns, elapsed(start));
     start = Clock::now();
     take(glifistore::bench::commit(owner));
-    if constexpr (std::same_as<Engine, Reference>) {
-        take(owner.checkpoint());
-    }
+    take(owner.checkpoint());
     accumulate(metrics.commit_checkpoint_ns, elapsed(start));
     if constexpr (std::same_as<Engine, Native>) {
         if (options.engine == "consolidated") {
             start = Clock::now();
             take(owner.consolidate());
+            take(owner.checkpoint());
             accumulate(metrics.consolidation_ns, elapsed(start));
         }
     }

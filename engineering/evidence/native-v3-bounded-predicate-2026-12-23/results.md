@@ -3,7 +3,7 @@
 355 osservazioni indipendenti accettate in 25 profili completi.
 Revisione di base `e4eaa61778a197b414dfc7f7d25bacf2b0c3286d`. Manifesto candidato `21e5c1172b0c652d042e85d1b614a1a5b237b307006d414f65f5f49db6be5854`.
 
-[Tabella CSV completa](paired-summary.csv) · [Dati grezzi](paired-raw.jsonl.gz) · [Ambiente e identità](environment.json) · [Comandi](commands.jsonl) · [Esito](outcome.json)
+[Tabella CSV completa](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/paired-summary.csv) · [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/paired-raw.jsonl.gz) · [Ambiente e identità](environment.json) · [Comandi](commands.jsonl) · [Esito](outcome.json)
 
 Le osservazioni ruotano i cinque bracci sullo stesso host Apple nativo Release, con i medesimi input, confini e oracoli. I confronti sono mediane separate delle osservazioni indipendenti. C/P mostra la mediana dei rapporti candidato/precedente delle coppie, seguita dal minimo e massimo osservati. Per le latenze e le risorse un rapporto sotto 1 indica riduzione. Per il throughput un rapporto sopra 1 indica incremento. Le misure di CPU, energia e traffico I/O sono attribuite al processo. P95 e P99 descrivono le popolazioni di campioni ammesse. Le misure di recupero riguardano il processo, e la grande estensione riguarda partizioni distinte, con cache fisica gestita dal sistema operativo.
 
@@ -2539,7 +2539,7 @@ The reference uses the existing WAL FULL, fullfsync and checkpoint-fullfsync ada
 | process_disk_reads_mib | 0.0000 | 0.0000 | 0.0000 | — | — |
 | process_disk_writes_mib | 90.5195 | 65.7695 | 5.9141 | 0.7266 | 11.1209 |
 
-[Accepted observations](pair-raw.jsonl) · [Paired statistics](pair-summary.csv) · [Commands](pair-commands.jsonl) · [Environment](pair-environment.json).
+[Accepted observations](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/pair-raw.jsonl) · [Paired statistics](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/pair-summary.csv) · [Commands](pair-commands.jsonl) · [Environment](pair-environment.json).
 
 ## Independent dense JOIN pipeline
 
@@ -2613,4 +2613,4 @@ Quattro coppie aggiuntive, alternando precedente e candidato, sul medesimo ingre
 
 Il rapporto appaiato del caricamento totale è 0,997; le scritture attribuite sono identiche in tutte le coppie. La variazione del singolo risultato da 4,366 a 7,410 s non si è riprodotta sistematicamente nelle quattro coppie diagnostiche. La qualifica protetta e le cause della variabilità di sincronizzazione restano aperte.
 
-[Dati e statistiche](large-diagnostic-summary.csv) · [Osservazioni](large-diagnostic-raw.jsonl) · [Comandi](large-diagnostic-commands.jsonl).
+[Dati e statistiche](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/large-diagnostic-summary.csv) · [Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/large-diagnostic-raw.jsonl) · [Comandi](large-diagnostic-commands.jsonl).

@@ -41,6 +41,8 @@ struct Limits {
     bool enable_deferred_checkpoint = false;
     /// Automatic large fresh-tail COW is selected by the native public owner, not the low-level default.
     bool enable_large_cow_commit = false;
+    /// Automatically select checked bounded checkpoint prefixes for small eligible public writes.
+    bool enable_small_deferred_commit = false;
     static constexpr std::uint64_t kLargeCowCommitMinFrames = 4096;
 
     /// Use the explicit wider COW preference first; automatic selection never overrides sealed intent.
@@ -54,12 +56,18 @@ struct Limits {
         return std::nullopt;
     }
 
+    /// Preserve explicit transport preferences while admitting automatic bounded prefixes.
+    [[nodiscard]] bool defer_small_checkpoint() const noexcept {
+        return enable_deferred_checkpoint || (enable_small_deferred_commit && !retain_small_redo &&
+                                              !enable_tail_intent && !enable_cow_commit);
+    }
+
     /// Full logical and page-aligned physical admission even without compact storage.
     [[nodiscard]] std::uint64_t deferred_frame_limit() const noexcept {
         const auto cap = std::min(wal_bytes, kRetainedWalBytes);
         const auto aligned = cap - cap % kPageBytes;
         constexpr auto framing = kWalHeaderBytes + kWalFooterBytes;
-        return enable_deferred_checkpoint && aligned >= framing ? (aligned - framing) / kWalFrameBytes : 0;
+        return defer_small_checkpoint() && aligned >= framing ? (aligned - framing) / kWalFrameBytes : 0;
     }
 };
 

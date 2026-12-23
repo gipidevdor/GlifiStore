@@ -52,7 +52,7 @@ also observed slower load and private prepare medians at 100,000 rows.
 These observations leave a substantial remaining comparison gap in mutation
 preparation, first unproved absence and retained storage.
 
-See the [reopened campaign](../../engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-results.md)
-and [acknowledged-construction campaign](../../engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-canonical-results.md)
+See the [reopened campaign](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-results.md)
+and [acknowledged-construction campaign](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-canonical-results.md)
 for all measured boundaries, the external reference, matched ratios, exact
 row oracle, commands and source identities.

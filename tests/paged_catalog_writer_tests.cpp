@@ -14,6 +14,7 @@
 #include "storage/paged/primary_insert.hpp"
 #include "storage/paged/row_cursor.hpp"
 #include "storage/paged/row_values.hpp"
+#include "vfs/native_file.hpp"
 
 #include <algorithm>
 #include <array>
@@ -300,6 +301,97 @@ void tail_intent_catalog_root(const std::filesystem::path& directory) {
             "fresh root preference consumes exactly one additional page");
     require(run("tail-intent-bounded.gsdb", true, ordinary, false) == ordinary,
             "a precise main extent cap keeps the previously admitted root reuse");
+}
+
+/// A conservatively reserved sparse erase can choose fresh deferred publication at its exact frame count.
+void small_deferred_sparse_root(const std::filesystem::path& directory) {
+    const auto seed = directory / "sparse-deferred-root-seed.gsdb";
+    {
+        const auto file = take(paged::File::create(seed, kDatabase));
+        const auto ledger = catalog({"CREATE TABLE ledger (id BIGINT PRIMARY KEY,value BIGINT NOT NULL)",
+                                     "INSERT INTO ledger VALUES (-5,10),(19,20)"});
+        const auto marker =
+            catalog({"CREATE TABLE marker (id BIGINT PRIMARY KEY)", "INSERT INTO marker VALUES (1)"});
+        success(detail::publish_paged_catalog(*file, take(detail::plan_catalog_additions(*file, ledger))));
+        success(detail::publish_paged_catalog(*file, take(detail::plan_catalog_additions(*file, marker))));
+        success(file->checkpoint());
+        require(file->reusable_root_destination().has_value(), "seed retains an ordinary reusable root");
+    }
+    const auto run = [&](std::string_view name, bool enabled, std::optional<std::uint64_t> maximum,
+                         bool expect_fresh) {
+        const auto path = directory / name;
+        const auto wal_path = path.string() + ".wal";
+        require(std::filesystem::copy_file(seed, path) &&
+                    std::filesystem::copy_file(seed.string() + ".wal", wal_path),
+                "the compared sparse erasures share the exact synchronized predecessor");
+        paged::Limits limits;
+        limits.enable_small_deferred_commit = enabled;
+        if (maximum) {
+            limits.main_bytes = *maximum;
+        }
+        paged::Anchor target;
+        std::size_t frames = 0;
+        {
+            const auto file = take(paged::File::open(path, limits));
+            const auto base = take(file->anchor());
+            const auto reusable = file->reusable_root_destination();
+            require(reusable && reusable->id <= base.high_water,
+                    "the sparse successor can initially reserve an ordinary reused root");
+            const auto plan = take(detail::plan_catalog_primary_erase(*file, "ledger", -5, 1));
+            require(plan.has_value(), "the exact sparse erase fits its ordinary reservation");
+            target = plan->target();
+            frames = plan->page_count();
+            if (expect_fresh) {
+                require(target.root.id == target.high_water &&
+                            target.high_water == base.high_water + frames &&
+                            frames <= limits.deferred_frame_limit(),
+                        "the actual sparse frame count admits a fresh consecutive deferred tail");
+            } else {
+                require(target.root == *reusable && target.high_water + 1 == base.high_water + frames,
+                        "the exact ordinary root remains when preference or reserved extent is inadequate");
+            }
+            success(detail::publish_paged_catalog(*file, *plan));
+            require(take(file->anchor()) == target, "actual sparse successor owns the acknowledged root");
+            if (enabled) {
+                vfs::detail::NativeFile wal;
+                require(take(wal.open_existing(wal_path)), "the admitted small record retains its sidecar");
+                paged::WalHeaderImage bytes;
+                success(wal.read(0, bytes));
+                const auto header = take(paged::decode_wal_header(bytes));
+                require(header.target == target && header.frame_count == frames &&
+                            header.publication == (expect_fresh ? paged::WalPublication::deferred_home
+                                                                : paged::WalPublication::retained),
+                        "the published mode corresponds to the admitted fresh or reused successor");
+            } else {
+                require(std::filesystem::file_size(wal_path) == 0,
+                        "ordinary publication retires the sidecar");
+            }
+        }
+        const auto reopened = take(paged::File::open(path));
+        std::vector<Reading> rows;
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> identities;
+        const detail::PagedCatalogVisitor visitor{.row = [&](const paged::TableDescriptor& table,
+                                                             std::uint64_t id, std::uint64_t,
+                                                             const Row& row) -> Result<void> {
+            rows.emplace_back(table.table_id, row.values);
+            identities.emplace_back(table.table_id, id);
+            return {};
+        }};
+        const auto summary = take(detail::read_paged_catalog(*reopened, {}, visitor));
+        require(take(reopened->anchor()) == target, "recovery retains the exact acknowledged sparse anchor");
+        require(summary.live_rows == 2 && summary.tombstones == 1 && summary.primary_keys == 2,
+                "recovery checks the complete survivor and tombstone census");
+        require(rows == std::vector<Reading>{{1, {Value{19}, Value{20}}}, {2, {Value{1}}}} &&
+                    identities == std::vector<std::pair<std::uint64_t, std::uint64_t>>{{1, 2}, {2, 1}},
+                "fresh and reused root recovery preserves exact surviving cells and RowIds");
+        return std::pair{take(paged::main_extent(target.high_water)), frames};
+    };
+    const auto ordinary = run("sparse-deferred-root-ordinary.gsdb", false, std::nullopt, false);
+    const auto fresh = run("sparse-deferred-root-fresh.gsdb", true, std::nullopt, true);
+    require(fresh.first == ordinary.first + paged::kPageBytes && fresh.second == ordinary.second,
+            "fresh sparse root uses exactly one additional home coordinate and no additional WAL frame");
+    require(run("sparse-deferred-root-bounded.gsdb", true, ordinary.first, false) == ordinary,
+            "a precise ordinary extent cap retains the original reused-root admission");
 }
 
 /// Add populated tables exactly once while retaining the previous rooted graph.
@@ -1693,7 +1785,8 @@ void incremental_column_groups(const std::filesystem::path& directory) {
     };
     constexpr auto select = "SELECT id,n FROM ledger ORDER BY id";
     {
-        const auto db = take(Database::open(path, {.enable_paged_consolidation = true}));
+        const auto db = take(Database::open(
+            path, {.enable_paged_consolidation = true, .enable_small_deferred_commit = false}));
         take(db.execute("CREATE TABLE ledger (id BIGINT PRIMARY KEY,n BIGINT NOT NULL) STORAGE HYBRID"));
         auto transaction = take(db.begin_transaction());
         seed(transaction, 1, rows);
@@ -1877,7 +1970,8 @@ void incremental_coordinate_groups(const std::filesystem::path& directory, bool 
         }
     };
     {
-        const auto db = take(Database::open(path, {.enable_paged_consolidation = true}));
+        const auto db = take(Database::open(
+            path, {.enable_paged_consolidation = true, .enable_small_deferred_commit = false}));
         take(db.execute(
             nullable_bigints
                 ? "CREATE TABLE ledger (id BIGINT PRIMARY KEY,a BIGINT,b BIGINT NOT NULL,"
@@ -2792,6 +2886,127 @@ void checked_pair_construction(const std::filesystem::path& directory) {
             "a reopened owner confirms its unproved first miss under the actual visit budget");
 }
 
+/// A bounded pair overlay composes with the ordinary private transaction and stale-table contracts.
+void checked_pair_private_mutation(const std::filesystem::path& directory) {
+    const auto path = directory / "pair-private-mutation.gsdb";
+    constexpr auto select = "SELECT b,a,payload FROM pairs ORDER BY b,a";
+    const std::vector<Row> original{
+        {{Value{1}, Value{0}, Value{10}}},
+        {{Value{1}, Value{1}, Value{11}}},
+        {{Value{2}, Value{0}, Value{20}}},
+        {{Value{2}, Value{1}, Value{21}}},
+    };
+    auto expected = original;
+    const auto check = [](const QueryResult& result, std::span<const Row> rows) {
+        require(std::ranges::equal(result.rows, rows, {}, &Row::values, &Row::values),
+                "the complete private pair relation retains its expected tuples and payloads");
+    };
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1}));
+        take(db.execute("CREATE TABLE marker (id BIGINT PRIMARY KEY,value BIGINT NOT NULL)"));
+        take(db.execute("INSERT INTO marker VALUES (1,0)"));
+        take(db.execute("CREATE TABLE pairs (a BIGINT NOT NULL,b BIGINT NOT NULL,payload BIGINT NOT NULL,"
+                        "PRIMARY KEY(b,a))"));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("INSERT INTO pairs VALUES (0,1,10),(1,1,11),(0,2,20),(1,2,21)"));
+        success(seed.commit());
+        const auto compare_error = [&](std::string_view bounded, std::string_view ordinary,
+                                       std::span<const Value> parameters, ErrorCode code,
+                                       std::string_view message) {
+            auto fast = take(db.begin_transaction());
+            auto slow = take(db.begin_transaction());
+            const auto checked = fast.execute(bounded, parameters);
+            const auto reference = slow.execute(ordinary, parameters);
+            require(!checked && !reference && checked.error().code == code &&
+                        reference.error().code == code && checked.error().message == message &&
+                        reference.error().message == message,
+                    message);
+            check(take(fast.query(select)), original);
+            check(take(slow.query(select)), original);
+        };
+        const std::array excess{Value{1}, Value{0}, Value{99}};
+        compare_error("UPDATE pairs SET a=1 WHERE b=? AND a=?",
+                      "UPDATE pairs SET a=1 WHERE b=? AND a=? AND 1=1", excess, ErrorCode::constraint,
+                      "duplicate PRIMARY KEY");
+        compare_error("UPDATE pairs SET payload=payload+9223372036854775807,a=1 WHERE b=? AND a=?",
+                      "UPDATE pairs SET payload=payload+9223372036854775807,a=1 WHERE b=? AND a=? AND 1=1",
+                      excess, ErrorCode::invalid_argument, "BIGINT overflow");
+        auto pinned = take(db.begin_transaction());
+        auto first = take(db.begin_transaction());
+        require(take(first.execute("UPDATE pairs SET b=9,a=-2,payload=payload+100 WHERE (a,b)=(0,1)"))
+                        .affected_rows == 1,
+                "an exact pair UPDATE changes both key members in the selected private row");
+        expected.erase(expected.begin());
+        expected.push_back({{Value{9}, Value{-2}, Value{110}}});
+        check(take(first.query(select)), expected);
+        require(take(first.execute("UPDATE pairs SET payload=payload+1 WHERE a=-2 AND b=9")).affected_rows ==
+                    1,
+                "a follow-on logical mutation consumes the exact reconstructed private pair source");
+        expected.back().values[2] = Value{111};
+        check(take(first.query(select)), expected);
+        success(first.commit());
+        check(take(db.query(select)), expected);
+        check(take(pinned.query(select)), original);
+        pinned.rollback();
+    }
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1}));
+        // The reopened transaction obtains a fully checked checkpoint before its bounded hit.
+        auto erased = take(db.begin_transaction());
+        require(take(erased.execute("DELETE FROM pairs WHERE 2=b AND 0=a")).affected_rows == 1,
+                "a reflected exact pair DELETE removes the original stable row");
+        expected.erase(expected.begin() + 1);
+        check(take(erased.query(select)), expected);
+        require(take(erased.execute("INSERT INTO pairs VALUES (2,2,22)")).affected_rows == 1,
+                "a following append consumes the reconstructed erasure rather than the old base");
+        expected.insert(expected.begin() + 2, Row{{Value{2}, Value{2}, Value{22}}});
+        success(erased.commit());
+        check(take(db.query(select)), expected);
+        const std::array null_pair{Value{}, Value{2}};
+        require(take(db.execute("DELETE FROM pairs WHERE a=? AND b=?", null_pair)).affected_rows == 0,
+                "an exact pair NULL comparison retains the ordinary UNKNOWN result");
+        check(take(db.query(select)), expected);
+        // The acknowledged no-op retains complete pair authority. Stage the stale hit
+        // under that owner before another selected mutation advances its table revision.
+        auto stale = take(db.begin_transaction());
+        take(stale.execute("UPDATE pairs SET payload=0 WHERE a=-2 AND b=9"));
+        take(db.execute("UPDATE pairs SET payload=99 WHERE b=1 AND a=1"));
+        rejects(stale.commit(), ErrorCode::conflict, "a bounded pair keeps conservative table dependencies");
+        expected.front().values[2] = Value{99};
+        check(take(db.query(select)), expected);
+        auto unrelated = take(db.begin_transaction());
+        require(
+            take(unrelated.execute("UPDATE pairs SET payload=payload+1 WHERE b=9 AND a=-2")).affected_rows ==
+                1,
+            "prepare one selected pair before an unrelated publication");
+        take(db.execute("UPDATE marker SET value=1 WHERE id=1"));
+        success(unrelated.commit());
+        expected.back().values[2] = Value{112};
+        check(take(db.query(select)), expected);
+        require(take(db.query("SELECT value FROM marker")).rows.front().values ==
+                    std::vector<Value>{Value{1}},
+                "ordinary stale fallback keeps the disjoint table publication");
+        require(take(db.execute("DELETE FROM pairs WHERE (b,a)=(2,2)")).affected_rows == 1,
+                "the autocommit exact pair DELETE uses the ordinary public transaction boundary");
+        expected.erase(expected.begin() + 2);
+        check(take(db.query(select)), expected);
+        success(db.checkpoint());
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto checked = take(detail::read_paged_catalog(*file));
+        require(checked.live_rows == expected.size() + 1 && checked.primary_keys == checked.live_rows,
+                "reopen checks the complete pair and marker catalog relations");
+        const auto recovered = take(detail::recover_paged_catalog(*file));
+        const auto& ids = recovered.tables.at("pairs").row_ids;
+        require(ids.size() == 3 && ids.id_at(0) == 1 && ids.id_at(1) == 2 && ids.id_at(2) == 4 &&
+                    ids.high_water() == 5,
+                "private and public pair mutations preserve original and allocated RowId authority");
+    }
+    const auto reopened = take(Database::open(path));
+    check(take(reopened.query(select)), expected);
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -2816,6 +3031,7 @@ int main(int argc, char** argv) try {
             pair_delete_path_copy_sql(scratch.path());
             pair_erase_after_metadata_consolidation(scratch.path());
             checked_pair_construction(scratch.path());
+            checked_pair_private_mutation(scratch.path());
         } else {
             throw std::runtime_error("unknown paged catalog writer test profile");
         }
@@ -2823,6 +3039,7 @@ int main(int argc, char** argv) try {
     }
     publish_and_reopen(scratch.path());
     tail_intent_catalog_root(scratch.path());
+    small_deferred_sparse_root(scratch.path());
     typed_coordinate_consolidation(scratch.path());
     publish_streamed_replacements(scratch.path());
     checked_private_bigint_stream(scratch.path(), 30, 600, StorageMode::row);

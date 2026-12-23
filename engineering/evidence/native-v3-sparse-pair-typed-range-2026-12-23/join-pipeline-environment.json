@@ -1,0 +1,80 @@
+{
+  "platform": "macOS-27.3.1-arm64-arm-64bit",
+  "machine": "arm64",
+  "repeats": 3,
+  "ordered_profiles": [
+    [
+      1000,
+      "narrow"
+    ],
+    [
+      1000,
+      "broad"
+    ],
+    [
+      1000,
+      "narrow_projected_join"
+    ],
+    [
+      1000,
+      "narrow_ordered_projection"
+    ],
+    [
+      10000,
+      "narrow"
+    ],
+    [
+      10000,
+      "broad"
+    ],
+    [
+      10000,
+      "narrow_projected_join"
+    ],
+    [
+      10000,
+      "narrow_ordered_projection"
+    ],
+    [
+      100000,
+      "narrow"
+    ],
+    [
+      100000,
+      "broad"
+    ],
+    [
+      100000,
+      "narrow_projected_join"
+    ],
+    [
+      100000,
+      "narrow_ordered_projection"
+    ]
+  ],
+  "read_order": [
+    [
+      "prior_delta",
+      "candidate_delta",
+      "reference",
+      "candidate_consolidated",
+      "prior_consolidated"
+    ],
+    [
+      "prior_consolidated",
+      "candidate_consolidated",
+      "reference",
+      "candidate_delta",
+      "prior_delta"
+    ],
+    [
+      "reference",
+      "candidate_consolidated",
+      "prior_consolidated",
+      "prior_delta",
+      "candidate_delta"
+    ]
+  ],
+  "query_calls_per_read": 8,
+  "boundary": "fresh read subprocess; fixture setup excluded; first call plus seven repeated calls; no prepare reuse other than engine's ordinary cache"
+}

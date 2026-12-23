@@ -12,9 +12,117 @@ models and the interpretation of retained measurements in English, see
 @ref book_verification. The complete campaign report reproduces the retained
 source tables and their original terminology.
 
+## Adaptive bounded group admission, checked census and broad projected JOINs, 23 December 2026 {#performance_adaptive_group_census_join}
+
+The [new native qualification](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/README.md) and [complete report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/results.md) retain 887 accepted observations. The ordinary system matrix contributes 355 observations across 25 profiles. Dedicated populations comprise 240 adaptive writer observations, 180 broad and narrow JOIN observations, 72 compound index observations and 32 reclamation observations. Eight additional alternating 1-GiB diagnostic observations are retained separately in the [large-data diagnostic report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/large-diagnostic-results.md). The exact local predecessor production manifest is `297cc4a108455078b89fb259212ce25342cca2f5e17f910aa25864ab80859a8c` and the candidate production manifest is `f1f7b5b0ccaff973bc458acdda2ec828328689e54597be949cbe8123133c1f53`.
+
+| Workload and boundary | Prior | Candidate | Reference |
+| --- | ---: | ---: | ---: |
+| 10k, 2 simultaneous bounded writers/s, checkpoint included | 168.8 | 303.0 | 253.2 |
+| 10k, 4 simultaneous bounded writers/s, checkpoint included | 165.3 | 495.0 | 230.5 |
+| 10k, 8 simultaneous bounded writers/s, checkpoint included | 164.5 | 899.5 | 241.6 |
+| 10k, 8 writers with independent membership edits/s | 126.2 | 335.0 | 192.3 |
+| 100k, 8 simultaneous bounded writers/s, checkpoint included | 151.6 | 603.5 | 235.5 |
+| 100k, 8 writers with independent membership edits/s | 118.5 | 276.2 | 202.8 |
+| 1M compound first UPDATE preparation, cold (ms) | 475.179 | 72.782 | 0.0217 |
+| 1M compound complete checkpoint proof admission (ms) | 474.389 | 70.922 | 0.0120 |
+| 100k broad delta JOIN, warm (ms) | 83.103 | 45.246 | 30.430 |
+| 100k broad consolidated JOIN, warm (ms) | 91.369 | 50.529 | 30.430 |
+| 100k broad JOIN attributed writes, eight calls (MiB) | 105.313 | 49.094 | 0 |
+| 100k broad JOIN peak RSS delta (MiB) | 18.516 | 17.984 | 20.391 |
+| 999,999 × 30 cold reclamation plus checkpoint (ms) | 399.392 | 101.761 | — |
+| 999,999 × 30 changed-table reclamation plus checkpoint (ms) | 375.237 | 44.783 | — |
+| 999,999 × 30 changed-table reclamation peak RSS (MiB) | 11.73 | 13.16 | — |
+| 10k, 8 mixed clients (delta) writes/s with checkpoint | 181.22 | 195.84 | 251.92 |
+| 10k, 8 concurrent readers (delta) operations/s | 446,050 | 440,999 | 357,448 |
+| 1M × 30 delta SQL load (rows/s) | 352,527 | 352,874 | 311,406 |
+| 1M × 30 delta commit plus checkpoint (ms) | 548.887 | 543.141 | 114.117 |
+| 1M × 30 delta peak RSS (MiB) | 15.047 | 15.172 | 11.844 |
+| 1M × 30 delta main extent (MiB) | 129.812 | 129.812 | 89.723 |
+| 1M × 30 delta reopen (ms) | 0.385 | 0.325 | 1.017 |
+| 1M × 30 delta repeated point lookup (µs) | 2.292 | 2.292 | 21.917 |
+| 10k, 8 mixed clients (consolidated) writes/s with checkpoint | 185.61 | 183.55 | 251.92 |
+| 10k, 8 concurrent readers (consolidated) operations/s | 361,008 | 366,126 | 357,448 |
+| 1M × 30 consolidated SQL load (rows/s) | 355,434 | 349,578 | 311,406 |
+| 1M × 30 consolidated commit plus checkpoint (ms) | 526.374 | 526.581 | 114.117 |
+| 1M × 30 consolidated peak RSS (MiB) | 15.703 | 15.750 | 11.844 |
+| 1M × 30 consolidated main extent (MiB) | 240.516 | 240.516 | 89.723 |
+| 1M × 30 consolidated reopen (ms) | 0.395 | 0.380 | 1.017 |
+| 1M × 30 consolidated repeated point lookup (µs) | 2.333 | 2.250 | 21.917 |
+
+### Ordinary system matrix
+
+The ordinary paired campaign retains the prior workload admission, explicit final-checkpoint boundaries and independent reference result oracle. These profiles exercise the ordinary database entry points. The dedicated simultaneous bounded writers use a different concurrency shape.
+
+- **Delta**. The million-row SQL load measures 352,527.071→352,873.975 rows/s (paired ratio 1.007, reference 311,406.113 rows/s); commit plus checkpoint measures 548.887→543.141 ms (paired ratio 0.990, reference 114.117 ms). Eight read-only clients measure 446,049.662→440,999.139 operations/s (paired ratio 1.004, reference 357,448.294 operations/s), while the eight-client mixed profile measures 181.216→195.835 mutations/s (paired ratio 1.028, reference 251.922 mutations/s), with write P95 15.077→14.997 ms (paired ratio 0.995, reference 4.158 ms). The partitioned 1-GiB complete load measures 4.507→4.559 s (paired ratio 1.012, reference 6.623 s).
+- **Consolidated**. The million-row SQL load measures 355,434.176→349,578.000 rows/s (paired ratio 0.982, reference 311,406.113 rows/s); commit plus checkpoint measures 526.374→526.581 ms (paired ratio 1.000, reference 114.117 ms). Eight read-only clients measure 361,008.285→366,125.654 operations/s (paired ratio 1.003, reference 357,448.294 operations/s), while the eight-client mixed profile measures 185.606→183.549 mutations/s (paired ratio 0.950, reference 251.922 mutations/s), with write P95 15.062→15.889 ms (paired ratio 1.006, reference 4.158 ms). The partitioned 1-GiB complete load measures 5.369→7.949 s (paired ratio 1.481, reference 6.623 s).
+
+The single consolidated 1-GiB pair shows 5.369→7.949 s for complete load with almost identical attributed writes. Four alternating diagnostic pairs give a paired median of 0.995 (range 0.638–1.006) and identical median attributed writes of 4,496.750 MiB. The initial result remains recorded. The slowdown does not recur systematically in the diagnostic population.
+
+The ordinary delta grouped JOIN control regresses at every scale. The 1k median changes 125.584→166.250 µs (paired ratio 1.324), 10k 2.647→3.054 ms (1.155), and 100k 20.279→24.105 ms (1.189, range 1.152–1.210) versus 23.534 ms for the reference. The 100k consolidated median is 22.259 ms versus 22.128 before. At 100k the complete delta analytical profile has identical attributed writes and a paired user CPU ratio of 1.058. The base-table grouped JOIN is distinct from the derived broad JOIN transfer. The cause of the recurring delta regression remains open. Ordinary mixed read P99 rises 333.125→363.625 µs in delta and 458.542→519.541 in consolidated (paired ratios 1.099/1.133). The 1k missing TEXT point P99 changes 2.791→6.250 µs and 2.417→5.583 µs, versus 7.958 µs for the reference. The full report preserves all other controls.
+
+The [complete report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/results.md) retains the full latency, tail, throughput, RSS, extent, CPU and attributed I/O tables. Process counters and physical media durability retain separate qualification obligations.
+
+### Dedicated workload boundaries and remaining costs
+
+The [adaptive writer campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/adaptive-group-results.md) exercises one, two, four and eight simultaneous clients and the exact individual and explicit group modes on the candidate. All eligible automatic eight-client waves produce four main mutation generations for 32 mutations without conflicts. The eight-client paired throughput ratios at 10k are 5.766 steady and 2.707 with membership edits, and 3.982/2.331 at 100k. Commit P99 paired ratios are 0.108/0.168 at 10k and 0.350/0.379 at 100k. At 100k, eight-client steady/stale RSS measures 14.95/15.22 MiB. Single-writer automatic/individual paired throughput ratios at 10k and 100k steady are 0.984 and 0.978. Single-writer 100k stale P99 rises 18.6% against the previous ordinary default, retaining the control cost of prospective participants and bounded collection.
+
+The [compound reopen](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/pair-results.md) and [retained-checkpoint control](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/pair-retained-checkpoint-results.md) show that the candidate reuses checked consecutive keys within immutable leaves, charging ordinary logical work, and verifies complete fixed-width BIGINT carriers without constructing all row values. At one million rows the cold first UPDATE preparation and rolled-back checkpoint admission paired ratios are 0.1532 and 0.1495. The first unproved missing-pair query still requires approximately 57.5 ms, versus 5.7 µs in the reference. The retained million-row DELETE durable control increases from 11.733 to 12.857 ms (1.153 paired ratio). Retained-checkpoint peak RSS is 14.375 MiB against 14.344, and attributed writes remain 219.711 MiB.
+
+The [projected JOIN campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/join-pipeline-results.md) transfers the completed private operand once. Broad 100k delta/consolidated warm paired ratios are 0.546/0.554. Cold broad latencies fall from 89.482 to 48.083 and 90.703 to 53.904 ms. At 100k the broad consolidated RSS falls from 18.719 to 18.328 MiB against 20.391, and both layouts reduce attributed writes over eight calls from 105.313 to 49.094 MiB. The reference remains faster for the 100k broad query, while the 1k broad delta warm candidate measures 275.5 µs against 305.5 µs for the reference. Narrow controls retain the prior selective route and a small 1k delta warm increase remains recorded.
+
+The [dense reclamation campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/dense-reclamation-results.md) verifies identical canonical final native bytes, equal selected credits and pinned-reader rejection. At 999,999 rows by thirty columns the paired cold and changed-table latency ratios are 0.255 and 0.119, and CPU ratios are 0.214 and 0.094. Their peak RSS changes 10.36→11.75 MiB and 11.73→13.16 MiB. The [small diagnostic](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/dense-reclamation-small-results.md) retains four additional alternating 128-row pairs with a median paired cold ratio of 1.124 and unchanged attributed writes. Durable generation-ordered retirement remains open.
+
+Final Release, ASan/UBSan and native coverage each pass 131/131 integrated tests and both installed consumers pass. ThreadSanitizer initially passes 50/51 cases with one 60-second timeout during concurrent verification. All 16 affected engine cases pass on the final corrected source. The isolated deadline-bound rerun passes both its formatting fixture and the previously timed-out case in 46.88 seconds. No race diagnostics occur. All enabled native static-analysis targets pass after a test-only constant correction. Bounded sanitizer fuzzing completes 10,481 executions without failure artifacts.
+
+The [reproduction commands](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/reproduction-measurements.sh) bind exact source manifests, compile and link identities and the admitted profiles. The protected performance gate requires macOS build 26B131 while this host reports build 26C91; the local native evidence remains a separate qualification record.
+
+## Automatic bounded redo, sparse compound preparation and typed projected ranges, 23 December 2026 {#performance_sparse_pair_typed_range}
+
+The [preceding native qualification](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/README.md) and [complete report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/results.md) retain 759 accepted observations: the 355-observation ordinary matrix across 25 profiles, 144 dedicated commit observations, 72 compound index observations, 180 projected-range and JOIN observations and eight alternating 1-GiB diagnostics. The predecessor is `189874f1e7c71f7783b82c4f9c540b000d3f7851` and the candidate production manifest is `297cc4a108455078b89fb259212ce25342cca2f5e17f910aa25864ab80859a8c`.
+
+| Workload and boundary | Prior | Candidate | Reference |
+| --- | ---: | ---: | ---: |
+| 10k delta, 24 independent writes complete (ms) | 288.199 | 155.408 | 99.191 |
+| 100k consolidated, 24 independent writes complete (ms) | 421.000 | 301.104 | 96.336 |
+| 1M retained-checkpoint compound UPDATE preparation (µs) | 695,739.917 | 107.083 | 20.625 |
+| 1M retained-checkpoint compound DELETE preparation (µs) | 705,543.750 | 107.250 | 22.916 |
+| 1M compound UPDATE durable plus checkpoint (ms) | 21.472 | 14.512 | 11.020 |
+| 1M compound DELETE durable plus checkpoint (ms) | 16.842 | 11.905 | 10.949 |
+| 100k delta narrow ordered projection, warm (µs) | 6,218.167 | 20.625 | 16.292 |
+| 100k consolidated narrow ordered projection, first call (ms) | 10.745 | 9.077 | 0.052 |
+| 100k consolidated projected JOIN, first call (ms) | 10.512 | 9.391 | 0.097 |
+| 10k, 8 mixed clients, delta writes/s with final checkpoint | 86.12 | 166.17 | 232.62 |
+| 10k, 8 mixed clients, consolidated writes/s with final checkpoint | 82.10 | 171.24 | 232.62 |
+| 10k, 8 concurrent readers, delta operations/s | 448,746 | 449,817 | 362,251 |
+| 1M × 30 delta SQL load (rows/s) | 354,771 | 355,265 | 309,890 |
+| 1M × 30 consolidated SQL load (rows/s) | 353,964 | 353,375 | 309,890 |
+| 1M × 30 delta commit plus checkpoint (ms) | 518.692 | 532.926 | 113.309 |
+| 1M × 30 consolidated commit plus checkpoint (ms) | 527.910 | 514.523 | 113.309 |
+| 1M × 30 delta peak RSS (MiB) | 14.953 | 15.078 | 11.969 |
+| 1M × 30 consolidated peak RSS (MiB) | 15.469 | 15.656 | 11.969 |
+| 1M × 30 delta main extent (MiB) | 129.812 | 129.812 | 89.723 |
+| 1M × 30 consolidated main extent (MiB) | 240.516 | 240.516 | 89.723 |
+| 1M × 30 delta reopen (ms) | 0.335 | 0.297 | 1.006 |
+| 1M × 30 consolidated reopen (ms) | 0.373 | 0.372 | 1.006 |
+| 1M × 30 delta repeated point lookup (µs) | 2.625 | 2.292 | 22.000 |
+| 1M × 30 consolidated repeated point lookup (µs) | 2.667 | 2.750 | 22.000 |
+
+The [small-checkpoint campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/small-checkpoint-results.md) measures acknowledgement and complete retirement under automatic default, forced immediate, explicit deferred and reference controls. The 24-write complete paired ratios are 0.541/0.533 at 10k and 0.596/0.702 at 100k (delta/consolidated). Median acknowledgement ratios are 0.358/0.358/0.355/0.353; P99 ratios are 1.080/1.031/1.119/1.196. The isolated 10k delta complete commit control and 1k × 3 small bulk control increase by 4.3% and 5.7% respectively. Medium fallback is near unchanged. Main extent increases approximately 0.36 MiB over 24 mutations, with stable RSS and slightly lower attributed writes. Three independent stopped/killed child witnesses preserve exact acknowledged values and retire their WAL on reopen.
+
+The [cold compound](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/pair-results.md) and [retained-checkpoint](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/pair-retained-checkpoint-results.md) profiles extend to one million rows. The already verified predecessor admits paired preparation ratios 0.0001540 (UPDATE) and 0.0001526 (DELETE), while exact cold UPDATE remains 478.467 ms and the independently measured checkpoint warmup 480.781 ms. The cold first missing-pair SELECT remains 61.764 ms, with repeated misses at 2.041 µs. The retained million-row profile reduces attributed writes 377.012→219.711 MiB, retains 14.422 MiB peak RSS against 9.531, and increases final main extent by a single 16 KiB page to 84.063 MiB against 29.387. The preparation measurements exclude the durable commit interval, which is independently recorded above.
+
+The [projected dense ranges](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/join-pipeline-results.md) improve the warm delta narrow ordered projection by a 300.5× paired factor at 100k. Consolidated cold ordered and two-lane JOIN improve 15.5% and 9.0%, with substantial cold verification costs remaining. Broad warm JOIN remains 83.281/90.567 ms versus 30.398, with peak RSS 18.484/18.734 MiB versus 20.422. Narrow 1k delta first ordered calls and full-width narrow warm JOIN controls show small latency increases. All exact query results and measured controls remain in the report.
+
+The ordinary million-row thirty-column load and durable publication are reported separately. Complete durable loading is 298,813/299,009 rows/s versus 299,378 before separate consolidation, which leaves overall consolidated load throughput at 224,022 rows/s. Eight mixed clients improve checkpoint-inclusive write throughput by paired factors 2.081/2.077, with write P95 increasing to 16.021/16.151 ms versus 6.082. Eight consolidated readers reach 363,577 operations/s versus 362,251. The earlier reader-lane bitmap experiment was discarded after its saturated P99 regression; the qualified prior admission remains.
+
+The ordinary consolidated 1-GiB pair shows 4.835→7.701 s for complete load. The [four alternating diagnostic pairs](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/large-diagnostic-results.md) yield a median paired ratio of 0.997 (range 0.794–1.079) with essentially identical attributed writes. The initial slowdown remains recorded and does not recur systematically.
+
+Final Release, ASan/UBSan and coverage each pass 131/131 integrated tests; both installed consumers pass. ThreadSanitizer passes all 51 integrated cases and the final comparison/format subset. All enabled native static-analysis targets pass. Bounded fuzzing completes 10,515 executions without failure artifacts. The protected performance gate remains inconclusive on host 26C91 versus required 26B131, and physical media qualification remains open.
+
 ## Consuming bulk COW, bounded erasure, compound publication and projected ranges, 23 December 2026 {#performance_erasure_range_bulk}
 
-The [current native qualification](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md) and [complete report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/results.md) retain 765 accepted observations, including the 355-observation ordinary matrix across 25 profiles, 402 dedicated observations and eight alternating 1-GiB diagnostic observations. The predecessor is `88e0d233f87a8a6aced32d72fda8927cdc5b089a` and the candidate production manifest is `86eb584f362e50c4515c1c225589b4af52970d489d2eab086289659bf08392ba`.
+The [preceding native qualification](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md) and [complete report](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/results.md) retain 765 accepted observations, including the 355-observation ordinary matrix across 25 profiles, 402 dedicated observations and eight alternating 1-GiB diagnostic observations. The predecessor is `88e0d233f87a8a6aced32d72fda8927cdc5b089a` and the candidate production manifest is `86eb584f362e50c4515c1c225589b4af52970d489d2eab086289659bf08392ba`.
 
 | Workload and boundary | Prior | Candidate | Reference |
 | --- | ---: | ---: | ---: |
@@ -31,24 +139,24 @@ The [current native qualification](https://github.com/gipidevdor/GlifiStore/blob
 | Ordinary 1M × 30 delta SQL load (rows/s) | 348,887 | 352,933 | 313,288 |
 | Ordinary 1M × 30 delta commit plus checkpoint (ms) | 575.955 | 519.775 | 115.588 |
 
-The [bulk campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/bulk-consumption-results.md) measures the explicit ordinary and COW controls as well as native default admission. At 400k and 1M, automatic COW transfers a 160-byte WAL marker and reads no WAL payload. Million-row default paired durable ratio is 0.798 and write ratio 0.674, with RSS 14.016 MiB versus 9.672 for the reference. The 10k default has a paired durable ratio of 1.083 with the same ordinary bytes. The forced ordinary and explicit COW arms preserve their separate boundaries.
+The [bulk campaign](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/bulk-consumption-results.md) measures the explicit ordinary and COW controls as well as native default admission. At 400k and 1M, automatic COW transfers a 160-byte WAL marker and reads no WAL payload. Million-row default paired durable ratio is 0.798 and write ratio 0.674, with RSS 14.016 MiB versus 9.672 for the reference. The 10k default has a paired durable ratio of 1.083 with the same ordinary bytes. The forced ordinary and explicit COW arms preserve their separate boundaries.
 
-The [structural writer campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/erasure-results.md) verifies all 48 candidate observations without conflict. At 100k and eight writers, the grouped COW steady and stale paired throughput ratios against the prior are 3.300 and 2.023. Group-deferred reaches 1.916 and 1.258 times the reference throughput, with peak RSS 14.92/15.23 MiB against 9.52/9.50 MiB. The ordinary mixed-client workload remains at 88.50/85.41 writes/s versus 249.51.
+The [structural writer campaign](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/erasure-results.md) verifies all 48 candidate observations without conflict. At 100k and eight writers, the grouped COW steady and stale paired throughput ratios against the prior are 3.300 and 2.023. Group-deferred reaches 1.916 and 1.258 times the reference throughput, with peak RSS 14.92/15.23 MiB against 9.52/9.50 MiB. The ordinary mixed-client workload remains at 88.50/85.41 writes/s versus 249.51.
 
-The [compound reopen](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-results.md) and [canonical construction](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-canonical-results.md) profiles verify the distinct first-miss boundaries. The 100k mutation extent decreases 17.063 to 8.750 MiB, and attributed writes 65.770 to 41.035 MiB. RSS is 14.375 MiB versus 9.547. Reopen first miss remains 5.730 ms, and private UPDATE/DELETE preparation remains 110.253/70.204 ms. The canonical 100k load and preparation increases remain recorded.
+The [compound reopen](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-results.md) and [canonical construction](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/pair-canonical-results.md) profiles verify the distinct first-miss boundaries. The 100k mutation extent decreases 17.063 to 8.750 MiB, and attributed writes 65.770 to 41.035 MiB. RSS is 14.375 MiB versus 9.547. Reopen first miss remains 5.730 ms, and private UPDATE/DELETE preparation remains 110.253/70.204 ms. The canonical 100k load and preparation increases remain recorded.
 
-The [projected dense ranges](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/join-pipeline-results.md) campaign measures consolidated warm paired gains of 164.3×, 136.4× and 206.5× for six-lane JOIN, projected two-lane JOIN and direct narrow ordered projection. Cold proof acquisition and ordinary delta direct ordering retain scan costs. Broad warm JOIN measures 83.701/88.809 ms versus 30.110, with peak RSS 18.469/18.688 MiB versus 20.391 and 105.313 MiB of scratch writes over eight calls.
+The [projected dense ranges](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/join-pipeline-results.md) campaign measures consolidated warm paired gains of 164.3×, 136.4× and 206.5× for six-lane JOIN, projected two-lane JOIN and direct narrow ordered projection. Cold proof acquisition and ordinary delta direct ordering retain scan costs. Broad warm JOIN measures 83.701/88.809 ms versus 30.110, with peak RSS 18.469/18.688 MiB versus 20.391 and 105.313 MiB of scratch writes over eight calls.
 
-The ordinary million-row consolidated load reaches 356,266 rows/s and commit plus checkpoint 511.906 ms. Peak RSS is 14.938/15.391 MiB versus 11.859, file extent 129.812/240.516 MiB versus 89.723, reopen 0.391/0.373 ms versus 1.046 and repeated point lookup 2.625/2.458 µs versus 21.583. Eight concurrent readers reach 451,657/369,211 op/s versus 370,830. The single 1-GiB consolidated pair observes 4.749→7.235 s. Four additional [diagnostic pairs](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/large-diagnostic-results.md) yield a median paired ratio of 1.015 for load with nearly identical attributed bytes, and the initial slowdown does not recur systematically.
+The ordinary million-row consolidated load reaches 356,266 rows/s and commit plus checkpoint 511.906 ms. Peak RSS is 14.938/15.391 MiB versus 11.859, file extent 129.812/240.516 MiB versus 89.723, reopen 0.391/0.373 ms versus 1.046 and repeated point lookup 2.625/2.458 µs versus 21.583. Eight concurrent readers reach 451,657/369,211 op/s versus 370,830. The single 1-GiB consolidated pair observes 4.749→7.235 s. Four additional [diagnostic pairs](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/large-diagnostic-results.md) yield a median paired ratio of 1.015 for load with nearly identical attributed bytes, and the initial slowdown does not recur systematically.
 
 Final Release, ASan/UBSan and coverage each pass 131/131 tests; both installed consumers pass. ThreadSanitizer passes all 51 integrated tests and the supplemental mixed structural schedule witnesses. All enabled native static-analysis targets pass. Bounded fuzzing completes 10,769 executions without failure artifacts. The protected performance gate remains inconclusive on host 26C91 versus required 26B131.
 
 ## Bounded primary predicates, installed retirement, pair index and JOIN pipelines, 23 December 2026 {#performance_bounded_predicates}
 
-The [qualification record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md) binds the exact prior revision
+The [qualification record](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md) binds the exact prior revision
 `e4eaa61778a197b414dfc7f7d25bacf2b0c3286d` and candidate source manifest
 `21e5c1172b0c652d042e85d1b614a1a5b237b307006d414f65f5f49db6be5854`.
-The [complete report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/results.md) contains 621 accepted observations:
+The [complete report](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/results.md) contains 621 accepted observations:
 355 ordinary system measurements over 25 profiles, 258 dedicated measurements,
 and eight additional alternating 1-GiB diagnostic observations.
 
@@ -66,13 +174,13 @@ and eight additional alternating 1-GiB diagnostic observations.
 | 1M × 30 ordinary delta SQL load (rows/s) | 356,852 | 350,472 | 312,022 |
 | 1M × 30 ordinary delta commit plus checkpoint (ms) | 602.433 | 579.702 | 113.753 |
 
-The [bulk report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/bulk-retirement-results.md) measures acknowledgement and
+The [bulk report](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/bulk-retirement-results.md) measures acknowledgement and
 retirement separately. The million-row COW deferred paired durable ratio is
 1.023; the small and medium acknowledgement improves, with no systematic
 million-row improvement. At one million rows the metadata marker is 160 bytes
 and the ordinary deferred record is 187,248,256 bytes.
 
-The [bounded predicates report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/predicate-results.md) verifies three hits
+The [bounded predicates report](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/predicate-results.md) verifies three hits
 and three absences per UPDATE on two tables. All 48 candidate observations have
 zero conflicts. With 100k rows and eight writers in the steady workload, the
 same-mode grouped COW rate rises to 310.71 UPDATE/s (4.088 paired ratio).
@@ -82,13 +190,13 @@ generations replace 32 per test; peak RSS is 15.06/15.33 MiB versus 10.00/10.02.
 Single-writer and ordinary mixed service gaps remain. The ordinary eight-client
 mixed service measures 88.77/90.77 write operations per second versus 250.06.
 
-The [compound index report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/pair-results.md) distinguishes first and
+The [compound index report](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/pair-results.md) distinguishes first and
 subsequent absence queries. At 100k rows, post-mutation main extent shrinks
 25.391 to 17.063 MiB, and attributed writes 90.520 to 65.770 MiB. The durable
 DELETE time increases 48.485 to 54.107 ms with its conservative predecessor
 census; the first negative query still requires authoritative traversal.
 
-The [JOIN report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/join-pipeline-results.md) records 90 native observations.
+The [JOIN report](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/join-pipeline-results.md) records 90 native observations.
 At 100k broad, paired warm ratios are 0.746 delta and 0.766 consolidated;
 eight query scratch writes decrease from 203.313 to 105.313 MiB in both layouts.
 Peak RSS is 18.469/18.641 MiB versus 20.375. The selective consolidated warm
@@ -102,7 +210,7 @@ file size 129.812/240.500 MiB versus 89.723. The initial single 1-GiB delta
 load pair measures 4.366→7.410 s. Four additional alternating diagnostic
 pairs yield a median ratio of 0.997 for complete load with identical bytes
 written in every pair. The initial slowdown remains recorded and does not
-recur systematically. [Large diagnostic](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/large-diagnostic-results.md).
+recur systematically. [Large diagnostic](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/large-diagnostic-results.md).
 
 Native Release, ASan/UBSan and coverage each pass 129/129 tests; both installed
 consumers pass. ThreadSanitizer passes all 49 inventory cases and two exact

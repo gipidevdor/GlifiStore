@@ -155,6 +155,15 @@ class ColumnSegmentReader {
     [[nodiscard]] Result<bool> copy_dense_row(const RowDirectoryEntry& entry, std::span<std::int64_t> output,
                                               const DenseBigintRange* range = nullptr);
 
+    /// Bind one bounded sorted projection and its original key before the selective scan.
+    [[nodiscard]] Result<void> prepare_dense_range_projection(std::span<const std::size_t> ordinals,
+                                                              std::size_t key);
+
+    /// Check demanded blocks in schema order. Exclusion exposes only the checked projected key.
+    [[nodiscard]] Result<bool> copy_projected_dense_range_row(const RowDirectoryEntry& entry,
+                                                              std::span<std::int64_t> output,
+                                                              const DenseBigintRange& range);
+
     /// Replace the private result with named lanes after checking the exact row witness.
     /// The caller discards the destination's contents on error.
     [[nodiscard]] Result<void> project_row_into(const RowDirectoryEntry& entry,
