@@ -37,4 +37,4 @@ Its key-changing UPDATE preparation measures 112.527 ms, compared with
 the measured admitted shapes and identify the remaining costs of canonical
 rebuilds and unproved absence. Qualification remains open for incremental
 tuple mutations, wider tuple domains, prefix and range strategies and
-secondary indexes. [Accepted native observations and controls](../../engineering/evidence/native-v3-deferred-home-2026-12-23/pair-results.md).
+secondary indexes. [Accepted native observations and controls](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/pair-results.md).

@@ -4,6 +4,29 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-NATIVE-V3-ERASURE-RANGE-BULK-20261223",
+      "directory": "engineering/evidence/native-v3-erasure-range-bulk-2026-12-23",
+      "accepted_source_manifest": "candidate-source-sha256.txt",
+      "results": [
+        "paired-raw.jsonl.gz",
+        "paired-summary.csv",
+        "bulk-consumption-raw.jsonl",
+        "bulk-consumption-summary.csv",
+        "erasure-raw.jsonl",
+        "erasure-summary.csv",
+        "erasure-ratios.csv",
+        "pair-raw.jsonl",
+        "pair-summary.csv",
+        "pair-canonical-raw.jsonl",
+        "pair-canonical-summary.csv",
+        "join-pipeline-raw.jsonl",
+        "join-pipeline-summary.csv",
+        "large-diagnostic-raw.jsonl",
+        "large-diagnostic-summary.csv"
+      ],
+      "accepted_source": "sha256:86eb584f362e50c4515c1c225589b4af52970d489d2eab086289659bf08392ba"
+    },
+    {
       "evidence_id": "GFS-EVID-NATIVE-V3-BOUNDED-PREDICATE-20261223",
       "directory": "engineering/evidence/native-v3-bounded-predicate-2026-12-23",
       "accepted_source_manifest": "candidate-source-sha256.txt",
@@ -23,23 +46,6 @@
         "large-diagnostic-summary.csv"
       ],
       "accepted_source": "sha256:21e5c1172b0c652d042e85d1b614a1a5b237b307006d414f65f5f49db6be5854"
-    },
-    {
-      "evidence_id": "GFS-EVID-NATIVE-V3-DEFERRED-HOME-20261223",
-      "directory": "engineering/evidence/native-v3-deferred-home-2026-12-23",
-      "accepted_source_manifest": "candidate-source-sha256.txt",
-      "results": [
-        "paired-raw.jsonl.gz",
-        "paired-summary.csv",
-        "multi-table-raw.jsonl",
-        "multi-table-summary.csv",
-        "multi-table-ratios.csv",
-        "mixed-raw.jsonl",
-        "mixed-summary.csv",
-        "pair-raw.jsonl",
-        "pair-summary.csv"
-      ],
-      "accepted_source": "sha256:86ff91fc93eede87fb14e508849500ccdbb99b86996bfc824f88c236402b5d9f"
     }
   ]
 }

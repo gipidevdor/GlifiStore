@@ -4,9 +4,12 @@
 #include "allocation_failure.hpp"
 #include "catalog/paged_catalog_identity.hpp"
 #include "catalog/paged_catalog_reader.hpp"
+#include "core/paged_transaction.hpp"
 #include "core/sql_row_ids.hpp"
 #include "glifistore/database.hpp"
+#include "glifistore/sql/parser.hpp"
 #include "scratch_directory.hpp"
+#include "storage/paged/catalog_tree.hpp"
 #include "storage/paged/epochs.hpp"
 #include "storage/paged/file.hpp"
 #include "storage/paged/primary_index.hpp"
@@ -28,6 +31,7 @@
 #include <latch>
 #include <limits>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -2833,6 +2837,195 @@ void bounded_predicate_rebase(const std::filesystem::path& path) {
             "recovery retains complete bounded-predicate outcomes");
 }
 
+/// Verify that original hits survive private erasures and stale disjoint publications.
+void bounded_erasure_rebase(const std::filesystem::path& path) {
+    constexpr auto erase = "DELETE FROM edits WHERE id = ?";
+    constexpr auto update = "UPDATE edits SET amount = amount + 1 WHERE id = ?";
+    const auto observe = [](auto& owner, std::string_view table) {
+        return take(owner.query("SELECT id, amount FROM " + std::string(table) + " ORDER BY id")).rows;
+    };
+    const std::vector<std::vector<Value>> expected{{Value{7}, Value{71}},
+                                                   {Value{11}, Value{111}},
+                                                   {Value{13}, Value{132}},
+                                                   {Value{15}, Value{150}},
+                                                   {Value{16}, Value{160}}};
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1}));
+        take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+        take(db.execute("CREATE TABLE other (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+        take(db.execute(
+            "INSERT INTO edits VALUES (9,90), (1,10), (5,50), (3,30), (7,70), (11,110), (13,130)"));
+        take(db.execute("INSERT INTO other VALUES (1,10),(2,20),(3,30),(4,40)"));
+        auto pinned = take(db.begin_transaction());
+        const auto original_rows = observe(pinned, "edits");
+        auto erasing = take(db.begin_transaction());
+        require(take(erasing.execute("DELETE FROM edits WHERE id >= 1 AND id <= 5")).affected_rows == 3,
+                "the bounded erasure records three original hits and two holes");
+        require(take(erasing.execute(erase, 1)).affected_rows == 0 &&
+                    take(erasing.execute(update, 3)).affected_rows == 0,
+                "subsequent private misses remain covered by their erased original identities");
+        require(take(erasing.execute(update, 7)).affected_rows == 1,
+                "a successful UPDATE after erasure retains its translated base work bound");
+        take(db.execute(erase, 9));
+        take(db.execute("INSERT INTO edits VALUES (15,150)"));
+        take(db.execute(update, 11));
+        success(erasing.commit());
+        require(std::ranges::equal(observe(pinned, "edits"), original_rows, {}, &Row::values, &Row::values),
+                "the old root retains every erased original row");
+        pinned.rollback();
+
+        auto phantom = take(db.begin_transaction());
+        require(take(phantom.execute("DELETE FROM edits WHERE id >= 13 AND id <= 16")).affected_rows == 2,
+                "the DELETE predicate records the original two holes");
+        take(db.execute("INSERT INTO edits VALUES (16,160)"));
+        reject(phantom.commit(), ErrorCode::conflict,
+               "a newly filled DELETE hole conflicts the whole statement");
+
+        auto replaced = take(db.begin_transaction());
+        take(replaced.execute(erase, 11));
+        take(db.execute(erase, 11));
+        take(db.execute("INSERT INTO edits VALUES (11,111)"));
+        reject(replaced.commit(), ErrorCode::conflict,
+               "the same key with a different stable RowId conflicts");
+
+        auto change_revert = take(db.begin_transaction());
+        take(change_revert.execute(erase, 7));
+        take(db.execute(update, 7));
+        take(db.execute("UPDATE edits SET amount = amount - 1 WHERE id = 7"));
+        reject(change_revert.commit(), ErrorCode::conflict,
+               "erasure also validates the original row version");
+
+        auto across_tables = take(db.begin_transaction());
+        take(across_tables.execute(update, 13));
+        take(across_tables.execute("DELETE FROM other WHERE id = 2"));
+        take(db.execute(update, 7));
+        take(db.execute("UPDATE edits SET amount = amount - 1 WHERE id = 7"));
+        take(db.execute("DELETE FROM other WHERE id = 1"));
+        success(across_tables.commit());
+
+        auto last = take(db.begin_transaction());
+        take(last.execute("DELETE FROM other WHERE id = 3"));
+        take(db.execute("DELETE FROM other WHERE id = 4"));
+        take(db.execute("UPDATE edits SET amount = amount + 1 WHERE id = 13"));
+        success(last.commit());
+        require(observe(db, "other").empty(), "the last admitted erasure publishes an empty directory");
+
+        auto capped = take(db.begin_transaction());
+        require(take(capped.execute("DELETE FROM edits WHERE id >= -60 AND id <= 3")).affected_rows == 0,
+                "the bounded range records 64 original absences");
+        take(capped.execute(erase, 7));
+        take(db.execute("INSERT INTO edits VALUES (101,101)"));
+        reject(capped.commit(), ErrorCode::conflict,
+               "65 observed predicate keys retain the table dependency");
+        take(db.execute(erase, 101));
+
+        auto cap = take(db.begin_transaction());
+        require(take(cap.execute("DELETE FROM edits WHERE id >= -47 AND id <= 16")).affected_rows == 5,
+                "the 64-key bound may select the complete live source");
+        require(take(cap.execute(erase, 100)).affected_rows == 0,
+                "an unprobed empty input preserves coarse validation");
+        take(db.execute("INSERT INTO edits VALUES (101,101)"));
+        reject(cap.commit(), ErrorCode::conflict,
+               "an unadmitted structural history cannot erase a stale source");
+        take(db.execute(erase, 101));
+        require(std::ranges::equal(observe(db, "edits"), expected, {}, &Row::values),
+                "all disjoint and rejected structural publications have exact outcomes");
+    }
+    const auto reopened = take(Database::open(path));
+    require(std::ranges::equal(observe(reopened, "edits"), expected, {}, &Row::values) &&
+                observe(reopened, "other").empty(),
+            "reopened rows and empty root preserve the exact committed erasures");
+}
+
+/// A metadata-only consolidated prefix remains incompatible with a stale structural erasure.
+void bounded_erasure_layout_rebase(const std::filesystem::path& path) {
+    constexpr std::int64_t rows = 4;
+    {
+        const auto db = take(Database::open(path));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE singleton (id BIGINT PRIMARY KEY NOT NULL) STORAGE HYBRID"));
+        take(seed.execute("INSERT INTO singleton VALUES (1),(2),(3),(4)"));
+        success(seed.commit());
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto pinned = take(file->pin_root_epoch());
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file, *pinned));
+        require(metadata.tables.size() == 1 && metadata.tables.front().name == "singleton",
+                "the inspected unary table retains its checked name");
+        const auto before = metadata.tables.front().table;
+        require(before.consolidated_rows == 0 && before.segment_manifest.is_null() &&
+                    std::cmp_equal(before.row_id_high_water, rows),
+                "the original unary extent is wholly unconsolidated");
+        const auto erasing = take(detail::PagedWorkingCatalog::open(*file, pinned));
+        detail::PagedTableBindingCache bindings;
+        bool bounded = false;
+        require(take(erasing->stage(take(sql::parse("DELETE FROM singleton WHERE id >= 2 AND id <= 3")), {},
+                                    bindings, &bounded))
+                            .affected_rows == 2 &&
+                    bounded,
+                "bounded erasure retains the two original live identities");
+
+        // The current column planner admits a compact unary segment. Construct the
+        // accepted metadata-only descriptor form independently, preserving the row graph.
+        const auto prior = pinned->anchor();
+        const auto generation = prior.generation + 1;
+        std::vector<paged::PageImage> pages;
+        const auto next = [&] { return paged::PageRef{prior.high_water + pages.size() + 1, generation}; };
+        const auto append = [&](Result<paged::PageImage> image) {
+            const auto ref = next();
+            pages.push_back(take(std::move(image)));
+            return ref;
+        };
+        auto placed = before;
+        placed.advance_layout_revision(generation);
+        placed.consolidated_rows = rows;
+        const auto descriptor = append(paged::encode_table_descriptor(next(), prior.identity, placed));
+        const std::array names{paged::CatalogNameEntry{"singleton", placed.table_id, descriptor}};
+        const auto name_page = append(paged::encode_catalog_name_leaf(next(), prior.identity, names));
+        const auto catalog = append(detail::encode_catalog_identity_root(
+            next(), prior.identity, {metadata.table_id_high_water, name_page}));
+        const auto root = next();
+        const paged::Anchor target{generation, root.id, prior.identity, root, prior.mode};
+        auto roots = pinned->roots();
+        roots.generation = generation;
+        roots.high_water = root.id;
+        roots.catalog = catalog;
+        roots.previous_root = prior.root;
+        if (target.mode == paged::AnchorMode::alternating) {
+            roots.previous_high_water = prior.high_water;
+            roots.previous_mode = prior.mode;
+        }
+        require(append(paged::encode_root_set(target, roots)) == root,
+                "the metadata-only placement publishes one checked root");
+        success(file->commit(target, pages));
+        const auto latest = take(file->pin_root_epoch());
+        const auto current = take(detail::read_paged_catalog_metadata(*file, *latest));
+        require(current.tables.front().table == placed &&
+                    take(detail::measure_paged_catalog(*file, *latest)).tables.front().rows == rows,
+                "the latest metadata-only placement is a checked complete row extent");
+        const std::set<std::string, std::less<>> observed{"singleton"};
+        reject(erasing->plan_commit(*latest, observed, nullptr, nullptr, true), ErrorCode::conflict,
+               "a stale structural write cannot shorten a metadata-only consolidated prefix");
+        for (const auto& owner : {pinned, latest}) {
+            auto cursor = take(detail::PagedTableCursor::open(owner, "singleton", *file));
+            for (std::int64_t id = 1; id <= rows; ++id) {
+                const auto row = take(cursor.next());
+                require(row && row->values == std::vector<Value>{Value{id}},
+                        "both owners retain every original live row after rejection");
+            }
+            require(!take(cursor.next()), "the exact unary extent is complete");
+        }
+        require(take(file->pin_root_epoch()).get() == latest.get(),
+                "the rejected private plan retains the published owner");
+    }
+    const auto reopened = take(Database::open(path));
+    const auto result = take(reopened.query("SELECT id FROM singleton"));
+    const std::vector<std::vector<Value>> expected{{Value{1}}, {Value{2}}, {Value{3}}, {Value{4}}};
+    require(std::ranges::equal(result.rows, expected, {}, &Row::values),
+            "reopened metadata-only placement retains every original row");
+}
+
 /// Check the public checkpoint boundary and a close with retained durable redo.
 void retained_redo_public_checkpoint(const std::filesystem::path& path) {
     const auto wal = std::filesystem::path(path.string() + ".wal");
@@ -2899,8 +3092,15 @@ void deferred_home_public_checkpoint(const std::filesystem::path& path) {
 
 } // namespace
 
-int main() try {
+int main(int argc, char** argv) try {
     const glifistore::test::ScratchDirectory scratch;
+    if (argc != 1) {
+        if (argc != 2 || std::string_view{argv[1]} != "--metadata-only-erasure") {
+            throw std::runtime_error("unknown V3 public database test profile");
+        }
+        bounded_erasure_layout_rebase(scratch.path() / "bounded-erasure-layout-rebase.gsdb");
+        return EXIT_SUCCESS;
+    }
     stable_identity_runs();
     reject_prior_format(scratch.path() / "prior.gsdb");
     transact_and_reopen(scratch.path() / "public-v3.gsdb");
@@ -2918,6 +3118,7 @@ int main() try {
     row_version_rebase(scratch.path() / "row-version-rebase.gsdb", false);
     row_version_rebase(scratch.path() / "column-row-version-rebase.gsdb", true);
     bounded_predicate_rebase(scratch.path() / "bounded-predicate-rebase.gsdb");
+    bounded_erasure_rebase(scratch.path() / "bounded-erasure-rebase.gsdb");
     logical_layout_dependencies(scratch.path() / "logical-layout-revisions.gsdb", false);
     logical_layout_dependencies(scratch.path() / "logical-layout-staged.gsdb", true);
     retained_redo_public_checkpoint(scratch.path() / "retained-redo-checkpoint.gsdb");

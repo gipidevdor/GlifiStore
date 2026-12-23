@@ -33,6 +33,7 @@ struct PagedCatalogCheckpoint {
 
     PagedCatalogMetadata metadata;
     PagedCatalogExtent extent;
+    bool independently_measured;
 
     [[nodiscard]] std::optional<std::size_t> find(std::string_view name) const noexcept {
         const auto table =
@@ -209,7 +210,7 @@ read_checkpoint(const paged::File& file, const std::shared_ptr<const paged::Root
                             &PagedCatalogTableReference::table_id)) {
         return bad_geometry();
     }
-    Checkpoint result{std::move(*metadata), std::move(*extent)};
+    Checkpoint result{std::move(*metadata), std::move(*extent), !reusable};
     if (!reusable) {
         if (auto keys = verify_compound_keys(file, epoch, result); !keys) {
             return std::unexpected(std::move(keys.error()));
@@ -237,6 +238,18 @@ struct SparseRows {
 };
 
 constexpr std::size_t kMaxSparseKeys = 256;
+
+/// A checked successful private-input bound translates to the base before own erasures.
+[[nodiscard]] constexpr std::size_t base_cardinality_ceiling(std::size_t private_ceiling,
+                                                             std::size_t erased_before) noexcept {
+    assert(private_ceiling <= kMaxRows);
+    return private_ceiling + std::min(erased_before, kMaxRows - private_ceiling);
+}
+
+static_assert(base_cardinality_ceiling(0, 0) == 0);
+static_assert(base_cardinality_ceiling(kMaxRows - 3, 2) == kMaxRows - 1);
+static_assert(base_cardinality_ceiling(kMaxRows - 3, 4) == kMaxRows);
+static_assert(base_cardinality_ceiling(kMaxRows, kMaxRows) == kMaxRows);
 
 struct SparseKeyEdit {
     std::optional<std::uint64_t> original;
@@ -310,6 +323,7 @@ struct PrivateTable {
     std::optional<SparseRows> sparse;
     std::optional<SparseWriteSet> edits;
     std::optional<PagedSparseWriteWitness> sparse_witness;
+    std::optional<PagedPairMutationWitness> pair_witness;
     /// Intersection of the successful primary-predicate statements' work allowances.
     std::optional<std::size_t> rebase_rows;
     /// Bounded ordered absences under the original immutable key domain.
@@ -673,7 +687,7 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
                        const PagedDmlTable& source, const paged::TableDescriptor& descriptor,
                        std::optional<PagedTableCursor>& cursor, PagedTableBindingCache& bindings,
                        const sql::Statement& statement, std::span<const Value> parameters,
-                       bool* bounded_primary_update) {
+                       bool* bounded_primary_write) {
     const auto& schema = source.schema;
     const auto width = schema.columns.size();
     constexpr auto bound_schema_bytes =
@@ -771,17 +785,22 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
     std::array<std::int64_t, kMaxSparseUpdateBatch> missed_keys{};
     std::size_t missed_count = 0;
     bool missed_overflow = false;
+    bool reached_predicate_key = false;
     const PagedDmlPrimaryProbe probe = [&](const Value& key) -> Result<std::optional<PagedDmlProbeRow>> {
-        auto found = lookup(std::get<std::int64_t>(key));
+        const auto coordinate = std::get<std::int64_t>(key);
+        auto found = lookup(coordinate);
         if (!found) {
             return std::unexpected(std::move(found.error()));
         }
+        reached_predicate_key = true;
         if (!*found) {
-            if (update) {
+            // A prior private erasure already retains the original hit. Its
+            // private miss must never be recorded as absence in the base epoch.
+            if ((update || erase) && !previous_edit(coordinate)) {
                 if (missed_count == missed_keys.size()) {
                     missed_overflow = true;
                 } else {
-                    missed_keys[missed_count++] = std::get<std::int64_t>(key);
+                    missed_keys[missed_count++] = coordinate;
                 }
             }
             return std::nullopt;
@@ -854,7 +873,7 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
             if ((**changed).row) {
                 stage_replacement(std::move(*(**changed).row));
             }
-            if (!staged.empty() || missed_count != 0) {
+            if (reached_predicate_key) {
                 rebase_rows = (**changed).rebase_rows;
             }
         } else {
@@ -869,7 +888,7 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
             for (auto& row : (**range).rows) {
                 stage_replacement(std::move(row));
             }
-            if (!staged.empty() || missed_count != 0) {
+            if (reached_predicate_key) {
                 rebase_rows = (**range).rebase_rows;
             }
         }
@@ -902,6 +921,11 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
                 stage_erasure(row);
             }
         }
+        // The admitted equality/range DELETE only charges the fixed predicate
+        // work (three or seven visits per row), within the maximum row limit.
+        if (reached_predicate_key) {
+            rebase_rows = kMaxRows;
+        }
     } else {
         return std::nullopt;
     }
@@ -917,8 +941,15 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
     // Prepare all allocating absence metadata before accepting the staged edits.
     // On a bounded witness decline the successful statement keeps ordinary table validation.
     std::optional<std::vector<std::int64_t>> merged_absent;
-    if (missed_overflow || (previous && !previous->rebase_rows)) {
+    if (missed_overflow || (previous && !previous->rebase_rows) || source.rows > base_count) {
         rebase_rows.reset();
+    }
+    if (rebase_rows) {
+        // The successful work bound describes the private statement input.
+        // With only unchanged-key edits and erasures, its earlier deleted
+        // originals translate that bound back to the transaction's base count.
+        const auto erased_before = base_count - source.rows;
+        *rebase_rows = base_cardinality_ceiling(*rebase_rows, erased_before);
     }
     if (rebase_rows && missed_count != 0) {
         try {
@@ -933,7 +964,7 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
             }
         } catch (const std::bad_alloc&) {
             // This witness is optional. The ordinary checked table dependency
-            // remains available and the logical UPDATE has already succeeded.
+            // remains available and the logical statement has already succeeded.
             rebase_rows.reset();
         }
     }
@@ -971,8 +1002,8 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
     }
     QueryResult query;
     query.affected_rows = result.affected_rows;
-    if (bounded_primary_update) {
-        *bounded_primary_update = rebase_rows.has_value();
+    if (bounded_primary_write) {
+        *bounded_primary_write = rebase_rows.has_value();
     }
     return query;
 }
@@ -1004,7 +1035,7 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
     return true;
 }
 
-/// Count distinct predicate keys in a checked unchanged-key overlay.
+/// Count distinct predicate keys in a checked unchanged-key/erasure overlay.
 [[nodiscard]] std::size_t rebase_key_count(const PrivateTable& source) noexcept {
     assert(source.edits);
     return source.edits->keys.size() + source.rebase_absent.size();
@@ -1034,7 +1065,7 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
         source.edits->base_high_water != before.row_id_high_water ||
         source.sparse_witness->epoch().get() != &original || source.sparse_witness->predecessor() != before ||
         source.sparse_witness->rows() != old_count || source.edits->base_count != old_count ||
-        source.size() != old_count || source.row_id_high_water != before.row_id_high_water ||
+        source.size() > old_count || source.row_id_high_water != before.row_id_high_water ||
         before.row_id_high_water > after.row_id_high_water || before.table_id != after.table_id ||
         before.schema_version != after.schema_version || before.schema != after.schema ||
         before.requested_layout != after.requested_layout || source.storage != after.requested_layout ||
@@ -1044,24 +1075,41 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
         (!same_data && (before.row_directory == after.row_directory ||
                         before.consolidated_rows != after.consolidated_rows ||
                         before.segment_manifest != after.segment_manifest)) ||
-        source.footprint.cells != old_extent.cells || source.footprint.bytes != old_extent.bytes ||
         old_extent.cells != old_count * width || extent.cells != count * width) {
+        return false;
+    }
+    const auto erased = old_count - source.size();
+    // A row-backed metadata-only placement can retain a nonempty consolidated
+    // prefix. The bounded mixed writer cannot shorten either placement form.
+    if (erased > count ||
+        (erased != 0 && (before.consolidated_rows != 0 || after.consolidated_rows != 0 ||
+                         !before.segment_manifest.is_null() || !after.segment_manifest.is_null()))) {
+        return false;
+    }
+    std::size_t erased_edits = 0;
+    for (const auto& [key, edit] : source.edits->keys) {
+        if (!edit.original || (edit.current && *edit.original != edit.current->id)) {
+            return false;
+        }
+        erased_edits += static_cast<std::size_t>(!edit.current);
+    }
+    if (erased_edits != erased) {
         return false;
     }
     // Both cell extents are bounded by the checked catalog and fixed-width schema.
     const auto old_bytes = old_extent.cells * kCatalogBigintCellBytes;
     const auto bytes = extent.cells * kCatalogBigintCellBytes;
-    return source.row_bytes == old_bytes && old_extent.bytes >= old_bytes && extent.bytes >= bytes &&
+    const auto successor_cells = source.size() * width;
+    const auto successor_bytes = successor_cells * kCatalogBigintCellBytes;
+    return source.footprint.cells == successor_cells && source.row_bytes == successor_bytes &&
+           old_extent.bytes >= old_bytes && extent.bytes >= bytes &&
+           source.footprint.bytes == old_extent.bytes - (old_bytes - successor_bytes) &&
            old_extent.bytes - old_bytes == extent.bytes - bytes &&
            std::ranges::all_of(source.rebase_absent,
-                               [&](std::int64_t key) { return !source.edits->keys.contains(key); }) &&
-           std::ranges::all_of(source.edits->keys, [](const auto& pair) {
-               const auto& edit = pair.second;
-               return edit.original && edit.current && *edit.original == edit.current->id;
-           });
+                               [&](std::int64_t key) { return !source.edits->keys.contains(key); });
 }
 
-/// Validate only unchanged-key replacements after checking the exact rebase shape.
+/// Validate original hits and absences after checking the exact rebase shape.
 [[nodiscard]] Result<bool>
 exact_row_dependencies_match(const paged::File& file, const paged::RootEpoch& original,
                              const paged::RootEpoch& latest, const PrivateTable& source,
@@ -1076,7 +1124,7 @@ exact_row_dependencies_match(const paged::File& file, const paged::RootEpoch& or
         return file.read_snapshot_page(latest, ref, kind, bytes);
     };
     for (const auto& [key, edit] : source.edits->keys) {
-        assert(edit.original && edit.current && *edit.original == edit.current->id);
+        assert(edit.original && (!edit.current || *edit.original == edit.current->id));
         PagedPrimaryReadWitness old_witness{};
         auto old = read_paged_primary_row(original.anchor(), original.roots(), source.schema.table_name,
                                           Value{key}, old_reader, kSqlMutationPointReadLimits, &old_witness);
@@ -1121,24 +1169,39 @@ exact_row_dependencies_match(const paged::File& file, const paged::RootEpoch& or
     return true;
 }
 
-/// Copy a checked source's independent updates, retaining ranks only under the same directory.
-void append_exact_edits(PrivateTable& candidate, const PrivateTable& source) {
+/// Copy a checked source's independent edits, retaining ranks only under the same directory.
+[[nodiscard]] Result<void> append_exact_edits(PrivateTable& candidate, const PrivateTable& source) {
     const auto same_directory = candidate.sparse_witness->predecessor().row_directory ==
                                 source.sparse_witness->predecessor().row_directory;
+    const auto width = candidate.schema.columns.size();
+    const auto row_bytes = width * kCatalogBigintCellBytes;
     for (const auto& [key, edit] : source.edits->keys) {
         auto [position, inserted] = candidate.edits->keys.emplace(key, edit);
-        assert(inserted);
+        if (!inserted) {
+            return bad_geometry();
+        }
         if (!same_directory) {
             position->second.original_rank.reset();
         }
+        if (!edit.current) {
+            if (candidate.edits->count == 0 || candidate.footprint.cells < width ||
+                candidate.footprint.bytes < row_bytes || candidate.row_bytes < row_bytes) {
+                return bad_geometry();
+            }
+            --candidate.edits->count;
+            candidate.footprint.cells -= width;
+            candidate.footprint.bytes -= row_bytes;
+            candidate.row_bytes -= row_bytes;
+        }
     }
+    return {};
 }
 
 /// Bind bounded private changes to the latest checked table and its extent.
-[[nodiscard]] std::unique_ptr<PrivateTable> rebase_exact_table(const paged::File& file,
-                                                               PagedSparseWriteWitness witness,
-                                                               const PrivateTable& source,
-                                                               Footprint footprint) {
+[[nodiscard]] Result<std::unique_ptr<PrivateTable>> rebase_exact_table(const paged::File& file,
+                                                                       PagedSparseWriteWitness witness,
+                                                                       const PrivateTable& source,
+                                                                       Footprint footprint) {
     const auto& after = witness.predecessor();
     const auto count = witness.rows();
     auto candidate = std::make_unique<PrivateTable>(source.schema, after.requested_layout, false);
@@ -1150,7 +1213,9 @@ void append_exact_edits(PrivateTable& candidate, const PrivateTable& source) {
     candidate->edits.emplace(
         SparseWriteSet{file, witness.epoch(), count, after.row_id_high_water, count, {}});
     candidate->sparse_witness.emplace(std::move(witness));
-    append_exact_edits(*candidate, source);
+    if (auto merged = append_exact_edits(*candidate, source); !merged) {
+        return std::unexpected(std::move(merged.error()));
+    }
     return candidate;
 }
 
@@ -1234,9 +1299,9 @@ PagedWorkingCatalog::open(const paged::File& file, std::shared_ptr<const paged::
 Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
                                                std::span<const Value> parameters,
                                                PagedTableBindingCache& bindings,
-                                               bool* bounded_primary_update) try {
-    if (bounded_primary_update) {
-        *bounded_primary_update = false;
+                                               bool* bounded_primary_write) try {
+    if (bounded_primary_write) {
+        *bounded_primary_write = false;
     }
     if (std::holds_alternative<sql::Select>(statement)) {
         return failure_with_optional_text(ErrorCode::invalid_argument, "paged mutation requires a write");
@@ -1300,7 +1365,7 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
     if (original && (!previous || previous->edits)) {
         auto sparse = try_stage_sparse_write(state_->file, state_->epoch, base, *original, state_->changes,
                                              previous, source, *descriptor, cursor, bindings, statement,
-                                             parameters, bounded_primary_update);
+                                             parameters, bounded_primary_write);
         if (!sparse) {
             return std::unexpected(std::move(sparse.error()));
         }
@@ -1374,12 +1439,22 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
         candidate->point = previous
                                ? previous->point
                                : std::optional{PagedPointWrite{PagedPointWrite::Kind::unchanged, {}, 0, 0}};
+        if (previous) {
+            candidate->pair_witness = previous->pair_witness;
+        }
     } else if (!previous && transformed->point) {
         const auto kind = std::holds_alternative<sql::Update>(statement) ? PagedPointWrite::Kind::update
                                                                          : PagedPointWrite::Kind::erase;
         auto& point = *transformed->point;
-        candidate->point =
-            PagedPointWrite{kind, std::move(point.key), point.row_id, point.ordinal, point.pair_key};
+        candidate->point = PagedPointWrite{kind,          std::move(point.key), point.row_id,
+                                           point.ordinal, point.pair_key,       point.pair_successor};
+        if (point.pair_key && descriptor && original && cursor &&
+            (base.independently_measured ||
+             cursor->has_checked_pair_construction(*descriptor, base.extent.tables[*original].rows))) {
+            candidate->pair_witness.emplace(
+                PagedPairMutationWitness{state_->epoch, *descriptor, base.extent.tables[*original].rows,
+                                         point.row_id, *point.pair_key, point.pair_successor});
+        }
     } else if (!previous && source.rows != 0 && source.base_rows == 0 && candidate->encounter_keys) {
         if (const auto* insert = std::get_if<sql::Insert>(&statement); insert && insert->rows.size() == 1) {
             const auto& columns = source.schema.columns;
@@ -1404,8 +1479,8 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
     return result;
 } catch (const std::bad_alloc&) {
 
-    if (bounded_primary_update) {
-        *bounded_primary_update = false;
+    if (bounded_primary_write) {
+        *bounded_primary_write = false;
     }
     return std::unexpected(Error{ErrorCode::limit, {}});
 }
@@ -1523,6 +1598,7 @@ PagedWorkingCatalog::plan_group(const paged::File& file, const paged::RootEpoch&
     std::size_t admitted_sources = 0;
     std::array<std::pair<std::uint64_t, std::int64_t>, kMaxSparseUpdateBatch> keys{};
     std::size_t placed = 0;
+    bool has_erasure = false;
     for (const auto* member : members) {
         const auto& state = *member->state_;
         for (const auto& [name, source] : state.changes) {
@@ -1533,6 +1609,7 @@ PagedWorkingCatalog::plan_group(const paged::File& file, const paged::RootEpoch&
                 return std::nullopt;
             }
             const auto table_id = (*base)->metadata.tables[*now].table_id;
+            has_erasure = has_erasure || source->size() != source->edits->base_count;
             assert(admitted_sources < sources.size());
             sources[admitted_sources++] = {&state, source.get(), *now};
             for (const auto& [key, edit] : source->edits->keys) {
@@ -1548,7 +1625,10 @@ PagedWorkingCatalog::plan_group(const paged::File& file, const paged::RootEpoch&
     assert(placed == key_count);
     const auto selected_keys = std::span{keys}.first(key_count);
     std::ranges::sort(selected_keys);
-    if (std::ranges::adjacent_find(selected_keys) != selected_keys.end()) {
+    // The existing mixed structural path-copy writer admits one changed table.
+    // Independent replacement-only groups retain their multi-table route.
+    if (std::ranges::adjacent_find(selected_keys) != selected_keys.end() ||
+        (has_erasure && selected_keys.front().first != selected_keys.back().first)) {
         return std::nullopt;
     }
     for (const auto& entry : std::span{sources}.first(admitted_sources)) {
@@ -1570,13 +1650,18 @@ PagedWorkingCatalog::plan_group(const paged::File& file, const paged::RootEpoch&
         const auto& name = entry.source->schema.table_name;
         const auto existing = tables.find(name);
         if (existing != tables.end()) {
-            append_exact_edits(*existing->second, *entry.source);
+            if (auto merged = append_exact_edits(*existing->second, *entry.source); !merged) {
+                return std::unexpected(std::move(merged.error()));
+            }
         } else {
             const auto& after = (*base)->metadata.tables[entry.position].table;
             const auto count = (*base)->extent.tables[entry.position].rows;
             auto candidate = rebase_exact_table(file, PagedSparseWriteWitness{owner, after, count},
                                                 *entry.source, (*base)->footprint(entry.position));
-            tables.emplace(name, std::move(candidate));
+            if (!candidate) {
+                return std::unexpected(std::move(candidate.error()));
+            }
+            tables.emplace(name, std::move(*candidate));
         }
     }
     for (auto& [name, table] : tables) {
@@ -1650,8 +1735,11 @@ Result<PreparedPagedWrite> PagedWorkingCatalog::plan_commit(
                 auto candidate =
                     rebase_exact_table(state_->file, PagedSparseWriteWitness{owner, after, count}, *source,
                                        (*base)->footprint(now));
-                refresh_sparse_point(*candidate);
-                row_rebased.emplace(name, std::move(candidate));
+                if (!candidate) {
+                    return std::unexpected(std::move(candidate.error()));
+                }
+                refresh_sparse_point(**candidate);
+                row_rebased.emplace(name, std::move(*candidate));
             }
             changes = &row_rebased;
         }
@@ -1735,7 +1823,8 @@ Result<PreparedPagedWrite> PagedWorkingCatalog::plan_commit(
                           source->sparse || source->edits ? nullptr : &source->rows,
                           source->retained_placement ? &*source->retained_placement : nullptr,
                           source->sparse_witness ? &*source->sparse_witness : nullptr, updates, net_edits,
-                          source->layout_revision ? &*source->layout_revision : nullptr});
+                          source->layout_revision ? &*source->layout_revision : nullptr,
+                          source->pair_witness ? &*source->pair_witness : nullptr});
     }
     auto plan = plan_paged_table_replacements(state_->file, latest, writes);
     if (!plan) {

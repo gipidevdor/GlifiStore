@@ -1,0 +1,124 @@
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 475344
+INFO: Loaded 1 modules   (808246 inline 8-bit counters): 808246 [0x108a3e530, 0x108b03a66), 
+INFO: Loaded 1 PC tables (808246 PCs): 808246 [0x108b03a68,0x109758dc8), 
+INFO:       13 files found in /private/var/tmp/glifistore-erasure.OJf4oJ/checked-fuzz-work/corpus/paged_file
+INFO: seed corpus: files: 13 min: 1b max: 1802b total: 5202b rss: 84Mb
+#14	INITED cov: 19624 ft: 28665 corp: 11/4344b exec/s: 0 rss: 99Mb
+	NEW_FUNC[1/12]: ==95478==WARNING: Can't read from symbolizer at fd 3
+==95478==WARNING: atos failed to symbolize address "0x104872e40"
+0x000104872e40 in std::__1::expected<glifistore::storage::paged::Anchor, glifistore::Error>::expected[abi:nqe230107]<glifistore::Error>(std::__1::unexpected<glifistore::Error>&&)+0x0 (/private/var/tmp/glifistore-erasure.OJf4oJ/fuzz-build/glifistore_fuzz_paged_file:arm64+0x1001dae40)
+	NEW_FUNC[2/12]: 0x0001048a2c6c in std::__1::expected<glifistore::storage::paged::Anchor, glifistore::Error>::expected[abi:nqe230107]<glifistore::Error>(std::__1::unexpected<glifistore::Error>&&) expected.h:578
+#22	NEW    cov: 19672 ft: 29204 corp: 12/4809b lim: 1802 exec/s: 11 rss: 106Mb L: 465/1802 MS: 3 ChangeBinInt-ShuffleBytes-CrossOver-
+	NEW_FUNC[1/10]: 0x00010484f470 in std::__1::expected<glifistore::storage::paged::Anchor, glifistore::Error>::expected[abi:nqe230107]<glifistore::Error>(std::__1::unexpected<glifistore::Error>&&) expected.h:578
+	NEW_FUNC[2/10]: 0x00010484f640 in auto std::__1::as_bytes[abi:nqe230107]<unsigned char const, 18446744073709551615ul>(std::__1::span<T, 18446744073709551615ul>) span:588
+#30	NEW    cov: 19700 ft: 29767 corp: 13/4811b lim: 1802 exec/s: 15 rss: 113Mb L: 2/1802 MS: 1 InsertByte-
+#32	pulse  cov: 19700 ft: 29767 corp: 13/4811b lim: 1802 exec/s: 16 rss: 113Mb
+#36	NEW    cov: 19700 ft: 29768 corp: 14/4885b lim: 1802 exec/s: 18 rss: 115Mb L: 74/1802 MS: 1 CrossOver-
+#39	NEW    cov: 19700 ft: 29769 corp: 15/5148b lim: 1802 exec/s: 19 rss: 118Mb L: 263/1802 MS: 3 ChangeByte-ChangeBinInt-CrossOver-
+#40	NEW    cov: 19700 ft: 29787 corp: 16/5166b lim: 1802 exec/s: 13 rss: 118Mb L: 18/1802 MS: 1 InsertRepeatedBytes-
+#44	NEW    cov: 19700 ft: 29789 corp: 17/5235b lim: 1802 exec/s: 14 rss: 120Mb L: 69/1802 MS: 4 InsertByte-EraseBytes-ShuffleBytes-CrossOver-
+	NEW_FUNC[1/15]: 0x00010487f1c8 in void std::__1::vector<std::byte, std::__1::allocator<std::byte>>::assign[abi:nqe230107]<std::__1::__wrap_iter<std::byte const*>, 0>(std::__1::__wrap_iter<std::byte const*>, std::__1::__wrap_iter<std::byte const*>) vector.h:318
+	NEW_FUNC[2/15]: 0x0001048900b8 in std::__1::expected<glifistore::storage::paged::PageHeader, glifistore::Error>::error[abi:nqe230107]() & expected.h:872
+#45	NEW    cov: 19768 ft: 30247 corp: 18/5247b lim: 1802 exec/s: 15 rss: 121Mb L: 12/1802 MS: 1 ShuffleBytes-
+#53	NEW    cov: 19768 ft: 30257 corp: 19/5249b lim: 1802 exec/s: 17 rss: 123Mb L: 2/1802 MS: 3 ChangeASCIIInt-ChangeBit-InsertByte-
+#59	NEW    cov: 19768 ft: 30265 corp: 20/5324b lim: 1802 exec/s: 19 rss: 126Mb L: 75/1802 MS: 1 InsertRepeatedBytes-
+#60	NEW    cov: 19768 ft: 30266 corp: 21/5336b lim: 1802 exec/s: 20 rss: 127Mb L: 12/1802 MS: 1 ShuffleBytes-
+	NEW_FUNC[1/2]: 0x000104852aa4 in std::__1::expected<glifistore::storage::paged::PageHeader, glifistore::Error>::error[abi:nqe230107]() const & expected.h:866
+	NEW_FUNC[2/2]: 0x000104853618 in void std::__1::vector<std::byte, std::__1::allocator<std::byte>>::__construct_at_end[abi:nqe230107]<std::__1::__wrap_iter<std::byte const*>, std::__1::__wrap_iter<std::byte const*>>(std::__1::__wrap_iter<std::byte const*>, std::__1::__wrap_iter<std::byte const*>, unsigned long) vector.h:906
+#61	NEW    cov: 19779 ft: 30311 corp: 22/5409b lim: 1802 exec/s: 20 rss: 128Mb L: 73/1802 MS: 1 InsertRepeatedBytes-
+#64	pulse  cov: 19779 ft: 30311 corp: 22/5409b lim: 1802 exec/s: 21 rss: 129Mb
+#69	NEW    cov: 19779 ft: 30319 corp: 23/5512b lim: 1802 exec/s: 23 rss: 131Mb L: 103/1802 MS: 3 ChangeASCIIInt-ChangeByte-CrossOver-
+#77	NEW    cov: 19779 ft: 30325 corp: 24/5877b lim: 1802 exec/s: 25 rss: 136Mb L: 365/1802 MS: 3 ChangeByte-InsertByte-CrossOver-
+#81	NEW    cov: 19779 ft: 30347 corp: 25/5909b lim: 1802 exec/s: 27 rss: 139Mb L: 32/1802 MS: 4 InsertByte-ChangeBit-InsertByte-CrossOver-
+#83	REDUCE cov: 19779 ft: 30347 corp: 25/5786b lim: 1802 exec/s: 27 rss: 140Mb L: 1679/1679 MS: 2 ChangeByte-EraseBytes-
+#84	NEW    cov: 19779 ft: 30355 corp: 26/5787b lim: 1802 exec/s: 28 rss: 142Mb L: 1/1679 MS: 1 ChangeBit-
+#91	REDUCE cov: 19779 ft: 30355 corp: 26/5670b lim: 1802 exec/s: 30 rss: 146Mb L: 1562/1562 MS: 2 InsertByte-EraseBytes-
+#94	NEW    cov: 19779 ft: 30357 corp: 27/5747b lim: 1802 exec/s: 31 rss: 146Mb L: 77/1562 MS: 3 ShuffleBytes-EraseBytes-InsertRepeatedBytes-
+#95	NEW    cov: 19789 ft: 30903 corp: 28/5760b lim: 1802 exec/s: 31 rss: 147Mb L: 13/1562 MS: 1 InsertByte-
+#101	NEW    cov: 19789 ft: 30904 corp: 29/5761b lim: 1802 exec/s: 33 rss: 147Mb L: 1/1562 MS: 1 ChangeBit-
+#110	NEW    cov: 19789 ft: 31000 corp: 30/5773b lim: 1802 exec/s: 27 rss: 152Mb L: 12/1562 MS: 4 CopyPart-ChangeBit-ChangeBinInt-ChangeByte-
+#111	NEW    cov: 19789 ft: 31010 corp: 31/6149b lim: 1802 exec/s: 27 rss: 153Mb L: 376/1562 MS: 1 InsertRepeatedBytes-
+	NEW_FUNC[1/81]: 0x000104960994 in std::byte* std::__1::__uninitialized_allocator_copy[abi:nqe230107]<std::__1::allocator<std::byte>, std::__1::__wrap_iter<std::byte const*>, std::__1::__wrap_iter<std::byte const*>, std::byte*>(std::__1::allocator<std::byte>&, std::__1::__wrap_iter<std::byte const*>, std::__1::__wrap_iter<std::byte const*>, std::byte*) uninitialized_algorithms.h:370
+	NEW_FUNC[2/81]: 0x0001049878f8 in std::__1::span<std::__1::array<std::byte, 16384ul> const, 18446744073709551615ul>::span[abi:nqe230107]() span:433
+#112	NEW    cov: 20217 ft: 31663 corp: 32/6161b lim: 1802 exec/s: 28 rss: 156Mb L: 12/1562 MS: 1 CMP- DE: "\001\000\000\000\000\000\000\000"-
+#124	NEW    cov: 20217 ft: 31664 corp: 33/6207b lim: 1802 exec/s: 31 rss: 164Mb L: 46/1562 MS: 2 ChangeBinInt-InsertRepeatedBytes-
+	NEW_FUNC[1/18]: 0x0001046a18fc in glifistore::storage::paged::File::Impl::recover(std::__1::array<std::__1::optional<glifistore::storage::paged::Anchor>, 2ul> const&, glifistore::storage::paged::WalHeader const&, glifistore::storage::paged::WalFrameLocations const&, unsigned long long, std::__1::__fs::filesystem::path const&, std::__1::optional<glifistore::storage::paged::RootSet> const&) file.cpp:1525
+	NEW_FUNC[2/18]: 0x0001046b39bc in std::__1::basic_string_view<char, std::__1::char_traits<char>>::basic_string_view[abi:nqe230107](char const*) string_view:358
+#127	NEW    cov: 20285 ft: 32934 corp: 34/6231b lim: 1802 exec/s: 31 rss: 166Mb L: 24/1562 MS: 3 CMP-CopyPart-InsertRepeatedBytes- DE: "/\000"-
+#128	pulse  cov: 20285 ft: 32934 corp: 34/6231b lim: 1802 exec/s: 32 rss: 167Mb
+#131	NEW    cov: 20285 ft: 32949 corp: 35/6250b lim: 1802 exec/s: 32 rss: 169Mb L: 19/1562 MS: 4 PersAutoDict-ChangeBinInt-InsertByte-CMP- DE: "/\000"-"\000\000\000\000"-
+#149	NEW    cov: 20285 ft: 32991 corp: 36/6262b lim: 1802 exec/s: 29 rss: 183Mb L: 12/1562 MS: 2 ShuffleBytes-PersAutoDict- DE: "\000\000\000\000"-
+	NEW_FUNC[1/11]: 0x000104a36ee4 in glifistore::detail::failure_with_optional_text(glifistore::ErrorCode, std::__1::basic_string_view<char, std::__1::char_traits<char>>) error.hpp:54
+	NEW_FUNC[2/11]: 0x000104a37100 in std::__1::expected<glifistore::storage::paged::Anchor const*, glifistore::Error>::expected[abi:nqe230107]<std::nullptr_t>(T&&) expected.h:566
+#158	NEW    cov: 20325 ft: 33163 corp: 37/6292b lim: 1802 exec/s: 31 rss: 189Mb L: 30/1562 MS: 4 ShuffleBytes-CMP-InsertByte-CopyPart- DE: "base"-
+#161	NEW    cov: 20325 ft: 33168 corp: 38/6306b lim: 1802 exec/s: 32 rss: 192Mb L: 14/1562 MS: 3 InsertRepeatedBytes-EraseBytes-ChangeBit-
+#163	NEW    cov: 20325 ft: 33231 corp: 39/6320b lim: 1802 exec/s: 32 rss: 192Mb L: 14/1562 MS: 2 CopyPart-CrossOver-
+	NEW_FUNC[1/13]: 0x000104979084 in std::__1::expected<glifistore::storage::paged::Anchor const*, glifistore::Error>::expected[abi:nqe230107]<std::nullptr_t>(T&&) expected.h:566
+	NEW_FUNC[2/13]: 0x000104a0a6fc in std::__1::expected<std::__1::array<std::__1::optional<glifistore::storage::paged::Anchor>, 2ul>, glifistore::Error>::error[abi:nqe230107]() const & expected.h:866
+#172	NEW    cov: 20379 ft: 33356 corp: 40/6892b lim: 1802 exec/s: 34 rss: 193Mb L: 572/1562 MS: 4 PersAutoDict-CopyPart-CMP-InsertRepeatedBytes- DE: "base"-"\377\377\377\377\377\377\377\377"-
+	NEW_FUNC[1/13]: 0x0001048e78f0 in std::__1::expected<std::__1::array<std::__1::optional<glifistore::storage::paged::Anchor>, 2ul>, glifistore::Error>::expected[abi:nqe230107]<glifistore::Error>(std::__1::unexpected<glifistore::Error>&&) expected.h:578
+	NEW_FUNC[2/13]: 0x000104905760 in std::__1::expected<glifistore::storage::paged::WalScan, glifistore::Error>::expected[abi:nqe230107]<glifistore::Error>(std::__1::unexpected<glifistore::Error>&&) expected.h:578
+#175	NEW    cov: 20441 ft: 34375 corp: 41/6968b lim: 1802 exec/s: 29 rss: 197Mb L: 76/1562 MS: 3 ChangeByte-ChangeBinInt-CrossOver-
+#201	NEW    cov: 20441 ft: 34383 corp: 42/6986b lim: 1802 exec/s: 33 rss: 211Mb L: 18/1562 MS: 1 CMP- DE: "\001\000\000\000"-
+#217	NEW    cov: 20441 ft: 34409 corp: 43/7000b lim: 1802 exec/s: 31 rss: 222Mb L: 14/1562 MS: 1 CrossOver-
+#238	NEW    cov: 20441 ft: 34439 corp: 44/7015b lim: 1802 exec/s: 34 rss: 234Mb L: 15/1562 MS: 1 InsertByte-
+#250	NEW    cov: 20441 ft: 34440 corp: 45/7041b lim: 1802 exec/s: 35 rss: 240Mb L: 26/1562 MS: 2 CrossOver-PersAutoDict- DE: "\377\377\377\377\377\377\377\377"-
+#251	NEW    cov: 20441 ft: 34448 corp: 46/7053b lim: 1802 exec/s: 35 rss: 240Mb L: 12/1562 MS: 1 ChangeBinInt-
+#253	NEW    cov: 20441 ft: 34504 corp: 47/7065b lim: 1802 exec/s: 36 rss: 242Mb L: 12/1562 MS: 2 PersAutoDict-ShuffleBytes- DE: "\377\377\377\377\377\377\377\377"-
+#256	pulse  cov: 20441 ft: 34504 corp: 47/7065b lim: 1802 exec/s: 32 rss: 245Mb
+#268	NEW    cov: 20441 ft: 34615 corp: 48/7087b lim: 1802 exec/s: 33 rss: 254Mb L: 22/1562 MS: 5 CrossOver-ChangeBinInt-CrossOver-CopyPart-PersAutoDict- DE: "\000\000\000\000"-
+#275	REDUCE cov: 20441 ft: 34615 corp: 48/7059b lim: 1802 exec/s: 34 rss: 256Mb L: 45/1562 MS: 2 CopyPart-EraseBytes-
+#288	REDUCE cov: 20441 ft: 34615 corp: 48/6987b lim: 1802 exec/s: 36 rss: 260Mb L: 304/1562 MS: 3 ShuffleBytes-ShuffleBytes-EraseBytes-
+	NEW_FUNC[1/13]: 0x0001048897a8 in std::__1::expected<glifistore::storage::paged::WalScan, glifistore::Error>::expected[abi:nqe230107]<glifistore::Error>(std::__1::unexpected<glifistore::Error>&&) expected.h:578
+	NEW_FUNC[2/13]: 0x0001048b44b4 in std::__1::expected<glifistore::storage::paged::WalHeader, glifistore::Error>::expected[abi:nqe230107]<glifistore::Error>(std::__1::unexpected<glifistore::Error>&&) expected.h:578
+#312	NEW    cov: 20491 ft: 34771 corp: 49/7009b lim: 1802 exec/s: 34 rss: 260Mb L: 22/1562 MS: 4 ChangeBit-CrossOver-CopyPart-CrossOver-
+	NEW_FUNC[1/8]: 0x000104a2e11c in std::__1::expected<glifistore::storage::paged::WalHeader, glifistore::Error>::expected[abi:nqe230107]<glifistore::Error>(std::__1::unexpected<glifistore::Error>&&) expected.h:578
+	NEW_FUNC[2/8]: 0x000105874200 in std::__1::__tree_node_base<void*>* std::__1::__tree_min[abi:nqe230107]<std::__1::__tree_node_base<void*>*>(std::__1::__tree_node_base<void*>*) __tree:173
+#313	NEW    cov: 20536 ft: 41775 corp: 50/7039b lim: 1802 exec/s: 34 rss: 260Mb L: 30/1562 MS: 1 ShuffleBytes-
+#339	NEW    cov: 20542 ft: 41811 corp: 51/7066b lim: 1802 exec/s: 33 rss: 260Mb L: 27/1562 MS: 1 InsertByte-
+#351	NEW    cov: 20542 ft: 41814 corp: 52/7089b lim: 1802 exec/s: 35 rss: 260Mb L: 23/1562 MS: 2 ChangeBinInt-CrossOver-
+#375	NEW    cov: 20542 ft: 41816 corp: 53/7101b lim: 1802 exec/s: 34 rss: 260Mb L: 12/1562 MS: 4 ChangeBinInt-PersAutoDict-ChangeBit-ShuffleBytes- DE: "base"-
+#396	NEW    cov: 20542 ft: 41817 corp: 54/7102b lim: 1802 exec/s: 36 rss: 260Mb L: 1/1562 MS: 1 ChangeBinInt-
+#398	NEW    cov: 20542 ft: 41825 corp: 55/7134b lim: 1802 exec/s: 36 rss: 260Mb L: 32/1562 MS: 2 PersAutoDict-CopyPart- DE: "/\000"-
+#405	NEW    cov: 20542 ft: 41839 corp: 56/7142b lim: 1802 exec/s: 36 rss: 260Mb L: 8/1562 MS: 2 PersAutoDict-CopyPart- DE: "base"-
+#431	NEW    cov: 20542 ft: 41848 corp: 57/7180b lim: 1802 exec/s: 35 rss: 260Mb L: 38/1562 MS: 1 CMP- DE: "\010\210\331\023\001\000\000\000"-
+#438	NEW    cov: 20542 ft: 41850 corp: 58/7212b lim: 1802 exec/s: 36 rss: 260Mb L: 32/1562 MS: 2 ShuffleBytes-CMP- DE: "\001\000\000\001\024\016\010\010"-
+#445	NEW    cov: 20542 ft: 41873 corp: 59/7224b lim: 1802 exec/s: 37 rss: 260Mb L: 12/1562 MS: 2 ChangeByte-ChangeBit-
+#459	NEW    cov: 20542 ft: 41944 corp: 60/7260b lim: 1802 exec/s: 38 rss: 260Mb L: 36/1562 MS: 4 CMP-ChangeASCIIInt-ChangeBinInt-ChangeByte- DE: "\000\000\000\000"-
+	NEW_FUNC[1/13]: 0x000104a34bd8 in std::__1::__tree<unsigned long long, std::__1::less<unsigned long long>, std::__1::allocator<unsigned long long>>::__root_ptr[abi:nqe230107]() const __tree:984
+	NEW_FUNC[2/13]: 0x000104a36f98 in std::__1::expected<glifistore::storage::paged::Anchor const*, glifistore::Error>::error[abi:nqe230107]() const & expected.h:866
+#464	NEW    cov: 20594 ft: 42077 corp: 61/7345b lim: 1802 exec/s: 35 rss: 260Mb L: 85/1562 MS: 5 ShuffleBytes-ShuffleBytes-ChangeBit-PersAutoDict-InsertByte- DE: "\001\000\000\000\000\000\000\000"-
+#474	NEW    cov: 20594 ft: 42085 corp: 62/7716b lim: 1802 exec/s: 36 rss: 260Mb L: 371/1562 MS: 5 InsertRepeatedBytes-CopyPart-ChangeByte-PersAutoDict-CopyPart- DE: "\000\000\000\000"-
+#512	pulse  cov: 20594 ft: 42085 corp: 62/7716b lim: 1802 exec/s: 39 rss: 260Mb
+#534	REDUCE cov: 20594 ft: 42085 corp: 62/7715b lim: 1802 exec/s: 38 rss: 260Mb L: 76/1562 MS: 5 ShuffleBytes-ChangeByte-PersAutoDict-EraseBytes-InsertRepeatedBytes- DE: "\001\000\000\000"-
+#536	NEW    cov: 20594 ft: 42353 corp: 63/7742b lim: 1802 exec/s: 38 rss: 260Mb L: 27/1562 MS: 2 EraseBytes-PersAutoDict- DE: "\001\000\000\001\024\016\010\010"-
+#564	NEW    cov: 20594 ft: 42362 corp: 64/7756b lim: 1802 exec/s: 40 rss: 260Mb L: 14/1562 MS: 3 InsertByte-ShuffleBytes-InsertByte-
+#575	NEW    cov: 20594 ft: 42364 corp: 65/7768b lim: 1802 exec/s: 38 rss: 260Mb L: 12/1562 MS: 1 CrossOver-
+#596	NEW    cov: 20594 ft: 42370 corp: 66/7837b lim: 1802 exec/s: 37 rss: 260Mb L: 69/1562 MS: 1 CMP- DE: "\001\000\000\000\000\000\000\000"-
+#613	NEW    cov: 20594 ft: 42388 corp: 67/7895b lim: 1802 exec/s: 38 rss: 260Mb L: 58/1562 MS: 2 CrossOver-CrossOver-
+#619	NEW    cov: 20594 ft: 42393 corp: 68/7923b lim: 1802 exec/s: 36 rss: 260Mb L: 28/1562 MS: 1 CopyPart-
+#664	NEW    cov: 20594 ft: 42401 corp: 69/8043b lim: 1802 exec/s: 39 rss: 260Mb L: 120/1562 MS: 5 CopyPart-ChangeBinInt-CMP-ChangeBit-InsertRepeatedBytes- DE: "GLIFR003"-
+#665	NEW    cov: 20594 ft: 42403 corp: 70/8057b lim: 1802 exec/s: 39 rss: 260Mb L: 14/1562 MS: 1 ChangeBit-
+#669	NEW    cov: 20597 ft: 42406 corp: 71/8065b lim: 1802 exec/s: 39 rss: 260Mb L: 8/1562 MS: 4 InsertByte-PersAutoDict-ShuffleBytes-EraseBytes- DE: "GLIFR003"-
+#674	NEW    cov: 20597 ft: 42407 corp: 72/8095b lim: 1802 exec/s: 37 rss: 260Mb L: 30/1562 MS: 5 ChangeByte-ChangeByte-ChangeBit-ChangeBit-CopyPart-
+#677	NEW    cov: 20597 ft: 42424 corp: 73/8281b lim: 1802 exec/s: 37 rss: 260Mb L: 186/1562 MS: 3 InsertRepeatedBytes-InsertByte-CopyPart-
+	NEW_FUNC[1/1]: 0x0001048f1ab4 in std::__1::expected<glifistore::storage::paged::Anchor const*, glifistore::Error>::expected[abi:nqe230107]<glifistore::Error>(std::__1::unexpected<glifistore::Error>&&) expected.h:578
+#695	NEW    cov: 20610 ft: 42493 corp: 74/8365b lim: 1802 exec/s: 38 rss: 260Mb L: 84/1562 MS: 3 ChangeBit-CopyPart-InsertRepeatedBytes-
+	NEW_FUNC[1/15]: 0x00010499f9dc in std::__1::__optional_storage_base<glifistore::storage::paged::WalScan, false>::operator->[abi:nqe230107]() optional:502
+	NEW_FUNC[2/15]: 0x000104a7bae0 in std::__1::unexpected<glifistore::Error>::unexpected[abi:nqe230107]<glifistore::Error&>(T&&) unexpected.h:75
+#733	NEW    cov: 20666 ft: 42956 corp: 75/8379b lim: 1802 exec/s: 38 rss: 260Mb L: 14/1562 MS: 3 ChangeBinInt-ChangeBit-InsertByte-
+#734	REDUCE cov: 20666 ft: 42956 corp: 75/8375b lim: 1802 exec/s: 38 rss: 260Mb L: 4/1562 MS: 1 EraseBytes-
+#769	DONE   cov: 20666 ft: 42956 corp: 75/8375b lim: 1802 exec/s: 36 rss: 260Mb
+###### Recommended dictionary. ######
+"\001\000\000\000\000\000\000\000" # Uses: 5
+"/\000" # Uses: 9
+"\000\000\000\000" # Uses: 10
+"base" # Uses: 9
+"\377\377\377\377\377\377\377\377" # Uses: 14
+"\001\000\000\000" # Uses: 7
+"\010\210\331\023\001\000\000\000" # Uses: 4
+"\001\000\000\001\024\016\010\010" # Uses: 4
+"GLIFR003" # Uses: 1
+###### End of recommended dictionary. ######
+Done 769 runs in 21 second(s)

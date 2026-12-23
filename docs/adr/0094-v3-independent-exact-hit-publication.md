@@ -44,8 +44,8 @@ unchanged despite eliminating its retries. The optional deferred home
 checkpoint has its separate admission and evidence under
 [ADR 0093](0093-v3-deferred-home-checkpoint.md).
 
-See the [local multi-table results](../../engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md)
-and [paired ratios](../../engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-ratios.csv).
+See the [local multi-table results](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md)
+and [paired ratios](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-ratios.csv).
 The observations qualify the measured shapes on the recorded native host.
 General predicate serializability, arbitrary grouped transactions and physical
 device durability qualification remain open.

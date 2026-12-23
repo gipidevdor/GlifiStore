@@ -3,7 +3,7 @@
 355 osservazioni indipendenti accettate in 25 profili completi.
 Revisione di base `44b885394fc28fb303d2b00d9f654b9938e2e2eb`. Manifesto candidato `86ff91fc93eede87fb14e508849500ccdbb99b86996bfc824f88c236402b5d9f`.
 
-[Tabella CSV completa](paired-summary.csv) · [Dati grezzi](paired-raw.jsonl.gz) · [Ambiente e identità](environment.json) · [Comandi](commands.jsonl) · [Esito](outcome.json)
+[Tabella CSV completa](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/paired-summary.csv) · [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/paired-raw.jsonl.gz) · [Ambiente e identità](environment.json) · [Comandi](commands.jsonl) · [Esito](outcome.json)
 
 Le osservazioni ruotano i cinque bracci sullo stesso host Apple nativo Release, con i medesimi input, confini e oracoli. I confronti sono mediane separate delle osservazioni indipendenti. C/P mostra la mediana dei rapporti candidato/precedente delle coppie, seguita dal minimo e massimo osservati. Per le latenze e le risorse un rapporto sotto 1 indica riduzione. Per il throughput un rapporto sopra 1 indica incremento. Le misure di CPU, energia e traffico I/O sono attribuite al processo. P95 e P99 descrivono le popolazioni di campioni ammesse. Le misure di recupero riguardano il processo, e la grande estensione riguarda partizioni distinte, con cache fisica gestita dal sistema operativo.
 
@@ -2431,7 +2431,7 @@ Il carico parte da un segmento fisico di otto colonne con chiave primaria BIGINT
 
 L'intervallo misurato copre il secondo consolidamento pubblico, dalla preparazione alla pubblicazione durevole. Caricamento, primo consolidamento, append, verifica del predecessore e controlli dopo riapertura sono esterni all'intervallo. Il probe osserva tutti i locatori prima della misura e verifica tutte le celle dopo riapertura con la formula deterministica. Controlla inoltre ogni identità e versione, il riferimento dell'indice, la revisione logica e i riferimenti dei gruppi precedenti. Il percorso incrementale mantiene la verifica dei gruppi puliti e costruisce gli scratch e le immagini dei soli gruppi sporchi.
 
-[Osservazioni](mixed-raw.jsonl) · [CSV completo](mixed-summary.csv) · [Ambiente e identità](mixed-environment.json) · [Comandi](mixed-commands.jsonl)
+[Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-raw.jsonl) · [CSV completo](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-summary.csv) · [Ambiente e identità](mixed-environment.json) · [Comandi](mixed-commands.jsonl)
 
 ### Sintesi per profilo
 
@@ -2592,4 +2592,4 @@ The reference uses the existing WAL FULL, fullfsync and checkpoint-fullfsync ada
 | process_disk_reads_mib | 0.0000 | 0.0000 | 0.0000 | — | — |
 | process_disk_writes_mib | 65.2969 | 90.5195 | 5.9141 | 1.3863 | 15.3058 |
 
-[Accepted observations](pair-raw.jsonl) · [Paired statistics](pair-summary.csv) · [Commands](pair-commands.jsonl) · [Environment](pair-environment.json).
+[Accepted observations](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/pair-raw.jsonl) · [Paired statistics](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/pair-summary.csv) · [Commands](pair-commands.jsonl) · [Environment](pair-environment.json).

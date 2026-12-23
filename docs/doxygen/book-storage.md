@@ -1506,10 +1506,10 @@ and @ref performance_results.
 
 ### Latest deferred home, independent publication and mixed placement evidence
 
-The later 23 December [qualification record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/README.md)
+The later 23 December [qualification record](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/README.md)
 contains 606 accepted observations, comprising the 355 system observations
 and 251 dedicated writer, mixed-coordinate and physical pair-index timings.
-The [full report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/results.md)
+The [full report](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/results.md)
 binds the predecessor `44b885394fc28fb303d2b00d9f654b9938e2e2eb` and
 the measured candidate manifest
 `86ff91fc93eede87fb14e508849500ccdbb99b86996bfc824f88c236402b5d9f`.
@@ -1528,11 +1528,11 @@ Peak process RSS is 15.00 MiB against 9.97 MiB for the reference. The
 stale candidate observes zero UPDATE conflicts across all trials; the
 preceding grouped mode observes 32. Four physical UPDATE generations
 cover its 32 exact updates. The independent structural publications are
-accounted separately. The [complete writer report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md)
+accounted separately. The [complete writer report](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md)
 preserves its distinct acknowledgement, final checkpoint and reference
 preparation boundaries.
 
-The eight-column [mixed placement report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md)
+The eight-column [mixed placement report](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md)
 measures the second explicit consolidation after an append of 32 rows.
 At one million rows the incremental operation retains all 558 clean groups
 and every original row version. Added pages fall from 4,838 to 11,
@@ -1542,7 +1542,7 @@ A geometry-changing 7,199-row control takes the full placement route and
 adds 43 pages in either revision. Mixed mutation before the timed
 operation remains separate.
 
-The [physical pair-index campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/pair-results.md)
+The [physical pair-index campaign](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/pair-results.md)
 records the cost of the new durable tree. At 100k the complete tuple hit
 takes 27.417 µs, compared with 37.069 ms previously and 7.000 µs in the
 reference. An absent tuple takes 12.608 ms against 0.0056 ms. Loading the
@@ -1597,4 +1597,36 @@ source owner. The new installed-record retirement profile requires the complete
 home barrier before acknowledging and settles the pending sidecar obligation
 before another arm.
 
-[Latest native verification and storage measurements](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md).
+[Bounded predicate campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md).
+
+## Consuming publication and bounded structural rebasing
+
+The private staged publication can transfer exclusive ownership of the
+staged images. Ordinary redo releases that owner once all required WAL
+bytes have been transferred. Metadata-only COW releases it after checked
+home transfer and digest verification. Synchronization and anchor ordering
+remain part of the existing recovery protocol. Native SQL may choose COW
+automatically for at least 4,096 complete logical frames on a fresh tail,
+subject to the predecessor, placement and resource checks. The ordinary
+logical WAL budget applies to the complete staged image set even when only
+the 160-byte intent is persisted.
+
+For bounded unary primary erasure, an original row identity is retained
+through the transaction even after a private DELETE. The base cardinality
+limit for a statement after D private erasures is the minimum of the
+maximum row limit and its successful private input bound plus D. Rebase
+validates the original hits and absences, including row versions, and
+subtracts exact live row, cell and byte counts from the current extent.
+Independent structural histories may share a publication on one table.
+Across all admitted mutations the immutable predecessor snapshots retain
+their earlier row identities and physical owners.
+
+An owner-bound compound-key witness established by canonical construction
+or independent checkpoint verification can avoid a repeated pair census.
+Changing one selected pair key copies the row and index paths, using the
+ordinary uniqueness transformation and a bounded pair of key edits. A
+lazy reopened tree without a complete construction witness requires its
+ordinary checked absence confirmation. General typed sparse compound
+histories remain a separate refinement.
+
+The [current native measurements](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md) retain the bulk, single-table structural and compound publication boundaries. At one million rows by thirty columns the bulk control measures 693.712 to 555.306 ms durable latency, a paired ratio of 0.798. The 100k compound mutation extent falls from 17.063 to 8.750 MiB. Disjoint groups of eight mixed structural writers reach 451.02 steady mutations/s with checkpoint against 235.36 for the external reference. All these claims are confined to the admitted measured shapes.

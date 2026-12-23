@@ -19,7 +19,7 @@ verification limits before depending on a behavior or database format.
 | Verify a change | [Verification profiles](development/verification.md), [status and residual risks](status.md) and [retained evidence](../engineering/evidence/). |
 | Generate Doxygen or preview the website | [Local documentation preview](development/building.md#preview-the-runtime-guide-and-c-api) and [GitHub publication](development/github-publication.md). |
 
-[Latest native qualification and complete results](../engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md) · [Full data tables](../engineering/evidence/native-v3-bounded-predicate-2026-12-23/results.md).
+[Latest native qualification and complete results](../engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md) · [Full data tables](../engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/results.md).
 
 - [Project overview](../README.md)
 - [Contributing](../CONTRIBUTING.md) and [C++23 code style](development/code-style.md)
@@ -53,7 +53,7 @@ verification limits before depending on a behavior or database format.
 - [Performance baseline and optimization priorities](doxygen/performance.md)
 - [Capacity and performance baseline](spec/capacity-performance-targets.md)
 - [V3 and external reference results by layout](development/reference-comparison.md)
-- [Deferred home checkpoints, independent exact-hit groups, mixed column placement and pair indexes: 606 observations](../engineering/evidence/native-v3-deferred-home-2026-12-23/results.md) ([qualification record](../engineering/evidence/native-v3-deferred-home-2026-12-23/README.md))
+- [Deferred home checkpoints, independent exact-hit groups, mixed column placement and pair indexes: 606 observations](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/results.md) ([qualification record](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/README.md))
 - [Checked catalog census, counted rank, packed JOIN and incremental reachability: 715 observations](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/results.md)
 - [COW intent, exact-hit group commit, incremental columns and JOIN: 930 observations](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/results.md)
 - [Durable prefixes, bounded structural mutations and typed execution: 355 observations, 25 profiles](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/results.md)

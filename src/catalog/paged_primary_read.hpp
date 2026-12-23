@@ -41,6 +41,8 @@ struct PagedPrimaryReadWitness {
 struct PagedPrimaryLocation {
     std::uint64_t row_id{};
     std::optional<storage::paged::SegmentRowLocation> segment;
+    std::uint64_t row_version{};
+    std::uint8_t directory_pages{};
 };
 
 /// Read one typed row through its bound unary index. The reader retains the admitted checkpoint.

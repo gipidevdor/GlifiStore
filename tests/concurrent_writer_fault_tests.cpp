@@ -2109,6 +2109,147 @@ void multi_table_group_commit(const glifistore::test::ScratchDirectory& scratch)
     }
 }
 
+/// Disjoint structural and replacement histories use the one-table mixed writer.
+void structural_group_commit(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace group = detail::group_commit_testing;
+    using Cut = GroupIoProbe::Cut;
+    constexpr std::array cuts{Cut::none, Cut::wal_write, Cut::main_sync};
+    const Rows old_rows{
+        {Value{1}, Value{10}}, {Value{3}, Value{30}}, {Value{5}, Value{50}}, {Value{9}, Value{90}}};
+    const Rows predecessor{
+        {Value{1}, Value{10}}, {Value{3}, Value{30}}, {Value{5}, Value{50}}, {Value{7}, Value{70}}};
+    const Rows target{{Value{3}, Value{31}}, {Value{7}, Value{70}}};
+    for (std::size_t scenario = 0; scenario < cuts.size(); ++scenario) {
+        const auto cut = cuts[scenario];
+        current_case = "structural group publication " + std::to_string(scenario);
+        const auto path = scratch.path() / ("structural-group-" + std::to_string(scenario) + ".gsdb");
+        {
+            const auto db = take(Database::open(path, {.max_workers = 1}));
+            take(
+                db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+            take(db.execute("INSERT INTO edits VALUES (1,10),(3,30),(5,50),(9,90)"));
+        }
+        const auto generation = [&] {
+            const auto file = take(storage::paged::File::open(path));
+            return take(file->anchor()).generation;
+        }();
+        {
+            const auto db = take(Database::open(path, {.max_workers = 1, .enable_group_commit = true}));
+            auto pinned = take(db.begin_transaction());
+            auto first = take(db.begin_transaction());
+            auto second = take(db.begin_transaction());
+            require(take(first.execute("DELETE FROM edits WHERE id >= 1 AND id <= 2")).affected_rows == 1,
+                    "first member erases one hit and observes a hole");
+            require(take(first.execute("UPDATE edits SET amount = 999 WHERE id = 1")).affected_rows == 0,
+                    "the private miss is covered by the original erased hit");
+            take(second.execute("DELETE FROM edits WHERE id = 5"));
+            take(second.execute("UPDATE edits SET amount = amount + 1 WHERE id = 3"));
+            take(db.execute("INSERT INTO edits VALUES (7,70)"));
+            take(db.execute("DELETE FROM edits WHERE id = 9"));
+            GroupRendezvous rendezvous(2);
+            GroupIoProbe io_probe{path, cut};
+            Result<void> first_result;
+            Result<void> second_result;
+            std::jthread leader([&] {
+                group::Observer event{&rendezvous, GroupRendezvous::queued, GroupRendezvous::collect};
+                group::ObserverScope group_scope(event);
+                fault::Observer io{&io_probe, GroupIoProbe::observe};
+                fault::ObserverScope io_scope(io);
+                first_result = first.commit();
+            });
+            rendezvous.elected.acquire();
+            std::jthread follower([&] {
+                group::Observer event{&rendezvous, GroupRendezvous::queued, nullptr};
+                group::ObserverScope group_scope(event);
+                second_result = second.commit();
+            });
+            rendezvous.registered.wait();
+            rendezvous.resume.release();
+            leader.join();
+            follower.join();
+            if (cut == Cut::none) {
+                success(std::move(first_result));
+                success(std::move(second_result));
+                require(io_probe.main_syncs == 1 && io_probe.wal_syncs == 2,
+                        "both structural members share one publication boundary");
+                require(query_rows(db, "edits", "id, amount") == target &&
+                            query_rows(pinned, "edits", "id, amount") == old_rows,
+                        "the grouped sparse union and previous snapshot are exact");
+            } else {
+                require(io_probe.fired && !first_result && !second_result &&
+                            first_result.error().code == ErrorCode::indeterminate &&
+                            second_result.error().code == ErrorCode::indeterminate,
+                        "the complete structural group receives its common armed outcome");
+            }
+        }
+        {
+            const auto file = take(storage::paged::File::open(path));
+            const auto expected = generation + (cut == Cut::wal_write ? 2 : 3);
+            require(take(file->anchor()).generation == expected,
+                    "the union publishes one successor after two disjoint structural changes");
+        }
+        const auto reopened = take(Database::open(path));
+        require(query_rows(reopened, "edits", "id, amount") == (cut == Cut::wal_write ? predecessor : target),
+                "the recovered state admits exactly the complete group or predecessor");
+    }
+}
+
+/// The ordinary scalar DELETE entry point can also join a structural publication.
+void autocommit_erasure_group(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace group = detail::group_commit_testing;
+    current_case = "group autocommit erasure";
+    const auto path = scratch.path() / "autocommit-erasure-group.gsdb";
+    const Rows old_rows{{Value{1}, Value{10}}, {Value{2}, Value{20}}, {Value{3}, Value{30}}};
+    const Rows target{{Value{2}, Value{20}}};
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1}));
+        take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+        take(db.execute("INSERT INTO edits VALUES (1,10),(2,20),(3,30)"));
+    }
+    const auto generation = [&] {
+        const auto file = take(storage::paged::File::open(path));
+        return take(file->anchor()).generation;
+    }();
+    {
+        const auto db = take(Database::open(
+            path, {.max_workers = 1, .enable_group_commit = true, .enable_deferred_checkpoint = true}));
+        auto pinned = take(db.begin_transaction());
+        GroupRendezvous rendezvous(2);
+        Result<QueryResult> first;
+        Result<QueryResult> second;
+        std::jthread leader([&] {
+            group::Observer event{&rendezvous, GroupRendezvous::queued, GroupRendezvous::collect};
+            group::ObserverScope scope(event);
+            first = db.execute("DELETE FROM edits WHERE id = ?", 1);
+        });
+        rendezvous.elected.acquire();
+        std::jthread follower([&] {
+            group::Observer event{&rendezvous, GroupRendezvous::queued, nullptr};
+            group::ObserverScope scope(event);
+            second = db.execute("DELETE FROM edits WHERE id = ?", 3);
+        });
+        rendezvous.registered.wait();
+        rendezvous.resume.release();
+        leader.join();
+        follower.join();
+        require(first && second && first->affected_rows == 1 && second->affected_rows == 1,
+                "both scalar autocommit DELETEs acknowledge their own affected count");
+        require(query_rows(db, "edits", "id, amount") == target &&
+                    query_rows(pinned, "edits", "id, amount") == old_rows,
+                "the grouped successor and pinned old rows remain exact");
+        success(db.checkpoint());
+    }
+    {
+        const auto file = take(storage::paged::File::open(path));
+        require(take(file->anchor()).generation == generation + 1,
+                "two autocommit erasures share one durable generation");
+    }
+    const auto reopened = take(Database::open(path));
+    require(query_rows(reopened, "edits", "id, amount") == target, "autocommit group recovers both erasures");
+}
+
 /// Both independent contexts survive a definite allocation rejection during group planning.
 void group_prepare_allocation_failure(const glifistore::test::ScratchDirectory& scratch) {
     using namespace glifistore;
@@ -2164,12 +2305,12 @@ void overlapping_group_keys(const glifistore::test::ScratchDirectory& scratch, b
                             : "INSERT INTO edits VALUES (1, 10)"));
     auto first = take(db.begin_transaction());
     auto second = take(db.begin_transaction());
-    take(first.execute(phantom ? "UPDATE edits SET amount = 11 WHERE id >= 1 AND id <= 2"
+    take(first.execute(phantom ? "DELETE FROM edits WHERE id >= 3 AND id <= 4"
                                : "UPDATE edits SET amount = 11 WHERE id = 1"));
-    take(second.execute(phantom ? "UPDATE edits SET amount = 31 WHERE id = 3"
+    take(second.execute(phantom ? "UPDATE edits SET amount = 11 WHERE id = 1"
                                 : "UPDATE edits SET amount = 12 WHERE id = 1"));
     if (phantom) {
-        take(db.execute("INSERT INTO edits VALUES (2, 20)"));
+        take(db.execute("INSERT INTO edits VALUES (4, 40)"));
     }
     GroupRendezvous rendezvous(2);
     Result<void> first_result;
@@ -2194,7 +2335,7 @@ void overlapping_group_keys(const glifistore::test::ScratchDirectory& scratch, b
                 "the first member observes a newly filled range hole");
         success(std::move(second_result));
         require(query_rows(db, "edits", "id, amount") ==
-                    Rows{{Value{1}, Value{10}}, {Value{2}, Value{20}}, {Value{3}, Value{31}}},
+                    Rows{{Value{1}, Value{11}}, {Value{3}, Value{30}}, {Value{4}, Value{40}}},
                 "the rejected range leaves both original hits and phantom unchanged");
     } else {
         success(std::move(first_result));
@@ -2223,6 +2364,8 @@ int main(int argc, char** argv) {
             cold_catalog_census(scratch);
             bounded_group_commit(scratch);
             multi_table_group_commit(scratch);
+            structural_group_commit(scratch);
+            autocommit_erasure_group(scratch);
             overlapping_group_keys(scratch);
             overlapping_group_keys(scratch, true);
             group_prepare_allocation_failure(scratch);

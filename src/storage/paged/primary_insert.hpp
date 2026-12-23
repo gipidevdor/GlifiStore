@@ -3,13 +3,17 @@
 
 #pragma once
 
+#include "glifistore/core/codec.hpp"
 #include "storage/paged/primary_index.hpp"
 
+#include <bit>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace glifistore::storage::paged {
@@ -20,6 +24,63 @@ inline constexpr std::size_t kMaxBigintPrimaryIndexBranchEntries =
     (kPagePayloadBytes - kPrimaryIndexHeaderBytes) / (kPrimaryIndexBranchSlotBytes + 8);
 inline constexpr std::size_t kMaxPrimaryIndexInsertImages = 2 * (kMaxPrimaryIndexHeight + 1U) + 1;
 inline constexpr std::size_t kMaxPrimaryIndexEraseImages = kMaxPrimaryIndexHeight + 1U;
+
+/// Common fixed-width key algebra and wire strategy for point and union-of-paths writers.
+namespace fixed_primary {
+
+template <typename Key>
+concept FixedIndexKey = std::same_as<Key, std::int64_t> || std::same_as<Key, BigintPairKey>;
+
+template <FixedIndexKey Key>
+using LeafRow =
+    std::conditional_t<std::same_as<Key, BigintPairKey>, BigintPairIndexEntry, BigintPrimaryIndexEntry>;
+
+template <FixedIndexKey Key>
+using IndexChild =
+    std::conditional_t<std::same_as<Key, BigintPairKey>, BigintPairIndexChild, BigintPrimaryIndexChild>;
+
+template <FixedIndexKey Key>
+inline constexpr std::size_t kLeafCapacity =
+    std::same_as<Key, BigintPairKey> ? kMaxBigintPairLeafEntries : kMaxBigintPrimaryIndexLeafEntries;
+
+template <FixedIndexKey Key>
+inline constexpr std::size_t kBranchCapacity =
+    std::same_as<Key, BigintPairKey> ? kMaxBigintPairBranchEntries : kMaxBigintPrimaryIndexBranchEntries;
+
+/// Decode the fixed-width key after the node parser checks the binding and extent.
+template <FixedIndexKey Key>
+[[nodiscard]] Key fixed_key(const PrimaryIndexView& node, std::size_t ordinal) noexcept {
+    const auto bytes = node.key(ordinal).inline_bytes;
+    const auto first = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(bytes.first<8>()));
+    if constexpr (std::same_as<Key, BigintPairKey>) {
+        return {first, std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(bytes.subspan<8, 8>()))};
+    } else {
+        return first;
+    }
+}
+
+template <FixedIndexKey Key>
+[[nodiscard]] Result<PageImage> encode_leaf(PageRef ref, Identity identity, PrimaryIndexBinding binding,
+                                            std::span<const LeafRow<Key>> entries) {
+    if constexpr (std::same_as<Key, BigintPairKey>) {
+        return encode_bigint_pair_index_leaf(ref, identity, binding, entries);
+    } else {
+        return encode_bigint_primary_index_leaf(ref, identity, binding, entries);
+    }
+}
+
+template <FixedIndexKey Key>
+[[nodiscard]] Result<PageImage> encode_branch(PageRef ref, Identity identity, PrimaryIndexBinding binding,
+                                              std::uint8_t height,
+                                              std::span<const IndexChild<Key>> children) {
+    if constexpr (std::same_as<Key, BigintPairKey>) {
+        return encode_bigint_pair_index_branch(ref, identity, binding, height, children);
+    } else {
+        return encode_bigint_primary_index_branch(ref, identity, binding, height, children);
+    }
+}
+
+} // namespace fixed_primary
 
 struct PrimaryIndexInsertPlan {
     PageRef index_root;

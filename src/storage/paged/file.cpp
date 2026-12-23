@@ -1012,6 +1012,16 @@ struct StagedPageImages::Impl {
         return {};
     }
 
+    /// All source reads and writes have completed. Keep only the transfer wrapper alive until
+    /// the synchronous commit returns, so its original bounded window cannot dangle.
+    void release_payload() noexcept {
+        file.reset();
+        resident_tail.reset();
+        prefix.reset();
+        disk_pages = 0;
+        resident_pages = 0;
+    }
+
     std::uint64_t disk_pages = 0;
     std::unique_ptr<std::array<PageImage, kResidentTailPages>> resident_tail;
     std::size_t resident_pages = 0;
@@ -1353,7 +1363,7 @@ struct File::Impl {
     commit_source(const Anchor& target, std::uint64_t image_count, const Read& read, const Window& window,
                   std::span<const PageImage> live_images, std::size_t window_frames,
                   std::unique_lock<std::shared_mutex>* read_gate, std::span<std::byte> replay_scratch = {},
-                  const ReclamationSelection* selection = nullptr);
+                  const ReclamationSelection* selection = nullptr, StagedPageImages* consuming = nullptr);
 
     /// Retire the durable installed prefix before reusing its bytes. Failure cannot publish a new target.
     [[nodiscard]] Result<void> retire_prefix() {
@@ -1442,7 +1452,8 @@ struct File::Impl {
     install_tail_intent(const WalHeader& header, const WalHeaderImage& prepared_header,
                         const WalFooterImage& prepared_footer, const TailCommitSealImage& seal,
                         std::uint32_t expected_digest, const PageImage& anchor_bytes, const Read& read,
-                        const Window& window, std::size_t window_frames, bool retire) {
+                        const Window& window, std::size_t window_frames, bool retire,
+                        StagedPageImages* consuming) {
         if (auto cleared = wal.resize(0); !cleared) {
             return cleared;
         }
@@ -1464,6 +1475,11 @@ struct File::Impl {
                                              window_frames);
             !applied) {
             return applied;
+        }
+        // Every source callback has completed and the complete ordered digest matched. Only
+        // the fresh home extent, marker and independent anchor bytes are needed from here.
+        if (consuming) {
+            consuming->impl_->release_payload();
         }
         const auto expected = main_extent(header.target.high_water);
         const auto actual = main.size();
@@ -2532,7 +2548,8 @@ Result<void>
 File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const Read& read,
                           const Window& window, std::span<const PageImage> live_images,
                           std::size_t window_frames, std::unique_lock<std::shared_mutex>* read_gate,
-                          std::span<std::byte> replay_scratch, const ReclamationSelection* selection) try {
+                          std::span<std::byte> replay_scratch, const ReclamationSelection* selection,
+                          StagedPageImages* consuming) try {
     auto& state = *this;
     if (state.poisoned) {
         return page_error(ErrorCode::indeterminate, "paged file must be reopened");
@@ -2567,8 +2584,8 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
         return std::unexpected(anchor_bytes.error());
     }
 
-    const auto cow_candidate =
-        state.limits.enable_cow_commit && image_count >= state.limits.cow_commit_min_frames;
+    const auto cow_threshold = state.limits.cow_frame_threshold();
+    const auto cow_candidate = cow_threshold && image_count >= *cow_threshold;
     const auto sealed_candidate =
         state.limits.enable_tail_intent && image_count >= state.limits.tail_intent_min_frames;
     const auto fresh_candidate =
@@ -2819,7 +2836,7 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
         if (metadata_intent) {
             return state.install_tail_intent(header, *log_header, intent_footer, intent_seal,
                                              intent_digest.ordered_crc, *anchor_bytes, read, window,
-                                             window_frames, !defer_retirement);
+                                             window_frames, !defer_retirement, consuming);
         }
         if (locations->record_offset == 0) {
             if (auto cleared = state.wal.resize(0); !cleared) {
@@ -2851,6 +2868,11 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
             if (auto padded = state.wal.resize(locations->record_offset + retained_extent); !padded) {
                 return padded;
             }
+        }
+        // The entire ordered record and padding have been transferred. Installation of this
+        // staged source reads the actual synchronized WAL using its separately owned scratch.
+        if (consuming) {
+            consuming->impl_->release_payload();
         }
         if (auto synced = state.wal.sync(); !synced) {
             return synced;
@@ -2920,6 +2942,17 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
 
 Result<void> File::commit(const Anchor& target, const StagedPageImages& images,
                           std::unique_lock<std::shared_mutex>* read_gate) {
+    return commit_staged(target, images, read_gate, nullptr);
+}
+
+Result<void> File::commit(const Anchor& target, StagedPageImages&& images,
+                          std::unique_lock<std::shared_mutex>* read_gate) {
+    return commit_staged(target, images, read_gate, &images);
+}
+
+Result<void> File::commit_staged(const Anchor& target, const StagedPageImages& images,
+                                 std::unique_lock<std::shared_mutex>* read_gate,
+                                 StagedPageImages* consuming) {
     if (!images.impl_) {
         return page_error(ErrorCode::closed, "staged page owner is closed");
     }
@@ -2954,8 +2987,13 @@ Result<void> File::commit(const Anchor& target, const StagedPageImages& images,
         }
         return CommitWindow{pages, false};
     };
-    return impl_->commit_source(target, images.size(), read, window, {}, transfer.size(), read_gate,
-                                replay_scratch);
+    auto result = impl_->commit_source(target, images.size(), read, window, {}, transfer.size(), read_gate,
+                                       replay_scratch, nullptr, consuming);
+    if (consuming && !images.impl_->file) {
+        // Every callback and temporary borrowed window is quiescent. Close the consumed wrapper.
+        consuming->impl_.reset();
+    }
+    return result;
 }
 
 } // namespace glifistore::storage::paged

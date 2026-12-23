@@ -1,0 +1,5 @@
+Correctness only; TSan-instrumented timing observations are discarded.
+{"attempt": 1, "complete_four_group_schedule": true, "conflicts": 0, "mixed_operations": 32, "oracle": "all cells and reopen", "participants": 8, "physical_generations": 4, "predicate_generations": 4, "retained_deferred_prefix": true, "rows": 1000, "shape": "steady", "structural_generations": 0}
+{"attempt": 1, "complete_four_group_schedule": false, "conflicts": 0, "mixed_operations": 32, "oracle": "all cells and reopen", "participants": 8, "physical_generations": 13, "predicate_generations": 5, "retained_deferred_prefix": true, "rows": 1000, "shape": "stale", "structural_generations": 8}
+{"attempt": 2, "complete_four_group_schedule": true, "conflicts": 0, "mixed_operations": 32, "oracle": "all cells and reopen", "participants": 8, "physical_generations": 12, "predicate_generations": 4, "retained_deferred_prefix": true, "rows": 1000, "shape": "stale", "structural_generations": 8}
+PASS: both steady and stale full four-group schedules, zero conflicts and all-cell reopen oracle; no TSan diagnostics.

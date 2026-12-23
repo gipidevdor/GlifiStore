@@ -92,6 +92,9 @@ work required to adopt the paged HTAP design in live SQL.
 - [0097 Deferred retirement of synchronized publications](0097-v3-installed-redo-retirement.md)
 - [0098 Fixed-key path copies and checked pair index refinement](0098-v3-pair-index-refinement.md)
 - [0099 Bounded primary predicate validation](0099-v3-bounded-predicate-validation.md)
+- [0100 Consuming staged publication and automatic large fresh-tail admission](0100-v3-consuming-staged-publication.md)
+- [0101 Pair publication witness](0101-v3-pair-publication-witness.md)
+- [0102 Bounded primary erasure rebase](0102-v3-bounded-erasure-rebase.md)
 
 The [decision archive](https://github.com/gipidevdor/GlifiStore/tree/8a004c20f530151a4fdf59fbe01f997856e1c95d/docs/adr)
 preserves the original records for retired components.

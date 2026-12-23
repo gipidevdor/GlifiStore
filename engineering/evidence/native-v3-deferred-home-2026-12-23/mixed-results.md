@@ -6,7 +6,7 @@ Il carico parte da un segmento fisico di otto colonne con chiave primaria BIGINT
 
 L'intervallo misurato copre il secondo consolidamento pubblico, dalla preparazione alla pubblicazione durevole. Caricamento, primo consolidamento, append, verifica del predecessore e controlli dopo riapertura sono esterni all'intervallo. Il probe osserva tutti i locatori prima della misura e verifica tutte le celle dopo riapertura con la formula deterministica. Controlla inoltre ogni identità e versione, il riferimento dell'indice, la revisione logica e i riferimenti dei gruppi precedenti. Il percorso incrementale mantiene la verifica dei gruppi puliti e costruisce gli scratch e le immagini dei soli gruppi sporchi.
 
-[Osservazioni](mixed-raw.jsonl) · [CSV completo](mixed-summary.csv) · [Ambiente e identità](mixed-environment.json) · [Comandi](mixed-commands.jsonl)
+[Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-raw.jsonl) · [CSV completo](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-summary.csv) · [Ambiente e identità](mixed-environment.json) · [Comandi](mixed-commands.jsonl)
 
 ## Sintesi per profilo
 

@@ -1495,6 +1495,7 @@ struct PagedTableBindingCache::Entry {
         std::uint64_t page_reads;
         std::uint64_t visit_allowance;
         std::size_t row_budget;
+        std::uint64_t lanes;
     };
 
     struct SmallDenseSource {
@@ -1831,6 +1832,26 @@ struct PagedTableCursor::Impl {
     enum class State { active, ended, rejected };
     using RangeExtent = PagedTableBindingCache::Entry::RangeExtent;
     static constexpr std::size_t kMaxRangeColumns = 32;
+    static_assert(kMaxRangeColumns <= std::numeric_limits<std::uint64_t>::digits);
+
+    struct RangeLanes {
+        std::array<std::size_t, kMaxRangeColumns> ordinals{};
+        std::size_t width = 0;
+        std::size_t key = 0;
+        std::uint64_t mask = 0;
+
+        [[nodiscard]] std::span<const std::size_t> values() const& noexcept {
+            return std::span{ordinals}.first(width);
+        }
+
+        std::span<const std::size_t> values() const&& = delete;
+    };
+
+    struct RangeObservation {
+        RangeExtent extent;
+        std::uint64_t lanes;
+        std::size_t key_slot;
+    };
 
     struct LocatedRecord {
         std::optional<paged::RowRecordImage> image;
@@ -2456,7 +2477,25 @@ struct PagedTableCursor::Impl {
         if (!*record) {
             return false;
         }
-        return decode_projected_record(**record, result).transform([] { return true; });
+        if (auto decoded = decode_projected_record(**record, result); !decoded) {
+            return std::unexpected(std::move(decoded.error()));
+        }
+        if (range_observation) {
+            if constexpr (std::same_as<Output, std::int64_t>) {
+                observe_range(**record, result);
+            } else {
+                const auto slot = range_observation->key_slot;
+                if (slot >= result.values.size()) {
+                    return corrupt("projected range key differs from the checked row extent");
+                }
+                const auto* key = std::get_if<std::int64_t>(&result.values[slot]);
+                if (!key) {
+                    return corrupt("projected range key differs from the checked BIGINT binding");
+                }
+                observe_range(**record, *key);
+            }
+        }
+        return true;
     }
 
     [[nodiscard]] Result<void> admit_dense_record(const LocatedRecord& record) {
@@ -2467,24 +2506,68 @@ struct PagedTableCursor::Impl {
         return {};
     }
 
-    void begin_range_observation(const DenseBigintRange* range) noexcept {
-        if (range && !construction && retained_binding && !rewound && file && file->owns_epoch_owner(epoch) &&
-            primary_column == range->column && schema().primary_key_columns.empty() &&
-            schema().columns.size() <= kMaxRangeColumns && !segment &&
-            limits.max_page_reads == initial_page_reads - binding_page_reads) {
-            range_observation.emplace();
+    [[nodiscard]] std::optional<RangeLanes>
+    range_lanes(std::size_t key, std::span<const std::size_t> requested = {}) const noexcept {
+        const auto width = schema().columns.size();
+        if (width == 0 || width > kMaxRangeColumns || key >= width) {
+            return std::nullopt;
+        }
+        if (projection) {
+            if (projection->empty() || (!requested.empty() && !std::ranges::equal(requested, *projection))) {
+                return std::nullopt;
+            }
+            requested = *projection;
+        }
+        RangeLanes lanes;
+        if (requested.empty()) {
+            lanes.width = width;
+            const auto ordinals = std::span{lanes.ordinals}.first(width);
+            std::iota(ordinals.begin(), ordinals.end(), std::size_t{0});
+        } else {
+            if (requested.size() > width || requested.back() >= width ||
+                std::ranges::adjacent_find(requested, std::ranges::greater_equal{}) != requested.end()) {
+                return std::nullopt;
+            }
+            lanes.width = requested.size();
+            std::ranges::copy(requested, lanes.ordinals.begin());
+        }
+        const auto ordinals = lanes.values();
+        const auto primary = std::ranges::lower_bound(ordinals, key);
+        if (primary == ordinals.end() || *primary != key) {
+            return std::nullopt;
+        }
+        lanes.key = static_cast<std::size_t>(primary - ordinals.begin());
+        for (const auto lane : ordinals) {
+            lanes.mask |= std::uint64_t{1} << lane;
+        }
+        return lanes;
+    }
+
+    void begin_range_observation(std::size_t primary) noexcept {
+        if (!fresh() || construction || !retained_binding || rewound || !file ||
+            !file->owns_epoch_owner(epoch) || primary_column != primary ||
+            !schema().primary_key_columns.empty() || !projected_bigints || segment ||
+            limits.max_page_reads != initial_page_reads - binding_page_reads) {
+            return;
+        }
+        if (const auto lanes = range_lanes(primary)) {
+            range_observation.emplace(RangeObservation{{}, lanes->mask, lanes->key});
         }
     }
 
     /// Observe only a successfully admitted complete fixed-width row.
-    void observe_range(const LocatedRecord& record, const DenseBigintRange& range,
-                       std::int64_t key) noexcept {
-        auto& extent = *range_observation;
-        if (primary_column != range.column || extent.rows != rows - 1 ||
-            record.entry.version != table.revision ||
-            record.image.has_value() != (table.consolidated_rows == 0)) {
+    void observe_range(const LocatedRecord& record, std::int64_t key) noexcept {
+        auto& extent = range_observation->extent;
+        if (extent.rows != rows - 1 || record.image.has_value() != (table.consolidated_rows == 0)) {
             range_observation.reset();
             return;
+        }
+        if (!record.image) {
+            const auto* location = std::get_if<paged::SegmentRowLocation>(&record.entry.location);
+            if (!location || location->ordinal != extent.rows) {
+                range_observation.reset();
+                return;
+            }
         }
         if (extent.rows == 0) {
             extent.first_row_id = record.entry.row_id;
@@ -2508,23 +2591,36 @@ struct PagedTableCursor::Impl {
             return std::unexpected(std::move(admitted.error()));
         }
         if (range_observation && range) {
-            observe_range(record, *range, output[range->column]);
+            if (primary_column != range->column) {
+                range_observation.reset();
+            } else {
+                observe_range(record, output[range->column]);
+            }
         }
         return step;
     }
 
     void finish_range_observation() noexcept {
-        if (range_observation && range_observation->rows != 0 && range_observation->rows == rows &&
+        if (range_observation && range_observation->extent.rows != 0 &&
+            range_observation->extent.rows == rows &&
             (table.consolidated_rows == 0 || table.consolidated_rows == rows) && !rewound && file &&
             retained_binding && file->owns_epoch_owner(epoch)) {
-            retained_binding->observed_range = PagedTableBindingCache::Entry::ObservedRange{
-                *range_observation, initial_page_reads - limits.max_page_reads - binding_page_reads,
-                limits.max_row_visits, row_budget()};
+            const PagedTableBindingCache::Entry::ObservedRange observed{
+                range_observation->extent, initial_page_reads - limits.max_page_reads - binding_page_reads,
+                limits.max_row_visits, row_budget(), range_observation->lanes};
+            const auto& prior = retained_binding->observed_range;
+            // A complete earlier superset with no tighter incumbent debit remains more reusable.
+            if (!prior || (prior->lanes & observed.lanes) != observed.lanes ||
+                prior->page_reads > observed.page_reads ||
+                prior->visit_allowance > observed.visit_allowance ||
+                prior->row_budget > observed.row_budget) {
+                retained_binding->observed_range = observed;
+            }
         }
         range_observation.reset();
     }
 
-    [[nodiscard]] std::optional<RangeExtent> dense_range_extent() const noexcept {
+    [[nodiscard]] std::optional<RangeExtent> dense_range_extent(std::uint64_t lanes) const noexcept {
         if (construction) {
             if (construction->table != table || construction->width != schema().columns.size() ||
                 primary_column != construction->primary) {
@@ -2535,7 +2631,7 @@ struct PagedTableCursor::Impl {
         }
         if (retained_binding && retained_binding->table == table && retained_binding->observed_range) {
             const auto& observed = *retained_binding->observed_range;
-            if (observed.page_reads <= limits.max_page_reads &&
+            if ((observed.lanes & lanes) == lanes && observed.page_reads <= limits.max_page_reads &&
                 observed.visit_allowance <= limits.max_row_visits && observed.row_budget <= row_budget()) {
                 return observed.extent;
             }
@@ -2705,7 +2801,8 @@ struct PagedTableCursor::Impl {
     template <typename OwningMatch, typename NativeMatch>
         requires std::same_as<std::invoke_result_t<const OwningMatch&, const Row&>, bool> &&
                  std::same_as<std::invoke_result_t<const NativeMatch&, std::span<const std::int64_t>>, bool>
-    [[nodiscard]] Result<void> verify_absent_bigints(const OwningMatch& owning, const NativeMatch& native) {
+    [[nodiscard]] Result<void> verify_absent_bigints(const OwningMatch& owning, const NativeMatch& native,
+                                                     std::span<const std::size_t> projection_ordinals = {}) {
         const auto decode = [&](const LocatedRecord& record) {
             return decode_record(record).transform([&](Row&& row) { return owning(row); });
         };
@@ -2714,21 +2811,58 @@ struct PagedTableCursor::Impl {
             return walk_absent(decode);
         }
         std::array<std::int64_t, paged::kMaxInlineBigintRowColumns> scratch{};
-        const auto values = std::span{scratch}.first(width);
-        return walk_absent([&](const LocatedRecord& record) -> Result<bool> {
-            if (!record.image ||
-                !paged::decode_inline_bigint_row(record.image->bytes, values, row_budget())) {
-                return decode(record);
-            }
-            if (auto admitted = admit_checked_extent(width * kCatalogBigintCellBytes); !admitted) {
-                return std::unexpected(std::move(admitted.error()));
-            }
-            return native(values);
+        const auto values =
+            std::span{scratch}.first(projection_ordinals.empty() ? width : projection_ordinals.size());
+        const auto traverse = [&]<typename Decode>(const Decode& decode_native) {
+            return walk_absent([&](const LocatedRecord& record) -> Result<bool> {
+                if (!record.image || !decode_native(record.image->bytes)) {
+                    return decode(record);
+                }
+                if (auto admitted = admit_checked_extent(width * kCatalogBigintCellBytes); !admitted) {
+                    return std::unexpected(std::move(admitted.error()));
+                }
+                return native(values);
+            });
+        };
+        if (projection_ordinals.empty()) {
+            return traverse([&](std::span<const std::byte> bytes) {
+                return paged::decode_inline_bigint_row(bytes, values, row_budget());
+            });
+        }
+        return traverse([&](std::span<const std::byte> bytes) {
+            return paged::decode_inline_bigint_projection(bytes, width, projection_ordinals, values,
+                                                          row_budget());
         });
     }
 
+    [[nodiscard]] bool has_checked_pair_construction(const paged::TableDescriptor& expected,
+                                                     std::size_t count) const noexcept {
+        return pair_construction && file && pair_construction->table == expected && expected == table &&
+               pair_construction->rows == count && pair_construction->width == schema().columns.size() &&
+               file->owns_epoch_owner(epoch);
+    }
+
+    /// A terminal probe can omit only a canonical dense directory confirmation whose allowances fit.
+    [[nodiscard]] bool admits_constructed_pair_absence() const noexcept {
+        if (!pair_construction || !pair_construction->inline_bigints || rewound || projection ||
+            !has_checked_pair_construction(table, pair_construction->rows)) {
+            return false;
+        }
+        const auto count = pair_construction->rows;
+        const auto width = schema().columns.size();
+        static_assert(paged::kMaxSchemaColumns <=
+                      std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
+        const auto bytes = width * kCatalogBigintCellBytes;
+        // Canonical nonempty leaves and at least two children per branch imply at most 2N-1
+        // directory pages. An inline, row-backed record costs at most one more page per locator.
+        return count != 0 && width != 0 && count <= kMaxRows && count <= kMaxCells / width &&
+               count <= limits.max_row_visits && count <= limits.max_page_reads / 3 &&
+               bytes <= row_budget() && resident_bytes <= kMaxCatalogBytes &&
+               count <= (kMaxCatalogBytes - resident_bytes) / bytes;
+    }
+
     [[nodiscard]] Result<std::optional<Row>> find_pair(paged::PrimaryIndexBinding binding,
-                                                       paged::BigintPairKey key) {
+                                                       paged::BigintPairKey key, bool terminal) {
         const bool retain = file && retained_binding && !rewound && file->owns_epoch_owner(epoch);
         const auto available = limits.max_page_reads;
         using Entry = PagedTableBindingCache::Entry;
@@ -2794,6 +2928,15 @@ struct PagedTableCursor::Impl {
             observation.accept();
             return row;
         }
+        if (terminal && admits_constructed_pair_absence()) {
+            if (auto healthy = file->anchor(); !healthy) {
+                return std::unexpected(std::move(healthy.error()));
+            }
+            // No later cursor operation can observe this conservative debit. The terminal owner is consumed.
+            limits.max_page_reads -= 3 * pair_construction->rows;
+            observation.accept();
+            return std::nullopt;
+        }
         Entry::PairGap learned;
         const auto start = limits.max_page_reads;
         if (retain) {
@@ -2815,14 +2958,13 @@ struct PagedTableCursor::Impl {
             }
             return false;
         };
+        const std::array<std::size_t, 2> ordinals{binding.key_column, *binding.second_key_column};
         auto absent = verify_absent_bigints(
             [&](const Row& row) {
-                return matches({std::get<std::int64_t>(row.values[binding.key_column]),
-                                std::get<std::int64_t>(row.values[*binding.second_key_column])});
+                return matches({std::get<std::int64_t>(row.values[ordinals[0]]),
+                                std::get<std::int64_t>(row.values[ordinals[1]])});
             },
-            [&](std::span<const std::int64_t> values) {
-                return matches({values[binding.key_column], values[*binding.second_key_column]});
-            });
+            [&](std::span<const std::int64_t> values) { return matches({values[0], values[1]}); }, ordinals);
         if (!absent) {
             return std::unexpected(std::move(absent.error()));
         }
@@ -3046,6 +3188,7 @@ struct PagedTableCursor::Impl {
 
     void finish(State terminal) noexcept {
         text_order_observation.reset();
+        range_observation.reset();
         if (terminal == State::rejected) {
             small_dense_capture.reset();
         }
@@ -3064,7 +3207,8 @@ struct PagedTableCursor::Impl {
     std::shared_ptr<const PagedTableBindingCache::Entry> retained_binding;
     std::shared_ptr<PagedTableBindingCache::PointPages> point_pages;
     std::optional<PagedDenseTableConstruction> construction;
-    std::optional<RangeExtent> range_observation;
+    std::optional<PagedPairTableConstruction> pair_construction;
+    std::optional<RangeObservation> range_observation;
     paged::RowDirectoryCursor::PageAdmission page_admission;
     PagedCatalogPageReader checked_reader;
     RecordPageReader record_reader;
@@ -3175,6 +3319,12 @@ Result<PagedTableCursor> PagedTableCursor::bind_source(std::shared_ptr<const pag
         });
         if (construction != bindings->constructions_.end()) {
             impl->construction = *construction;
+        }
+        const auto pair = std::ranges::find_if(bindings->pair_constructions_, [&](const auto& entry) {
+            return entry && entry->table == impl->table;
+        });
+        if (pair != bindings->pair_constructions_.end()) {
+            impl->pair_construction = *pair;
         }
     }
     return PagedTableCursor(std::move(impl));
@@ -3478,12 +3628,17 @@ PagedTableCursor::next_dense_bigints(std::span<std::int64_t> output, const Dense
 }
 
 std::optional<PagedTableCursor::ConstructedRange>
-PagedTableCursor::constructed_range(const DenseBigintRange& range) const noexcept {
-    if (!impl_ || !impl_->fresh() || impl_->rewound || impl_->projection || !impl_->file ||
+PagedTableCursor::constructed_range(const DenseBigintRange& range,
+                                    std::span<const std::size_t> requested) const noexcept {
+    if (!impl_ || !impl_->fresh() || impl_->rewound || !impl_->file ||
         !impl_->file->owns_epoch_owner(impl_->epoch)) {
         return std::nullopt;
     }
-    const auto extent = impl_->dense_range_extent();
+    const auto lanes = impl_->range_lanes(range.column, requested);
+    if (!lanes) {
+        return std::nullopt;
+    }
+    const auto extent = impl_->dense_range_extent(lanes->mask);
     if (!extent) {
         return std::nullopt;
     }
@@ -3542,13 +3697,14 @@ PagedTableCursor::constructed_range(const DenseBigintRange& range) const noexcep
     return ConstructedRange{rows, static_cast<std::size_t>(first), static_cast<std::size_t>(last + 1)};
 }
 
-std::optional<std::vector<Row>> PagedTableCursor::read_constructed_range(const DenseBigintRange& range,
-                                                                         ConstructedRange selected) const
-    try {
-    if (constructed_range(range) != selected || !impl_->file->anchor()) {
+std::optional<PagedTableCursor::DenseRangeRows>
+PagedTableCursor::read_constructed_range(const DenseBigintRange& range, ConstructedRange selected,
+                                         std::span<const std::size_t> requested) const try {
+    if (constructed_range(range, requested) != selected || !impl_->file->anchor()) {
         return std::nullopt;
     }
-    const auto proof = *impl_->dense_range_extent();
+    const auto lanes = *impl_->range_lanes(range.column, requested);
+    const auto proof = *impl_->dense_range_extent(lanes.mask);
     const auto& table = impl_->table;
     const auto width = impl_->schema().columns.size();
     const auto& epoch = *impl_->epoch;
@@ -3578,8 +3734,8 @@ std::optional<std::vector<Row>> PagedTableCursor::read_constructed_range(const D
         }
         return impl_->file->read_snapshot_row_page(epoch, ref, table.table_id, table.schema_version, bytes);
     };
-    std::vector<Row> rows;
-    rows.reserve(selected.end - selected.begin);
+    DenseRangeRows rows{lanes.width, {}};
+    rows.cells.reserve((selected.end - selected.begin) * lanes.width);
     if (selected.begin == selected.end) {
         return rows;
     }
@@ -3602,11 +3758,13 @@ std::optional<std::vector<Row>> PagedTableCursor::read_constructed_range(const D
         return std::nullopt;
     }
     std::array<std::int64_t, Impl::kMaxRangeColumns> scratch{};
-    const auto values = std::span{scratch}.first(width);
+    const auto values = std::span{scratch}.first(lanes.width);
+    Row projected;
     for (auto ordinal = selected.begin; ordinal < selected.end; ++ordinal) {
         const auto id = proof.first_row_id + ordinal;
         const auto entry = directory->next();
-        if (!entry || !*entry || (**entry).row_id != id || (**entry).version != table.revision) {
+        if (!entry || !*entry || (**entry).row_id != id ||
+            (impl_->construction && (**entry).version != table.revision)) {
             return std::nullopt;
         }
         if (segment) {
@@ -3614,9 +3772,21 @@ std::optional<std::vector<Row>> PagedTableCursor::read_constructed_range(const D
             if (!location || location->ordinal != ordinal || location->segment != segment->segment_id()) {
                 return std::nullopt;
             }
-            const auto copied = segment->copy_dense_row(**entry, values, nullptr);
-            if (!copied || !*copied) {
-                return std::nullopt;
+            if (lanes.width == width) {
+                const auto copied = segment->copy_dense_row(**entry, values, nullptr);
+                if (!copied || !*copied) {
+                    return std::nullopt;
+                }
+            } else {
+                if (auto copied = segment->project_row_into(**entry, lanes.values(), projected);
+                    !copied || projected.values.size() != values.size() ||
+                    !std::ranges::all_of(projected.values, [](const Value& cell) {
+                        return std::holds_alternative<std::int64_t>(cell);
+                    })) {
+                    return std::nullopt;
+                }
+                std::ranges::transform(projected.values, values.begin(),
+                                       [](const Value& cell) { return std::get<std::int64_t>(cell); });
             }
         } else {
             const auto* location = std::get_if<paged::RowRecordLocation>(&(**entry).location);
@@ -3627,30 +3797,29 @@ std::optional<std::vector<Row>> PagedTableCursor::read_constructed_range(const D
             if (!record) {
                 return std::nullopt;
             }
-            if (!paged::decode_inline_bigint_row(record->bytes, values, impl_->row_budget())) {
+            const auto inline_values =
+                lanes.width == width
+                    ? paged::decode_inline_bigint_row(record->bytes, values, impl_->row_budget())
+                    : paged::decode_inline_bigint_projection(record->bytes, width, lanes.values(), values,
+                                                             impl_->row_budget());
+            if (!inline_values) {
                 auto row = records.decode(*record, location->page, table.table_id, impl_->schema().columns,
                                           impl_->row_budget());
                 if (!row || row->values.size() != width ||
-                    !std::ranges::all_of(
-                        row->values,
-                        [](const Value& value) { return std::holds_alternative<std::int64_t>(value); }) ||
-                    std::get<std::int64_t>(row->values[range.column]) !=
-                        proof.first_key + static_cast<std::int64_t>(ordinal)) {
+                    !std::ranges::all_of(row->values, [](const Value& value) {
+                        return std::holds_alternative<std::int64_t>(value);
+                    })) {
                     return std::nullopt;
                 }
-                rows.push_back(std::move(*row));
-                continue;
+                for (std::size_t lane = 0; lane < lanes.width; ++lane) {
+                    values[lane] = std::get<std::int64_t>(row->values[lanes.ordinals[lane]]);
+                }
             }
         }
-        if (values[range.column] != proof.first_key + static_cast<std::int64_t>(ordinal)) {
+        if (values[lanes.key] != proof.first_key + static_cast<std::int64_t>(ordinal)) {
             return std::nullopt;
         }
-        Row row;
-        row.values.reserve(width);
-        for (const auto value : values) {
-            row.values.emplace_back(value);
-        }
-        rows.push_back(std::move(row));
+        rows.cells.insert(rows.cells.end(), values.begin(), values.end());
     }
     return rows;
 } catch (const std::bad_alloc&) {
@@ -3678,7 +3847,7 @@ PagedTableCursor::read_dense_bigints(std::span<std::int64_t> output, const Dense
     if (!range) {
         impl_->range_observation.reset();
     } else if (impl_->fresh()) {
-        impl_->begin_range_observation(range);
+        impl_->begin_range_observation(range->column);
     }
     auto next = impl_->advance_dense_bigints(output, range, borrowed, entry, validate_only);
     if (!next) {
@@ -3952,6 +4121,12 @@ Result<void> PagedTableCursor::prepare_projected_bigints(std::span<const std::si
     return limit("cannot allocate paged BIGINT projection");
 }
 
+void PagedTableCursor::observe_projected_bigint_order(std::size_t column) noexcept {
+    if (impl_ && impl_->projection) {
+        impl_->begin_range_observation(column);
+    }
+}
+
 Result<std::optional<Row>> PagedTableCursor::next_projected_bigints() {
     Row row;
     return next_projected_bigints_into(row).transform(
@@ -3989,6 +4164,7 @@ Result<bool> PagedTableCursor::read_projected(Output& result) try {
         impl_->finish(Impl::State::rejected);
     } else if (!*next) {
         impl_->projected_scan_completed = impl_->projected_scan_rows == impl_->rows;
+        impl_->finish_range_observation();
         impl_->finish(Impl::State::ended);
     } else {
         ++impl_->projected_scan_rows;
@@ -4076,11 +4252,26 @@ std::optional<std::size_t> PagedTableCursor::indexed_primary_column() const noex
     return impl_ ? impl_->indexed_primary_column() : std::nullopt;
 }
 
+bool PagedTableCursor::has_checked_pair_construction(const paged::TableDescriptor& expected,
+                                                     std::size_t rows) const noexcept {
+    return impl_ && impl_->has_checked_pair_construction(expected, rows);
+}
+
 bool PagedTableCursor::has_bigint_pair_index() const noexcept {
     return impl_ && impl_->indexed_pair().has_value();
 }
 
-Result<std::optional<Row>> PagedTableCursor::find_bigint_pair(std::array<std::int64_t, 2> key) try {
+Result<std::optional<Row>> PagedTableCursor::find_bigint_pair(std::array<std::int64_t, 2> key) {
+    return seek_bigint_pair(key, false);
+}
+
+Result<std::optional<Row>> PagedTableCursor::find_bigint_pair_terminal(std::array<std::int64_t, 2> key) && {
+    auto source = std::move(*this);
+    return source.seek_bigint_pair(key, true);
+}
+
+Result<std::optional<Row>> PagedTableCursor::seek_bigint_pair(std::array<std::int64_t, 2> key,
+                                                              bool terminal) try {
     if (!impl_ || impl_->state == Impl::State::rejected) {
         return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
     }
@@ -4088,7 +4279,7 @@ Result<std::optional<Row>> PagedTableCursor::find_bigint_pair(std::array<std::in
     if (!binding) {
         return paged::page_error(ErrorCode::invalid_argument, "paged tuple lookup requires a fresh index");
     }
-    auto row = impl_->find_pair(*binding, key);
+    auto row = impl_->find_pair(*binding, key, terminal);
     impl_->finish(row ? Impl::State::ended : Impl::State::rejected);
     return row;
 } catch (const std::bad_alloc&) {

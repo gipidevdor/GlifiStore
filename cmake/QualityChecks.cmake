@@ -131,6 +131,8 @@ if(GLIFISTORE_COVERAGE)
         set_property(TEST ${suite} APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_${suite}_tests/%p-%m.profraw")
     endforeach()
+    set_property(TEST v3_metadata_only_erasure APPEND PROPERTY ENVIRONMENT
+        "LLVM_PROFILE_FILE=${profile_root}/glifistore_v3_public_database_tests/%p-%m.profraw")
     set_property(TEST adaptive_execution paged_execution paged_filtered_sum paged_join_coordinates
         paged_ranking_coordinates paged_group_coordinates paged_membership_coordinates paged_join_parity
         paged_compound_keys paged_compound_on paged_resident_join_spill paged_resident_join_partial
@@ -158,6 +160,7 @@ if(GLIFISTORE_COVERAGE)
     endforeach()
     set_property(TEST paged_incremental_column_groups paged_incremental_mixed_groups
         paged_incremental_geometry_fallback paged_incremental_nullable_groups paged_counted_directory_rank
+        paged_pair_publication
         APPEND PROPERTY ENVIRONMENT
         "LLVM_PROFILE_FILE=${profile_root}/glifistore_paged_catalog_writer_tests/%p-%m.profraw")
     if(TEST macos_sync)

@@ -119,7 +119,7 @@ verification does not establish physical power-loss qualification.
 
 ## Mixed-coordinate native verification
 
-The [December 23 campaign](../../../engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md)
+The [December 23 campaign](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md)
 retains three paired Release arm64 observations for each of four shapes
 against the immediately preceding source. Both arms enable the optional
 paged consolidation and ordinary durability. The measured boundary starts

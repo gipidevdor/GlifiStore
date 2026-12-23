@@ -39,6 +39,20 @@ struct Limits {
     std::uint64_t cow_commit_min_frames = 1;
     /// Defer home synchronization for bounded fresh redo, or retirement for fully synchronized fallback.
     bool enable_deferred_checkpoint = false;
+    /// Automatic large fresh-tail COW is selected by the native public owner, not the low-level default.
+    bool enable_large_cow_commit = false;
+    static constexpr std::uint64_t kLargeCowCommitMinFrames = 4096;
+
+    /// Use the explicit wider COW preference first; automatic selection never overrides sealed intent.
+    [[nodiscard]] std::optional<std::uint64_t> cow_frame_threshold() const noexcept {
+        if (enable_cow_commit) {
+            return cow_commit_min_frames;
+        }
+        if (enable_large_cow_commit && !enable_tail_intent) {
+            return kLargeCowCommitMinFrames;
+        }
+        return std::nullopt;
+    }
 
     /// Full logical and page-aligned physical admission even without compact storage.
     [[nodiscard]] std::uint64_t deferred_frame_limit() const noexcept {
@@ -209,8 +223,15 @@ class File {
                                       std::unique_lock<std::shared_mutex>* read_gate = nullptr);
     [[nodiscard]] Result<void> commit(const Anchor& target, const StagedPageImages& images,
                                       std::unique_lock<std::shared_mutex>* read_gate = nullptr);
+    /// A solely owned private plan releases its source after the last checked transfer, before
+    /// the following durable barrier. Definite pre-arm rejection leaves the source available.
+    [[nodiscard]] Result<void> commit(const Anchor& target, StagedPageImages&& images,
+                                      std::unique_lock<std::shared_mutex>* read_gate = nullptr);
 
   private:
+    [[nodiscard]] Result<void> commit_staged(const Anchor& target, const StagedPageImages& images,
+                                             std::unique_lock<std::shared_mutex>* read_gate,
+                                             StagedPageImages* consuming);
     [[nodiscard]] Result<Anchor> admit_page_read(PageRef ref, PageKind kind, std::size_t extent) const;
     [[nodiscard]] Result<void> admit_snapshot_read(const RootEpoch& epoch, PageRef ref, PageKind kind,
                                                    std::size_t extent) const;

@@ -1,0 +1,2132 @@
+Start testing: Dec 23 04:19 CET
+----------------------------------------------------------
+130/131 Testing: native_format
+130/131 Test: native_format
+Command: "/opt/homebrew/bin/cmake" "-DROOT=/Users/gpicchiarelli/Documents/GlifiStore" "-DMODE=check" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/scripts/format.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"native_format" start time: Dec 23 04:19 CET
+Output:
+----------------------------------------------------------
+-- Checked 230 native source files with clang-format 21.1.8 (check)
+<end of output>
+Test time =   4.30 sec
+----------------------------------------------------------
+Test Passed.
+"native_format" end time: Dec 23 04:19 CET
+"native_format" time elapsed: 00:00:04
+----------------------------------------------------------
+
+32/131 Testing: v3_metadata_only_erasure
+32/131 Test: v3_metadata_only_erasure
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_v3_public_database_tests" "--metadata-only-erasure"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"v3_metadata_only_erasure" start time: Dec 23 04:19 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.25 sec
+----------------------------------------------------------
+Test Passed.
+"v3_metadata_only_erasure" end time: Dec 23 04:19 CET
+"v3_metadata_only_erasure" time elapsed: 00:00:00
+----------------------------------------------------------
+
+72/131 Testing: concurrent_writer_fault
+72/131 Test: concurrent_writer_fault
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_concurrent_writer_fault_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"concurrent_writer_fault" start time: Dec 23 04:19 CET
+Output:
+----------------------------------------------------------
+stale-disjoint commit boundary events=20 returned-error cases=20
+unchanged-generation commit boundary events=22 returned-error cases=22
+same-table row-version rebase commit boundary events=20
+keyed DELETE miss V3 publication verified 24 returned-error boundaries
+ordered BIGINT singleton INSERT publication verified 22 returned-error boundaries
+durable BIGINT segment overlay verified 24 returned-error boundaries
+concurrent writer returned-error recovery cases=42
+<end of output>
+Test time =  13.79 sec
+----------------------------------------------------------
+Test Passed.
+"concurrent_writer_fault" end time: Dec 23 04:20 CET
+"concurrent_writer_fault" time elapsed: 00:00:13
+----------------------------------------------------------
+
+68/131 Testing: paged_fault
+68/131 Test: paged_fault
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_fault_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_fault" start time: Dec 23 04:19 CET
+Output:
+----------------------------------------------------------
+Paged WAL ownership admission preserves a shared empty sidecar
+Paged incremental reclamation exact-byte witness: unchanged table 64 -> 16 main reads; changed table 70 reads
+Paged create directory retry and allocation failure witnesses passed
+Paged exact old or target recovery passed at 16 native failure points
+V3 deferred checkpoint witness: one WAL sync per fresh append; WMMW for append plus checkpoint
+V3 installed retirement witness: WM ordinary/COW, WMM mirrored, WMWM sealed; W checkpoint
+V3 COW commit witness: 160 WAL bytes, 65536 main bytes, WMW
+V3 consuming staged witness: full redo releases before WAL sync, intent before home sync
+V3 automatic large COW witness: 4096 frames, 160 WAL bytes vs 67207328, WMW; threshold-1, reuse and explicit opt-out ordinary; sealed WMWMW
+Paged credit consumption recovery passed at 4 native failure points
+Paged create, append commit, root-only open, lazy checks, redo and rejection passed
+<end of output>
+Test time =  14.06 sec
+----------------------------------------------------------
+Test Passed.
+"paged_fault" end time: Dec 23 04:20 CET
+"paged_fault" time elapsed: 00:00:14
+----------------------------------------------------------
+
+131/131 Testing: native_format_gate
+131/131 Test: native_format_gate
+Command: "/opt/homebrew/bin/cmake" "-DROOT=/Users/gpicchiarelli/Documents/GlifiStore" "-DBINARY_DIR=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/formatting-regression" "-DCXX_COMPILER=/usr/bin/c++" "-DGENERATOR=Ninja" "-DBUILD_CONFIG=Release" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/CheckFormattingGate.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"native_format_gate" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+-- Case-insensitive ignore-file alias guard passed
+-- Mandatory formatting gate, SPDX notices, explicit repair, inventory, toolchain and path guards passed
+<end of output>
+Test time =   5.85 sec
+----------------------------------------------------------
+Test Passed.
+"native_format_gate" end time: Dec 23 04:20 CET
+"native_format_gate" time elapsed: 00:00:05
+----------------------------------------------------------
+
+31/131 Testing: v3_public_database
+31/131 Test: v3_public_database
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_v3_public_database_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"v3_public_database" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   6.59 sec
+----------------------------------------------------------
+Test Passed.
+"v3_public_database" end time: Dec 23 04:20 CET
+"v3_public_database" time elapsed: 00:00:06
+----------------------------------------------------------
+
+46/131 Testing: paged_storage
+46/131 Test: paged_storage
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_storage_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_storage" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+Paged WAL ownership admission preserves a shared empty sidecar
+Paged create, append commit, root-only open, lazy checks, redo and rejection passed
+<end of output>
+Test time =   4.57 sec
+----------------------------------------------------------
+Test Passed.
+"paged_storage" end time: Dec 23 04:20 CET
+"paged_storage" time elapsed: 00:00:04
+----------------------------------------------------------
+
+125/131 Testing: documentation_policy
+125/131 Test: documentation_policy
+Command: "/opt/homebrew/bin/cmake" "-DROOT=/Users/gpicchiarelli/Documents/GlifiStore" "-DBINARY_DIR=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/CheckDocumentationPolicy.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"documentation_policy" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+-- Documentation policy scope, source ownership and staged publication passed
+<end of output>
+Test time =   4.78 sec
+----------------------------------------------------------
+Test Passed.
+"documentation_policy" end time: Dec 23 04:20 CET
+"documentation_policy" time elapsed: 00:00:04
+----------------------------------------------------------
+
+7/131 Testing: engine
+7/131 Test: engine
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"engine" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+engine tests passed
+<end of output>
+Test time =   3.40 sec
+----------------------------------------------------------
+Test Passed.
+"engine" end time: Dec 23 04:20 CET
+"engine" time elapsed: 00:00:03
+----------------------------------------------------------
+
+71/131 Testing: concurrent_writer
+71/131 Test: concurrent_writer
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_concurrent_writer_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"concurrent_writer" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+concurrent table writer tests passed
+<end of output>
+Test time =   3.79 sec
+----------------------------------------------------------
+Test Passed.
+"concurrent_writer" end time: Dec 23 04:20 CET
+"concurrent_writer" time elapsed: 00:00:03
+----------------------------------------------------------
+
+47/131 Testing: paged_catalog_reader
+47/131 Test: paged_catalog_reader
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_catalog_reader_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_catalog_reader" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   2.99 sec
+----------------------------------------------------------
+Test Passed.
+"paged_catalog_reader" end time: Dec 23 04:20 CET
+"paged_catalog_reader" time elapsed: 00:00:02
+----------------------------------------------------------
+
+49/131 Testing: paged_catalog_writer
+49/131 Test: paged_catalog_writer
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_catalog_writer_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_catalog_writer" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   3.87 sec
+----------------------------------------------------------
+Test Passed.
+"paged_catalog_writer" end time: Dec 23 04:20 CET
+"paged_catalog_writer" time elapsed: 00:00:03
+----------------------------------------------------------
+
+75/131 Testing: group_commit
+75/131 Test: group_commit
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_concurrent_writer_fault_tests" "--group-commit"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"group_commit" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+ordered-census: index pages 4, ordinary requested reads 4100, measured requested reads 4, cold SQL requested reads 6
+reverse-census: index pages 4, ordinary requested reads 4100, measured requested reads 8, cold SQL requested reads 10
+<end of output>
+Test time =   3.12 sec
+----------------------------------------------------------
+Test Passed.
+"group_commit" end time: Dec 23 04:20 CET
+"group_commit" time elapsed: 00:00:03
+----------------------------------------------------------
+
+17/131 Testing: paged_execution
+17/131 Test: paged_execution
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--paged-execution"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_execution" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged execution tests passed
+<end of output>
+Test time =   4.13 sec
+----------------------------------------------------------
+Test Passed.
+"paged_execution" end time: Dec 23 04:20 CET
+"paged_execution" time elapsed: 00:00:04
+----------------------------------------------------------
+
+67/131 Testing: platform_configuration
+67/131 Test: platform_configuration
+Command: "/opt/homebrew/bin/cmake" "-DROOT=/Users/gpicchiarelli/Documents/GlifiStore" "-DCXX_COMPILER=/usr/bin/c++" "-DOSX_SYSROOT=" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/CheckPlatformAdmission.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"platform_configuration" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+-- Apple-only configuration and compiler target-header admission checks passed
+<end of output>
+Test time =   1.58 sec
+----------------------------------------------------------
+Test Passed.
+"platform_configuration" end time: Dec 23 04:20 CET
+"platform_configuration" time elapsed: 00:00:01
+----------------------------------------------------------
+
+124/131 Testing: reference_reference_large
+124/131 Test: reference_reference_large
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_large" "-DARGUMENTS=reference;32" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_reference_large" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.65 sec
+----------------------------------------------------------
+Test Passed.
+"reference_reference_large" end time: Dec 23 04:20 CET
+"reference_reference_large" time elapsed: 00:00:00
+----------------------------------------------------------
+
+74/131 Testing: durable_read_overlap
+74/131 Test: durable_read_overlap
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_concurrent_writer_fault_tests" "--durable-read-overlap"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"durable_read_overlap" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.87 sec
+----------------------------------------------------------
+Test Passed.
+"durable_read_overlap" end time: Dec 23 04:20 CET
+"durable_read_overlap" time elapsed: 00:00:00
+----------------------------------------------------------
+
+29/131 Testing: paged_group_coordinates
+29/131 Test: paged_group_coordinates
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--paged-group"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_group_coordinates" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged operator tests passed
+<end of output>
+Test time =   1.77 sec
+----------------------------------------------------------
+Test Passed.
+"paged_group_coordinates" end time: Dec 23 04:20 CET
+"paged_group_coordinates" time elapsed: 00:00:01
+----------------------------------------------------------
+
+19/131 Testing: paged_join_parity
+19/131 Test: paged_join_parity
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--paged-join-parity"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_join_parity" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged JOIN parity tests passed
+<end of output>
+Test time =   0.77 sec
+----------------------------------------------------------
+Test Passed.
+"paged_join_parity" end time: Dec 23 04:20 CET
+"paged_join_parity" time elapsed: 00:00:00
+----------------------------------------------------------
+
+129/131 Testing: cli_session
+129/131 Test: cli_session
+Command: "/opt/homebrew/bin/cmake" "-DCLI=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore" "-DWORK_DIRECTORY=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/CheckCliSession.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"cli_session" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+-- CLI transaction session checks passed
+<end of output>
+Test time =   0.86 sec
+----------------------------------------------------------
+Test Passed.
+"cli_session" end time: Dec 23 04:20 CET
+"cli_session" time elapsed: 00:00:00
+----------------------------------------------------------
+
+73/131 Testing: consolidation_interleaving
+73/131 Test: consolidation_interleaving
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_concurrent_writer_fault_tests" "--consolidation-interleaving"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"consolidation_interleaving" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+per-table consolidation interleaving passed
+catalog-wide consolidation interleaving passed
+<end of output>
+Test time =   0.66 sec
+----------------------------------------------------------
+Test Passed.
+"consolidation_interleaving" end time: Dec 23 04:20 CET
+"consolidation_interleaving" time elapsed: 00:00:00
+----------------------------------------------------------
+
+26/131 Testing: paged_compound_on
+26/131 Test: paged_compound_on
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--paged-compound-on"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_compound_on" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged compound JOIN ON tests passed
+<end of output>
+Test time =   0.60 sec
+----------------------------------------------------------
+Test Passed.
+"paged_compound_on" end time: Dec 23 04:20 CET
+"paged_compound_on" time elapsed: 00:00:00
+----------------------------------------------------------
+
+30/131 Testing: paged_membership_coordinates
+30/131 Test: paged_membership_coordinates
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--paged-membership"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_membership_coordinates" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged operator tests passed
+<end of output>
+Test time =   0.66 sec
+----------------------------------------------------------
+Test Passed.
+"paged_membership_coordinates" end time: Dec 23 04:20 CET
+"paged_membership_coordinates" time elapsed: 00:00:00
+----------------------------------------------------------
+
+28/131 Testing: paged_ranking_coordinates
+28/131 Test: paged_ranking_coordinates
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--paged-ranking"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_ranking_coordinates" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged operator tests passed
+<end of output>
+Test time =   0.58 sec
+----------------------------------------------------------
+Test Passed.
+"paged_ranking_coordinates" end time: Dec 23 04:20 CET
+"paged_ranking_coordinates" time elapsed: 00:00:00
+----------------------------------------------------------
+
+12/131 Testing: parallel
+12/131 Test: parallel
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_parallel_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"parallel" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+parallel executor tests passed
+<end of output>
+Test time =   0.47 sec
+----------------------------------------------------------
+Test Passed.
+"parallel" end time: Dec 23 04:20 CET
+"parallel" time elapsed: 00:00:00
+----------------------------------------------------------
+
+50/131 Testing: paged_catalog_writer_values
+50/131 Test: paged_catalog_writer_values
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_catalog_writer_values_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_catalog_writer_values" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.56 sec
+----------------------------------------------------------
+Test Passed.
+"paged_catalog_writer_values" end time: Dec 23 04:20 CET
+"paged_catalog_writer_values" time elapsed: 00:00:00
+----------------------------------------------------------
+
+20/131 Testing: paged_compound_keys
+20/131 Test: paged_compound_keys
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--paged-compound-keys"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_compound_keys" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged compound JOIN key tests passed
+<end of output>
+Test time =   0.77 sec
+----------------------------------------------------------
+Test Passed.
+"paged_compound_keys" end time: Dec 23 04:20 CET
+"paged_compound_keys" time elapsed: 00:00:00
+----------------------------------------------------------
+
+27/131 Testing: paged_join_coordinates
+27/131 Test: paged_join_coordinates
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--paged-join"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_join_coordinates" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged operator tests passed
+<end of output>
+Test time =   0.42 sec
+----------------------------------------------------------
+Test Passed.
+"paged_join_coordinates" end time: Dec 23 04:20 CET
+"paged_join_coordinates" time elapsed: 00:00:00
+----------------------------------------------------------
+
+22/131 Testing: paged_resident_join_partial
+22/131 Test: paged_resident_join_partial
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--paged-resident-join-arrays" "partial"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_resident_join_partial" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged resident JOIN array tests passed
+<end of output>
+Test time =   0.48 sec
+----------------------------------------------------------
+Test Passed.
+"paged_resident_join_partial" end time: Dec 23 04:20 CET
+"paged_resident_join_partial" time elapsed: 00:00:00
+----------------------------------------------------------
+
+21/131 Testing: paged_resident_join_spill
+21/131 Test: paged_resident_join_spill
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--paged-resident-join-arrays" "spill"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_resident_join_spill" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged resident JOIN array tests passed
+<end of output>
+Test time =   0.43 sec
+----------------------------------------------------------
+Test Passed.
+"paged_resident_join_spill" end time: Dec 23 04:20 CET
+"paged_resident_join_spill" time elapsed: 00:00:00
+----------------------------------------------------------
+
+127/131 Testing: verification_command_record
+127/131 Test: verification_command_record
+Command: "/opt/homebrew/bin/cmake" "-DROOT=/Users/gpicchiarelli/Documents/GlifiStore" "-DBINARY_DIR=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/CheckVerificationCommandRecord.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"verification_command_record" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+-- Passed exact verification command replay for completed and failed steps
+<end of output>
+Test time =   0.35 sec
+----------------------------------------------------------
+Test Passed.
+"verification_command_record" end time: Dec 23 04:20 CET
+"verification_command_record" time elapsed: 00:00:00
+----------------------------------------------------------
+
+51/131 Testing: paged_incremental_column_groups
+51/131 Test: paged_incremental_column_groups
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_catalog_writer_tests" "--incremental-column-groups"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_incremental_column_groups" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.42 sec
+----------------------------------------------------------
+Test Passed.
+"paged_incremental_column_groups" end time: Dec 23 04:20 CET
+"paged_incremental_column_groups" time elapsed: 00:00:00
+----------------------------------------------------------
+
+56/131 Testing: paged_pair_publication
+56/131 Test: paged_pair_publication
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_catalog_writer_tests" "--pair-publication"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_pair_publication" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.72 sec
+----------------------------------------------------------
+Test Passed.
+"paged_pair_publication" end time: Dec 23 04:20 CET
+"paged_pair_publication" time elapsed: 00:00:00
+----------------------------------------------------------
+
+110/131 Testing: reference_delta_large
+110/131 Test: reference_delta_large
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_large" "-DARGUMENTS=delta;32" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_delta_large" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.57 sec
+----------------------------------------------------------
+Test Passed.
+"reference_delta_large" end time: Dec 23 04:20 CET
+"reference_delta_large" time elapsed: 00:00:00
+----------------------------------------------------------
+
+104/131 Testing: reference_delta_crud
+104/131 Test: reference_delta_crud
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_workloads" "-DARGUMENTS=delta;crud;64;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_delta_crud" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.31 sec
+----------------------------------------------------------
+Test Passed.
+"reference_delta_crud" end time: Dec 23 04:20 CET
+"reference_delta_crud" time elapsed: 00:00:00
+----------------------------------------------------------
+
+117/131 Testing: reference_consolidated_large
+117/131 Test: reference_consolidated_large
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_large" "-DARGUMENTS=consolidated;32" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_consolidated_large" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.19 sec
+----------------------------------------------------------
+Test Passed.
+"reference_consolidated_large" end time: Dec 23 04:20 CET
+"reference_consolidated_large" time elapsed: 00:00:00
+----------------------------------------------------------
+
+18/131 Testing: paged_filtered_sum
+18/131 Test: paged_filtered_sum
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--paged-filtered-sum"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_filtered_sum" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged filtered SUM tests passed
+<end of output>
+Test time =   0.37 sec
+----------------------------------------------------------
+Test Passed.
+"paged_filtered_sum" end time: Dec 23 04:20 CET
+"paged_filtered_sum" time elapsed: 00:00:00
+----------------------------------------------------------
+
+70/131 Testing: capacity
+70/131 Test: capacity
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_capacity_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"capacity" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+SQL capacity tests passed (10000 columns; 30000000 catalog cells; 320 MiB catalog)
+<end of output>
+Test time =   0.39 sec
+----------------------------------------------------------
+Test Passed.
+"capacity" end time: Dec 23 04:20 CET
+"capacity" time elapsed: 00:00:00
+----------------------------------------------------------
+
+23/131 Testing: paged_resident_join_resident
+23/131 Test: paged_resident_join_resident
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--paged-resident-join-arrays" "resident"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_resident_join_resident" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged resident JOIN array tests passed
+<end of output>
+Test time =   0.84 sec
+----------------------------------------------------------
+Test Passed.
+"paged_resident_join_resident" end time: Dec 23 04:20 CET
+"paged_resident_join_resident" time elapsed: 00:00:00
+----------------------------------------------------------
+
+24/131 Testing: paged_resident_join_spill_work
+24/131 Test: paged_resident_join_spill_work
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--paged-resident-join-arrays" "spill_work"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_resident_join_spill_work" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged resident JOIN array tests passed
+<end of output>
+Test time =   0.43 sec
+----------------------------------------------------------
+Test Passed.
+"paged_resident_join_spill_work" end time: Dec 23 04:20 CET
+"paged_resident_join_spill_work" time elapsed: 00:00:00
+----------------------------------------------------------
+
+111/131 Testing: reference_consolidated_crud
+111/131 Test: reference_consolidated_crud
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_workloads" "-DARGUMENTS=consolidated;crud;64;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_consolidated_crud" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.34 sec
+----------------------------------------------------------
+Test Passed.
+"reference_consolidated_crud" end time: Dec 23 04:20 CET
+"reference_consolidated_crud" time elapsed: 00:00:00
+----------------------------------------------------------
+
+118/131 Testing: reference_reference_crud
+118/131 Test: reference_reference_crud
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_workloads" "-DARGUMENTS=reference;crud;64;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_reference_crud" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.32 sec
+----------------------------------------------------------
+Test Passed.
+"reference_reference_crud" end time: Dec 23 04:20 CET
+"reference_reference_crud" time elapsed: 00:00:00
+----------------------------------------------------------
+
+8/131 Testing: relational_integration
+8/131 Test: relational_integration
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_relational_integration_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"relational_integration" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.15 sec
+----------------------------------------------------------
+Test Passed.
+"relational_integration" end time: Dec 23 04:20 CET
+"relational_integration" time elapsed: 00:00:00
+----------------------------------------------------------
+
+126/131 Testing: install_smoke_layout
+126/131 Test: install_smoke_layout
+Command: "/opt/homebrew/bin/cmake" "-DROOT=/Users/gpicchiarelli/Documents/GlifiStore" "-DBINARY_DIR=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/CheckInstallSmokeLayout.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"install_smoke_layout" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+-- Install smoke rejected escaping layouts and isolated the native install child
+<end of output>
+Test time =   0.18 sec
+----------------------------------------------------------
+Test Passed.
+"install_smoke_layout" end time: Dec 23 04:20 CET
+"install_smoke_layout" time elapsed: 00:00:00
+----------------------------------------------------------
+
+14/131 Testing: sql_metamorphic
+14/131 Test: sql_metamorphic
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sql_metamorphic_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_metamorphic" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+SQL metamorphic checks passed across five storage and execution phases
+<end of output>
+Test time =   0.16 sec
+----------------------------------------------------------
+Test Passed.
+"sql_metamorphic" end time: Dec 23 04:20 CET
+"sql_metamorphic" time elapsed: 00:00:00
+----------------------------------------------------------
+
+13/131 Testing: property
+13/131 Test: property
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_property_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"property" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+Deterministic properties passed; seed=5139526651365969744, codec_cases=2048, arithmetic_pairs=4096, decimal_pairs=4096, arbitrary_sql=512, relational_models=6, join_bags=169, join_queries=2704, ordered_windows=30, like_oracle_pairs=180
+<end of output>
+Test time =   0.12 sec
+----------------------------------------------------------
+Test Passed.
+"property" end time: Dec 23 04:20 CET
+"property" time elapsed: 00:00:00
+----------------------------------------------------------
+
+53/131 Testing: paged_incremental_geometry_fallback
+53/131 Test: paged_incremental_geometry_fallback
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_catalog_writer_tests" "--incremental-geometry-fallback"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_incremental_geometry_fallback" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.25 sec
+----------------------------------------------------------
+Test Passed.
+"paged_incremental_geometry_fallback" end time: Dec 23 04:20 CET
+"paged_incremental_geometry_fallback" time elapsed: 00:00:00
+----------------------------------------------------------
+
+103/131 Testing: sqlite_point_update_file
+103/131 Test: sqlite_point_update_file
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqlite_comparison" "--rows" "129" "--samples" "1" "--mode" "file" "--directory" "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "--workload" "point-update"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sqlite_point_update_file" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+{"record":"configuration","format_version":1,"mode":"file","rows":129,"samples":1,"batch_rows":128,"data_generator":"id=1..rows;value=id%997-498","seed":0,"sqlite_version":"3.54.1","sqlite_header_version":"3.54.1","sqlite_source_id":"2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76","sqlite_threadsafe":1,"sqlite_open":"READWRITE|CREATE|NOMUTEX","sqlite_prepare_policy":"fresh_per_batch","sqlite_compile_options":["ATOMIC_INTRINSICS=1","COMPILER=clang-21.0.0","DEFAULT_AUTOVACUUM","DEFAULT_CACHE_SIZE=-2000","DEFAULT_FILE_FORMAT=4","DEFAULT_JOURNAL_SIZE_LIMIT=-1","DEFAULT_MMAP_SIZE=0","DEFAULT_PAGE_SIZE=4096","DEFAULT_PCACHE_INITSZ=20","DEFAULT_RECURSIVE_TRIGGERS","DEFAULT_SECTOR_SIZE=4096","DEFAULT_SYNCHRONOUS=2","DEFAULT_WAL_AUTOCHECKPOINT=1000","DEFAULT_WAL_SYNCHRONOUS=2","DEFAULT_WORKER_THREADS=0","DIRECT_OVERFLOW_READ","ENABLE_API_ARMOR","ENABLE_COLUMN_METADATA","ENABLE_DBSTAT_VTAB","ENABLE_FTS3","ENABLE_FTS3_PARENTHESIS","ENABLE_FTS5","ENABLE_GEOPOLY","ENABLE_MATH_FUNCTIONS","ENABLE_MEMORY_MANAGEMENT","ENABLE_PERCENTILE","ENABLE_PREUPDATE_HOOK","ENABLE_RTREE","ENABLE_SESSION","ENABLE_STAT4","ENABLE_UNLOCK_NOTIFY","MALLOC_SOFT_LIMIT=1024","MAX_ATTACHED=10","MAX_COLUMN=2000","MAX_COMPOUND_SELECT=500","MAX_DEFAULT_PAGE_SIZE=8192","MAX_EXPR_DEPTH=1000","MAX_FUNCTION_ARG=1000","MAX_LENGTH=1000000000","MAX_LIKE_PATTERN_LENGTH=50000","MAX_MMAP_SIZE=0x7fff0000","MAX_PAGE_COUNT=0xfffffffe","MAX_PAGE_SIZE=65536","MAX_SCHEMA=10000000","MAX_SQL_LENGTH=1000000000","MAX_TRIGGER_DEPTH=1000","MAX_VARIABLE_NUMBER=250000","MAX_VDBE_OP=250000000","MAX_WORKER_THREADS=8","MUTEX_PTHREADS","SYSTEM_MALLOC","TEMP_STORE=1","THREADSAFE=1","USE_URI"],"sqlite_effective_limits":{"length":1000000000,"sql_length":1000000000,"column":2000,"expression_depth":1000,"compound_select":500,"vdbe_ops":250000000,"function_args":1000,"attached":10,"like_pattern":50000,"variables":250000,"trigger_depth":1000,"worker_threads":0},"sqlite_journal_mode":"wal","sqlite_pragmas":{"synchronous":2,"fullfsync":1,"checkpoint_fullfsync":1,"wal_autocheckpoint":0,"page_size":4096,"cache_size":-2000,"max_page_count":4294967294},"glifistore_workers":1,"glifistore_parallel_queries":false,"glifistore_catalog_wide_consolidation":false,"glifistore_limits":{"tables":128,"columns":10000,"rows_per_table":1000000,"cells_per_catalog":30000000,"serialized_catalog_bytes":335544320},"compiler":"AppleClang 21.0.0.21000503","cmake":"4.5.1","configured_system":"Darwin","configured_processor":"arm64","build_configuration":"Release","global_cxx_flags":"","configuration_cxx_flags":"-O3 -DNDEBUG","compiler_optimization_enabled":true,"instrumented":false,"performance_configuration_eligible":true,"configure_revision":"88e0d233f87a8a6aced32d72fda8927cdc5b089a","configure_dirty_state":"true","source_identity_scope":"configure_time;retain_source_hashes_and_compile_commands","file_insert_includes_sqlite_truncate_checkpoint":false,"glifistore_sync_policy":"normal_platform_protocol_from_identified_source","physical_durability_equivalence_established":false,"workload":"point_update","point_key":1,"point_value":-496,"point_prepare_includes_begin":true,"point_setup_timed":false,"file_glifistore_point_commit_includes_retirement":true,"file_sqlite_point_checkpoint_timed_separately":true}
+{"record":"sample","backend":"glifistore","sample":1,"point_prepare_ns":155792,"point_commit_ns":12716542,"point_commit_and_checkpoint_ns":12716542,"point_checkpoint_ns":null,"wal_bytes_after_commit":0,"main_bytes_after_close":311296,"wal_bytes_after_close":0,"verified":true}
+{"record":"sample","backend":"sqlite","sample":1,"point_prepare_ns":35167,"point_commit_ns":7847875,"point_commit_and_checkpoint_ns":11945125,"point_checkpoint_ns":4097250,"wal_bytes_after_commit":4152,"main_bytes_after_close":8192,"wal_bytes_after_close":0,"verified":true}
+{"record":"summary","workload":"point_prepare","samples":1,"glifistore_min_ns":155792,"glifistore_median_ns":155792,"glifistore_max_ns":155792,"sqlite_min_ns":35167,"sqlite_median_ns":35167,"sqlite_max_ns":35167,"sqlite_over_glifistore_median_ratio":0.225730461128,"interpretation":"descriptive_observation_not_universal_speedup","performance_target_assessment":"not_evaluated"}
+{"record":"summary","workload":"point_commit","samples":1,"glifistore_min_ns":12716542,"glifistore_median_ns":12716542,"glifistore_max_ns":12716542,"sqlite_min_ns":7847875,"sqlite_median_ns":7847875,"sqlite_max_ns":7847875,"sqlite_over_glifistore_median_ratio":null,"interpretation":"descriptive_observation_not_universal_speedup","performance_target_assessment":"not_evaluated"}
+{"record":"summary","workload":"point_commit_and_checkpoint","samples":1,"glifistore_min_ns":12716542,"glifistore_median_ns":12716542,"glifistore_max_ns":12716542,"sqlite_min_ns":11945125,"sqlite_median_ns":11945125,"sqlite_max_ns":11945125,"sqlite_over_glifistore_median_ratio":0.939337518014,"interpretation":"descriptive_observation_not_universal_speedup","performance_target_assessment":"not_evaluated"}
+<end of output>
+Test time =   0.11 sec
+----------------------------------------------------------
+Test Passed.
+"sqlite_point_update_file" end time: Dec 23 04:20 CET
+"sqlite_point_update_file" time elapsed: 00:00:00
+----------------------------------------------------------
+
+107/131 Testing: reference_delta_read
+107/131 Test: reference_delta_read
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_concurrency" "-DARGUMENTS=delta;read;64;2;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_delta_read" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.04 sec
+----------------------------------------------------------
+Test Passed.
+"reference_delta_read" end time: Dec 23 04:20 CET
+"reference_delta_read" time elapsed: 00:00:00
+----------------------------------------------------------
+
+52/131 Testing: paged_incremental_mixed_groups
+52/131 Test: paged_incremental_mixed_groups
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_catalog_writer_tests" "--incremental-mixed-groups"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_incremental_mixed_groups" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.24 sec
+----------------------------------------------------------
+Test Passed.
+"paged_incremental_mixed_groups" end time: Dec 23 04:20 CET
+"paged_incremental_mixed_groups" time elapsed: 00:00:00
+----------------------------------------------------------
+
+45/131 Testing: paged_row_update
+45/131 Test: paged_row_update
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_row_update_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_row_update" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged row update tests passed
+<end of output>
+Test time =   0.13 sec
+----------------------------------------------------------
+Test Passed.
+"paged_row_update" end time: Dec 23 04:20 CET
+"paged_row_update" time elapsed: 00:00:00
+----------------------------------------------------------
+
+54/131 Testing: paged_incremental_nullable_groups
+54/131 Test: paged_incremental_nullable_groups
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_catalog_writer_tests" "--incremental-nullable-groups"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_incremental_nullable_groups" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.20 sec
+----------------------------------------------------------
+Test Passed.
+"paged_incremental_nullable_groups" end time: Dec 23 04:20 CET
+"paged_incremental_nullable_groups" time elapsed: 00:00:00
+----------------------------------------------------------
+
+62/131 Testing: iso_grammar_reproducibility
+62/131 Test: iso_grammar_reproducibility
+Command: "/opt/homebrew/bin/cmake" "-DROOT=/Users/gpicchiarelli/Documents/GlifiStore" "-DAUDITOR=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sql_grammar_audit" "-DREPORT=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/generated/sql-standard-audit.json" "-DIR=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/generated/sql-standard-ir.jsonl" "-DVERIFY_ONLY=ON" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/AuditSqlGrammar.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"iso_grammar_reproducibility" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+-- Official SQL grammar audit and 15265 IR nodes reproduced across input and output paths
+<end of output>
+Test time =   0.15 sec
+----------------------------------------------------------
+Test Passed.
+"iso_grammar_reproducibility" end time: Dec 23 04:20 CET
+"iso_grammar_reproducibility" time elapsed: 00:00:00
+----------------------------------------------------------
+
+128/131 Testing: development_test_entrypoint
+128/131 Test: development_test_entrypoint
+Command: "/opt/homebrew/bin/cmake" "-DROOT=/Users/gpicchiarelli/Documents/GlifiStore" "-DBINARY_DIR=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/CheckDevelopmentTestEntrypoint.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"development_test_entrypoint" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+-- Development test entry point rejects empty suites and reports actual CTest results
+<end of output>
+Test time =   0.13 sec
+----------------------------------------------------------
+Test Passed.
+"development_test_entrypoint" end time: Dec 23 04:20 CET
+"development_test_entrypoint" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/131 Testing: foundation
+3/131 Test: foundation
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_foundation_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"foundation" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+foundation tests passed
+<end of output>
+Test time =   0.07 sec
+----------------------------------------------------------
+Test Passed.
+"foundation" end time: Dec 23 04:20 CET
+"foundation" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/131 Testing: sql
+5/131 Test: sql
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sql_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+SQL lexer, Pratt AST and generated grammar tests passed
+<end of output>
+Test time =   0.06 sec
+----------------------------------------------------------
+Test Passed.
+"sql" end time: Dec 23 04:20 CET
+"sql" time elapsed: 00:00:00
+----------------------------------------------------------
+
+6/131 Testing: column_block
+6/131 Test: column_block
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_column_block_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"column_block" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+BIGINT column blocks passed canonical bytes, 65 widths, nullable range and corruption checks
+<end of output>
+Test time =   0.05 sec
+----------------------------------------------------------
+Test Passed.
+"column_block" end time: Dec 23 04:20 CET
+"column_block" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/131 Testing: scalar
+4/131 Test: scalar
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_scalar_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"scalar" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+Scalar type regressions passed
+<end of output>
+Test time =   0.02 sec
+----------------------------------------------------------
+Test Passed.
+"scalar" end time: Dec 23 04:20 CET
+"scalar" time elapsed: 00:00:00
+----------------------------------------------------------
+
+9/131 Testing: catalog
+9/131 Test: catalog
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_catalog_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"catalog" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+catalog admission, shared ownership and SQL constraints passed
+<end of output>
+Test time =   0.02 sec
+----------------------------------------------------------
+Test Passed.
+"catalog" end time: Dec 23 04:20 CET
+"catalog" time elapsed: 00:00:00
+----------------------------------------------------------
+
+76/131 Testing: sql_logic_runner
+76/131 Test: sql_logic_runner
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--self-test"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_runner" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+SQL logic parser, normalization, adapter and negative checks passed
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_runner" end time: Dec 23 04:20 CET
+"sql_logic_runner" time elapsed: 00:00:00
+----------------------------------------------------------
+
+41/131 Testing: paged_catalog_tree
+41/131 Test: paged_catalog_tree
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_catalog_tree_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_catalog_tree" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged catalog name tree checks passed
+<end of output>
+Test time =   0.07 sec
+----------------------------------------------------------
+Test Passed.
+"paged_catalog_tree" end time: Dec 23 04:20 CET
+"paged_catalog_tree" time elapsed: 00:00:00
+----------------------------------------------------------
+
+66/131 Testing: cpp23_policy_repository
+66/131 Test: cpp23_policy_repository
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_cpp23_policy" "/Users/gpicchiarelli/Documents/GlifiStore"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"cpp23_policy_repository" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+C++23 scoped policy passed: 230 owned source files
+<end of output>
+Test time =   0.11 sec
+----------------------------------------------------------
+Test Passed.
+"cpp23_policy_repository" end time: Dec 23 04:20 CET
+"cpp23_policy_repository" time elapsed: 00:00:00
+----------------------------------------------------------
+
+25/131 Testing: paged_resident_join_resident_work
+25/131 Test: paged_resident_join_resident_work
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--paged-resident-join-arrays" "resident_work"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_resident_join_resident_work" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged resident JOIN array tests passed
+<end of output>
+Test time =   0.14 sec
+----------------------------------------------------------
+Test Passed.
+"paged_resident_join_resident_work" end time: Dec 23 04:20 CET
+"paged_resident_join_resident_work" time elapsed: 00:00:00
+----------------------------------------------------------
+
+15/131 Testing: vfs
+15/131 Test: vfs
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_vfs_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"vfs" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+Native VFS contract passed: target=macos, backend=darwin; syscall results only, no physical durability qualification
+<end of output>
+Test time =   0.03 sec
+----------------------------------------------------------
+Test Passed.
+"vfs" end time: Dec 23 04:20 CET
+"vfs" time elapsed: 00:00:00
+----------------------------------------------------------
+
+106/131 Testing: reference_delta_text
+106/131 Test: reference_delta_text
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_workloads" "-DARGUMENTS=delta;text;64;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_delta_text" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.15 sec
+----------------------------------------------------------
+Test Passed.
+"reference_delta_text" end time: Dec 23 04:20 CET
+"reference_delta_text" time elapsed: 00:00:00
+----------------------------------------------------------
+
+112/131 Testing: reference_consolidated_analytic
+112/131 Test: reference_consolidated_analytic
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_workloads" "-DARGUMENTS=consolidated;analytic;64;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_consolidated_analytic" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.16 sec
+----------------------------------------------------------
+Test Passed.
+"reference_consolidated_analytic" end time: Dec 23 04:20 CET
+"reference_consolidated_analytic" time elapsed: 00:00:00
+----------------------------------------------------------
+
+10/131 Testing: concurrency
+10/131 Test: concurrency
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_concurrency_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"concurrency" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+SPSC index atomics: runtime lock-free=true, always lock-free=true
+concurrency tests passed
+<end of output>
+Test time =   0.02 sec
+----------------------------------------------------------
+Test Passed.
+"concurrency" end time: Dec 23 04:20 CET
+"concurrency" time elapsed: 00:00:00
+----------------------------------------------------------
+
+105/131 Testing: reference_delta_analytic
+105/131 Test: reference_delta_analytic
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_workloads" "-DARGUMENTS=delta;analytic;64;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_delta_analytic" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.13 sec
+----------------------------------------------------------
+Test Passed.
+"reference_delta_analytic" end time: Dec 23 04:20 CET
+"reference_delta_analytic" time elapsed: 00:00:00
+----------------------------------------------------------
+
+120/131 Testing: reference_reference_text
+120/131 Test: reference_reference_text
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_workloads" "-DARGUMENTS=reference;text;64;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_reference_text" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.13 sec
+----------------------------------------------------------
+Test Passed.
+"reference_reference_text" end time: Dec 23 04:20 CET
+"reference_reference_text" time elapsed: 00:00:00
+----------------------------------------------------------
+
+11/131 Testing: publication
+11/131 Test: publication
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_publication_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"publication" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+immutable publication tests passed
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"publication" end time: Dec 23 04:20 CET
+"publication" time elapsed: 00:00:00
+----------------------------------------------------------
+
+115/131 Testing: reference_consolidated_mixed
+115/131 Test: reference_consolidated_mixed
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_concurrency" "-DARGUMENTS=consolidated;mixed;64;2;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_consolidated_mixed" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.11 sec
+----------------------------------------------------------
+Test Passed.
+"reference_consolidated_mixed" end time: Dec 23 04:20 CET
+"reference_consolidated_mixed" time elapsed: 00:00:00
+----------------------------------------------------------
+
+116/131 Testing: reference_consolidated_recovery
+116/131 Test: reference_consolidated_recovery
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_concurrency" "-DARGUMENTS=consolidated;recovery;64;1;1" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_consolidated_recovery" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.12 sec
+----------------------------------------------------------
+Test Passed.
+"reference_consolidated_recovery" end time: Dec 23 04:20 CET
+"reference_consolidated_recovery" time elapsed: 00:00:00
+----------------------------------------------------------
+
+48/131 Testing: paged_catalog_identity
+48/131 Test: paged_catalog_identity
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_catalog_identity_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_catalog_identity" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"paged_catalog_identity" end time: Dec 23 04:20 CET
+"paged_catalog_identity" time elapsed: 00:00:00
+----------------------------------------------------------
+
+109/131 Testing: reference_delta_recovery
+109/131 Test: reference_delta_recovery
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_concurrency" "-DARGUMENTS=delta;recovery;64;1;1" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_delta_recovery" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.09 sec
+----------------------------------------------------------
+Test Passed.
+"reference_delta_recovery" end time: Dec 23 04:20 CET
+"reference_delta_recovery" time elapsed: 00:00:00
+----------------------------------------------------------
+
+108/131 Testing: reference_delta_mixed
+108/131 Test: reference_delta_mixed
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_concurrency" "-DARGUMENTS=delta;mixed;64;2;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_delta_mixed" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.10 sec
+----------------------------------------------------------
+Test Passed.
+"reference_delta_mixed" end time: Dec 23 04:20 CET
+"reference_delta_mixed" time elapsed: 00:00:00
+----------------------------------------------------------
+
+113/131 Testing: reference_consolidated_text
+113/131 Test: reference_consolidated_text
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_workloads" "-DARGUMENTS=consolidated;text;64;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_consolidated_text" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.17 sec
+----------------------------------------------------------
+Test Passed.
+"reference_consolidated_text" end time: Dec 23 04:20 CET
+"reference_consolidated_text" time elapsed: 00:00:00
+----------------------------------------------------------
+
+55/131 Testing: paged_counted_directory_rank
+55/131 Test: paged_counted_directory_rank
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_catalog_writer_tests" "--counted-directory-rank"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_counted_directory_rank" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.14 sec
+----------------------------------------------------------
+Test Passed.
+"paged_counted_directory_rank" end time: Dec 23 04:20 CET
+"paged_counted_directory_rank" time elapsed: 00:00:00
+----------------------------------------------------------
+
+122/131 Testing: reference_reference_mixed
+122/131 Test: reference_reference_mixed
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_concurrency" "-DARGUMENTS=reference;mixed;64;2;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_reference_mixed" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.09 sec
+----------------------------------------------------------
+Test Passed.
+"reference_reference_mixed" end time: Dec 23 04:20 CET
+"reference_reference_mixed" time elapsed: 00:00:00
+----------------------------------------------------------
+
+123/131 Testing: reference_reference_recovery
+123/131 Test: reference_reference_recovery
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_concurrency" "-DARGUMENTS=reference;recovery;64;1;1" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_reference_recovery" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.08 sec
+----------------------------------------------------------
+Test Passed.
+"reference_reference_recovery" end time: Dec 23 04:20 CET
+"reference_reference_recovery" time elapsed: 00:00:00
+----------------------------------------------------------
+
+101/131 Testing: sqlite_comparison_smoke
+101/131 Test: sqlite_comparison_smoke
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqlite_comparison" "--rows" "17" "--samples" "1" "--mode" "memory"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sqlite_comparison_smoke" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+{"record":"configuration","format_version":1,"mode":"memory","rows":17,"samples":1,"batch_rows":128,"data_generator":"id=1..rows;value=id%997-498","seed":0,"sqlite_version":"3.54.1","sqlite_header_version":"3.54.1","sqlite_source_id":"2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76","sqlite_threadsafe":1,"sqlite_open":"READWRITE|CREATE|NOMUTEX","sqlite_prepare_policy":"fresh_per_batch","sqlite_compile_options":["ATOMIC_INTRINSICS=1","COMPILER=clang-21.0.0","DEFAULT_AUTOVACUUM","DEFAULT_CACHE_SIZE=-2000","DEFAULT_FILE_FORMAT=4","DEFAULT_JOURNAL_SIZE_LIMIT=-1","DEFAULT_MMAP_SIZE=0","DEFAULT_PAGE_SIZE=4096","DEFAULT_PCACHE_INITSZ=20","DEFAULT_RECURSIVE_TRIGGERS","DEFAULT_SECTOR_SIZE=4096","DEFAULT_SYNCHRONOUS=2","DEFAULT_WAL_AUTOCHECKPOINT=1000","DEFAULT_WAL_SYNCHRONOUS=2","DEFAULT_WORKER_THREADS=0","DIRECT_OVERFLOW_READ","ENABLE_API_ARMOR","ENABLE_COLUMN_METADATA","ENABLE_DBSTAT_VTAB","ENABLE_FTS3","ENABLE_FTS3_PARENTHESIS","ENABLE_FTS5","ENABLE_GEOPOLY","ENABLE_MATH_FUNCTIONS","ENABLE_MEMORY_MANAGEMENT","ENABLE_PERCENTILE","ENABLE_PREUPDATE_HOOK","ENABLE_RTREE","ENABLE_SESSION","ENABLE_STAT4","ENABLE_UNLOCK_NOTIFY","MALLOC_SOFT_LIMIT=1024","MAX_ATTACHED=10","MAX_COLUMN=2000","MAX_COMPOUND_SELECT=500","MAX_DEFAULT_PAGE_SIZE=8192","MAX_EXPR_DEPTH=1000","MAX_FUNCTION_ARG=1000","MAX_LENGTH=1000000000","MAX_LIKE_PATTERN_LENGTH=50000","MAX_MMAP_SIZE=0x7fff0000","MAX_PAGE_COUNT=0xfffffffe","MAX_PAGE_SIZE=65536","MAX_SCHEMA=10000000","MAX_SQL_LENGTH=1000000000","MAX_TRIGGER_DEPTH=1000","MAX_VARIABLE_NUMBER=250000","MAX_VDBE_OP=250000000","MAX_WORKER_THREADS=8","MUTEX_PTHREADS","SYSTEM_MALLOC","TEMP_STORE=1","THREADSAFE=1","USE_URI"],"sqlite_effective_limits":{"length":1000000000,"sql_length":1000000000,"column":2000,"expression_depth":1000,"compound_select":500,"vdbe_ops":250000000,"function_args":1000,"attached":10,"like_pattern":50000,"variables":250000,"trigger_depth":1000,"worker_threads":0},"sqlite_journal_mode":"memory","sqlite_pragmas":{"synchronous":2,"fullfsync":0,"checkpoint_fullfsync":0,"wal_autocheckpoint":1000,"page_size":4096,"cache_size":-2000,"max_page_count":4294967294},"glifistore_workers":1,"glifistore_parallel_queries":false,"glifistore_catalog_wide_consolidation":false,"glifistore_limits":{"tables":128,"columns":10000,"rows_per_table":1000000,"cells_per_catalog":30000000,"serialized_catalog_bytes":335544320},"compiler":"AppleClang 21.0.0.21000503","cmake":"4.5.1","configured_system":"Darwin","configured_processor":"arm64","build_configuration":"Release","global_cxx_flags":"","configuration_cxx_flags":"-O3 -DNDEBUG","compiler_optimization_enabled":true,"instrumented":false,"performance_configuration_eligible":true,"configure_revision":"88e0d233f87a8a6aced32d72fda8927cdc5b089a","configure_dirty_state":"true","source_identity_scope":"configure_time;retain_source_hashes_and_compile_commands","file_insert_includes_sqlite_truncate_checkpoint":false,"glifistore_sync_policy":"normal_platform_protocol_from_identified_source","physical_durability_equivalence_established":false}
+{"record":"sample","backend":"glifistore","sample":1,"bulk_insert_ns":31459,"aggregate_ns":48625,"main_bytes_after_close":0,"wal_bytes_after_close":0,"verified":true}
+{"record":"sample","backend":"sqlite","sample":1,"bulk_insert_ns":19750,"aggregate_ns":15167,"main_bytes_after_close":0,"wal_bytes_after_close":0,"verified":true}
+{"record":"summary","workload":"bulk_insert","samples":1,"glifistore_min_ns":31459,"glifistore_median_ns":31459,"glifistore_max_ns":31459,"sqlite_min_ns":19750,"sqlite_median_ns":19750,"sqlite_max_ns":19750,"sqlite_over_glifistore_median_ratio":0.627801265139,"interpretation":"descriptive_observation_not_universal_speedup","performance_target_assessment":"not_evaluated"}
+{"record":"summary","workload":"aggregate","samples":1,"glifistore_min_ns":48625,"glifistore_median_ns":48625,"glifistore_max_ns":48625,"sqlite_min_ns":15167,"sqlite_median_ns":15167,"sqlite_max_ns":15167,"sqlite_over_glifistore_median_ratio":0.311917737789,"interpretation":"descriptive_observation_not_universal_speedup","performance_target_assessment":"not_evaluated"}
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sqlite_comparison_smoke" end time: Dec 23 04:20 CET
+"sqlite_comparison_smoke" time elapsed: 00:00:00
+----------------------------------------------------------
+
+16/131 Testing: adaptive_execution
+16/131 Test: adaptive_execution
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_engine_tests" "--adaptive-execution"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"adaptive_execution" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+adaptive execution tests passed
+<end of output>
+Test time =   0.07 sec
+----------------------------------------------------------
+Test Passed.
+"adaptive_execution" end time: Dec 23 04:20 CET
+"adaptive_execution" time elapsed: 00:00:00
+----------------------------------------------------------
+
+114/131 Testing: reference_consolidated_read
+114/131 Test: reference_consolidated_read
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_concurrency" "-DARGUMENTS=consolidated;read;64;2;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_consolidated_read" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.16 sec
+----------------------------------------------------------
+Test Passed.
+"reference_consolidated_read" end time: Dec 23 04:20 CET
+"reference_consolidated_read" time elapsed: 00:00:00
+----------------------------------------------------------
+
+59/131 Testing: grammar_generation_reproducibility
+59/131 Test: grammar_generation_reproducibility
+Command: "/opt/homebrew/bin/cmake" "-DCOMPILER=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_grammar_compiler" "-DINPUT=/Users/gpicchiarelli/Documents/GlifiStore/grammar/sql.ebnf" "-DBUILD_DIRECTORY=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/CheckGrammarGeneration.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"grammar_generation_reproducibility" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+-- Grammar generation reproduced 190235 bytes and verified staged replacement
+<end of output>
+Test time =   0.18 sec
+----------------------------------------------------------
+Test Passed.
+"grammar_generation_reproducibility" end time: Dec 23 04:20 CET
+"grammar_generation_reproducibility" time elapsed: 00:00:00
+----------------------------------------------------------
+
+119/131 Testing: reference_reference_analytic
+119/131 Test: reference_reference_analytic
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_workloads" "-DARGUMENTS=reference;analytic;64;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_reference_analytic" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.10 sec
+----------------------------------------------------------
+Test Passed.
+"reference_reference_analytic" end time: Dec 23 04:20 CET
+"reference_reference_analytic" time elapsed: 00:00:00
+----------------------------------------------------------
+
+63/131 Testing: assurance_parser
+63/131 Test: assurance_parser
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_assurance" "--self-test"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"assurance_parser" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+Assurance parser regressions passed
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"assurance_parser" end time: Dec 23 04:20 CET
+"assurance_parser" time elapsed: 00:00:00
+----------------------------------------------------------
+
+43/131 Testing: paged_schema
+43/131 Test: paged_schema
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_schema_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_schema" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"paged_schema" end time: Dec 23 04:20 CET
+"paged_schema" time elapsed: 00:00:00
+----------------------------------------------------------
+
+121/131 Testing: reference_reference_read
+121/131 Test: reference_reference_read
+Command: "/opt/homebrew/bin/cmake" "-DPROBE=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_reference_concurrency" "-DARGUMENTS=reference;read;64;2;2" "-DSCRATCH=/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/ReferenceCampaignSmoke.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"reference_reference_read" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.10 sec
+----------------------------------------------------------
+Test Passed.
+"reference_reference_read" end time: Dec 23 04:20 CET
+"reference_reference_read" time elapsed: 00:00:00
+----------------------------------------------------------
+
+33/131 Testing: paged_wire
+33/131 Test: paged_wire
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_wire_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_wire" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged wire address, page, anchor, RootSet and WAL codec checks passed
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"paged_wire" end time: Dec 23 04:20 CET
+"paged_wire" time elapsed: 00:00:00
+----------------------------------------------------------
+
+35/131 Testing: paged_epoch
+35/131 Test: paged_epoch
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_epoch_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_epoch" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+Paged bounded root epoch admission and lifetime passed
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"paged_epoch" end time: Dec 23 04:20 CET
+"paged_epoch" time elapsed: 00:00:00
+----------------------------------------------------------
+
+77/131 Testing: sql_logic_provenance
+77/131 Test: sql_logic_provenance
+Command: "/opt/homebrew/bin/cmake" "-DROOT=/Users/gpicchiarelli/Documents/GlifiStore" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/VerifySqlLogicCorpus.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_provenance" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+-- Verified SQL corpus: 4 pinned upstream source files, 13 scripts, 417 records, 242 query assertions
+<end of output>
+Test time =   0.05 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_provenance" end time: Dec 23 04:20 CET
+"sql_logic_provenance" time elapsed: 00:00:00
+----------------------------------------------------------
+
+69/131 Testing: macos_sync
+69/131 Test: macos_sync
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_macos_sync_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"macos_sync" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+macOS full-sync control-flow contract passed; synthetic native results only
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"macos_sync" end time: Dec 23 04:20 CET
+"macos_sync" time elapsed: 00:00:00
+----------------------------------------------------------
+
+36/131 Testing: paged_rows
+36/131 Test: paged_rows
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_rows_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_rows" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged row page and directory checks passed
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"paged_rows" end time: Dec 23 04:20 CET
+"paged_rows" time elapsed: 00:00:00
+----------------------------------------------------------
+
+42/131 Testing: paged_row_values
+42/131 Test: paged_row_values
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_row_values_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_row_values" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"paged_row_values" end time: Dec 23 04:20 CET
+"paged_row_values" time elapsed: 00:00:00
+----------------------------------------------------------
+
+40/131 Testing: paged_protocol_model
+40/131 Test: paged_protocol_model
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_protocol_model_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_protocol_model" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+V3 abstract protocol: 1661 states, 6490 transitions
+V3 retained redo abstraction: 167 states, 348 transitions
+V3 sealed tail intent abstraction: 201 states, 420 transitions
+V3 COW intent abstraction: 291 states, 740 transitions
+V3 deferred home abstraction: 181 states, 457 transitions
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"paged_protocol_model" end time: Dec 23 04:20 CET
+"paged_protocol_model" time elapsed: 00:00:00
+----------------------------------------------------------
+
+37/131 Testing: paged_row_cursor
+37/131 Test: paged_row_cursor
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_row_cursor_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_row_cursor" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"paged_row_cursor" end time: Dec 23 04:20 CET
+"paged_row_cursor" time elapsed: 00:00:00
+----------------------------------------------------------
+
+1/131 Testing: darwin_scheduling
+1/131 Test: darwin_scheduling
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_darwin_scheduling_benchmark" "--self-test"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"darwin_scheduling" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+Darwin scheduling adapter boundary and ownership checks passed
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"darwin_scheduling" end time: Dec 23 04:20 CET
+"darwin_scheduling" time elapsed: 00:00:00
+----------------------------------------------------------
+
+34/131 Testing: paged_allocation
+34/131 Test: paged_allocation
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_allocation_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_allocation" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged allocation tests passed
+<end of output>
+Test time =   0.06 sec
+----------------------------------------------------------
+Test Passed.
+"paged_allocation" end time: Dec 23 04:20 CET
+"paged_allocation" time elapsed: 00:00:00
+----------------------------------------------------------
+
+39/131 Testing: paged_table_descriptor
+39/131 Test: paged_table_descriptor
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_table_descriptor_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_table_descriptor" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged table descriptor and RowId issuance checks passed
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"paged_table_descriptor" end time: Dec 23 04:20 CET
+"paged_table_descriptor" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/131 Testing: benchmark_process_metrics
+2/131 Test: benchmark_process_metrics
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_benchmark_process_metrics_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"benchmark_process_metrics" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"benchmark_process_metrics" end time: Dec 23 04:20 CET
+"benchmark_process_metrics" time elapsed: 00:00:00
+----------------------------------------------------------
+
+38/131 Testing: paged_overflow
+38/131 Test: paged_overflow
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_overflow_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_overflow" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged overflow codec and range checks passed
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"paged_overflow" end time: Dec 23 04:20 CET
+"paged_overflow" time elapsed: 00:00:00
+----------------------------------------------------------
+
+44/131 Testing: paged_primary_index
+44/131 Test: paged_primary_index
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_paged_primary_index_tests"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"paged_primary_index" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+paged primary index tests passed
+<end of output>
+Test time =   0.02 sec
+----------------------------------------------------------
+Test Passed.
+"paged_primary_index" end time: Dec 23 04:20 CET
+"paged_primary_index" time elapsed: 00:00:00
+----------------------------------------------------------
+
+61/131 Testing: iso_grammar_provenance
+61/131 Test: iso_grammar_provenance
+Command: "/opt/homebrew/bin/cmake" "-DROOT=/Users/gpicchiarelli/Documents/GlifiStore" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/VerifySqlGrammar.cmake"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"iso_grammar_provenance" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"iso_grammar_provenance" end time: Dec 23 04:20 CET
+"iso_grammar_provenance" time elapsed: 00:00:00
+----------------------------------------------------------
+
+64/131 Testing: assurance_metadata
+64/131 Test: assurance_metadata
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_assurance" "/Users/gpicchiarelli/Documents/GlifiStore"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"assurance_metadata" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+Assurance metadata valid; all release gates remain open
+<end of output>
+Test time =   0.04 sec
+----------------------------------------------------------
+Test Passed.
+"assurance_metadata" end time: Dec 23 04:20 CET
+"assurance_metadata" time elapsed: 00:00:00
+----------------------------------------------------------
+
+60/131 Testing: iso_grammar_auditor
+60/131 Test: iso_grammar_auditor
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sql_grammar_audit" "--self-test"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"iso_grammar_auditor" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+SQL grammar artifact audit regressions passed
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"iso_grammar_auditor" end time: Dec 23 04:20 CET
+"iso_grammar_auditor" time elapsed: 00:00:00
+----------------------------------------------------------
+
+90/131 Testing: sql_logic_glifistore_relational_join_errors_slt
+90/131 Test: sql_logic_glifistore_relational_join_errors_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "glifistore" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/glifistore/relational-join-errors.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_glifistore_relational_join_errors_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/glifistore/relational-join-errors.slt [glifistore]: passed; statements=32, queries=2, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_glifistore_relational_join_errors_slt" end time: Dec 23 04:20 CET
+"sql_logic_glifistore_relational_join_errors_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+93/131 Testing: sql_logic_reference_common_glifistore_common_slt
+93/131 Test: sql_logic_reference_common_glifistore_common_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "both" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/glifistore-common.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_reference_common_glifistore_common_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/glifistore-common.slt [glifistore]: passed; statements=20, queries=56, skipped=0
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/glifistore-common.slt [reference]: passed; statements=20, queries=56, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_reference_common_glifistore_common_slt" end time: Dec 23 04:20 CET
+"sql_logic_reference_common_glifistore_common_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+102/131 Testing: sqlite_point_update_memory
+102/131 Test: sqlite_point_update_memory
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqlite_comparison" "--rows" "129" "--samples" "1" "--mode" "memory" "--workload" "point-update"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sqlite_point_update_memory" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+{"record":"configuration","format_version":1,"mode":"memory","rows":129,"samples":1,"batch_rows":128,"data_generator":"id=1..rows;value=id%997-498","seed":0,"sqlite_version":"3.54.1","sqlite_header_version":"3.54.1","sqlite_source_id":"2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76","sqlite_threadsafe":1,"sqlite_open":"READWRITE|CREATE|NOMUTEX","sqlite_prepare_policy":"fresh_per_batch","sqlite_compile_options":["ATOMIC_INTRINSICS=1","COMPILER=clang-21.0.0","DEFAULT_AUTOVACUUM","DEFAULT_CACHE_SIZE=-2000","DEFAULT_FILE_FORMAT=4","DEFAULT_JOURNAL_SIZE_LIMIT=-1","DEFAULT_MMAP_SIZE=0","DEFAULT_PAGE_SIZE=4096","DEFAULT_PCACHE_INITSZ=20","DEFAULT_RECURSIVE_TRIGGERS","DEFAULT_SECTOR_SIZE=4096","DEFAULT_SYNCHRONOUS=2","DEFAULT_WAL_AUTOCHECKPOINT=1000","DEFAULT_WAL_SYNCHRONOUS=2","DEFAULT_WORKER_THREADS=0","DIRECT_OVERFLOW_READ","ENABLE_API_ARMOR","ENABLE_COLUMN_METADATA","ENABLE_DBSTAT_VTAB","ENABLE_FTS3","ENABLE_FTS3_PARENTHESIS","ENABLE_FTS5","ENABLE_GEOPOLY","ENABLE_MATH_FUNCTIONS","ENABLE_MEMORY_MANAGEMENT","ENABLE_PERCENTILE","ENABLE_PREUPDATE_HOOK","ENABLE_RTREE","ENABLE_SESSION","ENABLE_STAT4","ENABLE_UNLOCK_NOTIFY","MALLOC_SOFT_LIMIT=1024","MAX_ATTACHED=10","MAX_COLUMN=2000","MAX_COMPOUND_SELECT=500","MAX_DEFAULT_PAGE_SIZE=8192","MAX_EXPR_DEPTH=1000","MAX_FUNCTION_ARG=1000","MAX_LENGTH=1000000000","MAX_LIKE_PATTERN_LENGTH=50000","MAX_MMAP_SIZE=0x7fff0000","MAX_PAGE_COUNT=0xfffffffe","MAX_PAGE_SIZE=65536","MAX_SCHEMA=10000000","MAX_SQL_LENGTH=1000000000","MAX_TRIGGER_DEPTH=1000","MAX_VARIABLE_NUMBER=250000","MAX_VDBE_OP=250000000","MAX_WORKER_THREADS=8","MUTEX_PTHREADS","SYSTEM_MALLOC","TEMP_STORE=1","THREADSAFE=1","USE_URI"],"sqlite_effective_limits":{"length":1000000000,"sql_length":1000000000,"column":2000,"expression_depth":1000,"compound_select":500,"vdbe_ops":250000000,"function_args":1000,"attached":10,"like_pattern":50000,"variables":250000,"trigger_depth":1000,"worker_threads":0},"sqlite_journal_mode":"memory","sqlite_pragmas":{"synchronous":2,"fullfsync":0,"checkpoint_fullfsync":0,"wal_autocheckpoint":1000,"page_size":4096,"cache_size":-2000,"max_page_count":4294967294},"glifistore_workers":1,"glifistore_parallel_queries":false,"glifistore_catalog_wide_consolidation":false,"glifistore_limits":{"tables":128,"columns":10000,"rows_per_table":1000000,"cells_per_catalog":30000000,"serialized_catalog_bytes":335544320},"compiler":"AppleClang 21.0.0.21000503","cmake":"4.5.1","configured_system":"Darwin","configured_processor":"arm64","build_configuration":"Release","global_cxx_flags":"","configuration_cxx_flags":"-O3 -DNDEBUG","compiler_optimization_enabled":true,"instrumented":false,"performance_configuration_eligible":true,"configure_revision":"88e0d233f87a8a6aced32d72fda8927cdc5b089a","configure_dirty_state":"true","source_identity_scope":"configure_time;retain_source_hashes_and_compile_commands","file_insert_includes_sqlite_truncate_checkpoint":false,"glifistore_sync_policy":"normal_platform_protocol_from_identified_source","physical_durability_equivalence_established":false,"workload":"point_update","point_key":1,"point_value":-496,"point_prepare_includes_begin":true,"point_setup_timed":false,"file_glifistore_point_commit_includes_retirement":false,"file_sqlite_point_checkpoint_timed_separately":false}
+{"record":"sample","backend":"glifistore","sample":1,"point_prepare_ns":24041,"point_commit_ns":1709,"point_commit_and_checkpoint_ns":1709,"point_checkpoint_ns":null,"wal_bytes_after_commit":null,"main_bytes_after_close":0,"wal_bytes_after_close":0,"verified":true}
+{"record":"sample","backend":"sqlite","sample":1,"point_prepare_ns":5625,"point_commit_ns":1042,"point_commit_and_checkpoint_ns":1042,"point_checkpoint_ns":null,"wal_bytes_after_commit":null,"main_bytes_after_close":0,"wal_bytes_after_close":0,"verified":true}
+{"record":"summary","workload":"point_prepare","samples":1,"glifistore_min_ns":24041,"glifistore_median_ns":24041,"glifistore_max_ns":24041,"sqlite_min_ns":5625,"sqlite_median_ns":5625,"sqlite_max_ns":5625,"sqlite_over_glifistore_median_ratio":0.233975292209,"interpretation":"descriptive_observation_not_universal_speedup","performance_target_assessment":"not_evaluated"}
+{"record":"summary","workload":"point_commit","samples":1,"glifistore_min_ns":1709,"glifistore_median_ns":1709,"glifistore_max_ns":1709,"sqlite_min_ns":1042,"sqlite_median_ns":1042,"sqlite_max_ns":1042,"sqlite_over_glifistore_median_ratio":0.609713282621,"interpretation":"descriptive_observation_not_universal_speedup","performance_target_assessment":"not_evaluated"}
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sqlite_point_update_memory" end time: Dec 23 04:20 CET
+"sqlite_point_update_memory" time elapsed: 00:00:00
+----------------------------------------------------------
+
+89/131 Testing: sql_logic_glifistore_exact_scalars_windows_slt
+89/131 Test: sql_logic_glifistore_exact_scalars_windows_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "glifistore" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/glifistore/exact-scalars-windows.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_glifistore_exact_scalars_windows_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/glifistore/exact-scalars-windows.slt [glifistore]: passed; statements=9, queries=14, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_glifistore_exact_scalars_windows_slt" end time: Dec 23 04:20 CET
+"sql_logic_glifistore_exact_scalars_windows_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+100/131 Testing: sql_logic_reference_common_sqlite_select2_slt
+100/131 Test: sql_logic_reference_common_sqlite_select2_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "both" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-select2.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_reference_common_sqlite_select2_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-select2.slt [glifistore]: passed; statements=2, queries=10, skipped=0
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-select2.slt [reference]: passed; statements=2, queries=10, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_reference_common_sqlite_select2_slt" end time: Dec 23 04:20 CET
+"sql_logic_reference_common_sqlite_select2_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+81/131 Testing: sql_logic_common_mutation_predicates_slt
+81/131 Test: sql_logic_common_mutation_predicates_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "glifistore" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/mutation-predicates.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_common_mutation_predicates_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/mutation-predicates.slt [glifistore]: passed; statements=12, queries=12, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_common_mutation_predicates_slt" end time: Dec 23 04:20 CET
+"sql_logic_common_mutation_predicates_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+94/131 Testing: sql_logic_reference_common_mutation_predicates_slt
+94/131 Test: sql_logic_reference_common_mutation_predicates_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "both" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/mutation-predicates.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_reference_common_mutation_predicates_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/mutation-predicates.slt [glifistore]: passed; statements=12, queries=12, skipped=0
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/mutation-predicates.slt [reference]: passed; statements=12, queries=12, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_reference_common_mutation_predicates_slt" end time: Dec 23 04:20 CET
+"sql_logic_reference_common_mutation_predicates_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+96/131 Testing: sql_logic_reference_common_select_expressions_slt
+96/131 Test: sql_logic_reference_common_select_expressions_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "both" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/select-expressions.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_reference_common_select_expressions_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/select-expressions.slt [glifistore]: passed; statements=2, queries=16, skipped=0
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/select-expressions.slt [reference]: passed; statements=2, queries=16, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_reference_common_select_expressions_slt" end time: Dec 23 04:20 CET
+"sql_logic_reference_common_select_expressions_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+95/131 Testing: sql_logic_reference_common_relational_joins_slt
+95/131 Test: sql_logic_reference_common_relational_joins_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "both" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/relational-joins.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_reference_common_relational_joins_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/relational-joins.slt [glifistore]: passed; statements=5, queries=23, skipped=0
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/relational-joins.slt [reference]: passed; statements=5, queries=23, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_reference_common_relational_joins_slt" end time: Dec 23 04:20 CET
+"sql_logic_reference_common_relational_joins_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+86/131 Testing: sql_logic_common_sqlite_select_slt
+86/131 Test: sql_logic_common_sqlite_select_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "glifistore" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-select.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_common_sqlite_select_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-select.slt [glifistore]: passed; statements=11, queries=22, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_common_sqlite_select_slt" end time: Dec 23 04:20 CET
+"sql_logic_common_sqlite_select_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+80/131 Testing: sql_logic_common_glifistore_common_slt
+80/131 Test: sql_logic_common_glifistore_common_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "glifistore" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/glifistore-common.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_common_glifistore_common_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/glifistore-common.slt [glifistore]: passed; statements=20, queries=56, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_common_glifistore_common_slt" end time: Dec 23 04:20 CET
+"sql_logic_common_glifistore_common_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+99/131 Testing: sql_logic_reference_common_sqlite_select_slt
+99/131 Test: sql_logic_reference_common_sqlite_select_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "both" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-select.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_reference_common_sqlite_select_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-select.slt [glifistore]: passed; statements=11, queries=22, skipped=0
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-select.slt [reference]: passed; statements=11, queries=22, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_reference_common_sqlite_select_slt" end time: Dec 23 04:20 CET
+"sql_logic_reference_common_sqlite_select_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+97/131 Testing: sql_logic_reference_common_sqlite_expr_slt
+97/131 Test: sql_logic_reference_common_sqlite_expr_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "both" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-expr.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_reference_common_sqlite_expr_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-expr.slt [glifistore]: passed; statements=49, queries=47, skipped=0
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-expr.slt [reference]: passed; statements=49, queries=47, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_reference_common_sqlite_expr_slt" end time: Dec 23 04:20 CET
+"sql_logic_reference_common_sqlite_expr_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+82/131 Testing: sql_logic_common_relational_joins_slt
+82/131 Test: sql_logic_common_relational_joins_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "glifistore" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/relational-joins.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_common_relational_joins_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/relational-joins.slt [glifistore]: passed; statements=5, queries=23, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_common_relational_joins_slt" end time: Dec 23 04:20 CET
+"sql_logic_common_relational_joins_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+88/131 Testing: sql_logic_glifistore_contracts_slt
+88/131 Test: sql_logic_glifistore_contracts_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "glifistore" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/glifistore/contracts.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_glifistore_contracts_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/glifistore/contracts.slt [glifistore]: passed; statements=19, queries=8, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_glifistore_contracts_slt" end time: Dec 23 04:20 CET
+"sql_logic_glifistore_contracts_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+87/131 Testing: sql_logic_common_sqlite_select2_slt
+87/131 Test: sql_logic_common_sqlite_select2_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "glifistore" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-select2.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_common_sqlite_select2_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-select2.slt [glifistore]: passed; statements=2, queries=10, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_common_sqlite_select2_slt" end time: Dec 23 04:20 CET
+"sql_logic_common_sqlite_select2_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+91/131 Testing: sql_logic_reference_common_advanced_relations_slt
+91/131 Test: sql_logic_reference_common_advanced_relations_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "both" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/advanced-relations.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_reference_common_advanced_relations_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/advanced-relations.slt [glifistore]: passed; statements=6, queries=6, skipped=0
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/advanced-relations.slt [reference]: passed; statements=6, queries=6, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_reference_common_advanced_relations_slt" end time: Dec 23 04:20 CET
+"sql_logic_reference_common_advanced_relations_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+98/131 Testing: sql_logic_reference_common_sqlite_null_slt
+98/131 Test: sql_logic_reference_common_sqlite_null_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "both" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-null.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_reference_common_sqlite_null_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-null.slt [glifistore]: passed; statements=6, queries=14, skipped=0
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-null.slt [reference]: passed; statements=6, queries=14, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_reference_common_sqlite_null_slt" end time: Dec 23 04:20 CET
+"sql_logic_reference_common_sqlite_null_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+84/131 Testing: sql_logic_common_sqlite_expr_slt
+84/131 Test: sql_logic_common_sqlite_expr_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "glifistore" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-expr.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_common_sqlite_expr_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-expr.slt [glifistore]: passed; statements=49, queries=47, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_common_sqlite_expr_slt" end time: Dec 23 04:20 CET
+"sql_logic_common_sqlite_expr_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+83/131 Testing: sql_logic_common_select_expressions_slt
+83/131 Test: sql_logic_common_select_expressions_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "glifistore" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/select-expressions.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_common_select_expressions_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/select-expressions.slt [glifistore]: passed; statements=2, queries=16, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_common_select_expressions_slt" end time: Dec 23 04:20 CET
+"sql_logic_common_select_expressions_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+92/131 Testing: sql_logic_reference_common_conditional_relations_slt
+92/131 Test: sql_logic_reference_common_conditional_relations_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "both" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/conditional-relations.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_reference_common_conditional_relations_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/conditional-relations.slt [glifistore]: passed; statements=2, queries=12, skipped=0
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/conditional-relations.slt [reference]: passed; statements=2, queries=12, skipped=0
+<end of output>
+Test time =   0.06 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_reference_common_conditional_relations_slt" end time: Dec 23 04:20 CET
+"sql_logic_reference_common_conditional_relations_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+79/131 Testing: sql_logic_common_conditional_relations_slt
+79/131 Test: sql_logic_common_conditional_relations_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "glifistore" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/conditional-relations.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_common_conditional_relations_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/conditional-relations.slt [glifistore]: passed; statements=2, queries=12, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_common_conditional_relations_slt" end time: Dec 23 04:20 CET
+"sql_logic_common_conditional_relations_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+78/131 Testing: sql_logic_common_advanced_relations_slt
+78/131 Test: sql_logic_common_advanced_relations_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "glifistore" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/advanced-relations.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_common_advanced_relations_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/advanced-relations.slt [glifistore]: passed; statements=6, queries=6, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_common_advanced_relations_slt" end time: Dec 23 04:20 CET
+"sql_logic_common_advanced_relations_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+57/131 Testing: grammar_analysis
+57/131 Test: grammar_analysis
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_grammar_compiler" "--self-test"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"grammar_analysis" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+grammar compiler self-tests passed
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"grammar_analysis" end time: Dec 23 04:20 CET
+"grammar_analysis" time elapsed: 00:00:00
+----------------------------------------------------------
+
+85/131 Testing: sql_logic_common_sqlite_null_slt
+85/131 Test: sql_logic_common_sqlite_null_slt
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_sqllogictest" "--engine" "glifistore" "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-null.slt"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"sql_logic_common_sqlite_null_slt" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_logic/common/sqlite-null.slt [glifistore]: passed; statements=6, queries=14, skipped=0
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"sql_logic_common_sqlite_null_slt" end time: Dec 23 04:20 CET
+"sql_logic_common_sqlite_null_slt" time elapsed: 00:00:00
+----------------------------------------------------------
+
+58/131 Testing: grammar_check
+58/131 Test: grammar_check
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_grammar_compiler" "--check" "/Users/gpicchiarelli/Documents/GlifiStore/grammar/sql.ebnf"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"grammar_check" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+176 LL(1) productions validated
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"grammar_check" end time: Dec 23 04:20 CET
+"grammar_check" time elapsed: 00:00:00
+----------------------------------------------------------
+
+65/131 Testing: cpp23_policy_self_test
+65/131 Test: cpp23_policy_self_test
+Command: "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore_cpp23_policy" "--self-test"
+Directory: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build
+"cpp23_policy_self_test" start time: Dec 23 04:20 CET
+Output:
+----------------------------------------------------------
+C++23 policy self-tests passed
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"cpp23_policy_self_test" end time: Dec 23 04:20 CET
+"cpp23_policy_self_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 23 04:20 CET
+
+capacity =   0.39 sec*proc
+
+comparison =   4.23 sec*proc
+
+concurrency =  46.20 sec*proc
+
+differential =   0.13 sec*proc
+
+fault =  31.85 sec*proc
+
+integration =  30.26 sec*proc
+
+property =   0.12 sec*proc
+
+quick =  60.30 sec*proc
+
+sql_logic =   0.44 sec*proc
+
+storage =  66.11 sec*proc
+
+tooling =  22.00 sec*proc
+
+unit =   0.22 sec*proc
+

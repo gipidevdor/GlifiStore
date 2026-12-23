@@ -20,6 +20,7 @@
 #include "storage/paged/file.hpp"
 #include "storage/paged/overflow.hpp"
 #include "storage/paged/primary_index.hpp"
+#include "storage/paged/row_cursor.hpp"
 #include "storage/paged/row_values.hpp"
 #include "storage/paged/rows.hpp"
 
@@ -28,6 +29,7 @@
 #include <bit>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -1687,6 +1689,327 @@ void read_table_cursor() {
             "a read retains its epoch and returns an empty table with its schema");
 }
 
+/// A completed projected observation must never authorize an independently damaged lane.
+void observed_projected_range_limits() {
+    constexpr std::size_t count = 300;
+    constexpr std::uint64_t table = 1;
+    constexpr std::uint64_t segment = 17;
+    constexpr std::int64_t first_key = -100;
+    static_assert(count < paged::kMaxRowDirectoryLeafEntries);
+    const std::array columns{Column{"untouched", SqlType::bigint, false, false},
+                             Column{"id", SqlType::bigint, true, false},
+                             Column{"payload", SqlType::bigint, false, false}};
+    Fixture fixture;
+    std::vector<paged::PageRef> column_pages;
+    const auto manifest = take(paged::write_column_segment(
+        kDatabase, {table, kSchemaVersion, segment}, count, columns,
+        [](std::uint64_t ordinal) -> Result<paged::SegmentRowWitness> {
+            return paged::SegmentRowWitness{ordinal + 1, kGeneration};
+        },
+        [](std::uint64_t first, std::uint32_t column, std::span<std::int64_t> output,
+           std::span<std::uint64_t>) -> Result<void> {
+            for (std::size_t lane = 0; lane < output.size(); ++lane) {
+                const auto ordinal = static_cast<std::int64_t>(first + lane);
+                output[lane] = column == 1 ? first_key + ordinal : ordinal * 7;
+            }
+            return {};
+        },
+        [&](const paged::SegmentPageEncoder& encoder) -> Result<paged::PageRef> {
+            const auto ref = fixture.next();
+            auto image = take(encoder(ref));
+            if (take(paged::decode_page(image)).kind == paged::PageKind::column_block) {
+                column_pages.push_back(ref);
+            }
+            return fixture.add(std::move(image));
+        }));
+    require(column_pages.size() == columns.size(),
+            "each column owns an independent physical carrier in the projected range fixture");
+    std::vector<Value> keys;
+    std::vector<paged::PrimaryIndexEntry> index_entries;
+    std::vector<paged::RowDirectoryEntry> entries;
+    keys.reserve(count);
+    index_entries.reserve(count);
+    entries.reserve(count);
+    for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+        const auto row_id = static_cast<std::uint64_t>(ordinal + 1);
+        keys.emplace_back(first_key + static_cast<std::int64_t>(ordinal));
+        index_entries.push_back({std::cref(keys.back()), row_id});
+        entries.push_back({row_id, kGeneration, paged::SegmentRowLocation{segment, ordinal}});
+    }
+    const auto directory =
+        fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, table, entries));
+    const paged::PrimaryIndexBinding binding{table, kSchemaVersion, SqlType::bigint, 1};
+    const auto index =
+        fixture.add(paged::encode_primary_index_leaf(fixture.next(), kDatabase, binding, index_entries));
+    const auto definition = schema(fixture, "projected_range", columns, table);
+    const auto descriptor = fixture.add(
+        paged::encode_table_descriptor(fixture.next(), kDatabase,
+                                       {table, kSchemaVersion, kGeneration, count, StorageMode::column,
+                                        definition, directory, index, manifest, count}));
+    const std::array names{paged::CatalogNameEntry{"projected_range", table, descriptor}};
+    fixture.catalog_root(fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names)),
+                         table);
+    const glifistore::test::ScratchDirectory scratch;
+    const auto path = scratch.path() / "projected-range-column-fault.gsdb";
+    {
+        const auto file = take(paged::File::create(path, kDatabase));
+        success(file->commit(fixture.anchor, fixture.pages));
+    }
+    {
+        const auto offset = take(paged::page_offset(column_pages.front().id));
+        std::fstream bytes(path, std::ios::in | std::ios::out | std::ios::binary);
+        bytes.seekp(static_cast<std::streamoff>(offset));
+        bytes.put('\0');
+        require(bytes.good(), "damage only the first unrequested column carrier before reopen");
+    }
+    const auto file = take(paged::File::open(path));
+    const auto epoch = take(file->pin_root_epoch());
+    detail::PagedTableBindingCache bindings;
+    using Cursor = detail::PagedTableCursor;
+    constexpr std::array<std::size_t, 2> lanes{1, 2};
+    constexpr std::array<std::size_t, 2> wider{0, 1};
+    constexpr Cursor::DenseBigintRange range{1, 42, 44};
+    constexpr Cursor::ConstructedRange expected{count, 142, 145};
+    const auto open = [&] { return take(Cursor::open(epoch, "projected_range", *file, {}, &bindings)); };
+    auto learner = open();
+    success(learner.prepare_projected_bigints(lanes));
+    learner.observe_projected_bigint_order(1);
+    Row scratch_row;
+    std::size_t visited = 0;
+    while (take(learner.next_projected_bigints_into(scratch_row))) {
+        const auto ordinal = static_cast<std::int64_t>(visited++);
+        require(scratch_row.values == std::vector<Value>{Value{first_key + ordinal}, Value{ordinal * 7}},
+                "projection completes without demanding the independently damaged column");
+    }
+    require(visited == count, "the covered columns observe every live row");
+    auto fresh = open();
+    require(fresh.constructed_range(range, lanes) == expected && !fresh.constructed_range(range, wider) &&
+                !fresh.constructed_range(range),
+            "the observation can authorize neither the independently damaged lane nor an all-lane read");
+    const auto selected = fresh.read_constructed_range(range, expected, lanes);
+    require(selected && selected->size() == 3 && selected->width == 2,
+            "direct partial reading retains only the checked lanes");
+    for (std::size_t ordinal = 0; ordinal < selected->size(); ++ordinal) {
+        require(selected->row(ordinal).front() == range.lower + static_cast<std::int64_t>(ordinal) &&
+                    selected->row(ordinal).back() == static_cast<std::int64_t>(expected.begin + ordinal) * 7,
+                "each projected direct row matches its original exact coordinate");
+    }
+    detail::PagedScalarSelectCache scalar_cache;
+    auto scalar = open();
+    const auto ordered = std::get<sql::Select>(
+        take(sql::parse("SELECT id,payload FROM projected_range WHERE id>=42 AND id<45 ORDER BY id")));
+    const auto result = take(detail::run_paged_select(scalar, ordered, {}, *epoch, scalar_cache));
+    require(result.rows.size() == selected->size(),
+            "the ordered SQL projection accepts the same covered interval");
+    for (std::size_t ordinal = 0; ordinal < result.rows.size(); ++ordinal) {
+        require(std::ranges::equal(selected->row(ordinal), result.rows[ordinal].values, {}, std::identity{},
+                                   [](const Value& cell) { return std::get<std::int64_t>(cell); }),
+                "ordered SQL and compact direct selection preserve every selected cell");
+    }
+    if (platform::has_qualified_comparison_work()) {
+        require(scalar.constructed_range(range) == expected,
+                "the admitted projected SQL window leaves the ordinary cursor fresh");
+    }
+    detail::PagedJoinRangeCache ranges;
+    detail::PagedOrderedRangeCache ordered_ranges;
+    detail::ResidentOperatorPool pool(0);
+    const auto join = std::get<sql::Select>(
+        take(sql::parse("SELECT a.id,b.payload FROM "
+                        "(SELECT id,payload FROM projected_range WHERE id>=42 AND id<45) a "
+                        "JOIN (SELECT id,payload FROM projected_range WHERE id>=43 AND id<46) b "
+                        "ON a.id=b.id ORDER BY a.id")));
+    const auto joined =
+        take(detail::run_paged_query(*file, epoch, join, {}, ranges, ordered_ranges, bindings, pool));
+    require(joined.rows.size() == 2 &&
+                joined.rows.front().values == std::vector<Value>{Value{43}, Value{1001}} &&
+                joined.rows.back().values == std::vector<Value>{Value{44}, Value{1008}},
+            "independent derived windows reuse different covered intervals without widening their lanes");
+
+    require(!fresh.read_constructed_range(range, expected, wider), "widened direct reading declines");
+    std::array<std::int64_t, 3> all{};
+    const auto failure = fresh.next_dense_bigints(all);
+    auto ordinary = take(Cursor::open(epoch, "projected_range", *file));
+    const auto ordinary_failure = ordinary.next_dense_bigints(all);
+    require(!failure && !ordinary_failure && failure.error().code == ErrorCode::corruption &&
+                failure.error().code == ordinary_failure.error().code &&
+                failure.error().message == ordinary_failure.error().message,
+            "the widened request reaches the ordinary first corruption after the direct proof declines");
+    const auto widened_sql = std::get<sql::Select>(
+        take(sql::parse("SELECT id,untouched FROM projected_range WHERE id>=42 AND id<45 ORDER BY id")));
+    auto widened = open();
+    const auto widened_result = detail::run_paged_select(widened, widened_sql, {}, *epoch, scalar_cache);
+    require(!widened_result && widened_result.error().code == ordinary_failure.error().code &&
+                widened_result.error().message == ordinary_failure.error().message,
+            "a SQL request for an uncovered lane reaches the same checked corruption");
+}
+
+/// An exact observation can reuse consecutive identities whose immutable row versions differ.
+void observed_dense_row_versions(bool consolidated) {
+    const glifistore::test::ScratchDirectory scratch;
+    const auto path = scratch.path() / "observed-mixed-versions.gsdb";
+    constexpr std::int64_t count = 512;
+    {
+        const auto database = take(Database::open(path, {.max_workers = 1}));
+        take(database.execute(std::string("CREATE TABLE observed_versions (id BIGINT PRIMARY KEY NOT NULL,"
+                                          "payload BIGINT NOT NULL,tier BIGINT NOT NULL)") +
+                              (consolidated ? " STORAGE COLUMN" : " STORAGE ROW")));
+        for (std::int64_t first = 0; first < count; first += 256) {
+            std::string statement = "INSERT INTO observed_versions VALUES ";
+            for (auto id = first; id < first + 256; ++id) {
+                if (id != first) {
+                    statement += ',';
+                }
+                statement += '(' + std::to_string(id) + ',' + std::to_string(id * 7) + ',' +
+                             std::to_string(id % 8) + ')';
+            }
+            take(database.execute(statement));
+        }
+        if (consolidated) {
+            success(database.consolidate());
+        }
+        take(database.execute("UPDATE observed_versions SET payload = payload + 1 WHERE id=256"));
+    }
+    const auto file = take(paged::File::open(path));
+    auto epoch = take(file->pin_root_epoch());
+    const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+    auto descriptor = metadata.tables.front().table;
+    require(descriptor.consolidated_rows == (consolidated ? static_cast<std::uint64_t>(count) : 0),
+            "mixed versions retain the selected pure storage placement");
+    const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+        return file->read_snapshot_page(*epoch, ref, kind, bytes);
+    };
+    auto directory = take(paged::RowDirectoryCursor::open(epoch, descriptor, read));
+    std::set<std::uint64_t> versions;
+    std::vector<std::uint64_t> row_versions;
+    std::size_t segment_locators = 0;
+    while (const auto entry = take(directory.next())) {
+        require(entry->row_id == row_versions.size() + 1,
+                "the independent pure-placement witness retains each exact live identity");
+        versions.insert(entry->version);
+        row_versions.push_back(entry->version);
+        segment_locators += std::holds_alternative<paged::SegmentRowLocation>(entry->location);
+    }
+    require(row_versions.size() == static_cast<std::size_t>(count) && versions.size() > 1,
+            "the admitted source contains every live identity and distinct logical row versions");
+
+    detail::PagedTableBindingCache bindings;
+    using Cursor = detail::PagedTableCursor;
+    constexpr std::array<std::size_t, 2> lanes{0, 2};
+    constexpr Cursor::DenseBigintRange range{0, 253, 259};
+    const auto open = [&] { return take(Cursor::open(epoch, "observed_versions", *file, {}, &bindings)); };
+    const auto learn = [&] {
+        auto learner = open();
+        success(learner.prepare_projected_bigints(lanes, Cursor::BigintProjection::include_row_records));
+        learner.observe_projected_bigint_order(0);
+        Row scratch_row;
+        std::int64_t visited = 0;
+        while (take(learner.next_projected_bigints_into(scratch_row))) {
+            require(scratch_row.values == std::vector<Value>{Value{visited}, Value{visited % 8}},
+                    "ordinary mixed-version row verification retains exact projected values");
+            ++visited;
+        }
+        require(visited == count, "all admitted row versions were reached");
+    };
+    learn();
+    if (consolidated) {
+        // A logical consolidated count can coexist with a replacement record. That
+        // source must decline the pure-column observation despite consecutive keys.
+        require(segment_locators + 1 == static_cast<std::size_t>(count) &&
+                    !open().constructed_range(range, lanes),
+                "a record overlay inside the consolidated prefix prevents pure-segment reuse");
+        auto source = open();
+        const auto& columns = source.schema().columns;
+        for (std::int64_t id = 0; id < count; ++id) {
+            const auto row = take(source.next());
+            require(row && row->values ==
+                               std::vector<Value>{Value{id}, Value{id * 7 + (id == 256)}, Value{id % 8}},
+                    "the independent pure-segment fixture preserves the admitted edited row values");
+        }
+        require(!take(source.next()), "the independent source is complete before native placement");
+        const auto prior = epoch->anchor();
+        const auto generation = prior.generation + 1;
+        constexpr std::uint64_t segment = 91;
+        std::vector<paged::PageImage> pages;
+        const auto next = [&] { return paged::PageRef{prior.high_water + pages.size() + 1, generation}; };
+        const auto append = [&](Result<paged::PageImage> image) {
+            const auto ref = next();
+            pages.push_back(take(std::move(image)));
+            return ref;
+        };
+        const auto manifest = take(paged::write_column_segment(
+            prior.identity, {descriptor.table_id, descriptor.schema_version, segment}, row_versions.size(),
+            columns,
+            [&](std::uint64_t ordinal) -> Result<paged::SegmentRowWitness> {
+                return paged::SegmentRowWitness{ordinal + 1, row_versions[static_cast<std::size_t>(ordinal)]};
+            },
+            [&](std::uint64_t first, std::uint32_t column, std::span<std::int64_t> output,
+                std::span<std::uint64_t>) -> Result<void> {
+                for (std::size_t lane = 0; lane < output.size(); ++lane) {
+                    const auto id = static_cast<std::int64_t>(first + lane);
+                    output[lane] = column == 0 ? id : column == 1 ? id * 7 + (id == 256) : id % 8;
+                }
+                return {};
+            },
+            [&](const paged::SegmentPageEncoder& encoder) -> Result<paged::PageRef> {
+                return append(encoder(next()));
+            }));
+        std::vector<paged::RowDirectoryEntry> entries;
+        entries.reserve(row_versions.size());
+        for (std::size_t ordinal = 0; ordinal < row_versions.size(); ++ordinal) {
+            entries.push_back(
+                {ordinal + 1, row_versions[ordinal], paged::SegmentRowLocation{segment, ordinal}});
+        }
+        std::vector<paged::RowDirectoryChild> leaves;
+        for (std::size_t first = 0; first < entries.size(); first += paged::kMaxRowDirectoryLeafEntries) {
+            const auto group = std::span{entries}.subspan(
+                first, std::min(paged::kMaxRowDirectoryLeafEntries, entries.size() - first));
+            const auto leaf =
+                append(paged::encode_row_directory_leaf(next(), prior.identity, descriptor.table_id, group));
+            leaves.push_back({group.front().row_id, leaf});
+        }
+        descriptor.row_directory = append(
+            paged::encode_row_directory_branch(next(), prior.identity, descriptor.table_id, 1, leaves));
+        descriptor.segment_manifest = manifest;
+        descriptor.advance_layout_revision(generation);
+        const auto table_page = append(paged::encode_table_descriptor(next(), prior.identity, descriptor));
+        const std::array names{paged::CatalogNameEntry{"observed_versions", descriptor.table_id, table_page}};
+        const auto name_page = append(paged::encode_catalog_name_leaf(next(), prior.identity, names));
+        const auto catalog = append(detail::encode_catalog_identity_root(
+            next(), prior.identity, {metadata.table_id_high_water, name_page}));
+        const auto root = next();
+        const paged::Anchor target{generation, root.id, prior.identity, root, prior.mode};
+        auto roots = epoch->roots();
+        roots.generation = generation;
+        roots.high_water = root.id;
+        roots.catalog = catalog;
+        roots.previous_root = prior.root;
+        if (target.mode == paged::AnchorMode::alternating) {
+            roots.previous_high_water = prior.high_water;
+            roots.previous_mode = prior.mode;
+        }
+        require(append(paged::encode_root_set(target, roots)) == root,
+                "pure mixed-version segment graph publishes one checked root");
+        success(file->commit(target, pages));
+        epoch = take(file->pin_root_epoch());
+        require(!open().constructed_range(range, lanes),
+                "the new pure placement earns its own observed proof");
+        learn();
+    }
+    const auto witness = open();
+    const auto window = witness.constructed_range(range, lanes);
+    const auto expected = Cursor::ConstructedRange{static_cast<std::size_t>(count), 253, 260};
+    require(window && *window == expected,
+            "the exact epoch observation admits a range crossing distinct row versions");
+    const auto rows = witness.read_constructed_range(range, expected, lanes);
+    require(rows && rows->size() == 7 && rows->width == 2,
+            "each directly reached selected locator validates its own immutable version");
+    for (std::size_t index = 0; index < rows->size(); ++index) {
+        const auto id = range.lower + static_cast<std::int64_t>(index);
+        require(rows->row(index).front() == id && rows->row(index).back() == id % 8,
+                "mixed-version selected rows keep their signed primary identity and exact payload");
+    }
+}
+
 /// A compact cursor keeps the original row authority and charges all source cells.
 void projected_dense_cursor() {
     Fixture fixture;
@@ -3176,6 +3499,9 @@ void indexed_row_read() {
 /// Runs bounded catalog traversal, typed row and malformed-link witnesses.
 int main() try {
     projected_dense_cursor();
+    observed_projected_range_limits();
+    observed_dense_row_versions(false);
+    observed_dense_row_versions(true);
     inline_text_cursor();
     local_and_persisted();
     verify_text_primary_gaps();

@@ -33,6 +33,7 @@ struct PagedDmlPoint {
     std::uint64_t row_id;
     std::size_t ordinal;
     std::optional<std::array<std::int64_t, 2>> pair_key{};
+    std::optional<std::array<std::int64_t, 2>> pair_successor{};
 };
 
 struct PagedDmlResult {

@@ -82,13 +82,17 @@ physical V3 index in its declared member order. Representation 3 uses
 tag 13 and degree 2 with 16-byte keys, 582 leaf entries or 452 branch
 entries per page. Complete logical replacements construct the tree together
 with the row directory. An ordered row-backed DELETE can preserve survivor
-records. A checked physical placement change can retain the qualified root.
-Simple exact equality probes resolve both member values against the live
-row, and absence is verified through the row directory. Legacy compound
-keys without a root and other compound domains retain their ordinary
-checked constraint path. Pair prefix/range probes, incremental pair
-path-copying and secondary-index DDL remain open.
+records and an eligible selected UPDATE can copy the row and index paths
+while retaining the original RowId. A checked physical placement change can
+retain the qualified root. Simple exact equality probes resolve both member
+values against the live row. Exact construction or independently checked
+checkpoint evidence can establish a pair absence under its particular
+registered owner. A lazy reopened owner requires independent confirmation.
+Other compound domains retain their ordinary checked constraint path.
+Pair prefix/range probes, general typed sparse compound histories and
+secondary-index DDL remain open.
 [BIGINT pair index](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0095-v3-bigint-pair-primary-index.md).
+[Pair publication witness](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0101-v3-pair-publication-witness.md).
 
 ## Write and recovery outcomes
 
@@ -153,16 +157,21 @@ digest. Recovery repairs anchors and retires the sidecar without rewriting
 the durable tail. Both ordinary redo and the optional large profile preserve
 the same ordinary acknowledged home-installation boundary.
 [Fresh-tail intent model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-tail-intent.md).
-The optional metadata-only COW intent admits a strictly fresh extension
+The metadata-only COW intent admits a strictly fresh extension
 with a checked 160-byte WAL record. The complete virtual full-frame digest
 and original logical WAL quota still apply. It requests WAL, main and WAL
 full synchronization; the main barrier covers the complete fresh tail and
 new parity anchor. The exact independently checked base permits provisional
 rollback or complete target recovery while the marker survives. Retirement
-is required before acknowledgement. A bounded group of overlapping disjoint
-exact-hit updates may share the same target generation and durable publication.
+is required before acknowledgement in the immediate-retirement profile.
+Public SQL enables large fresh-tail admission at 4,096 logical frames by
+default, preserving the explicit COW and ordinary controls. A private staging
+owner can be released after its last checked physical use. A bounded group of
+disjoint primary predicate histories may share the same target generation and
+durable publication. Structural erasure groups are admitted on one table.
 [COW intent model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-cow-intent.md).
 [Group commit model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-group-commit.md).
+[Consuming staged publication](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-consuming-staged-publication.md).
 The file gate can be released during a prepared fresh-tail transfer or the
 specifically admitted predecessor-RootSet reuse. The writer mutex and checked
 image ownership remain held. Readers of protected roots use independent

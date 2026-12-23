@@ -1,0 +1,21 @@
+CLI binary: /private/var/tmp/glifistore-erasure.OJf4oJ/prior-build/glifistore
+CLI SHA256: 72f33eb2ea7f5f9e1d099f7c447bbead5317036472209ed343d1db7fc6f364b7
+Exact prior CLI 88e0d233f87a8a6aced32d72fda8927cdc5b089a, fresh scratch file.
+Reproduction input (one statement per line):
+CREATE TABLE pairs (a BIGINT NOT NULL,b BIGINT NOT NULL,payload TEXT,PRIMARY KEY(b,a)) STORAGE HYBRID
+INSERT INTO pairs VALUES (0,1,'first'),(1,1,'removed'),(0,2,'third'),(1,2,'fourth')
+.consolidate
+SELECT b,a,payload FROM pairs ORDER BY b,a
+DELETE FROM pairs WHERE a=1 AND b=1
+SELECT b,a,payload FROM pairs ORDER BY b,a
+.quit
+
+prior exit 1
+stdout
+1	0	first
+1	1	removed
+2	0	third
+2	1	fourth
+
+stderr
+paged consolidated prefix exceeds its live rows at 0

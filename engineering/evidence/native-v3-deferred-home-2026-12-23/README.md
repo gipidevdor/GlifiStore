@@ -42,11 +42,15 @@ entrambi i manifesti, come documentato dalla [verifica di ricostruzione](source-
   percorsi qualificati. Il percorso completo copre le geometrie incompatibili.
   TEXT e REAL rimangono nel layout a righe per questo affinamento.
 
+## Archivio delle misure
+
+La campagna storica completa è conservata nella [revisione Git immutabile](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/README.md) `88e0d233f87a8a6aced32d72fda8927cdc5b089a`. I nove file di osservazioni e statistiche sono recuperabili da quel commit. I rapporti, i sorgenti dei probe, i comandi e le evidenze di correttezza rimangono in questo checkout.
+
 ## Campagne accettate
 
-[Rapporto completo](results.md) — 355 osservazioni ordinarie su 25 profili,
-3.386 statistiche ricalcolate, 200 osservazioni [writer e checkpoint](multi-table-results.md),
-24 [gruppi misti](mixed-results.md), 27 [indici primari composti](pair-results.md).
+[Rapporto completo](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/results.md) — 355 osservazioni ordinarie su 25 profili,
+3.386 statistiche ricalcolate, 200 osservazioni [writer e checkpoint](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md),
+24 [gruppi misti](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md), 27 [indici primari composti](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/pair-results.md).
 Totale **606 osservazioni accettate** con verifica dei risultati e riapertura
 quando prevista, eseguite in sequenza sullo stesso host Apple M4 arm64, 16 GiB,
 macOS 27.3.1 (26C91), APFS. I binari e gli archivi dei tre controlli dedicati

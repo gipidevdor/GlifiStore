@@ -1,0 +1,117 @@
+Test project /private/var/tmp/glifistore-erasure.OJf4oJ/race-build
+      Start 130: native_format
+ 1/51 Test #130: native_format .........................   Passed    4.45 sec
+      Start   1: darwin_scheduling
+ 2/51 Test   #1: darwin_scheduling .....................   Passed    2.22 sec
+      Start   7: engine
+ 3/51 Test   #7: engine ................................   Passed   54.14 sec
+      Start   8: relational_integration
+ 4/51 Test   #8: relational_integration ................   Passed    8.75 sec
+      Start   9: catalog
+ 5/51 Test   #9: catalog ...............................   Passed    1.37 sec
+      Start  10: concurrency
+ 6/51 Test  #10: concurrency ...........................   Passed    0.43 sec
+      Start  11: publication
+ 7/51 Test  #11: publication ...........................   Passed    0.52 sec
+      Start  12: parallel
+ 8/51 Test  #12: parallel ..............................   Passed    6.18 sec
+      Start  16: adaptive_execution
+ 9/51 Test  #16: adaptive_execution ....................   Passed    8.53 sec
+      Start  17: paged_execution
+10/51 Test  #17: paged_execution .......................   Passed   32.26 sec
+      Start  18: paged_filtered_sum
+11/51 Test  #18: paged_filtered_sum ....................   Passed   41.17 sec
+      Start  19: paged_join_parity
+12/51 Test  #19: paged_join_parity .....................   Passed   22.82 sec
+      Start  20: paged_compound_keys
+13/51 Test  #20: paged_compound_keys ...................   Passed   17.69 sec
+      Start  21: paged_resident_join_spill
+14/51 Test  #21: paged_resident_join_spill .............   Passed   35.07 sec
+      Start  22: paged_resident_join_partial
+15/51 Test  #22: paged_resident_join_partial ...........   Passed   31.58 sec
+      Start  23: paged_resident_join_resident
+16/51 Test  #23: paged_resident_join_resident ..........   Passed   29.94 sec
+      Start  24: paged_resident_join_spill_work
+17/51 Test  #24: paged_resident_join_spill_work ........   Passed   16.04 sec
+      Start  25: paged_resident_join_resident_work
+18/51 Test  #25: paged_resident_join_resident_work .....   Passed    7.22 sec
+      Start  26: paged_compound_on
+19/51 Test  #26: paged_compound_on .....................   Passed   46.34 sec
+      Start  27: paged_join_coordinates
+20/51 Test  #27: paged_join_coordinates ................   Passed   32.81 sec
+      Start  28: paged_ranking_coordinates
+21/51 Test  #28: paged_ranking_coordinates .............   Passed   38.40 sec
+      Start  29: paged_group_coordinates
+22/51 Test  #29: paged_group_coordinates ...............   Passed   47.23 sec
+      Start  30: paged_membership_coordinates
+23/51 Test  #30: paged_membership_coordinates ..........   Passed   19.53 sec
+      Start  31: v3_public_database
+24/51 Test  #31: v3_public_database ....................   Passed   35.06 sec
+      Start  32: v3_metadata_only_erasure
+25/51 Test  #32: v3_metadata_only_erasure ..............   Passed    0.17 sec
+      Start  35: paged_epoch
+26/51 Test  #35: paged_epoch ...........................   Passed    0.20 sec
+      Start  36: paged_rows
+27/51 Test  #36: paged_rows ............................   Passed    0.86 sec
+      Start  37: paged_row_cursor
+28/51 Test  #37: paged_row_cursor ......................   Passed    0.32 sec
+      Start  44: paged_primary_index
+29/51 Test  #44: paged_primary_index ...................   Passed    3.59 sec
+      Start  46: paged_storage
+30/51 Test  #46: paged_storage .........................   Passed   14.91 sec
+      Start  47: paged_catalog_reader
+31/51 Test  #47: paged_catalog_reader ..................   Passed   10.13 sec
+      Start  49: paged_catalog_writer
+32/51 Test  #49: paged_catalog_writer ..................   Passed   39.97 sec
+      Start  51: paged_incremental_column_groups
+33/51 Test  #51: paged_incremental_column_groups .......   Passed   24.07 sec
+      Start  52: paged_incremental_mixed_groups
+34/51 Test  #52: paged_incremental_mixed_groups ........   Passed   19.22 sec
+      Start  53: paged_incremental_geometry_fallback
+35/51 Test  #53: paged_incremental_geometry_fallback ...   Passed   19.79 sec
+      Start  54: paged_incremental_nullable_groups
+36/51 Test  #54: paged_incremental_nullable_groups .....   Passed    8.17 sec
+      Start  55: paged_counted_directory_rank
+37/51 Test  #55: paged_counted_directory_rank ..........   Passed    1.15 sec
+      Start  56: paged_pair_publication
+38/51 Test  #56: paged_pair_publication ................   Passed   17.93 sec
+      Start  71: concurrent_writer
+39/51 Test  #71: concurrent_writer .....................   Passed    5.41 sec
+      Start  73: consolidation_interleaving
+40/51 Test  #73: consolidation_interleaving ............   Passed    5.35 sec
+      Start  74: durable_read_overlap
+41/51 Test  #74: durable_read_overlap ..................   Passed    9.77 sec
+      Start  75: group_commit
+42/51 Test  #75: group_commit ..........................   Passed   13.49 sec
+      Start 107: reference_delta_read
+43/51 Test #107: reference_delta_read ..................   Passed    0.78 sec
+      Start 108: reference_delta_mixed
+44/51 Test #108: reference_delta_mixed .................   Passed    0.21 sec
+      Start 109: reference_delta_recovery
+45/51 Test #109: reference_delta_recovery ..............   Passed    0.28 sec
+      Start 114: reference_consolidated_read
+46/51 Test #114: reference_consolidated_read ...........   Passed    0.18 sec
+      Start 115: reference_consolidated_mixed
+47/51 Test #115: reference_consolidated_mixed ..........   Passed    0.25 sec
+      Start 116: reference_consolidated_recovery
+48/51 Test #116: reference_consolidated_recovery .......   Passed    0.33 sec
+      Start 121: reference_reference_read
+49/51 Test #121: reference_reference_read ..............   Passed    0.12 sec
+      Start 122: reference_reference_mixed
+50/51 Test #122: reference_reference_mixed .............   Passed    0.13 sec
+      Start 123: reference_reference_recovery
+51/51 Test #123: reference_reference_recovery ..........   Passed    0.22 sec
+
+100% tests passed out of 51
+
+Label Time Summary:
+comparison     =   2.50 sec*proc (9 tests)
+concurrency    = 732.32 sec*proc (50 tests)
+fault          =  23.27 sec*proc (2 tests)
+integration    =  78.02 sec*proc (7 tests)
+quick          = 705.65 sec*proc (39 tests)
+storage        = 642.26 sec*proc (32 tests)
+tooling        =   9.18 sec*proc (11 tests)
+unit           =   1.37 sec*proc (1 test)
+
+Total Test time (real) = 736.85 sec

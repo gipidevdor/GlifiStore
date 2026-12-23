@@ -1249,7 +1249,9 @@ void checked_dense_construction(const std::filesystem::path& directory, StorageM
         require(selected && selected->size() == expected.end - expected.begin,
                 "the selected rows cross checked leaf or segment boundaries");
         for (std::size_t ordinal = expected.begin; ordinal < expected.end; ++ordinal) {
-            require((*selected)[ordinal - expected.begin].values == values(ordinal).values,
+            require(std::ranges::equal(selected->row(ordinal - expected.begin), values(ordinal).values, {},
+                                       std::identity{},
+                                       [](const Value& cell) { return std::get<std::int64_t>(cell); }),
                     "direct coordinates return exact signed cells in encounter order");
         }
         const detail::PagedTableCursor::DenseBigintRange denser{
@@ -1266,7 +1268,7 @@ void checked_dense_construction(const std::filesystem::path& directory, StorageM
         require(empty && empty->live == count && empty->begin == empty->end,
                 "an empty interval retains the complete live count");
         const auto empty_rows = direct.read_constructed_range(outside, *empty);
-        require(empty_rows && empty_rows->empty(), "the disjoint construction interval has no data rows");
+        require(empty_rows && empty_rows->size() == 0, "the disjoint construction interval has no data rows");
         const auto ordinary = take(direct.next());
         require(ordinary && ordinary->values == values(0).values,
                 "speculation leaves the original checked cursor fresh");
@@ -1376,7 +1378,9 @@ void checked_dense_construction(const std::filesystem::path& directory, StorageM
     require(learned_rows && learned_rows->size() == expected.end - expected.begin,
             "learned coordinates seek across the checked boundary");
     for (std::size_t ordinal = expected.begin; ordinal < expected.end; ++ordinal) {
-        require((*learned_rows)[ordinal - expected.begin].values == values(ordinal).values,
+        require(std::ranges::equal(learned_rows->row(ordinal - expected.begin), values(ordinal).values, {},
+                                   std::identity{},
+                                   [](const Value& cell) { return std::get<std::int64_t>(cell); }),
                 "a different learned interval returns the exact selected cells");
     }
     auto fewer_visits = exact_limits;
@@ -1389,6 +1393,73 @@ void checked_dense_construction(const std::filesystem::path& directory, StorageM
         require(!restricted.constructed_range(range),
                 "an observed extent needs the retained full-scan allowances");
     }
+
+    // The projected observation has independent authority from the previous full-range scan.
+    detail::PagedTableBindingCache projected_bindings;
+    constexpr std::array<std::size_t, 2> lanes{1, 2};
+    constexpr std::array<std::size_t, 1> key_lane{1};
+    constexpr std::array<std::size_t, 2> uncovered{0, 1};
+    const auto fresh_projection = [&](const detail::PagedTableReadLimits& limits =
+                                          detail::PagedTableReadLimits{}) {
+        return take(detail::PagedTableCursor::open(reopened, "dense", *file, limits, &projected_bindings));
+    };
+    const auto observe = [&](detail::PagedTableCursor& cursor) {
+        success(cursor.prepare_projected_bigints(
+            lanes, detail::PagedTableCursor::BigintProjection::include_row_records));
+        cursor.observe_projected_bigint_order(1);
+    };
+    {
+        auto partial_projection = fresh_projection(exact_limits);
+        observe(partial_projection);
+        require(take(partial_projection.next_projected_bigints()).has_value(),
+                "one projected row cannot establish a full source extent");
+    }
+    require(!fresh_projection().constructed_range(range, lanes),
+            "an incomplete projected scan publishes no reusable coordinates");
+    auto projected_learner = fresh_projection(exact_limits);
+    observe(projected_learner);
+    Row projected_row;
+    std::size_t projected_count = 0;
+    while (take(projected_learner.next_projected_bigints_into(projected_row))) {
+        require(projected_row.values ==
+                    std::vector<Value>{Value{first_key + static_cast<std::int64_t>(projected_count)},
+                                       Value{std::numeric_limits<std::int64_t>::max()}},
+                "the ordinary projected learner checks only its admitted original lanes");
+        ++projected_count;
+    }
+    require(projected_count == count, "the projected learner reaches the complete checked source end");
+    const auto projected_proof = fresh_projection(exact_limits);
+    require(projected_proof.constructed_range(range, lanes) == expected &&
+                projected_proof.constructed_range(range, key_lane) == expected &&
+                !projected_proof.constructed_range(range, uncovered) &&
+                !projected_proof.constructed_range(range),
+            "the observed interval admits exactly its covered projections, including a subset");
+    require(!projected_proof.read_constructed_range(range, expected, uncovered),
+            "direct reading cannot widen the witnessed projected lanes");
+    const auto projected_cells = projected_proof.read_constructed_range(range, expected, lanes);
+    const auto key_cells = projected_proof.read_constructed_range(range, expected, key_lane);
+    require(projected_cells && projected_cells->width == lanes.size() && projected_cells->size() == 2 &&
+                key_cells && key_cells->width == 1 && key_cells->size() == 2,
+            "compact selected rectangles retain exact covered lane counts");
+    for (std::size_t ordinal = expected.begin; ordinal < expected.end; ++ordinal) {
+        const auto cells = projected_cells->row(ordinal - expected.begin);
+        require(cells.front() == first_key + static_cast<std::int64_t>(ordinal) &&
+                    cells.back() == std::numeric_limits<std::int64_t>::max() &&
+                    key_cells->row(ordinal - expected.begin).front() == cells.front(),
+                "each selected rectangle retains the exact original ordinal and primary witness");
+    }
+    auto prepared_proof = fresh_projection(exact_limits);
+    observe(prepared_proof);
+    require(prepared_proof.constructed_range(range) == expected &&
+                !prepared_proof.constructed_range(range, key_lane),
+            "an already prepared cursor retains its exact projected lane set");
+    require(prepared_proof.read_constructed_range(range, expected).has_value() &&
+                take(prepared_proof.next_projected_bigints_into(projected_row)) &&
+                projected_row.values.front() == Value{first_key},
+            "successful speculation leaves the ordinary prepared cursor fresh");
+    require(!fresh_projection(fewer_visits).constructed_range(range, lanes) &&
+                !fresh_projection(fewer_bytes).constructed_range(range, lanes),
+            "a projected observation still admits the incumbent complete source allowances");
 
     write.private_rows = &gap;
     const auto changed = take(detail::plan_paged_table_replacements(*file, *reopened, std::span{&write, 1}));
@@ -1411,6 +1482,11 @@ void checked_dense_construction(const std::filesystem::path& directory, StorageM
     const auto still_gapped = take(detail::PagedTableCursor::open(successor, "dense", *file, {}, &bindings));
     require(!still_gapped.constructed_range(range),
             "observing a complete monotone gap cannot prove dense identity");
+    const auto projected_successor =
+        take(detail::PagedTableCursor::open(successor, "dense", *file, {}, &projected_bindings));
+    require(!projected_successor.constructed_range(range, lanes) &&
+                fresh_projection(exact_limits).constructed_range(range, lanes) == expected,
+            "changed and pinned owners keep separate projected observations");
 }
 
 /// A durable hybrid root uses segment locations and packed delta records in encounter order.
@@ -2472,12 +2548,42 @@ void pair_delete_path_copy_sql(const std::filesystem::path& directory) {
         const auto direct = std::filesystem::file_size(path);
         require(direct - prior <= 9 * paged::kPageBytes,
                 "ordered direct DELETE copies a bounded fresh directory and pair path");
+        auto unchanged_key = take(db.begin_transaction());
+        require(take(unchanged_key.execute("UPDATE pairs SET payload=payload+1 WHERE a=2 AND b=100"))
+                        .affected_rows == 1,
+                "a selected pair UPDATE retains its original key");
+        success(unchanged_key.commit());
+        const auto unchanged = std::filesystem::file_size(path);
+        require(unchanged - direct <= 8 * paged::kPageBytes,
+                "same-key pair UPDATE copies the record and directory without rebuilding its index");
+        auto changed_key = take(db.begin_transaction());
+        require(
+            take(changed_key.execute("UPDATE pairs SET b=190,a=-1,payload=payload+10000 WHERE a=8 AND b=60"))
+                    .affected_rows == 1,
+            "a selected pair UPDATE changes the key across distant leaf ranges");
+        success(changed_key.commit());
+        const auto changed = std::filesystem::file_size(path);
+        require(changed - unchanged <= 12 * paged::kPageBytes,
+                "key-changing pair UPDATE publishes only the row and two checked index paths");
+        auto duplicate = take(db.begin_transaction());
+        rejects(duplicate.execute("UPDATE pairs SET a=0 WHERE a=-1 AND b=190"), ErrorCode::constraint,
+                "ordinary pair uniqueness rejects a duplicate before its copied path can publish");
+        duplicate.rollback();
+        require(std::filesystem::file_size(path) == changed &&
+                    take(db.query("SELECT payload FROM pairs WHERE a=8 AND b=60")).rows.empty() &&
+                    take(db.query("SELECT payload FROM pairs WHERE a=-1 AND b=190")).rows.front().values ==
+                        std::vector<Value>{Value{std::int64_t{10608}}} &&
+                    take(pinned.query("SELECT payload FROM pairs WHERE a=8 AND b=60")).rows.front().values ==
+                        std::vector<Value>{Value{std::int64_t{608}}} &&
+                    take(pinned.query("SELECT payload FROM pairs WHERE a=2 AND b=100")).rows.front().values ==
+                        std::vector<Value>{Value{std::int64_t{1002}}},
+                "duplicate rollback and pinned original pair mappings retain the exact images");
         auto mutation = take(db.begin_transaction());
         require(take(mutation.execute("DELETE FROM pairs WHERE a=1 AND b=120")).affected_rows == 1,
                 "explicit pair erase removes its selected row");
         success(mutation.commit());
-        require(std::filesystem::file_size(path) - direct <= 9 * paged::kPageBytes,
-                "explicit DELETE publishes only the bounded copied paths");
+        require(std::filesystem::file_size(path) - changed <= 9 * paged::kPageBytes,
+                "explicit DELETE publishes only the bounded copied paths after pair updates");
         require(take(db.query("SELECT payload FROM pairs WHERE a=0 AND b=60")).rows.empty() &&
                     take(db.query("SELECT payload FROM pairs WHERE a=1 AND b=120")).rows.empty(),
                 "both exact pair slots are absent from the successor");
@@ -2497,13 +2603,193 @@ void pair_delete_path_copy_sql(const std::filesystem::path& directory) {
     const auto reopened = take(Database::open(path));
     const auto rows = take(reopened.query("SELECT b,a,payload FROM pairs ORDER BY b,a"));
     require(rows.rows.size() == count - 2, "pair delete oracle has exact survivor cardinality");
-    std::size_t ordinal = 0;
+    std::vector<std::array<std::int64_t, 3>> expected;
+    expected.reserve(static_cast<std::size_t>(count - 2));
     for (std::int64_t i = 0; i < count; ++i) {
-        if (i != 600 && i != 1201) {
-            require(rows.rows[ordinal++].values == std::vector<Value>{Value{i / 10}, Value{i % 10}, Value{i}},
-                    "every nonselected pair retains its original payload");
+        if (i == 600 || i == 1201) {
+            continue;
+        }
+        if (i == 608) {
+            expected.push_back({190, -1, 10608});
+        } else {
+            expected.push_back({i / 10, i % 10, i + static_cast<std::int64_t>(i == 1002)});
         }
     }
+    std::ranges::sort(expected);
+    for (std::size_t ordinal = 0; ordinal < expected.size(); ++ordinal) {
+        const auto& row = expected[ordinal];
+        require(rows.rows[ordinal].values == std::vector<Value>{Value{row[0]}, Value{row[1]}, Value{row[2]}},
+                "the complete pair oracle retains every unrelated tuple and selected replacement");
+    }
+}
+
+/// A metadata-only prefix cannot remain attached to the row-backed survivor after erasure.
+void pair_erase_after_metadata_consolidation(const std::filesystem::path& directory) {
+    const auto path = directory / "pair-metadata-erase.gsdb";
+    constexpr auto select = "SELECT b,a,payload FROM pairs ORDER BY b,a";
+    const std::vector<Row> original{
+        {{Value{1}, Value{0}, Value{std::string{"first"}}}},
+        {{Value{1}, Value{1}, Value{std::string{"removed"}}}},
+        {{Value{2}, Value{0}, Value{std::string{"third"}}}},
+        {{Value{2}, Value{1}, Value{std::string{"fourth"}}}},
+    };
+    auto expected = original;
+    expected.erase(expected.begin() + 1);
+    const auto check = [](const QueryResult& result, std::span<const Row> rows) {
+        require(std::ranges::equal(result.rows, rows, {}, &Row::values, &Row::values),
+                "metadata-only pair mutation preserves every expected tuple and payload");
+    };
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1, .enable_paged_consolidation = true}));
+        take(db.execute("CREATE TABLE pairs (a BIGINT NOT NULL,b BIGINT NOT NULL,payload TEXT,"
+                        "PRIMARY KEY(b,a)) STORAGE HYBRID"));
+        take(db.execute("INSERT INTO pairs VALUES (0,1,'first'),(1,1,'removed'),"
+                        "(0,2,'third'),(1,2,'fourth')"));
+        success(db.consolidate());
+        check(take(db.query(select)), original);
+    }
+    const auto descriptor = [&] {
+        const auto file = take(paged::File::open(path));
+        return take(detail::read_paged_catalog_metadata(*file)).tables.front().table;
+    };
+    const auto before = descriptor();
+    require(before.segment_manifest.is_null() && before.consolidated_rows == original.size(),
+            "the mixed pair table starts with an actual metadata-only consolidated prefix");
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1, .enable_paged_consolidation = true}));
+        auto pinned = take(db.begin_transaction());
+        require(take(db.execute("DELETE FROM pairs WHERE a=1 AND b=1")).affected_rows == 1,
+                "the direct DELETE removes exactly one indexed pair from the logical prefix");
+        check(take(db.query(select)), expected);
+        check(take(pinned.query(select)), original);
+    }
+    const auto erased = descriptor();
+    require(erased.consolidated_rows == 0 && erased.segment_manifest.is_null() &&
+                erased.row_id_high_water == before.row_id_high_water &&
+                erased.data_revision() > before.data_revision(),
+            "direct pair erasure clears the logical prefix and preserves stable identity authority");
+    {
+        const auto file = take(paged::File::open(path));
+        const auto census = take(detail::read_paged_catalog(*file));
+        require(census.live_rows == expected.size() && census.primary_keys == expected.size() &&
+                    census.tombstones == 1,
+                "the reopened catalog verifies the bounded pair path, removed identity and index relation");
+        const auto recovered = take(detail::recover_paged_catalog(*file));
+        const auto& ids = recovered.tables.at("pairs").row_ids;
+        require(ids.size() == 3 && ids.id_at(0) == 1 && ids.id_at(1) == 3 && ids.id_at(2) == 4,
+                "the pair erasure leaves every surviving RowId unchanged");
+    }
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1, .enable_paged_consolidation = true}));
+        success(db.consolidate());
+        auto update = take(db.begin_transaction());
+        require(
+            take(update.execute("UPDATE pairs SET a=-1,payload='changed' WHERE a=0 AND b=2")).affected_rows ==
+                1,
+            "the ordinary pair UPDATE reaches the metadata-only predecessor");
+        success(update.commit());
+        expected[1].values[1] = Value{-1};
+        expected[1].values[2] = Value{std::string{"changed"}};
+        check(take(db.query(select)), expected);
+    }
+    require(descriptor().consolidated_rows == 0, "metadata-only pair UPDATE also clears the old prefix");
+    const auto reopened = take(Database::open(path));
+    check(take(reopened.query(select)), expected);
+}
+
+/// Complete canonical pair construction authority stays bound to its acknowledged epoch and budget.
+void checked_pair_construction(const std::filesystem::path& directory) {
+    constexpr std::size_t count = 16;
+    const auto path = directory / "pair-construction.gsdb";
+    const std::array columns{Column{"a", SqlType::bigint, false, false},
+                             Column{"b", SqlType::bigint, false, false},
+                             Column{"payload", SqlType::bigint, false, false}};
+    constexpr std::array<std::size_t, 2> keys{1, 0};
+    detail::PagedTableBuffer rows(columns.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        success(rows.append(i + 1, Row{{static_cast<std::int64_t>(i), std::int64_t{4}, std::int64_t{42}}}));
+    }
+    detail::PagedTableBindingCache bindings;
+    constexpr paged::BigintPairKey missing{4, -1};
+    const detail::PagedTableWrite write{
+        .name = "pairs",
+        .columns = columns,
+        .primary_key_columns = keys,
+        .storage = StorageMode::row,
+        .row_id_high_water = count,
+        .consolidated_rows = 0,
+        .row_count = count,
+        .read = {},
+        .read_key_ordinal = [](std::size_t ordinal) -> Result<std::size_t> { return ordinal; },
+        .private_rows = &rows};
+    {
+        const auto file = take(paged::File::open_or_create(path, kDatabase));
+        const auto base = take(file->pin_root_epoch());
+        const auto plan = take(detail::plan_paged_table_replacements(*file, *base, std::span{&write, 1}));
+        require(plan.pair_constructions().front() && plan.pair_constructions().front()->rows == count &&
+                    plan.pair_constructions().front()->inline_bigints,
+                "complete immutable private pair construction certifies every live tuple and inline record");
+        success(detail::publish_paged_catalog(*file, plan, &bindings));
+        const auto owner = take(file->pin_root_epoch());
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file, *owner, {}));
+        const auto& descriptor = metadata.tables.front().table;
+        auto source = take(detail::PagedTableCursor::open(owner, "pairs", *file, {}, &bindings));
+        require(source.has_checked_pair_construction(descriptor, count) &&
+                    !source.has_checked_pair_construction(descriptor, count + 1),
+                "the exact descriptor and row count determine pair construction authority");
+        auto altered = descriptor;
+        ++altered.row_id_high_water;
+        require(!source.has_checked_pair_construction(altered, count),
+                "an unrelated descriptor cannot borrow the pair construction");
+        require(!take(std::move(source).find_bigint_pair_terminal(missing)),
+                "a certified terminal pair miss returns the checked empty relation");
+        detail::PagedTableBindingCache lane;
+        lane.inherit_constructions(bindings);
+        auto inherited = take(detail::PagedTableCursor::open(owner, "pairs", *file, {}, &lane));
+        require(inherited.has_checked_pair_construction(descriptor, count),
+                "an independent reader lane shares only the acknowledged immutable pair proof");
+        const auto compare = [&](detail::PagedTableReadLimits limits) {
+            auto run = [&](detail::PagedTableBindingCache* cache) -> Result<std::optional<Row>> {
+                auto cursor = detail::PagedTableCursor::open(owner, "pairs", *file, limits, cache);
+                if (!cursor) {
+                    return std::unexpected(std::move(cursor.error()));
+                }
+                if (cache) {
+                    return std::move(*cursor).find_bigint_pair_terminal(missing);
+                }
+                return cursor->find_bigint_pair(missing);
+            };
+            const auto checked = run(nullptr);
+            const auto optimized = run(&lane);
+            require(checked.has_value() == optimized.has_value(), "terminal pair proof preserves admission");
+            if (checked) {
+                require(!*checked && !*optimized, "ordinary and terminal native pair misses agree");
+            } else {
+                require(checked.error().code == optimized.error().code &&
+                            checked.error().message == optimized.error().message,
+                        "tight pair budgets preserve the original first failure");
+            }
+        };
+        compare({.max_row_visits = count - 1});
+        compare({.row_bytes = 26});
+        for (std::uint64_t pages = 0; pages <= 12; ++pages) {
+            compare({.max_page_reads = pages});
+        }
+        auto replayable = take(detail::PagedTableCursor::open(owner, "pairs", *file, {}, &bindings));
+        require(!take(replayable.find_bigint_pair(missing)),
+                "ordinary pair cursor retains its exact traversal");
+        success(replayable.rewind());
+        require(take(replayable.count()) == count, "ordinary pair cursor remains replayable");
+    }
+    const auto reopened = take(paged::File::open(path));
+    const auto owner = take(reopened->pin_root_epoch());
+    const auto metadata = take(detail::read_paged_catalog_metadata(*reopened, *owner, {}));
+    auto unproved = take(
+        detail::PagedTableCursor::open(owner, "pairs", *reopened, {.max_row_visits = count - 1}, &bindings));
+    require(!unproved.has_checked_pair_construction(metadata.tables.front().table, count),
+            "reopened file owner cannot borrow a previous construction witness");
+    rejects(std::move(unproved).find_bigint_pair_terminal(missing), ErrorCode::limit,
+            "a reopened owner confirms its unproved first miss under the actual visit budget");
 }
 
 } // namespace
@@ -2525,6 +2811,11 @@ int main(int argc, char** argv) try {
             incremental_coordinate_groups(scratch.path(), false);
         } else if (profile == "--incremental-nullable-groups") {
             incremental_coordinate_groups(scratch.path(), true, true);
+        } else if (profile == "--pair-publication") {
+            bigint_pair_index_through_sql(scratch.path());
+            pair_delete_path_copy_sql(scratch.path());
+            pair_erase_after_metadata_consolidation(scratch.path());
+            checked_pair_construction(scratch.path());
         } else {
             throw std::runtime_error("unknown paged catalog writer test profile");
         }
@@ -2543,8 +2834,6 @@ int main(int argc, char** argv) try {
     erase_and_reopen(scratch.path());
     erase_at_full_name_probe_budget(scratch.path());
     stage_sql_successors(scratch.path());
-    bigint_pair_index_through_sql(scratch.path());
-    pair_delete_path_copy_sql(scratch.path());
     raw_consolidation_exact_content(scratch.path());
     erase_through_public_sql(scratch.path());
     packed_directory_runs(scratch.path());

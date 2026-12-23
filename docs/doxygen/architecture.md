@@ -234,13 +234,17 @@ the new physical root preserves the older reader's pinned generation.
 
 ### V3 file preparation
 
-The optional `enable_cow_commit` mode admits a newly allocated contiguous
+The `enable_cow_commit` mode admits a newly allocated contiguous
 tail and writes a 160-byte metadata intent instead of materializing its
 complete page images in the WAL. The intent binds both roots and the virtual
 ordered frame checksum. The pager synchronizes the marker, the main-file
 target and marker retirement in order. Checked recovery validates the
-target or restores its exact predecessor before exposing a root.
+target or restores its exact predecessor before exposing a root. Public SQL
+also enables the checked large fresh-tail policy at 4,096 logical frames.
+The private staging owner can be released after its last checked physical
+use, preserving the established synchronization and recovery sequence.
 [COW intent model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-cow-intent.md)
+[Consuming staged publication](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-consuming-staged-publication.md)
 
 The commit planner prepares a new V3 root and shares the durable pages of
 untouched tables. An eligible single-row UPDATE by unary BIGINT primary key

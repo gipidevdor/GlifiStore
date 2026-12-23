@@ -239,6 +239,10 @@ struct DatabaseOptions {
     bool enable_group_commit = false;
     /// Defer home synchronization for bounded fresh redo, or retirement for fully synchronized fallback.
     bool enable_deferred_checkpoint = false;
+    /// Automatically select checked metadata COW for large fresh tails (at least 4096 full frames).
+    /// Disable to retain ordinary bulk redo unless explicit enable_cow_commit requests COW.
+    /// An explicitly selected sealed intent excludes this automatic policy.
+    bool enable_large_cow_commit = true;
 };
 
 /// @brief Move-only reader for a completed SQL statement result.

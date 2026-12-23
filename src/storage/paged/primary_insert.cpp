@@ -23,24 +23,12 @@
 namespace glifistore::storage::paged {
 namespace {
 
-template <typename Key>
-concept FixedIndexKey = std::same_as<Key, std::int64_t> || std::same_as<Key, BigintPairKey>;
-
-template <FixedIndexKey Key>
-using LeafRow =
-    std::conditional_t<std::same_as<Key, BigintPairKey>, BigintPairIndexEntry, BigintPrimaryIndexEntry>;
-
-template <FixedIndexKey Key>
-using IndexChild =
-    std::conditional_t<std::same_as<Key, BigintPairKey>, BigintPairIndexChild, BigintPrimaryIndexChild>;
-
-template <FixedIndexKey Key>
-inline constexpr std::size_t kLeafCapacity =
-    std::same_as<Key, BigintPairKey> ? kMaxBigintPairLeafEntries : kMaxBigintPrimaryIndexLeafEntries;
-
-template <FixedIndexKey Key>
-inline constexpr std::size_t kBranchCapacity =
-    std::same_as<Key, BigintPairKey> ? kMaxBigintPairBranchEntries : kMaxBigintPrimaryIndexBranchEntries;
+using fixed_primary::fixed_key;
+using fixed_primary::FixedIndexKey;
+using fixed_primary::IndexChild;
+using fixed_primary::kBranchCapacity;
+using fixed_primary::kLeafCapacity;
+using fixed_primary::LeafRow;
 
 template <FixedIndexKey Key> struct BranchFrame {
     PageRef ref;
@@ -60,18 +48,6 @@ template <FixedIndexKey Key> struct Replacement {
     IndexChild<Key> left;
     std::optional<IndexChild<Key>> right;
 };
-
-/// Decode the fixed-width key after the node parser checks the binding and extent.
-template <FixedIndexKey Key>
-[[nodiscard]] Key fixed_key(const PrimaryIndexView& node, std::size_t ordinal) noexcept {
-    const auto bytes = node.key(ordinal).inline_bytes;
-    const auto first = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(bytes.first<8>()));
-    if constexpr (std::same_as<Key, BigintPairKey>) {
-        return {first, std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(bytes.subspan<8, 8>()))};
-    } else {
-        return first;
-    }
-}
 
 /// Keep all copied branch links inside the base and reject local aliases.
 template <FixedIndexKey Key>
@@ -209,25 +185,14 @@ template <FixedIndexKey Key> class ImageWriter {
 
     [[nodiscard]] Result<IndexChild<Key>> leaf(std::span<const LeafRow<Key>> rows) {
         const auto ref = next();
-        if constexpr (std::same_as<Key, BigintPairKey>) {
-            return retain(encode_bigint_pair_index_leaf(ref, identity_, binding_, rows), rows.front().key,
-                          ref);
-        } else {
-            return retain(encode_bigint_primary_index_leaf(ref, identity_, binding_, rows), rows.front().key,
-                          ref);
-        }
+        return retain(fixed_primary::encode_leaf<Key>(ref, identity_, binding_, rows), rows.front().key, ref);
     }
 
     [[nodiscard]] Result<IndexChild<Key>> branch(std::uint8_t height,
                                                  std::span<const IndexChild<Key>> children) {
         const auto ref = next();
-        if constexpr (std::same_as<Key, BigintPairKey>) {
-            return retain(encode_bigint_pair_index_branch(ref, identity_, binding_, height, children),
-                          children.front().minimum, ref);
-        } else {
-            return retain(encode_bigint_primary_index_branch(ref, identity_, binding_, height, children),
-                          children.front().minimum, ref);
-        }
+        return retain(fixed_primary::encode_branch<Key>(ref, identity_, binding_, height, children),
+                      children.front().minimum, ref);
     }
 
   private:

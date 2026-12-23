@@ -22,7 +22,7 @@ staging and commit. The scratch bytes use the existing checked page codec.
 | Prepared successor | Arm the durable WAL. Stream frame prefixes and images in order, and write and synchronize the footer. | After this transition errors surface as indeterminate. An incomplete WAL follows the ordinary recovery rules. |
 | Synchronized WAL | Install after-images and the target anchor or anchors admitted by the [alternating durable anchor model](v3-alternating-durable-anchors.md), then retire the WAL. | Publish only the already verified successor epoch. |
 
-The staging source provides immutable images for the entire synchronous
+The borrowed staging source provides immutable images for the entire synchronous
 commit. Validation visits the same images in the same order as the borrowed
 source. It borrows one bounded transfer window at a time, before inspecting
 any image in that window. If a grouped read fails, exact reads resolve the
@@ -127,3 +127,10 @@ Verify exact bytes after equivalent in-memory and staged commits across a
 transfer window, quota rejection and first invalid image precedence, staged
 append retry after a cut, and canonical WAL recovery after an installation
 failure.
+
+The [consuming staged publication](v3-consuming-staged-publication.md) refinement
+introduced by [ADR 0100](../../adr/0100-v3-consuming-staged-publication.md)
+retains all checked source reads and releases the private descriptor and
+resident image payload only after the final completed transfer that uses them.
+The bounded transfer wrapper and any independent replay scratch remain alive
+through synchronous return. The borrowed API retains its original lifetime.

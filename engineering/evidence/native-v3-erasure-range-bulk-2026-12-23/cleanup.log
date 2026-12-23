@@ -1,0 +1,8 @@
+Temporary task directory allocated bytes before cleanup: 7448387584
+Temporary worktree removed: yes
+Temporary task directory removed: yes
+Historical raw and summary files pruned: 9 (1388544 allocated bytes)
+Filesystem available bytes before: 260596654080
+Filesystem available bytes after: 268046987264
+Observed physical available-byte change: 7450333184
+Retained evidence and generated local Doxygen pages preserved.

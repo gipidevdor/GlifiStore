@@ -3515,6 +3515,332 @@ void interrupted_installed_retirement(const Scratch& scratch, const RecoveryFixt
         << "V3 installed retirement witness: WM ordinary/COW, WMM mirrored, WMWM sealed; W checkpoint\n";
 }
 
+/// A consumed staging owner is released exactly after its last synchronous byte use.
+void consuming_staged_publication(const Scratch& scratch, const RecoveryFixture& fixture) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const auto path = scratch.path("consuming-stage");
+    const auto log = wal_path(path);
+    const auto all = large_staged_images(fixture);
+    const auto added = std::span{all}.subspan(fixture.original.size());
+    const auto target = wire_anchor(fixture, kLargeStagedTarget);
+    const auto expected = checkpoint(fixture.identity, kLargeStagedTarget, all);
+    const auto record = redo(fixture.identity, fixture.base, kLargeStagedTarget, added);
+    const auto prepare = [&](const paged::Limits& limits, std::span<const std::byte> base) {
+        write_file(path, base);
+        write_file(log, {});
+        return take(paged::File::open(path, limits));
+    };
+    const auto stage = [&](std::span<const TestImage> images) {
+        auto source = take(paged::StagedPageImages::create(images.size()));
+        success(source.append(images));
+        return source;
+    };
+
+    struct Trace {
+        const std::filesystem::path& path;
+        const std::filesystem::path& log;
+        const paged::StagedPageImages& source;
+        bool intent = false;
+        bool fail_prearm_read = false;
+        bool fail_release_sync = false;
+        bool armed = false;
+        bool fired = false;
+        bool saw_marker = false;
+        bool saw_released = false;
+        bool lifetime_ok = true;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& trace = *static_cast<Trace*>(context);
+            if (event.boundary != before) {
+                return {};
+            }
+            if (event.path.native().ends_with("/payload") && event.operation == read) {
+                trace.lifetime_ok &= trace.source.size() != 0;
+                if (trace.fail_prearm_read && !trace.fired) {
+                    trace.fired = true;
+                    return {fault::Effect::fail_io, 0};
+                }
+            }
+            if (event.path == trace.log && event.operation == write) {
+                trace.armed = true;
+            }
+            if (!trace.armed || event.operation != sync) {
+                return {};
+            }
+            if (trace.intent && event.path == trace.log && !trace.saw_marker) {
+                trace.saw_marker = true;
+                trace.lifetime_ok &= trace.source.size() != 0;
+                return {};
+            }
+            const bool after_source = trace.intent ? event.path == trace.path : event.path == trace.log;
+            if (after_source && !trace.saw_released) {
+                trace.saw_released = true;
+                trace.lifetime_ok &= trace.source.size() == 0;
+                if (trace.fail_release_sync && !trace.fired) {
+                    trace.fired = true;
+                    return {fault::Effect::fail_io, 0};
+                }
+            }
+            return {};
+        }
+    };
+
+    auto file = prepare({}, fixture.base_main());
+    auto source = stage(added);
+    Trace prearm{path, log, source};
+    prearm.fail_prearm_read = true;
+    fault::Observer rejection_observer{&prearm, Trace::observe, true};
+    {
+        const fault::ObserverScope scope(rejection_observer);
+        const auto rejected = file->commit(target, std::move(source));
+        // C.64: consuming commit preserves its owner on a definite pre-arm failure.
+        // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+        require(prearm.fired && !prearm.armed && !rejected && rejected.error().code == ErrorCode::io &&
+                    source.size() == added.size() &&
+                    take(file->anchor()) == wire_anchor(fixture, fixture.base),
+                "consuming pre-arm scratch rejection preserves the exact reusable owner and base");
+        // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    }
+    expect_pair(path, fixture.base_main(), {});
+    auto snapshot = take(file->pin_root_epoch());
+    Trace release{path, log, source};
+    release.fail_release_sync = true;
+    fault::Observer release_observer{&release, Trace::observe, true};
+    {
+        const fault::ObserverScope scope(release_observer);
+        const auto interrupted = file->commit(target, std::move(source));
+        // C.64: after release the consuming commit leaves an empty staged descriptor.
+        // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+        require(release.armed && release.fired && release.saw_released && release.lifetime_ok &&
+                    !interrupted && interrupted.error().code == ErrorCode::indeterminate &&
+                    source.size() == 0,
+                "complete ordinary record releases the consumed scratch before the WAL sync");
+        // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    }
+    expect_file_exact(path, fixture.base_main());
+    expect_file_exact(log, record);
+    snapshot.reset();
+    file.reset();
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == target, "ordinary WAL recovery is independent of the released source");
+    expect_file_exact(path, expected);
+    expect_file_exact(log, {});
+    file.reset();
+
+    // Both borrowed and consuming calls retain their independent contracts when successful.
+    file = prepare({}, fixture.base_main());
+    source = stage(fixture.added);
+    success(file->commit(wire_anchor(fixture, fixture.target), source));
+    require(source.size() == fixture.added.size(), "borrowed staged commit leaves the owner available");
+    file.reset();
+    file = prepare({}, fixture.base_main());
+    Trace small{path, log, source};
+    fault::Observer small_observer{&small, Trace::observe, true};
+    {
+        const fault::ObserverScope scope(small_observer);
+        success(file->commit(wire_anchor(fixture, fixture.target), std::move(source)));
+    }
+    // C.64: successful consuming commit leaves an empty staged descriptor.
+    // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    require(small.saw_released && small.lifetime_ok && source.size() == 0,
+            "short consuming transport also releases before synchronization without borrowing its scratch");
+    expect_pair(path, fixture.target_main(), {});
+    file.reset();
+
+    // A provisional metadata record still needs its live source at the first WAL sync.
+    const TailIntentFixture intent;
+    for (const bool cow : {true, false}) {
+        const paged::Limits limits{
+            .enable_tail_intent = !cow, .tail_intent_min_frames = 1, .enable_cow_commit = cow};
+        file = prepare(limits, intent.base_main());
+        source = stage(intent.images);
+        Trace trace{path, log, source, true};
+        fault::Observer observer{&trace, Trace::observe, true};
+        {
+            const fault::ObserverScope scope(observer);
+            success(file->commit(intent.descriptor(), std::move(source)));
+        }
+        // C.64: successful consuming commit leaves an empty staged descriptor.
+        // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+        require(trace.saw_marker && trace.saw_released && trace.lifetime_ok && source.size() == 0,
+                "metadata transport retains its source until the complete checked home transfer");
+        expect_pair(path, intent.target_main(false), {});
+        file.reset();
+    }
+    file = prepare({.enable_cow_commit = true}, intent.base_main());
+    source = stage(intent.images);
+    Trace cow_cut{path, log, source, true};
+    cow_cut.fail_release_sync = true;
+    fault::Observer cow_observer{&cow_cut, Trace::observe, true};
+    {
+        const fault::ObserverScope scope(cow_observer);
+        const auto interrupted = file->commit(intent.descriptor(), std::move(source));
+        // C.64: the post-release failure leaves an empty staged descriptor.
+        // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+        require(cow_cut.fired && cow_cut.saw_marker && cow_cut.saw_released && cow_cut.lifetime_ok &&
+                    !interrupted && interrupted.error().code == ErrorCode::indeterminate &&
+                    source.size() == 0,
+                "COW synchronization fails after release with complete original marker authority");
+        // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    }
+    expect_pair(path, intent.target_main(false), intent.cow_wal());
+    file.reset();
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == intent.descriptor(),
+            "COW marker recovers independently of released scratch");
+    expect_pair(path, intent.target_main(false), {});
+    file.reset();
+
+    const DeferredHomeFixture deferred;
+    file = prepare({.enable_deferred_checkpoint = true}, deferred.first.base_main());
+    source = stage(deferred.first.images);
+    Trace deferred_trace{path, log, source};
+    fault::Observer deferred_observer{&deferred_trace, Trace::observe, true};
+    {
+        const fault::ObserverScope scope(deferred_observer);
+        success(file->commit(deferred.first.descriptor(), std::move(source)));
+    }
+    // C.64: successful consuming commit leaves an empty staged descriptor.
+    // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    require(deferred_trace.saw_released && deferred_trace.lifetime_ok && source.size() == 0,
+            "deferred redo installation does not retain private staged bytes");
+    expect_pair(path, deferred.first.provisional_main(), deferred.first_archive());
+    success(file->checkpoint());
+    expect_pair(path, deferred.first.target_main(false), {});
+    std::cout << "V3 consuming staged witness: full redo releases before WAL sync, intent before home sync\n";
+}
+
+/// Exercise the actual large COW threshold without allocating all page images in memory.
+void automatic_large_cow_dispatch(const Scratch& scratch) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    using paged::Limits;
+    constexpr auto frames = Limits::kLargeCowCommitMinFrames;
+    const AlternatingFixture fixture;
+    const auto path = scratch.path("automatic-large-cow");
+    const auto log = wal_path(path);
+    const auto base = fixture.base_main();
+    const auto prepare = [&](const Limits& limits) {
+        write_file(path, base);
+        write_file(log, {});
+        return take(paged::File::open(path, limits));
+    };
+    const auto native_page = [&](std::uint64_t id) {
+        const std::array payload{static_cast<std::byte>(id & 255U)};
+        return take(
+            paged::encode_page(paged::PageKind::row, {id, 3}, wire_identity(fixture.identity), payload));
+    };
+    const auto stage = [&](TestRoot target) {
+        const auto count = target.high_water - fixture.base.high_water +
+                           static_cast<std::uint64_t>(target.root <= fixture.base.high_water);
+        auto source = take(paged::StagedPageImages::create(count));
+        source.try_buffer_appends();
+        const auto root = alternating_root_set(fixture.identity, target, fixture.base);
+        if (target.root <= fixture.base.high_water) {
+            success(source.append(root));
+        }
+        for (auto id = fixture.base.high_water + 1; id <= target.high_water; ++id) {
+            success(source.append(id == target.root ? root : native_page(id)));
+        }
+        require(source.size() == count, "large dispatch source has exact frame count");
+        return source;
+    };
+
+    struct Trace {
+        const std::filesystem::path& path;
+        const std::filesystem::path& log;
+        std::uint64_t wal_bytes = 0;
+        std::uint64_t main_bytes = 0;
+        std::array<char, 8> order{};
+        std::size_t count = 0;
+        bool armed = false;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& trace = *static_cast<Trace*>(context);
+            if (event.boundary != before) {
+                return {};
+            }
+            if (event.operation == write) {
+                if (event.path == trace.log) {
+                    trace.armed = true;
+                    trace.wal_bytes += event.requested;
+                } else if (event.path == trace.path) {
+                    trace.main_bytes += event.requested;
+                }
+            } else if (trace.armed && event.operation == sync &&
+                       (event.path == trace.log || event.path == trace.path)) {
+                if (trace.count < trace.order.size()) {
+                    trace.order[trace.count] = event.path == trace.log ? 'W' : 'M';
+                }
+                ++trace.count;
+            }
+            return {};
+        }
+    };
+
+    const auto exercise = [&](TestRoot target, const paged::StagedPageImages& source, const Limits& limits,
+                              std::uint64_t wal_bytes, std::string_view order) {
+        auto file = prepare(limits);
+        Trace trace{path, log};
+        fault::Observer observer{&trace, Trace::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            success(file->commit(fixture.descriptor(target), source));
+        }
+        require(trace.wal_bytes == wal_bytes && trace.main_bytes == (source.size() + 1) * kPageBytes &&
+                    trace.count == order.size() && std::string_view{trace.order.data(), trace.count} == order,
+                "large policy selects the exact existing WAL bytes and synchronization sequence");
+        file.reset();
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) == fixture.descriptor(target) && read_file(log).empty(),
+                "large policy reopens in the ordinary low-level owner");
+        TestImage observed;
+        const auto first = fixture.base.high_water + 1;
+        success(file->read_page({first, 3}, paged::PageKind::row, observed));
+        require(observed == native_page(first), "large policy preserves the first fresh page exactly");
+        const auto last = target.root == target.high_water ? target.high_water - 1 : target.high_water;
+        success(file->read_page({last, 3}, paged::PageKind::row, observed));
+        require(observed == native_page(last), "large policy preserves the final content page exactly");
+    };
+    require(!Limits{}.cow_frame_threshold() &&
+                Limits{.enable_large_cow_commit = true}.cow_frame_threshold() == frames &&
+                !Limits{.enable_tail_intent = true, .enable_large_cow_commit = true}.cow_frame_threshold() &&
+                Limits{.enable_cow_commit = true, .enable_large_cow_commit = true}.cow_frame_threshold() == 1,
+            "automatic policy and explicit preferences retain their exact admission thresholds");
+    const Limits automatic{.enable_large_cow_commit = true};
+    const TestRoot large{3, fixture.base.high_water + frames, fixture.base.high_water + frames, 1};
+    const auto full_extent = take(paged::wal_extent(frames));
+    {
+        const auto source = stage(large);
+        exercise(large, source, automatic, paged::kTailIntentMetadataBytes, "WMW");
+        exercise(large, source, {}, full_extent, "WMW");
+        exercise(large, source, {.enable_tail_intent = true, .enable_large_cow_commit = true},
+                 paged::kTailIntentMetadataBytes + paged::kTailCommitSealBytes, "WMWMW");
+        auto file = prepare({.wal_bytes = full_extent - 1, .enable_large_cow_commit = true});
+        const auto rejected = file->commit(fixture.descriptor(large), source);
+        require(!rejected && rejected.error().code == ErrorCode::limit &&
+                    take(file->anchor()) == fixture.descriptor(fixture.base),
+                "metadata-only large WAL may not bypass its complete logical frame quota");
+        expect_pair(path, base, {});
+    }
+    const TestRoot below{3, large.high_water - 1, large.root - 1, 1};
+    {
+        const auto source = stage(below);
+        exercise(below, source, automatic, take(paged::wal_extent(frames - 1)), "WMW");
+    }
+    const TestRoot reused{3, large.high_water - 1, fixture.first.root, 1};
+    {
+        const auto source = stage(reused);
+        exercise(reused, source, automatic, full_extent, "WMW");
+    }
+    // Avoid retaining a large completed fixture through the remaining native fault inventory.
+    write_file(path, base);
+    write_file(log, {});
+    std::cout << "V3 automatic large COW witness: " << frames << " frames, 160 WAL bytes vs " << full_extent
+              << ", WMW; threshold-1, reuse and explicit opt-out ordinary; sealed WMWMW\n";
+}
+
 /// An interrupted private append remains retryable; an interrupted install replays the canonical WAL.
 void interrupted_staged_commit(const Scratch& scratch, const RecoveryFixture& fixture) {
     using enum fault::Boundary;
@@ -5033,6 +5359,8 @@ int main() {
         interrupted_cow_intent(scratch);
         interrupted_compact_wal(scratch);
         interrupted_staged_commit(scratch, fixture);
+        consuming_staged_publication(scratch, fixture);
+        automatic_large_cow_dispatch(scratch);
         interrupted_large_staged_commit(scratch, fixture);
         interrupted_live_windows(scratch, fixture);
         interrupted_reserve_consumption(scratch);

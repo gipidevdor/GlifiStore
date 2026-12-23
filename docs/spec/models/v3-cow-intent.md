@@ -19,8 +19,10 @@ the marker before a later arm.
 
 The existing exclusively owned main and WAL descriptors, single writer,
 immutable private image owner and publication gate retain their authority.
-The optional COW mode is a live owner's admission preference; persisted
-mode information belongs to the WAL header. Let B be the actual published
+The COW mode is a live owner's admitted transport choice; persisted
+mode information belongs to the WAL header. The optional broad preference and
+[automatic large SQL selection](v3-consuming-staged-publication.md)
+share the same guarded transition and recovery model. Let B be the actual published
 base anchor and checked RootSet, and T its exact next alternating anchor.
 Require an empty Reserve credit set and no allocator ledgers in both B
 and T. The F target images occupy exactly the positive fresh interval

@@ -1,0 +1,23 @@
+CLI binary: /private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/glifistore
+CLI SHA256: 3f4c055d97d6ea93fd0611f11c35529370bc8bc77dbf2502ada7726bc3bdf712
+Candidate, fresh scratch file.
+Reproduction input (one statement per line):
+CREATE TABLE pairs (a BIGINT NOT NULL,b BIGINT NOT NULL,payload TEXT,PRIMARY KEY(b,a)) STORAGE HYBRID
+INSERT INTO pairs VALUES (0,1,'first'),(1,1,'removed'),(0,2,'third'),(1,2,'fourth')
+.consolidate
+SELECT b,a,payload FROM pairs ORDER BY b,a
+DELETE FROM pairs WHERE a=1 AND b=1
+SELECT b,a,payload FROM pairs ORDER BY b,a
+.quit
+
+exit 0
+stdout
+1	0	first
+1	1	removed
+2	0	third
+2	1	fourth
+1	0	first
+2	0	third
+2	1	fourth
+
+stderr

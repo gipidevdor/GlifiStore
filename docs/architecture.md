@@ -184,13 +184,16 @@ anchor barrier. Checkpoint synchronizes the latest home boundary and then
 retires the chain. Recovery validates and replays all complete records.
 [Deferred home checkpoint](spec/models/v3-deferred-home-checkpoint.md).
 
-With `enable_cow_commit`, an admitted fresh contiguous tail uses a
+With `enable_cow_commit`, or the default `enable_large_cow_commit` policy
+for at least 4,096 complete logical frames, an admitted fresh contiguous tail uses a
 160-byte metadata intent, binding the exact predecessor and target roots
 and the complete virtual ordered image stream. Recovery validates the
 provisional target before selecting it or restoring the checked predecessor.
 The protocol retains ordered WAL, main-file and WAL retirement
 synchronizations. Other destination geometries use their existing
-checked protocols. [COW intent](spec/models/v3-cow-intent.md)
+checked protocols. The private page staging owner can be released after its
+last checked physical use. [COW intent](spec/models/v3-cow-intent.md) ·
+[Consuming staged publication](spec/models/v3-consuming-staged-publication.md)
 
 `reclaim_pages()` makes selected unreachable internal addresses eligible for
 reuse. It requires a checked graph and a safe reader horizon, publishes the
@@ -233,16 +236,20 @@ completing a file-backed statement therefore have different progress
 properties. Native atomic metadata, shared-owner
 lifetime, blocking worker coordination and storage I/O each have their
 own progress contract. The dependency protocol uses table granularity.
-Admitted primary-predicate UPDATE histories validate stable RowIds, record
-versions and enumerated absences across independent membership changes within
-the original SQL work envelope and across separately written tables.
+Admitted primary-predicate histories validate stable RowIds, record versions
+and enumerated absences across independent membership changes within the
+original SQL work envelope and across separately written tables. The mixed
+UPDATE/DELETE refinement applies to row-backed erasures and keeps exact
+row, cell and byte extents under the current owner.
 With `enable_group_commit`, up to eight overlapping compatible callers
 with at most 64 disjoint observed table/key pairs share one durable publication under
-the same writer authority. The ordinary table dependency guard governs
+the same writer authority. A group containing erasure changes one table.
+The ordinary table dependency guard governs
 other SQL histories. Unbounded predicates, SELECT dependencies and complete
 serializable isolation remain separate verification obligations.
 [Exact-hit dependencies](spec/models/v3-row-version-validation.md) ·
 [Bounded predicates](spec/models/v3-bounded-predicate-validation.md) ·
+[Bounded erasure rebase](spec/models/v3-bounded-erasure-rebase.md) ·
 [Bounded group commit](spec/models/v3-bounded-group-commit.md) ·
 [Durable SQL snapshots](spec/models/v3-durable-sql-snapshots.md)
 

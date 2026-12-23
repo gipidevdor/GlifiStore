@@ -298,7 +298,7 @@ read_bound_paged_primary_row(const paged::Anchor& anchor, const paged::TableDesc
         return std::nullopt;
     }
     if (location) {
-        *location = {(**row).id, (**row).segment};
+        *location = {(**row).id, (**row).segment, (**row).version, (**row).directory_pages};
     }
     return std::move((**row).row);
 } catch (const std::bad_alloc&) {
@@ -344,7 +344,7 @@ Result<std::optional<Row>> read_bound_paged_pair_row(
         return paged::page_error(ErrorCode::corruption, "paged primary key does not resolve to its live row");
     }
     if (location) {
-        *location = {resolved->id, resolved->segment};
+        *location = {resolved->id, resolved->segment, resolved->version, resolved->directory_pages};
     }
     return std::move(resolved->row);
 } catch (const std::bad_alloc&) {

@@ -29,7 +29,8 @@ struct RowUpdatePlan {
 /// Prepare private after-images for a known entry and its directory path.
 /// The destinations are fresh, strictly increasing tail IDs at the successor generation.
 /// They place the row first, then the directory from root to leaf.
-/// The caller binds the replacement record, old reader and unchanged indexed key.
+/// The caller binds the replacement record and old reader. A changed indexed key requires
+/// its independently checked successor index in the same catalog publication.
 /// A segment witness binds already checked old column values to the exact prior locator.
 [[nodiscard]] Result<RowUpdatePlan>
 plan_row_update(const Anchor& base, PageRef directory, std::uint64_t table, std::uint64_t schema_version,

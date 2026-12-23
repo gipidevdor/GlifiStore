@@ -610,11 +610,11 @@ admission. An attempted reuse adds bounded work across four entries before
 the ordinary O(NC) full-source path. The cache retains no additional
 payload beyond its existing limit.
 
-### Same-interval reuse after a cold row-record operand
+### Same-interval reuse after a cold dense operand
 
 The independent signed BIGINT NOT NULL unary primary range can retain
 all source lanes of its matching rows while proving encounter order in
-one ordinary checked traversal. Admit only an unconsolidated source
+one ordinary checked traversal. Admit an inline row source or an originally all-lane consolidated source
 within the inline row codec width, a nonempty signed interval of at most
 128 keys, at most 256 source and requested projection columns and a
 maximum matching-cell extent within the existing 64 KiB cache limit.
@@ -628,8 +628,9 @@ inline decode reaches the ordinary complete row decoder. A selective
 dense range therefore checks the identical rows and diagnostics in
 encounter order while decoding all lanes only for matching rows.
 Retaining those matched lanes requires no additional page read or
-data-dependent cell check. Consolidated inputs must retain their
-original requested-lane scan and its first error because an unrequested
+data-dependent cell check. A consolidated input can use the complete selective dense reader when the
+ordinary demanded lane set contains the whole schema. Otherwise it retains
+its original requested-lane scan and first error because an unrequested
 column block could carry an independent fault.
 
 | State and guard | Action | Outcome |
@@ -644,8 +645,8 @@ range when it already contains every subsequently requested lane. It also
 requires the exact native epoch owner, canonical table and bound interval.
 No new columns are assumed checked on a consolidated source.
 
-A checked construction or completed full-range observation can use the
-fresh cursor already bound for the named operand. The independent direct
+A checked construction or completed lane-qualified range observation can use
+the fresh cursor already bound for the named operand. The independent direct
 range reader borrows that exact owner and uses its own private read
 allowance without advancing the ordinary cursor. A declined direct attempt
 still creates the ordinary independent projected cursor at its original
@@ -654,26 +655,30 @@ work, row and cell admission succeed, transfer each bound projection into
 the destination stage once, copying only the checked source lanes needed
 for the existing optional range cache. The temporary duplicate projected
 row stage is unnecessary. The source rows and cache preparation remain
-private until the checked transfer begins. For M selected rows, C source
-columns and W projected columns, this removes one O(MW) projected-row
-copy and second allocation while retaining O(MC + MW) checked selected
-payload and the existing bounded interval and cache extents. A declined
+private until the checked transfer begins. For M selected rows and W demanded lanes, the checked private native
+rectangle owns O(MW) cells and transfers that allocation into the retained
+range; there is no intermediate owning row allocation. A fully checked
+inline row source may keep additional lanes within the existing bounded
+cache for cross-projection reuse. A declined
 read or admission consumes no SQL work and exposes no destination row.
 
 A short independent operand can also use the
 [dense native construction witness](v3-paged-ordered-and-aggregate-select.md#dense-native-construction-witness)
 when an acknowledged full-table construction or a completed native dense
-range observation has checked all its lanes under the required bounds.
+range observation has checked the exact demanded lanes under the required
+bounds.
 Admit the original independent monotone range's row and projection work
 before attempting direct selected reads. An admitted direct scan seeks
 the first directory coordinate once, advances through the checked
 contiguous locators and verifies the selected rows in encounter order. The usual
 candidate owner receives only the requested projection and the bounded
 range cache can retain all checked selected cells for the other operand.
-For consolidated sources this complete-cell route requires the exact
-construction or completed full-range observation. A fresh reopened
-consolidated owner uses the original requested-lane scan and its first
-error until a complete eligible range scan provides this authority. Failed direct
+For consolidated sources the direct route requires the exact construction
+or an observation covering all demanded lanes, and reads only those lanes.
+A fresh reopened consolidated owner first performs the original requested-lane
+scan or the admitted all-lane selective dense scan. A clean completed scan
+can retain the contiguous extent and checked lane mask for different future
+intervals on that exact binding. Failed direct
 speculation is discarded before that ordinary scan or its row-record
 counterpart. The added direct cost is bounded by the same 128-key extent.
 The direct route uses the window's cost admission, including its qualified
@@ -715,3 +720,5 @@ resident prefix. Nested cases cover derived ordering and DISTINCT, LATERAL
 captures and NULL extension, scalar cardinality errors, deferred expression
 evaluation, membership NULL rules, checked directory count followed by
 payload demand and the first reached failure before an outer result window.
+
+The [projected dense range qualification](../../../engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/join-pipeline-results.md) records 180 exact observations and independent summary replay. At 100k, consolidated warm narrow JOIN has paired ratio 0.00608669, the two-lane variant 0.00733282 and direct ordered projection 0.00484231. Cold proof acquisition, broad materialization and delta direct ordering retain their measured cost.

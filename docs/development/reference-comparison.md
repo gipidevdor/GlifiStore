@@ -60,9 +60,13 @@ to request the opt-in fixed-width route. The record includes
 handles unsupported shapes. Add `--one-worker` for a single-participant control
 within that opt-in profile.
 
+## Consuming bulk COW, structural erasure and projected ranges
+
+The [current native qualification record](../../engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md) and [full 765-observation report](../../engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/results.md) retain the 25-profile ordinary system matrix, bulk controls through one million rows by thirty columns, mixed primary erasure histories, reopened and canonical compound-index profiles, projected JOIN ranges and a repeated 1-GiB diagnostic. Each comparison retains its exact source, environment, operation boundary and independent oracle. The pinned host build remains a separate protected performance admission requirement.
+
 ## Bounded predicates, pair-index reuse and deferred retirement
 
-The [current native qualification record](../../engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md) and [full 621-observation report](../../engineering/evidence/native-v3-bounded-predicate-2026-12-23/results.md) retain the 25-profile ordinary matrix, dedicated bulk, primary predicate, pair-index and JOIN campaigns and four additional paired large-data diagnostics. The tested host and exact prior and candidate sources are recorded. The protected performance gate remains inconclusive; the ordinary and optional profiles retain separate measurement boundaries.
+The [preceding native qualification record](../../engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md) and [full 621-observation report](../../engineering/evidence/native-v3-bounded-predicate-2026-12-23/results.md) retain the 25-profile ordinary matrix, dedicated bulk, primary predicate, pair-index and JOIN campaigns and four additional paired large-data diagnostics. The tested host and exact prior and candidate sources are recorded. The protected performance gate remains inconclusive; the ordinary and optional profiles retain separate measurement boundaries.
 
 
 ## Comprehensive native indicators
@@ -284,12 +288,12 @@ protected gate remains inconclusive on macOS build 26C62.
 
 ### Deferred home checkpoints, independent exact-hit groups, mixed placement and pair indexes, 23 December 2026
 
-The [accepted qualification record](../../engineering/evidence/native-v3-deferred-home-2026-12-23/README.md)
+The [accepted qualification record](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/README.md)
 contains 606 native timings on Apple M4 arm64, macOS 27.3.1 build 26C91.
 The paired predecessor is `44b885394fc28fb303d2b00d9f654b9938e2e2eb` and
 the measured candidate manifest is
 `86ff91fc93eede87fb14e508849500ccdbb99b86996bfc824f88c236402b5d9f`.
-The [complete report](../../engineering/evidence/native-v3-deferred-home-2026-12-23/results.md)
+The [complete report](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/results.md)
 contains 355 ordinary system measurements over 25 profiles and
 200 dedicated multi-table writer, 24 mixed-coordinate consolidation and
 27 physical pair-index observations with exact independent oracles.
@@ -318,7 +322,7 @@ with acknowledgement and explicit home checkpoint both recorded.
 | 1 writer, steady | 75.82 | 77.45 | 139.74 | 236.97 |
 | 1 writer, membership changed | 27.82 | 27.14 | 52.62 | 85.92 |
 
-The [two-table campaign](../../engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md)
+The [two-table campaign](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md)
 settles the same 32 independent exact UPDATEs, with independent
 insert/delete membership changes included in the stale scenario.
 The eight-participant candidate uses four UPDATE publications. The
@@ -330,7 +334,7 @@ pending before the 6.790 ms checkpoint. Peak RSS is 15.00 MiB against
 9.97 MiB in the reference. Reference transaction preparation occurs
 inside its serialized submission boundary.
 
-The [mixed-coordinate consolidation campaign](../../engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md)
+The [mixed-coordinate consolidation campaign](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md)
 compares the two revisions with explicitly enabled prepared consolidation
 and ordinary durability. At one million rows × eight columns, the second
 consolidation after a 32-row append takes 247.518 ms versus 1,350.034 ms,
@@ -340,7 +344,7 @@ Peak RSS increases from 14.672 to 17.031 MiB. The geometry-crossing
 7,199-row control completely rebuilds the segment with 43 added pages
 in both revisions. The append cost precedes the measured interval.
 
-The [physical two-BIGINT pair-index campaign](../../engineering/evidence/native-v3-deferred-home-2026-12-23/pair-results.md)
+The [physical two-BIGINT pair-index campaign](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/pair-results.md)
 covers 1k, 10k and 100k rows, with complete ordered final-cell verification
 and separate hit, miss, load, UPDATE, DELETE and durability boundaries.
 At 100k the successful tuple lookup falls from 37.069 ms to 27.417 µs

@@ -3,7 +3,7 @@
 ## Status
 
 Implemented and locally verified in the explicitly enabled prepared profile.
-The [native campaign](../../engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md)
+The [native campaign](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md)
 contains 24 accepted observations over four shapes and three pairs per shape.
 
 ## Decision

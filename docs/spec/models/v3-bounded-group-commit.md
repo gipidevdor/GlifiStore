@@ -8,7 +8,9 @@ physical publication. The SQL transactions remain independently prepared and
 own their private snapshots. Only successful immutable-key BIGINT primary-predicate UPDATE histories
 with a combined maximum of 64 disjoint observed (table, key) pairs, including
 enumerated absences,
-may share a generation. The requests overlap in real time. Their serial order
+may share a generation. The [bounded erasure refinement](v3-bounded-erasure-rebase.md)
+extends the same admission to mixed unchanged-key UPDATE and DELETE histories
+when the entire group changes one row-backed table. The requests overlap in real time. Their serial order
 is queue order within the captured group; no observer can require an
 intermediate root between their overlapping invocations and responses. The
 single publication is the linearization point for all accepted members.
@@ -55,10 +57,11 @@ fair mutex scheduling or whole-operation wait freedom.
 
 A single member delegates to the ordinary path. Ineligible SQL histories
 and memory owners bypass the queue. With the opt-in profile, autocommit
-UPDATE with a binary equality predicate prepares through the same private transaction interface as explicit
-UPDATE. Its incompatible equality statements use ordinary private planning after
-staging, with the same SQL validation and failure order. Other autocommit
-UPDATE shapes and direct CREATE, INSERT and DELETE keep their existing dispatch.
+UPDATE with a binary equality predicate and DELETE with a simple scalar
+equality predicate prepare through the same private transaction interface as
+explicit mutations. Its incompatible equality statements use ordinary private
+planning after staging, with the same SQL validation and failure order. Other
+autocommit mutation shapes keep their existing dispatch.
 
 ## Invariants and limits
 
@@ -114,7 +117,7 @@ home transfer remain separate refinement obligations. The optional
 [deferred home checkpoint](v3-deferred-home-checkpoint.md) uses its own
 checked file-level admission and recovery contract for the complete group.
 
-The [local paired measurements](../../../engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md)
+The [local paired measurements](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md)
 exercise one- and eight-participant two-table groups at 10,000 and 100,000
 rows per table. In the 100,000-row eight-participant profile, 32 successful
 UPDATEs used four median publication generations in the candidate grouped

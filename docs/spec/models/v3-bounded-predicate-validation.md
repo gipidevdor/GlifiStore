@@ -79,7 +79,9 @@ followed by hits, absence endpoints, changed/restored existing rows, group
 admission and phantom fallback, repeated prefixes, more than 64 combined
 keys, work-bound change, pinned snapshots and recovered values. The previous
 failure and fault schedules remain applicable to the unchanged writer plan.
-Unbounded predicates, SELECT dependencies and arbitrary structural edits
+The [bounded erasure refinement](v3-bounded-erasure-rebase.md) extends this
+proof to admitted row-backed DELETE histories and mixed one-table groups.
+Unbounded predicates, SELECT dependencies and other structural edits
 remain under table validation.
 
 Implementation: [private transaction overlay and validation](../../../src/core/paged_transaction.cpp),

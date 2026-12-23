@@ -261,6 +261,9 @@ if(BUILD_TESTING)
     glifistore_native(glifistore_v3_public_database_tests)
     add_test(NAME v3_public_database COMMAND glifistore_v3_public_database_tests)
     set_tests_properties(v3_public_database PROPERTIES LABELS "quick;concurrency;storage;integration")
+    add_test(NAME v3_metadata_only_erasure
+        COMMAND glifistore_v3_public_database_tests --metadata-only-erasure)
+    set_tests_properties(v3_metadata_only_erasure PROPERTIES LABELS "quick;concurrency;storage;integration")
     target_include_directories(glifistore_foundation_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_include_directories(glifistore_sql_tests PRIVATE "${GENERATED_INCLUDE}" "${PROJECT_SOURCE_DIR}/src")
     target_include_directories(glifistore_catalog_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -307,6 +310,9 @@ if(BUILD_TESTING)
     add_test(NAME paged_counted_directory_rank
         COMMAND glifistore_paged_catalog_writer_tests --counted-directory-rank)
     set_tests_properties(paged_counted_directory_rank PROPERTIES LABELS "quick;storage;concurrency")
+    add_test(NAME paged_pair_publication
+        COMMAND glifistore_paged_catalog_writer_tests --pair-publication)
+    set_tests_properties(paged_pair_publication PROPERTIES LABELS "quick;storage;concurrency")
     set_property(TEST paged_epoch paged_rows paged_row_cursor paged_primary_index
         paged_catalog_reader paged_catalog_writer APPEND PROPERTY LABELS concurrency)
     if(TEST paged_storage)

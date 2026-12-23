@@ -29,7 +29,10 @@ Each sibling merge or borrow uses the original minimum-size and height invariant
 No change to the format or transactional authority is needed. Explicit transactions retain the selected pair only after the ordinary full private
 transformation succeeds, when the first mutation of this table has a single
 selected row. Planning binds the exact table and measured predecessor cardinality.
-General tuple updates and public pair append admission remain independent work.
+An admitted selected pair UPDATE now shares the fixed-width path writer under
+the [checked pair publication witness](v3-pair-publication-witness.md).
+General multi-row tuple updates and public pair append admission remain
+independent work.
 
 With H index edges, F maximum slots for the selected mode and B page bytes, a
 single mutation reads O(H+1) pages and at most one sibling per internal level.
@@ -39,11 +42,11 @@ images. Its page transfer and retained new image extent are O((H+1) B). The row 
 pages for directory height D. The SQL ordered delete still needs its complete ordinary scan, predecessor
 census, survivor selection and work debit; only the physical directory/index
 staging changes from O(N) materialization and O(N/F) pages to bounded copied
-paths. Explicit transactions additionally perform an independent predecessor
-catalog census at commit before staging the bounded path. A declined attempt
-may therefore pay that catalog traversal as well as the bounded path work
-before the original full rewrite. Transferring an exact validated checkpoint
-capability to eliminate the extra census remains open. No skipped predicate
+paths. Explicit transactions without an admitted exact predecessor capability
+retain the independent catalog census before staging the bounded erasure.
+The [checked publication witness](v3-pair-publication-witness.md) transfers
+validated checkpoint authority to a selected mutation and admits fresh-tail
+capacity before this optional census. No skipped predicate
 evaluation or unchecked result is introduced. Include split, merge, empty root, retained
 snapshot and exact stale mapping witnesses for both signed domains.
 
@@ -86,7 +89,8 @@ compare cold and retained pair hits, strict gap endpoints, both missing coordina
 and exact and competing read, row and visit budgets. [Catalog writer tests](../../../tests/paged_catalog_writer_tests.cpp)
 exercise both direct and explicit SQL pair DELETE routes, bound file growth,
 inspect reopened tombstone count and verify every survivor plus the pinned pair.
-The [paired native measurements](../../../engineering/evidence/native-v3-bounded-predicate-2026-12-23/pair-results.md)
+The earlier [paired native measurements](../../../engineering/evidence/native-v3-bounded-predicate-2026-12-23/pair-results.md)
 record 27 accepted observations, including the cold/retained miss separation,
-explicit DELETE storage gains and the additional commit census latency. Full
-release qualification remains subject to its independent registered gates.
+explicit DELETE storage gains and the then-required additional commit census
+latency. Full release qualification remains subject to its independent
+registered gates.

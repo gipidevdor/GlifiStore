@@ -8,8 +8,8 @@ of successfully prepared sparse primary equality and admitted bounded interval
 UPDATEs with immutable keys and fixed-width nonnullable BIGINT schema can refine
 its dependency on each written table. The [bounded predicate refinement](v3-bounded-predicate-validation.md)
 retains enumerated absences and successful range work. A failed database-dependent
-statement, SELECT, unadmitted predicate, INSERT, DELETE, consolidation or ordinary
-staging route closes that admission.
+statement, SELECT, unadmitted predicate, INSERT, unadmitted erasure, consolidation
+or ordinary staging route closes that admission. The [bounded erasure refinement](v3-bounded-erasure-rebase.md) admits row-backed primary DELETE histories.
 Syntax rejection before database observation retains its prior admission. Every
 observed table must be a written table. The refinement admits at most 64 total
 observed predicate keys across all tables; a row may be updated repeatedly.
@@ -88,7 +88,7 @@ and reopened cell sequences and unchanged catalog quota accounting. The finer
 proof covers exact-hit granularity and the separately bounded predicate
 refinement; general unbounded predicate and SELECT dependency validation remain open.
 
-The [local native paired campaign](../../../engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md)
+The [local native paired campaign](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md)
 measured the admitted two-table exact-hit profile at 10,000 and 100,000 rows
 per table, with both one and eight writers and five repetitions. All 40 stale
 candidate observations across the grouped COW and deferred checkpoint modes

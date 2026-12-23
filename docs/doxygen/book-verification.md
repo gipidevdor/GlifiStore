@@ -659,8 +659,8 @@ witnesses, remains in its immutable archive.
 [Durable-prefix report and reproduction record (immutable Git archive)](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/README.md) ·
 [Group/COW report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/README.md) ·
 [Checked-rank and reachability report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/e4eaa61778a197b414dfc7f7d25bacf2b0c3286d/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md) ·
-[Deferred-home and independent publication report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/README.md) ·
-[Complete 606-observation report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/results.md)
+[Deferred-home and independent publication report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/README.md) ·
+[Complete 606-observation report](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/results.md)
 
 ### Demonstration A. Separate read tails from write throughput
 
@@ -906,7 +906,7 @@ candidate uses four physical UPDATE publications. Independent structural
 mutations are counted separately for generation accounting and included
 in the elapsed throughput boundary. The single-participant controls
 show persistent reference throughput advantages.
-[Multi-table observations](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md).
+[Multi-table observations](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md).
 
 ### Demonstration E. Measure the physical cost of a new strategy
 
@@ -921,7 +921,7 @@ from 5.797 to 8.500 MiB against 2.875 MiB. Key-changing UPDATE preparation
 takes 112.527 ms against 83.816 ms before and 0.0203 ms in the reference.
 The separate durable and RSS indicators establish the remaining costs
 of full logical replacement and authoritative absence.
-[Composite-index observations](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/pair-results.md).
+[Composite-index observations](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/pair-results.md).
 
 The 24 mixed-coordinate placement observations measure the explicit second
 consolidation after a 32-row append, with setup and mutation excluded.
@@ -936,7 +936,7 @@ The ordinary full validation scan remains part of the measured incremental
 operation. These exact proofs constrain the physical optimization while
 leaving the costs of earlier mixed mutation, variable-width coordinates
 and adaptive scheduling to other experiments.
-[Mixed-placement observations](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md).
+[Mixed-placement observations](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md).
 
 ## 5.6 Verification as a layered argument {#book_verification_assurance}
 
@@ -990,7 +990,7 @@ its exact Release and model outcomes.
 | Dedicated physical pair-index campaign | 27 observations accepted, complete independent final cell and order checks. |
 | Total accepted timing observations | 606. |
 
-The [retained verification and measurement record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/README.md)
+The [retained verification and measurement record](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/README.md)
 binds the source manifests, finite model, native fault and release
 experiments and exact observations. The matrix of ordinary durable
 settings retains the mixed writer gap and million-row commit and
@@ -1091,7 +1091,7 @@ demonstrated MC/DC coverage remain open in
 
 ## Bounded predicate and independent pipeline verification
 
-The latest 23 December campaign retains 621 accepted native observations, including
+The preceding 23 December campaign retains 621 accepted native observations, including
 355 ordinary system observations and eight independent diagnostics. The source
 manifest and retained patch reproduce the exact measured and verified code.
 
@@ -1110,4 +1110,23 @@ The per-source and per-function collection retains changed mapped branch directi
 with zero counts. Shared source mappings remain separate across executable scopes.
 No global coverage percentage or MC/DC conclusion is inferred.
 
-[Current evidence and full measurements](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md).
+[Bounded predicate campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md).
+
+## Erasure, consuming publication and projected-range verification
+
+The current campaign retains 765 accepted observations, including 355 ordinary system measurements and eight alternating diagnostic observations. The [exact source and measurement record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md) binds both source inventories and each operation boundary.
+
+| Profile | Native outcome |
+| --- | --- |
+| Release and installed consumer | 131/131, consumer passed |
+| ASan/UBSan and installed consumer | 131/131, consumer passed |
+| ThreadSanitizer | 51/51 integrated cases plus exact mixed structural schedule witnesses |
+| Static analysis | All enabled native targets passed |
+| Instrumented coverage | 131/131, 148 profiles in 49 separate executable scopes |
+| Bounded fuzzing | 10,769 executions, zero failure artifacts |
+| COW finite transition abstraction | 291 states, 740 transitions |
+| Protected native performance admission | Inconclusive, host 26C91 differs from 26B131 |
+
+Changed-source review records 328 binary/file summaries, 1,120 mapped changed-function records and 2,400 changed-region branch records with a zero-count direction. The detailed owner-specific tables retain these gaps. Their shared source mappings have separate coverage scopes. Two metadata-only placement regressions retain exact predecessor rejection, checked successor descriptors, pinned rows and reopen witnesses.
+
+[Current verification and full measurements](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md).

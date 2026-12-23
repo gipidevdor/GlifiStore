@@ -173,23 +173,26 @@ Failed database-dependent statements conservatively record observations as well.
 At most 256 distinct table names may be observed per transaction; excess returns
 `limit` before applying a new statement. File-backed transactions restricted to
 successful unchanged-key sparse BIGINT primary equality or bounded primary-range
-UPDATEs can validate stable row identities, record versions and enumerated
+UPDATEs and admitted row-backed DELETEs can validate stable row identities,
+record versions and enumerated
 absences under the original and latest roots. Exact schema and selected row identities, versions
 and values must match, with checked placement and the current cardinality
 within each statement's successful work allowance. Independent inserts or
 deletes can change the key index and encounter ranks. The total is bounded to
 64 observed table/key pairs, including holes. A newly present observed key
-conflicts. Each admitted written table requires a net replacement. A SELECT,
+conflicts. Each admitted written table requires a net edit. A SELECT,
 failed observation, other mutation or unsupported predicate retains table validation. Commit persistence and
 publication remain ordered under one writer authority. See
 [table validation](models/concurrent-table-writers.md) and
 [row-version validation](models/v3-row-version-validation.md) and
-[bounded primary predicate validation](models/v3-bounded-predicate-validation.md).
+[bounded primary predicate validation](models/v3-bounded-predicate-validation.md)
+and [bounded erasure rebase](models/v3-bounded-erasure-rebase.md).
 Read-only transactions must not manufacture a new write generation.
 
 `DatabaseOptions::enable_group_commit` admits at most eight overlapping
-writers with successful bounded unchanged-key primary UPDATE histories across
-one or more tables and at most 64 distinct observed table/key pairs in the group. The leader validates actual row and snapshot
+writers with successful bounded unchanged-key primary mutation histories and
+at most 64 distinct observed table/key pairs in the group. A group with erasures
+changes one row-backed table; replacement-only groups can span multiple tables. The leader validates actual row and snapshot
 owners and publishes the union once before any member acknowledges. Incompatible
 requests retain their ordinary independent outcomes in the captured order.
 The optional common preparation result follows the [group model](models/v3-bounded-group-commit.md).
@@ -235,11 +238,16 @@ Unsealed interrupted tails can roll back under the checked original
 base; the complete seal binds the checked roll-forward target.
 See [sealed tail intent](models/v3-tail-intent.md).
 
-The opt-in `enable_cow_commit` profile admits a checked wholly fresh extension
-with a metadata-only provisional intent. It synchronizes WAL, the complete
+The public SQL owner admits wholly fresh extensions with at least 4,096 logical
+frames through the automatic large COW profile, controlled by
+`enable_large_cow_commit`. The `enable_cow_commit` option admits the broader
+eligible COW domain; an explicitly selected sealed mode excludes the automatic
+choice. The full logical frame quota and the same independent placement and
+credit guards apply. Metadata COW uses a provisional intent. It synchronizes WAL, the complete
 fresh pages and target anchor together, and WAL retirement. A complete
 prepared marker identifies the sole provisional transition during recovery.
-See [COW intent](models/v3-cow-intent.md).
+See [COW intent](models/v3-cow-intent.md) and
+[consuming staged publication](models/v3-consuming-staged-publication.md).
 Explicit consolidation depends on the `COLUMN` and `HYBRID` tables with a
 nonempty delta in its captured snapshot. It publishes their new layouts
 together. Other tables retain their revisions, so disjoint writers can commit.

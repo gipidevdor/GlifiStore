@@ -11,6 +11,7 @@
 #include "storage/paged/table_descriptor.hpp"
 
 #include <array>
+#include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -108,6 +109,16 @@ struct PagedDenseTableConstruction {
 
 using PagedDenseTableConstructions = std::array<std::optional<PagedDenseTableConstruction>, 4>;
 
+/// The exact pair relation from a complete checked construction or a checked path refinement.
+struct PagedPairTableConstruction {
+    storage::paged::TableDescriptor table;
+    std::size_t rows;
+    std::size_t width;
+    bool inline_bigints;
+};
+
+using PagedPairTableConstructions = std::array<std::optional<PagedPairTableConstruction>, 4>;
+
 /// Count the canonical logical catalog under the exact serialized file owner.
 /// An unsupported proof requests ordinary catalog recovery.
 [[nodiscard]] Result<PagedCatalogExtent>
@@ -183,6 +194,7 @@ struct PagedTextPrimaryGaps {
 /// Bounded binding witnesses owned by one admitted SELECT lane.
 class PagedTableBindingCache {
     friend class PagedTableCursor;
+    friend class PagedCatalogCommitPlan;
     friend struct PagedTableBindingCacheTestAccess;
     friend Result<void> publish_paged_catalog(storage::paged::File&, const PagedCatalogCommitPlan&,
                                               PagedTableBindingCache*, std::unique_lock<std::shared_mutex>*);
@@ -194,12 +206,15 @@ class PagedTableBindingCache {
     std::size_t next_{};
     std::weak_ptr<const storage::paged::RootEpoch> construction_epoch_;
     PagedDenseTableConstructions constructions_{};
+    PagedPairTableConstructions pair_constructions_{};
 
     /// Only canonical plan publication installs a construction for its acknowledged successor.
     void publish_constructions(const std::shared_ptr<const storage::paged::RootEpoch>& epoch,
-                               const PagedDenseTableConstructions& constructions) noexcept {
+                               const PagedDenseTableConstructions& constructions,
+                               const PagedPairTableConstructions& pair_constructions) noexcept {
         construction_epoch_ = epoch;
         constructions_ = constructions;
+        pair_constructions_ = pair_constructions;
     }
 
   public:
@@ -216,6 +231,7 @@ class PagedTableBindingCache {
             writer_cache.construction_epoch_.owner_before(construction_epoch_)) {
             construction_epoch_ = writer_cache.construction_epoch_;
             constructions_ = writer_cache.constructions_;
+            pair_constructions_ = writer_cache.pair_constructions_;
         }
     }
 };
@@ -238,6 +254,23 @@ class PagedTableCursor {
         std::size_t end;
 
         [[nodiscard]] bool operator==(const ConstructedRange&) const = default;
+    };
+
+    struct DenseRangeRows {
+        std::size_t width;
+        std::vector<std::int64_t> cells;
+
+        [[nodiscard]] std::size_t size() const noexcept {
+            assert(width != 0 && cells.size() % width == 0);
+            return cells.size() / width;
+        }
+
+        [[nodiscard]] std::span<const std::int64_t> row(std::size_t ordinal) const& noexcept {
+            assert(ordinal < size());
+            return std::span{cells}.subspan(ordinal * width, width);
+        }
+
+        std::span<const std::int64_t> row(std::size_t) const&& = delete;
     };
 
     struct CountAdmission {
@@ -362,12 +395,18 @@ class PagedTableCursor {
                                                              const DenseBigintRange& range);
 
     /// Admit ordinary full-source bounds before selecting checked construction or observed coordinates.
+    /// An empty requested span means the prepared projection, or all lanes when unprojected.
     [[nodiscard]] std::optional<ConstructedRange>
-    constructed_range(const DenseBigintRange& range) const noexcept;
+    constructed_range(const DenseBigintRange& range,
+                      std::span<const std::size_t> requested = {}) const noexcept;
 
     /// Speculate with an independent checked read allowance. Failure leaves the ordinary cursor fresh.
-    [[nodiscard]] std::optional<std::vector<Row>> read_constructed_range(const DenseBigintRange& range,
-                                                                         ConstructedRange selected) const;
+    [[nodiscard]] std::optional<DenseRangeRows>
+    read_constructed_range(const DenseBigintRange& range, ConstructedRange selected,
+                           std::span<const std::size_t> requested = {}) const;
+
+    /// Observe the admitted primary lane only during a complete ordinary projected scan.
+    void observe_projected_bigint_order(std::size_t column) noexcept;
 
     /// Observe short ascending primary keys during a complete ordinary source scan.
     void observe_text_order(std::size_t column) noexcept;
@@ -423,14 +462,20 @@ class PagedTableCursor {
 
     /// Resolve an exact key on a fresh indexed source. The hit, miss or rejection ends the source.
     [[nodiscard]] Result<std::optional<Row>> find_primary(const Value& key);
+    /// Reuse only an acknowledged complete pair construction under this native owner.
+    [[nodiscard]] bool has_checked_pair_construction(const storage::paged::TableDescriptor& expected,
+                                                     std::size_t rows) const noexcept;
     [[nodiscard]] bool has_bigint_pair_index() const noexcept;
     [[nodiscard]] Result<std::optional<Row>> find_bigint_pair(std::array<std::int64_t, 2> key);
+    /// A terminal SQL probe may settle a conservative complete construction bound.
+    [[nodiscard]] Result<std::optional<Row>> find_bigint_pair_terminal(std::array<std::int64_t, 2> key) &&;
 
     /// Consume the statement cursor. Only a native first traversal can use or supply a gap.
     [[nodiscard]] Result<std::optional<Row>> find_primary(const Value& key, const PagedTextPrimaryGaps& gaps,
                                                           std::optional<PagedTextPrimaryGap>& learned) &&;
 
   private:
+    [[nodiscard]] Result<std::optional<Row>> seek_bigint_pair(std::array<std::int64_t, 2> key, bool terminal);
     template <typename Output>
         requires(std::same_as<Output, Row> || std::same_as<Output, std::int64_t>)
     [[nodiscard]] Result<bool> read_projected(Output& result);

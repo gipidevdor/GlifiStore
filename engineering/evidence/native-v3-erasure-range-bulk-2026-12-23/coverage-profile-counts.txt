@@ -1,0 +1,4 @@
+Native tests: 131
+Attributed raw profiles: 148
+Separate measured executable scopes: 49
+No shared-source aggregation or MC/DC conclusion.

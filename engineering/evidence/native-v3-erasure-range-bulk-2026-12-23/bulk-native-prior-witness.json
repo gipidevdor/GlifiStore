@@ -1,0 +1,177 @@
+{
+  "schema": 1,
+  "architecture": "arm64",
+  "identities": {
+    "binary": {
+      "path": "/private/var/tmp/glifistore-erasure.OJf4oJ/prior-bulk-native-probe",
+      "sha256": "7b38cf8151d1359e405dfbe10a0b11997b296783716ddf53f905bda4a22a6af6"
+    },
+    "source": {
+      "path": "/private/var/tmp/glifistore-erasure.OJf4oJ/bulk-native-probe.cpp",
+      "sha256": "94cbf0d0d1c0cd7b0ebbc444480f30cb8588b5e1da51d5715cf50e5133235283"
+    },
+    "validator": {
+      "path": "/private/var/tmp/glifistore-erasure.OJf4oJ/bulk-native-witness.py",
+      "sha256": "022f49840f1e8619b18fa23e0ec5e728904a3831423560389b03309e5368ace4"
+    },
+    "fault_engine": {
+      "path": "/private/var/tmp/glifistore-erasure.OJf4oJ/prior-build/libglifistore_fault_engine.a",
+      "sha256": "4ca1e8828ce433896cb6f170700b67448b98eb4ed65ef0b971bd11c0c8b75087"
+    },
+    "grammar": {
+      "path": "/private/var/tmp/glifistore-erasure.OJf4oJ/prior-build/libglifistore_grammar.a",
+      "sha256": "ec7df88aab138e2e7c86062a4ab087149badf75cefc16d43eca3f08a41599b10"
+    },
+    "foundation": {
+      "path": "/private/var/tmp/glifistore-erasure.OJf4oJ/prior-build/libglifistore_foundation.a",
+      "sha256": "18cf9818ca5b344c85943ac08440e546a70b82fb49ebf8fda67ea1219d736fc1"
+    }
+  },
+  "source_role": "prior",
+  "records": [
+    {
+      "mode": "default",
+      "rows": 100000,
+      "columns": 30,
+      "main_bytes": 17137664,
+      "wal_write_bytes": 17048072,
+      "main_write_bytes": 17039360,
+      "private_write_bytes": 16785334,
+      "private_read_bytes": 93079446,
+      "wal_read_bytes": 17047912,
+      "main_read_bytes": 81920,
+      "auto_available": false,
+      "private_syncs": 0,
+      "wal_extent_at_sync": 17048072,
+      "sync_order": "WMW",
+      "header_hex": "474c4946573030330300000000400000010000000000000002000000000000000500000000000000140400000000000005000000000000000100000000000000140400000000000002000000000000000f040000000000008f67617a603d8f0b5ddd241f3a9774d7776768a90101000000000000000000000000000000000000",
+      "footer_hex": "474c4946454e443302000000000000000f04000000000000648c01c4d0f7c065",
+      "oracle": "all-cells-verified",
+      "command": [
+        "/private/var/tmp/glifistore-erasure.OJf4oJ/prior-bulk-native-probe",
+        "default",
+        "100000",
+        "30",
+        "/private/var/tmp/glifistore-erasure.OJf4oJ/cow-protocol-o8aaays8/db.gsdb"
+      ],
+      "geometry": {
+        "base": {
+          "generation": 1,
+          "high_water": 5,
+          "root": 5,
+          "identity": "8f67617a603d8f0b5ddd241f3a9774d7",
+          "mode": 1
+        },
+        "target": {
+          "generation": 2,
+          "high_water": 1044,
+          "root": 1044,
+          "identity": "8f67617a603d8f0b5ddd241f3a9774d7",
+          "mode": 1
+        },
+        "fresh_frames": 1039,
+        "empty_credit_sets": true,
+        "old_births_preserved": true,
+        "root_is_final": true,
+        "alternating_anchors": true,
+        "retired_wal": true
+      }
+    },
+    {
+      "mode": "default",
+      "rows": 400000,
+      "columns": 30,
+      "main_bytes": 73777152,
+      "wal_write_bytes": 73770528,
+      "main_write_bytes": 73678848,
+      "private_write_bytes": 73432792,
+      "private_read_bytes": 385162264,
+      "wal_read_bytes": 73770368,
+      "main_read_bytes": 81920,
+      "auto_available": false,
+      "private_syncs": 0,
+      "wal_extent_at_sync": 73770528,
+      "sync_order": "WMW",
+      "header_hex": "474c494657303033030000000040000001000000000000000200000000000000050000000000000095110000000000000500000000000000010000000000000095110000000000000200000000000000901100000000000029c377f2b43c361b940c94ecf8829ce0ae8900420101000000000000000000000000000000000000",
+      "footer_hex": "474c4946454e4433020000000000000090110000000000006dac4ade1e279450",
+      "oracle": "all-cells-verified",
+      "command": [
+        "/private/var/tmp/glifistore-erasure.OJf4oJ/prior-bulk-native-probe",
+        "default",
+        "400000",
+        "30",
+        "/private/var/tmp/glifistore-erasure.OJf4oJ/cow-protocol-l8s4kyfr/db.gsdb"
+      ],
+      "geometry": {
+        "base": {
+          "generation": 1,
+          "high_water": 5,
+          "root": 5,
+          "identity": "29c377f2b43c361b940c94ecf8829ce0",
+          "mode": 1
+        },
+        "target": {
+          "generation": 2,
+          "high_water": 4501,
+          "root": 4501,
+          "identity": "29c377f2b43c361b940c94ecf8829ce0",
+          "mode": 1
+        },
+        "fresh_frames": 4496,
+        "empty_credit_sets": true,
+        "old_births_preserved": true,
+        "root_is_final": true,
+        "alternating_anchors": true,
+        "retired_wal": true
+      }
+    },
+    {
+      "mode": "default",
+      "rows": 1000000,
+      "columns": 30,
+      "main_bytes": 187088896,
+      "wal_write_bytes": 187248256,
+      "main_write_bytes": 186990592,
+      "private_write_bytes": 186727840,
+      "private_read_bytes": 969360512,
+      "wal_read_bytes": 187248096,
+      "main_read_bytes": 81920,
+      "auto_available": false,
+      "private_syncs": 0,
+      "wal_extent_at_sync": 187248256,
+      "sync_order": "WMW",
+      "header_hex": "474c4946573030330300000000400000010000000000000002000000000000000500000000000000992c00000000000005000000000000000100000000000000992c0000000000000200000000000000942c0000000000000f8398450c60c7b715a7ae65a4e5d39932f86d6a0101000000000000000000000000000000000000",
+      "footer_hex": "474c4946454e44330200000000000000942c000000000000d2d8561116485ea8",
+      "oracle": "all-cells-verified",
+      "command": [
+        "/private/var/tmp/glifistore-erasure.OJf4oJ/prior-bulk-native-probe",
+        "default",
+        "1000000",
+        "30",
+        "/private/var/tmp/glifistore-erasure.OJf4oJ/cow-protocol-nd3rjf2e/db.gsdb"
+      ],
+      "geometry": {
+        "base": {
+          "generation": 1,
+          "high_water": 5,
+          "root": 5,
+          "identity": "0f8398450c60c7b715a7ae65a4e5d399",
+          "mode": 1
+        },
+        "target": {
+          "generation": 2,
+          "high_water": 11417,
+          "root": 11417,
+          "identity": "0f8398450c60c7b715a7ae65a4e5d399",
+          "mode": 1
+        },
+        "fresh_frames": 11412,
+        "empty_credit_sets": true,
+        "old_births_preserved": true,
+        "root_is_final": true,
+        "alternating_anchors": true,
+        "retired_wal": true
+      }
+    }
+  ]
+}

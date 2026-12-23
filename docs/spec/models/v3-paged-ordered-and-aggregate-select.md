@@ -203,11 +203,65 @@ index consistency authority. A reopened owner initially has no observation.
 | State and guard | Action | Outcome |
 | --- | --- | --- |
 | Fresh, native registered binding, no prior data reads, no canonical construction, pure nonnullable BIGINT schema of at most 32 columns and unary primary range | Start a private empty extent. | Constant observation state with no additional I/O. |
-| Ordinary inline dense or checked segment range step succeeds | Observe the checked primary lane even on exclusion, the exact RowId, version and pure placement. Require consecutive signed keys and RowIds, matching current table revision and one observation per admitted row. | Extend the private extent, or irrevocably decline it on a gap, inversion, wrong placement, alternative reader or fallback. |
+| Ordinary inline dense or checked segment range step succeeds | Observe the checked primary lane even on exclusion, the exact RowId, version and pure placement. Require consecutive signed keys and RowIds, checked per-row version and one observation per admitted row. | Extend the private extent, or irrevocably decline it on a gap, inversion, wrong placement, alternative reader or fallback. |
 | Ordinary range scan reaches clean end, including terminal locator checks | Require all rows to have been observed, the pure placement extent to agree, the same native owner and binding, and no rewind. Keep the actual data-page debit, prior row-visit allowance and effective per-row byte allowance. | The binding's optional observed range, under the same serialized owner and at most four retained binding entries. Partial scans and failures install no observation. |
 | Another fresh cursor uses the exact binding and has sufficient incumbent budgets | Admit actual recorded data-page debit and at least the preceding visit and row-byte allowances, with ordinary geometry, resource and SQL work checks. | The same selected ordinal interval strategy as construction. Otherwise use ordinary traversal. |
 
-The observing row-record path admits only fixed-width inline BIGINT bytes.
+### Projection-qualified dense range extent [I]
+
+Reuse the same registered binding and contiguous signed key/RowId extent
+for a successful complete projected BIGINT scan. The capture records a
+32-lane bounded coverage mask in original schema ordinal order. Construction
+and complete dense validation cover all schema lanes. A selective projected
+scan covers only the demanded lanes, including its nonnullable unary primary
+key. In particular a consolidated observation never proves an unrequested
+tile. Keep this extent separate from the retained exact-interval payload cache.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Fresh native, pure placement, eligible sorted projection including primary | Retain the checked original lane mask and primary position after projection admission. | Optional private extent; no extra data reads. |
+| Successfully admitted ordinary projected row | Observe the admitted key and consecutive RowId; for a segment require its ordinary checked ordinal to equal the encounter coordinate. The ordinary row or segment decoder has checked the exact reached locator and row version. | Extend the coverage extent, or retire the observation on inversion, gap or placement mismatch. |
+| Clean complete scan | Require complete live counts, same exact owner and descriptor, pure placement and no rewind. Keep the actual data-read debit and original visit/row-byte allowances. | One bounded lane-qualified observation per binding. Keep a prior superset when its recorded full-read allowances are no tighter. Rejection, interrupted scan or incomplete source observation publishes no witness. |
+| Fresh cursor in same binding (including an identically prepared projection) and short bounded range | Require the complete demanded lane set to be contained in the observation, including the primary, or use the canonical all-lane construction. Admit original full-source resource and SQL bounds. | Compute the selected ordinal interval without rereading skipped lanes or locators. A coverage or resource decline follows ordinary scan. |
+| Read the selected interval privately | Seek once, validate expected RowIds, reached record/segment witnesses and signed keys, and gather only the admitted lane set in a checked compact native rectangle. Construction still requires canonical current revision. An observed row version is checked against its actual immutable record or segment witness. | Same typed values and order. A private read, bound or allocation failure discards the rectangle before any work debit. |
+| Downstream direct projected window, derived JOIN or all-lane ranking | Settle the original work law and output admission, including all skipped rows and ordinary sort schedule where applicable, then emit the checked cells. Reuse an all-lane consumer only when full coverage exists. | No partial publication, additional persistent metadata, retained file authority or weakened NULL/error contract. |
+
+An observed immutable epoch can contain mixed logical row versions, because
+each reached original record and each selected reread validates its own
+identity and revision. A selected record may not substitute another RowId,
+version or segment ordinal. Skip authority comes from the complete prior
+checked observation under the identical registered epoch and lane coverage,
+along with the conservative recorded full-read allowances. Physical errors
+on previously admitted unchanged bytes that are no longer read have the
+existing native proof-reuse interpretation. Errors on reached selected pages
+fall back to the ordinary scan before SQL debit or output admission.
+
+For N live rows, C schema lanes, W demanded lanes and M selected rows
+(M <= 128 and C <= 32), adding a mask and contiguous-key check requires
+constant observation storage and O(N) scalar comparisons during the ordinary
+O(NW) projected decode. With a complete all-lane dense range scan, the existing
+raw checked tile reader validates every carrier in schema order and decodes
+only the key for excluded rows. This permits O(N + MC) native value reads
+plus the original validation of reached tile bytes. Reuse requires O(C) bounded
+lane-mask construction, logarithmic directory seek plus M adjacent locators,
+and O(MW) typed output cells. The rectangle retains O(MW) native cells with
+no per-row allocation, and the private read cap is unchanged. A validated
+full row representation may still require an owning decoder when the inline
+projection declines. No shape relies
+on a hash collision bound or unverified ordering. A failed speculative attempt
+adds at most that bounded interval before replaying the ordinary full scan.
+Check partial lane capture, complete capture, fresh reopen, mutation and old
+owner, mixed versions, fragmented RowIds and keys, covered subset, uncovered
+column fault, tight row/page allowances, zero matches and exact SQL work. The
+[native reader tests](../../../tests/paged_catalog_reader_tests.cpp) retain an
+actual damaged unrequested carrier and validate the ordinary SQL rejection
+when its lane is demanded, together with a real mixed-layout decline and an
+independently built pure segment retaining the original mixed row versions.
+The [writer range tests](../../../tests/paged_catalog_writer_tests.cpp) check
+partial and complete observations, projected subsets, incumbent limits and
+pinned predecessor ownership.
+
+The complete native range observation of inline row records admits only fixed-width inline BIGINT bytes.
 It checks every tag and extent even when only the key is copied. The raw
 segment range path at this width and nonnullable schema checks every reached
 column block, its complete delta domain, the locator witnesses and the
@@ -224,12 +278,13 @@ construction and observation retain the immutable-owner physical reread
 qualification described above.
 
 For selected payloads, a private bounded typed scratch row is filled using
-the complete inline decoder or the dense segment frame reader. The latter
-settles every lane and reuses a complete checked tile for subsequent rows.
+the admitted inline projection or dense segment frame reader. The latter
+settles the covered lane set and reuses checked tiles for subsequent rows.
 An unsupported inline representation follows the ordinary row decoder.
-Admission validates the exact primary coordinate before constructing one
-owning result row. Any mismatch or read/decoder rejection discards this
-private attempt and keeps the original cursor unadvanced.
+Admission validates the exact primary coordinate before appending the complete
+selected native cells to the bounded flat rectangle. Any mismatch or
+read/decoder rejection discards the private attempt and keeps the ordinary
+cursor unadvanced.
 
 For `N` live rows, `C` columns and `K` matching keys with `K <= 128`,
 the writer observes an additional `O(N)` scalar sequence with constant
@@ -606,3 +661,5 @@ The `paged_filtered_sum` native test verifies 75,000-row dense and sparse
 membership spills in delta, consolidated and mixed layouts. Its separate
 CTest invocation keeps the ordinary paged execution suite and the spill
 fixture within independently bounded native race checks.
+
+The [projected dense range qualification](../../../engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/join-pipeline-results.md) records 180 exact observations and independent summary replay. At 100k, consolidated warm narrow JOIN has paired ratio 0.00608669, the two-lane variant 0.00733282 and direct ordered projection 0.00484231. Cold proof acquisition, broad materialization and delta direct ordering retain their measured cost.

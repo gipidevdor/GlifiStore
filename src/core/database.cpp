@@ -266,7 +266,7 @@ struct PreparedPagedGeneration {
 
 /// Publish compatible writes and release the context only after a terminal outcome.
 [[nodiscard]] Result<void> publish_paged_mutation(detail::DatabaseState& database,
-                                                  const detail::PagedCatalogCommitPlan& plan,
+                                                  detail::PagedCatalogCommitPlan& plan,
                                                   PagedWriteAccess& access);
 
 [[nodiscard]] Result<void> publish_single(std::unique_ptr<detail::TransactionState>& context) {
@@ -284,7 +284,7 @@ struct PreparedPagedGeneration {
         const auto* extent = database.paged_catalog_extent ? &*database.paged_catalog_extent : nullptr;
         auto plan = transaction.paged_working->plan_commit(*latest, transaction.observed_tables, extent,
                                                            &database.paged_checkpoint,
-                                                           transaction.bounded_primary_updates_only);
+                                                           transaction.bounded_primary_writes_only);
         if (!plan) {
             if (plan.error().code == ErrorCode::conflict) {
                 context.reset();
@@ -398,7 +398,7 @@ struct PreparedPagedGeneration {
 /// Admit only histories for which the existing narrower row dependency proof is complete.
 [[nodiscard]] bool may_group_commit(const detail::TransactionState& transaction) noexcept {
     return transaction.database->enable_group_commit && transaction.paged_working &&
-           !transaction.paged_working->empty() && transaction.bounded_primary_updates_only &&
+           !transaction.paged_working->empty() && transaction.bounded_primary_writes_only &&
            !transaction.observed_tables.empty() &&
            transaction.observed_tables.size() <= detail::kMaxSparseUpdateBatch;
 }
@@ -1011,13 +1011,13 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
 
 /// Acknowledge one prepared mutation and publish only its checked durable generation.
 [[nodiscard]] Result<void> publish_paged_mutation(detail::DatabaseState& database,
-                                                  const detail::PagedCatalogCommitPlan& plan,
+                                                  detail::PagedCatalogCommitPlan& plan,
                                                   PagedWriteAccess& access) {
     auto prepared = prepare_paged_generation();
     if (!prepared) {
         return std::unexpected(std::move(prepared.error()));
     }
-    auto committed = detail::publish_paged_catalog(*database.file, plan,
+    auto committed = detail::publish_paged_catalog(*database.file, std::move(plan),
                                                    &database.paged_reads[0].scalar.bindings, &access.gate());
     assert(access.gate().owns_lock());
     if (!committed) {
@@ -1130,9 +1130,8 @@ current_paged_catalog_extent(detail::DatabaseState& database, const storage::pag
     if (auto failure = rows->take_staging_error()) {
         return std::unexpected(std::move(*failure));
     }
-    const auto plan =
-        detail::plan_catalog_paged_insert(*database.file, transaction.paged_snapshot, statement.table,
-                                          found->rows, added_rows, [&rows] { return rows->next(); });
+    auto plan = detail::plan_catalog_paged_insert(*database.file, transaction.paged_snapshot, statement.table,
+                                                  found->rows, added_rows, [&rows] { return rows->next(); });
     if (!plan) {
         return std::unexpected(plan.error());
     }
@@ -1208,7 +1207,7 @@ current_paged_catalog_extent(detail::DatabaseState& database, const storage::pag
         index == 0 ? detail::kCatalogEnvelopeBytes : cached.tables[index - 1].cumulative_bytes;
     cached.tables.reserve(cached.tables.size() + 1);
     std::uint64_t issued = 0;
-    const auto plan =
+    auto plan =
         detail::plan_catalog_paged_create(*database.file, *transaction.paged_snapshot, *prepared, issued);
     if (!plan) {
         return std::unexpected(plan.error());
@@ -1274,9 +1273,9 @@ template <typename Mutation>
         return std::unexpected(std::move(statement.error()));
     }
     const auto& parsed = statement->get();
-    const auto bounded_primary_updates_only = transaction->bounded_primary_updates_only;
+    const auto bounded_primary_writes_only = transaction->bounded_primary_writes_only;
     // Any database-dependent attempt closes the finer validation route until its bounded predicate is proven.
-    transaction->bounded_primary_updates_only = false;
+    transaction->bounded_primary_writes_only = false;
     if (const auto* select = std::get_if<sql::Select>(&parsed)) {
         if (auto observed = observe_select(transaction->observed_tables, *select); !observed) {
             return std::unexpected(std::move(observed.error()));
@@ -1309,14 +1308,28 @@ template <typename Mutation>
                     return try_paged_create(*transaction, mutation, parameters);
                 } else if constexpr (std::same_as<Mutation, sql::Insert>) {
                     return try_paged_insert(*transaction, mutation, parameters);
-                } else if constexpr (std::same_as<Mutation, sql::Update>) {
+                } else if constexpr (std::same_as<Mutation, sql::Update> ||
+                                     std::same_as<Mutation, sql::Delete>) {
                     if (transaction->database->enable_group_commit && mutation.where &&
                         mutation.where->kind == sql::Expression::Kind::binary &&
                         mutation.where->name == "=") {
-                        return std::nullopt;
+                        if constexpr (std::same_as<Mutation, sql::Update>) {
+                            return std::nullopt;
+                        } else if (mutation.where->children.size() == 2) {
+                            // Retain the direct pair and general DELETE paths.
+                            const auto& left = mutation.where->children.front();
+                            const auto& right = mutation.where->children.back();
+                            const auto column_argument = [](const sql::Expr& column,
+                                                            const sql::Expr& argument) {
+                                return column && argument && column->kind == sql::Expression::Kind::column &&
+                                       (argument->kind == sql::Expression::Kind::literal ||
+                                        argument->kind == sql::Expression::Kind::parameter);
+                            };
+                            if (column_argument(left, right) || column_argument(right, left)) {
+                                return std::nullopt;
+                            }
+                        }
                     }
-                    return try_paged_mutation(*transaction, mutation, parameters);
-                } else if constexpr (std::same_as<Mutation, sql::Delete>) {
                     return try_paged_mutation(*transaction, mutation, parameters);
                 }
                 return std::nullopt;
@@ -1343,8 +1356,8 @@ template <typename Mutation>
                 bool bounded_primary = false;
                 auto result = transaction->paged_working->stage(parsed, parameters, lane.scalar.bindings,
                                                                 &bounded_primary);
-                if (result && bounded_primary && bounded_primary_updates_only) {
-                    transaction->bounded_primary_updates_only = true;
+                if (result && bounded_primary && bounded_primary_writes_only) {
+                    transaction->bounded_primary_writes_only = true;
                 }
                 return result;
             });
@@ -1547,7 +1560,8 @@ detail::acquire_executor(detail::DatabaseState& database) {
             path, {.retain_small_redo = options.retain_small_redo,
                    .enable_tail_intent = options.enable_tail_intent,
                    .enable_cow_commit = options.enable_cow_commit,
-                   .enable_deferred_checkpoint = options.enable_deferred_checkpoint});
+                   .enable_deferred_checkpoint = options.enable_deferred_checkpoint,
+                   .enable_large_cow_commit = options.enable_large_cow_commit});
         if (!file) {
             return std::unexpected(std::move(file.error()));
         }
@@ -2120,7 +2134,7 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
         return std::unexpected(std::move(transaction.error()));
     }
     auto& context = *transaction->state_;
-    context.bounded_primary_updates_only = false;
+    context.bounded_primary_writes_only = false;
     if (context.paged_snapshot) {
         auto staged = with_paged_read<void>(*state_, [&](detail::PagedReadLane&) -> Result<void> {
             if (auto ready = prepare_paged_working(context); !ready) {

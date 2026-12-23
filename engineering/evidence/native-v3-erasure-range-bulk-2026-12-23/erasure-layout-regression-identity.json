@@ -1,0 +1,85 @@
+{
+  "source_edit": "Diagnostic copy of exact repository test source replaces the one expected conflict call with local commit_outcome, emits actual/expected numeric codes and error message, then invokes exact reject check.",
+  "compile_cwd": "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build",
+  "compile_argv": [
+    "/usr/bin/c++",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/tests",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/src",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/include",
+    "-O3",
+    "-DNDEBUG",
+    "-std=c++23",
+    "-arch",
+    "arm64",
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror",
+    "-Wconversion",
+    "-Wshadow",
+    "-Wold-style-cast",
+    "-Wimplicit-fallthrough",
+    "-Werror=unused-result",
+    "-o",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/pre-erasure-layout-guard-test.o",
+    "-c",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/pre-erasure-layout-guard-test.cpp"
+  ],
+  "link_argv": [
+    [
+      "/usr/bin/c++",
+      "-O3",
+      "-DNDEBUG",
+      "-arch",
+      "arm64",
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/pre-erasure-layout-guard-test.o",
+      "-o",
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/pre-erasure-layout-guard-test",
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/pre-erasure-layout-guard-engine.a",
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/libglifistore_storage.a",
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/libglifistore_grammar.a",
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/libglifistore_foundation.a",
+      "-framework",
+      "CoreFoundation"
+    ],
+    [
+      "/usr/bin/c++",
+      "-O3",
+      "-DNDEBUG",
+      "-arch",
+      "arm64",
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/pre-erasure-layout-guard-test.o",
+      "-o",
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/post-erasure-layout-guard-test",
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/libglifistore_engine.a",
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/libglifistore_storage.a",
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/libglifistore_grammar.a",
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/libglifistore_foundation.a",
+      "-framework",
+      "CoreFoundation"
+    ]
+  ],
+  "run_argv": [
+    [
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/pre-erasure-layout-guard-test",
+      "--metadata-only-erasure"
+    ],
+    [
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/post-erasure-layout-guard-test",
+      "--metadata-only-erasure"
+    ]
+  ],
+  "sha256": {
+    "/Users/gpicchiarelli/Documents/GlifiStore/tests/v3_public_database_tests.cpp": "e38a943495e0b5b8d70ea6cb4c873db34c82c7407a84a45f916840f47202466e",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/pre-erasure-layout-guard-test.cpp": "795cd0b04ea4e87683f3f9e49a3ab26aeb23a846659d858b1d101cf310c10eac",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/pre-erasure-layout-guard-test.o": "5dd1ca5090f858d31827e6d22e05f04ddbf4f27844d00df9fdc6b8d583d69d39",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/pre-erasure-layout-guard-engine.a": "06ea2805cefa14bb5d7c8709bfbeeddcc92e4b4183ab80fa97e328d0aa23df64",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-build/libglifistore_engine.a": "aedffa9fc29435e021864ba17c9d2916968928a09d398d8b02565be7dd89b3a7",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/pre-erasure-layout-guard-test": "379e9476fc7272cd4a9b741035c05aa7194c1315fed8615d8ddb134965c84d78",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/post-erasure-layout-guard-test": "2b1e13e1ba509ad97a2a5061c44e7414365bb49b0257d50272c6a8986951d429"
+  },
+  "exit_status": [
+    1,
+    0
+  ]
+}

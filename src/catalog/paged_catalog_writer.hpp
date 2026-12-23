@@ -57,6 +57,7 @@ struct PagedPointWrite {
     std::uint64_t row_id;
     std::size_t ordinal;
     std::optional<storage::paged::BigintPairKey> pair_key{};
+    std::optional<storage::paged::BigintPairKey> pair_successor{};
 };
 
 /// One checked row-backed logical placement captured by a private catalog checkpoint.
@@ -140,6 +141,51 @@ class PagedSparseWriteWitness {
     std::size_t rows_;
 };
 
+/// Capability minted after one complete private pair mutation with a verified predecessor relation.
+class PagedPairMutationWitness {
+  public:
+    [[nodiscard]] const std::shared_ptr<const storage::paged::RootEpoch>& epoch() const noexcept {
+        return epoch_;
+    }
+
+    [[nodiscard]] const storage::paged::TableDescriptor& predecessor() const noexcept {
+        return predecessor_;
+    }
+
+    [[nodiscard]] std::size_t rows() const noexcept {
+        return rows_;
+    }
+
+    [[nodiscard]] std::uint64_t row_id() const noexcept {
+        return row_id_;
+    }
+
+    [[nodiscard]] storage::paged::BigintPairKey key() const noexcept {
+        return key_;
+    }
+
+    [[nodiscard]] std::optional<storage::paged::BigintPairKey> successor() const noexcept {
+        return successor_;
+    }
+
+  private:
+    friend class PagedWorkingCatalog;
+
+    PagedPairMutationWitness(std::shared_ptr<const storage::paged::RootEpoch> epoch,
+                             storage::paged::TableDescriptor predecessor, std::size_t rows,
+                             std::uint64_t row_id, storage::paged::BigintPairKey key,
+                             std::optional<storage::paged::BigintPairKey> successor = {}) noexcept
+        : epoch_(std::move(epoch)), predecessor_(predecessor), rows_(rows), row_id_(row_id), key_(key),
+          successor_(successor) {}
+
+    std::shared_ptr<const storage::paged::RootEpoch> epoch_;
+    storage::paged::TableDescriptor predecessor_;
+    std::size_t rows_;
+    std::uint64_t row_id_;
+    storage::paged::BigintPairKey key_;
+    std::optional<storage::paged::BigintPairKey> successor_;
+};
+
 inline constexpr std::size_t kMaxSparseUpdateBatch = 64;
 
 struct PagedSparseUpdatedRow {
@@ -192,6 +238,8 @@ struct PagedTableWrite {
     std::span<const PagedSparseNetEdit> sparse_net_edits{};
     /// Minted only by exact private consolidation, never by logical DML.
     const PagedLayoutRevisionWitness* layout_revision = nullptr;
+    /// One exact verified predecessor and selected compound mutation, when available.
+    const PagedPairMutationWitness* pair_witness = nullptr;
 
     [[nodiscard]] Result<PagedWriteRow> read_row(std::size_t ordinal) const {
         return private_rows ? private_rows->read(ordinal) : read(ordinal);
@@ -231,6 +279,12 @@ class PagedCatalogCommitPlan {
 
     const PagedDenseTableConstructions& constructions() const&& = delete;
 
+    [[nodiscard]] const PagedPairTableConstructions& pair_constructions() const& noexcept {
+        return pair_constructions_;
+    }
+
+    const PagedPairTableConstructions& pair_constructions() const&& = delete;
+
     [[nodiscard]] std::span<const PagedDirectoryRankCandidate> ranked_directories() const noexcept {
         return ranked_directories_;
     }
@@ -239,9 +293,11 @@ class PagedCatalogCommitPlan {
     PagedCatalogCommitPlan(const storage::paged::File& owner, storage::paged::Anchor base,
                            storage::paged::Anchor target, PagedCatalogImages images,
                            PagedDenseTableConstructions constructions = {},
-                           std::vector<PagedDirectoryRankCandidate> ranked_directories = {}) noexcept
+                           std::vector<PagedDirectoryRankCandidate> ranked_directories = {},
+                           PagedPairTableConstructions pair_constructions = {}) noexcept
         : owner_(&owner), base_(base), target_(target), images_(std::move(images)),
-          constructions_(constructions), ranked_directories_(std::move(ranked_directories)) {}
+          constructions_(constructions), ranked_directories_(std::move(ranked_directories)),
+          pair_constructions_(pair_constructions) {}
 
     friend Result<PagedCatalogCommitPlan> plan_catalog_additions(const storage::paged::File&,
                                                                  const CatalogState&);
@@ -277,6 +333,12 @@ class PagedCatalogCommitPlan {
     plan_catalog_primary_append(storage::paged::File&, std::string_view, const Table&, const Table&);
     friend Result<void> publish_paged_catalog(storage::paged::File&, const PagedCatalogCommitPlan&,
                                               PagedTableBindingCache*, std::unique_lock<std::shared_mutex>*);
+    friend Result<void> publish_paged_catalog(storage::paged::File&, PagedCatalogCommitPlan&&,
+                                              PagedTableBindingCache*, std::unique_lock<std::shared_mutex>*);
+    [[nodiscard]] static Result<void> publish_checked(storage::paged::File&, const PagedCatalogCommitPlan&,
+                                                      storage::paged::StagedPageImages*,
+                                                      PagedTableBindingCache*,
+                                                      std::unique_lock<std::shared_mutex>*);
 
     const storage::paged::File* owner_;
     storage::paged::Anchor base_;
@@ -284,6 +346,7 @@ class PagedCatalogCommitPlan {
     PagedCatalogImages images_;
     PagedDenseTableConstructions constructions_{};
     std::vector<PagedDirectoryRankCandidate> ranked_directories_;
+    PagedPairTableConstructions pair_constructions_{};
 };
 
 /// A checked row-ordered typed source without assigned durable page addresses.
@@ -391,6 +454,10 @@ plan_catalog_primary_append(storage::paged::File& file, std::string_view table, 
 /// Under the same exclusive owner, publish a plan whose base is still current.
 [[nodiscard]] Result<void> publish_paged_catalog(storage::paged::File& file,
                                                  const PagedCatalogCommitPlan& plan,
+                                                 PagedTableBindingCache* bindings = nullptr,
+                                                 std::unique_lock<std::shared_mutex>* read_gate = nullptr);
+/// Release a solely owned staged image source after its final physical transfer.
+[[nodiscard]] Result<void> publish_paged_catalog(storage::paged::File& file, PagedCatalogCommitPlan&& plan,
                                                  PagedTableBindingCache* bindings = nullptr,
                                                  std::unique_lock<std::shared_mutex>* read_gate = nullptr);
 

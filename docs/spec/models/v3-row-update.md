@@ -82,3 +82,9 @@ still require their corresponding composed transition witnesses.
 The segment case compares the exact old location, successor row page and
 unchanged sibling slot, with explicit stale location and version checks
 before the native reader can request any old record page.
+
+A row-backed two-BIGINT pair replacement may compose the same checked row
+planner with the [independently checked pair-index edit union](v3-pair-publication-witness.md).
+The row planner still replaces only the selected stable RowId, version and
+record coordinates. A key change requires both original and distinct new
+pair mappings to settle in private before the catalog publishes both roots.

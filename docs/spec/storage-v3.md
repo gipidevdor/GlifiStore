@@ -386,8 +386,10 @@ empty old and target Reserve credits, complete final RootSet and logical
 full-image quota. Its complete physical record is exactly the original
 128-byte header and 32-byte footer, with framing mode zero and checksum
 over the virtual canonical ordered frames. No padding, frame images, seal
-or trailing extension is admitted. The public dispatch is optional and
-admits any positive fresh extent. The marker is synchronized before any
+or trailing extension is admitted. Public SQL automatically admits a wholly
+fresh extent of at least 4,096 logical frames under the same checked guards
+when the large-COW preference is enabled. Explicit COW admits any positive
+eligible extent; explicit sealed mode excludes automatic selection. The marker is synchronized before any
 fresh main transfer; the target parity anchor and complete transferred
 images share one main synchronization. The immediate-retirement profile
 retires and synchronizes the marker before acknowledgement. See [COW intent](models/v3-cow-intent.md).
