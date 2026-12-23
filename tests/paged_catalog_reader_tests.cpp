@@ -2353,6 +2353,72 @@ void recover_composite_keys() {
     }
 }
 
+/// A malformed pair tree must fail both its public point and whole-catalog witnesses.
+void read_bigint_pair_index() {
+    enum class Shape { valid, missing, wrong_row, extra };
+    const glifistore::test::ScratchDirectory scratch;
+    for (const auto shape : {Shape::valid, Shape::missing, Shape::wrong_row, Shape::extra}) {
+        Fixture fixture;
+        constexpr std::array<std::size_t, 2> key{1, 0};
+        const std::array columns{Column{"a", SqlType::bigint, false, false},
+                                 Column{"b", SqlType::bigint, false, false}, Column{"body", SqlType::text}};
+        const auto definition = schema(fixture, "pair", columns, 1, key);
+        const auto row = fixture.next();
+        const std::array<Value, 3> first{std::int64_t{2}, std::int64_t{3}, std::string{"first"}};
+        const std::array<Value, 3> second{std::int64_t{1}, std::int64_t{3}, std::monostate{}};
+        const auto record_a = take(paged::encode_row_values(first, columns, row, {}, std::nullopt, kBytes));
+        const auto record_b = take(paged::encode_row_values(second, columns, row, {}, std::nullopt, kBytes));
+        const std::array records{paged::RowRecordImage{1, 1, record_a.record},
+                                 paged::RowRecordImage{2, 1, record_b.record}};
+        require(fixture.add(paged::encode_row_page(row, kDatabase, 1, kSchemaVersion, records)) == row,
+                "pair rows retain their checked slots");
+        const std::array locations{paged::RowDirectoryEntry{1, 1, paged::RowRecordLocation{row, 1}},
+                                   paged::RowDirectoryEntry{2, 1, paged::RowRecordLocation{row, 2}}};
+        const auto directory =
+            fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, 1, locations));
+        std::vector entries{paged::BigintPairIndexEntry{{3, 1}, 2}, paged::BigintPairIndexEntry{{3, 2}, 1}};
+        if (shape == Shape::missing) {
+            entries.pop_back();
+        } else if (shape == Shape::wrong_row) {
+            std::swap(entries[0].row_id, entries[1].row_id);
+        } else if (shape == Shape::extra) {
+            entries.push_back({{3, 4}, 1});
+        }
+        const auto index = fixture.add(paged::encode_bigint_pair_index_leaf(
+            fixture.next(), kDatabase, {1, kSchemaVersion, SqlType::bigint, 1, 0}, entries));
+        const auto descriptor = fixture.add(paged::encode_table_descriptor(
+            fixture.next(), kDatabase,
+            {1, kSchemaVersion, 1, locations.size(), StorageMode::row, definition, directory, index, {}}));
+        const std::array names{paged::CatalogNameEntry{"pair", 1, descriptor}};
+        fixture.catalog_root(fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names)),
+                             1);
+        const auto registry = take(paged::EpochRegistry::create(kDatabase, 1));
+        const auto epoch = take(registry->register_epoch(fixture.anchor, fixture.roots));
+        auto cursor = take(detail::PagedTableCursor::open(epoch, "pair", fixture.reader()));
+        require(cursor.has_bigint_pair_index(), "cursor binds actual pair schema and index owner");
+        const auto resolved = cursor.find_bigint_pair(shape == Shape::extra ? paged::BigintPairKey{3, 4}
+                                                                            : paged::BigintPairKey{3, 2});
+        const auto summary = fixture.read();
+        const auto file = take(paged::File::create(
+            scratch.path() / (std::to_string(static_cast<unsigned>(shape)) + ".gsdb"), kDatabase));
+        success(file->commit(fixture.anchor, fixture.pages));
+        const auto retained = take(file->pin_root_epoch());
+        const auto extent = detail::measure_paged_catalog(*file, *retained);
+        const auto recovered = detail::recover_paged_catalog(*file);
+        if (shape == Shape::valid) {
+            require(resolved && *resolved &&
+                        (**resolved).values == std::vector<Value>(first.begin(), first.end()) && summary &&
+                        summary->live_rows == 2 && summary->primary_keys == 2 && extent && recovered,
+                    "full and point pair checks match exact rows even after inversion");
+        } else {
+            rejects(resolved, ErrorCode::corruption, "missing, wrong and extra keys cannot yield a row");
+            rejects(summary, ErrorCode::corruption, "callback census rejects an invalid pair relation");
+            rejects(extent, ErrorCode::corruption, "native census rejects an invalid pair relation");
+            rejects(recovered, ErrorCode::corruption, "recovery rejects an invalid pair relation");
+        }
+    }
+}
+
 /// A checked positional append must preserve the owning evaluator's outcomes and prefix transfer.
 void checked_positional_bigint_extension() {
     const paged::SchemaDefinition schema{
@@ -3050,6 +3116,7 @@ int main() try {
     recover_dense_column_tiles();
     reject_partial_packed_row();
     recover_composite_keys();
+    read_bigint_pair_index();
     checked_positional_bigint_extension();
     transform_private_mutations();
     paged_distinct_comparison_trace();

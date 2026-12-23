@@ -467,7 +467,7 @@ Result<PrimaryIndexInsertPlan> plan_bigint_primary_insert(const Anchor& base, Pa
         (!root.is_null() && !valid_content_ref(base, root))) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index insertion"});
     }
-    if (binding.key_type != SqlType::bigint) {
+    if (binding.key_type != SqlType::bigint || binding.second_key_column) {
         return std::unexpected(Error{ErrorCode::unsupported, "paged insertion requires a BIGINT key"});
     }
     if (auto admitted = admit_destinations(base, destinations, kMaxPrimaryIndexInsertImages,
@@ -553,7 +553,7 @@ Result<PrimaryIndexErasePlan> plan_bigint_primary_erase(const Anchor& base, Page
         (!root.is_null() && !valid_content_ref(base, root))) {
         return page_error(ErrorCode::invalid_argument, "invalid paged primary index erasure");
     }
-    if (binding.key_type != SqlType::bigint) {
+    if (binding.key_type != SqlType::bigint || binding.second_key_column) {
         return page_error(ErrorCode::unsupported, "paged erasure requires a BIGINT key");
     }
     if (auto admitted = admit_destinations(base, destinations, kMaxPrimaryIndexEraseImages,

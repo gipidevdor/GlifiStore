@@ -156,7 +156,9 @@ if(GLIFISTORE_COVERAGE)
                 "LLVM_PROFILE_FILE=${profile_root}/glifistore_${suite}_tests/%p-%m.profraw")
         endif()
     endforeach()
-    set_property(TEST paged_incremental_column_groups paged_counted_directory_rank APPEND PROPERTY ENVIRONMENT
+    set_property(TEST paged_incremental_column_groups paged_incremental_mixed_groups
+        paged_incremental_geometry_fallback paged_incremental_nullable_groups paged_counted_directory_rank
+        APPEND PROPERTY ENVIRONMENT
         "LLVM_PROFILE_FILE=${profile_root}/glifistore_paged_catalog_writer_tests/%p-%m.profraw")
     if(TEST macos_sync)
         set_property(TEST macos_sync APPEND PROPERTY ENVIRONMENT

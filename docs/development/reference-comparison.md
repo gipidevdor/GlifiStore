@@ -277,6 +277,83 @@ after 1.868 s. These individual measurements do not establish a repeated
 latency distribution. All large-value result checks pass. The local
 protected gate remains inconclusive on macOS build 26C62.
 
+### Deferred home checkpoints, independent exact-hit groups, mixed placement and pair indexes, 23 December 2026
+
+The [accepted qualification record](../../engineering/evidence/native-v3-deferred-home-2026-12-23/README.md)
+contains 606 native timings on Apple M4 arm64, macOS 27.3.1 build 26C91.
+The paired predecessor is `44b885394fc28fb303d2b00d9f654b9938e2e2eb` and
+the measured candidate manifest is
+`86ff91fc93eede87fb14e508849500ccdbb99b86996bfc824f88c236402b5d9f`.
+The [complete report](../../engineering/evidence/native-v3-deferred-home-2026-12-23/results.md)
+contains 355 ordinary system measurements over 25 profiles and
+200 dedicated multi-table writer, 24 mixed-coordinate consolidation and
+27 physical pair-index observations with exact independent oracles.
+
+| Ordinary profile | V3 delta candidate | V3 consolidated candidate | External reference |
+| --- | ---: | ---: | ---: |
+| 8 readers (op/s) | 447,813 | 362,569 | 363,048 |
+| 8 mixed clients, writer (op/s) | 91.28 | 92.61 | 250.23 |
+| 100k analytical grouped JOIN P50 (ms) | 19.586 | 22.363 | 23.627 |
+| 100k analytical three-table JOIN P50 (µs) | 85.917 | 120.583 | 48.250 |
+| 1M × 30 SQL load (rows/s) | 357,604 | 357,346 | 313,204 |
+| 1M × 30 commit + checkpoint (ms) | 577.641 | 594.486 | 114.163 |
+| 1M × 30 main file (MiB) | 129.812 | 240.500 | 89.723 |
+| 1M × 30 peak RSS (MiB) | 15.000 | 15.594 | 11.891 |
+| 1M × 30 reopen (ms) | 0.374 | 0.330 | 0.952 |
+| 1M × 30 warm point P50 (µs) | 2.250 | 2.209 | 21.459 |
+
+The ordinary matrix uses the default synchronous durable settings.
+The optional group-deferred result has a separate measurement boundary,
+with acknowledgement and explicit home checkpoint both recorded.
+
+| Two tables, 100k rows/table | Prior group+COW UPDATE/s complete | Candidate group+COW | Optional group-deferred | External reference |
+| --- | ---: | ---: | ---: | ---: |
+| 8 writers, steady | 76.49 | 328.06 | 377.98 | 248.72 |
+| 8 writers, membership changed | 65.95 | 170.86 | 240.38 | 204.08 |
+| 1 writer, steady | 75.82 | 77.45 | 139.74 | 236.97 |
+| 1 writer, membership changed | 27.82 | 27.14 | 52.62 | 85.92 |
+
+The [two-table campaign](../../engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md)
+settles the same 32 independent exact UPDATEs, with independent
+insert/delete membership changes included in the stale scenario.
+The eight-participant candidate uses four UPDATE publications. The
+stale candidate observes zero UPDATE conflicts, compared with 32 in the
+preceding arm.
+At 100k steady, deferred mode has a median 410.87 UPDATE/s through
+acknowledgement, 377.98 through final checkpoint and 144 KiB of redo
+pending before the 6.790 ms checkpoint. Peak RSS is 15.00 MiB against
+9.97 MiB in the reference. Reference transaction preparation occurs
+inside its serialized submission boundary.
+
+The [mixed-coordinate consolidation campaign](../../engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md)
+compares the two revisions with explicitly enabled prepared consolidation
+and ordinary durability. At one million rows × eight columns, the second
+consolidation after a 32-row append takes 247.518 ms versus 1,350.034 ms,
+retains all 558 clean groups and every row version, adds 11 pages versus
+4,838 and writes 0.238 MiB versus 302.516 attributed to the process.
+Peak RSS increases from 14.672 to 17.031 MiB. The geometry-crossing
+7,199-row control completely rebuilds the segment with 43 added pages
+in both revisions. The append cost precedes the measured interval.
+
+The [physical two-BIGINT pair-index campaign](../../engineering/evidence/native-v3-deferred-home-2026-12-23/pair-results.md)
+covers 1k, 10k and 100k rows, with complete ordered final-cell verification
+and separate hit, miss, load, UPDATE, DELETE and durability boundaries.
+At 100k the successful tuple lookup falls from 37.069 ms to 27.417 µs
+against 7.000 µs, while the miss takes 12.608 ms against 0.0056 ms.
+The loaded index increases main extent from 5.797 to 8.500 MiB versus
+2.875 MiB for the reference. Key-changing UPDATE preparation rises from
+83.816 to 112.527 ms against 0.0203 ms. Peak RSS rises from 13.984
+to 14.141 MiB versus 9.500 MiB.
+
+Remaining cost controls include first filtered SUM, ordinary mixed read
+tails and commit/checkpoint, analytical RSS, lookup absence, incremental
+composite mutation and the 1 GiB single-pair consolidated load regression
+from 4.896 to 7.323 s against 6.730 s. General predicate and absence
+validation, independently maintained checkpoint/retirement policies,
+mixed mutation placement and secondary or broader composite indexes
+retain separate admission obligations. The protected host gate remains
+inconclusive because the recorded build 26C91 differs from 26B131.
+
 ### Checked catalog census, counted rank, packed JOIN and reachability, 23 December 2026
 
 The [accepted native campaign](../../engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md)
@@ -299,10 +376,10 @@ protected host gate remains inconclusive on build 26C91.
 
 ### COW intent, exact-hit group commit and incremental column groups, 22 December 2026
 
-The [new paired campaign](../../engineering/evidence/native-v3-group-cow-2026-12-22/README.md)
+The [new paired campaign](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/README.md)
 compares local verified baseline `09592a75dd59c50775326f46dcb464c738d22ab7`
 with exact candidate manifest `da3cdf1ccfbd8d971d18f527feebce987d036712011324c390633d81e0cb7633`.
-The [complete report](../../engineering/evidence/native-v3-group-cow-2026-12-22/results.md)
+The [complete report](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/results.md)
 retains 355 ordinary system measurements and 575 dedicated observations.
 Ordinary 1M × 30 SQL load reaches 350,160 and 347,821 rows/s in delta and
 consolidated mode against 311,431. Ordinary commit/checkpoint takes 587.39

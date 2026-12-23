@@ -1225,7 +1225,7 @@ struct ColumnSegmentReader::Impl {
     }
 
     /// Resolve checked lanes directly from their owning frames and debit their canonical tagged widths.
-    template <std::ranges::sized_range Ordinals>
+    template <bool Materialize = true, std::ranges::sized_range Ordinals>
     [[nodiscard]] Result<std::size_t> project_cached(const RowDirectoryEntry& entry, const Ordinals& ordinals,
                                                      Row& result) {
         static_assert(kMaxSchemaColumns <= std::numeric_limits<std::size_t>::max() / 10);
@@ -1233,8 +1233,10 @@ struct ColumnSegmentReader::Impl {
         if (!ordinal) {
             return std::unexpected(std::move(ordinal.error()));
         }
-        result.values.clear();
-        result.values.reserve(std::ranges::size(ordinals));
+        if constexpr (Materialize) {
+            result.values.clear();
+            result.values.reserve(std::ranges::size(ordinals));
+        }
         const auto lane = static_cast<std::size_t>(*ordinal % kTileRows);
         std::size_t bytes = 0;
         for (const auto column : ordinals) {
@@ -1244,21 +1246,25 @@ struct ColumnSegmentReader::Impl {
             }
             const auto& frame = **checked;
             if (((frame.validity[lane / 64] >> (lane % 64)) & 1U) == 0) {
-                result.values.emplace_back(std::monostate{});
+                if constexpr (Materialize) {
+                    result.values.emplace_back(std::monostate{});
+                }
                 bytes += sizeof(std::uint8_t);
                 continue;
             }
             bytes += frame.cell_bytes;
-            if (columns[column].type == SqlType::bigint) {
-                result.values.emplace_back(frame.values[lane]);
-            } else if (frame.typed_values) {
-                result.values.push_back((*frame.typed_values)[lane]);
-            } else {
-                auto typed = decode_segment_coordinate(columns[column], frame.values[lane]);
-                if (!typed) {
-                    return std::unexpected(std::move(typed.error()));
+            if constexpr (Materialize) {
+                if (columns[column].type == SqlType::bigint) {
+                    result.values.emplace_back(frame.values[lane]);
+                } else if (frame.typed_values) {
+                    result.values.push_back((*frame.typed_values)[lane]);
+                } else {
+                    auto typed = decode_segment_coordinate(columns[column], frame.values[lane]);
+                    if (!typed) {
+                        return std::unexpected(std::move(typed.error()));
+                    }
+                    result.values.push_back(std::move(*typed));
                 }
-                result.values.push_back(std::move(*typed));
             }
         }
         return bytes;
@@ -1406,9 +1412,15 @@ std::uint64_t ColumnSegmentReader::row_count() const noexcept {
 }
 
 bool ColumnSegmentReader::supports_group_rewrite(std::uint64_t rows) const noexcept {
-    return impl_ && impl_->raw_dense_range && rows >= impl_->shape.rows &&
+    if (!impl_ || (!impl_->raw_dense_range && impl_->shape.columns > kMaxParallelColumns)) {
+        return false;
+    }
+    const bool packed =
+        supports_parallel_bigint_segment(rows, impl_->shape.columns) &&
+        (impl_->shape.typed_coordinates || std::ranges::none_of(impl_->columns, &Column::nullable));
+    return rows >= impl_->shape.rows &&
            impl_->shape.witness_page_rows == preferred_witness_tiles(rows) * kTileRows &&
-           impl_->shape.packed_groups == supports_parallel_bigint_segment(rows, impl_->shape.columns);
+           impl_->shape.packed_groups == packed;
 }
 
 namespace {
@@ -1484,7 +1496,8 @@ Result<PageRef> ColumnSegmentReader::rewrite_groups(std::uint64_t rows, std::spa
     if (!shape) {
         return std::unexpected(shape.error());
     }
-    if (workers && (!workers->read || workers->executor.worker_count() < 2 || !shape->packed_groups)) {
+    if (workers && (!workers->read || workers->executor.worker_count() < 2 || !shape->packed_groups ||
+                    shape->typed_coordinates || std::ranges::any_of(impl_->columns, &Column::nullable))) {
         workers = nullptr;
     }
     const auto stride = shape->group_stride();
@@ -1590,6 +1603,18 @@ Result<void> ColumnSegmentReader::verify_dense_row_storage(const RowDirectoryEnt
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot inspect paged dense segment row");
+}
+
+Result<std::size_t> ColumnSegmentReader::verify_coordinate_row_storage(const RowDirectoryEntry& entry) try {
+    if (!impl_) {
+        return page_error(ErrorCode::closed, "paged column segment reader is closed");
+    }
+    Row unused;
+    return impl_->project_cached<false>(entry, std::views::iota(std::size_t{0}, impl_->shape.columns),
+                                        unused);
+} catch (const std::bad_alloc&) {
+
+    return page_error(ErrorCode::limit, "cannot inspect paged coordinate segment row");
 }
 
 Result<std::optional<std::int64_t>> ColumnSegmentReader::value(const RowDirectoryEntry& entry,

@@ -1,0 +1,5 @@
+Homebrew LLVM version 23.1.7
+  Optimized build.
+/opt/homebrew/opt/llvm/bin/clang-tidy --quiet --config-file=/Users/gpicchiarelli/Documents/GlifiStore/.clang-tidy -p /private/var/tmp/glifistore-deferred.WPEkmf/pair-probe-analysis /private/var/tmp/glifistore-deferred.WPEkmf/pair_probe.cpp
+
+exit 0

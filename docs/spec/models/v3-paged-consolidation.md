@@ -1,21 +1,24 @@
 # Paged consolidation of durable tables
 
-- Status **[I]** for the opt-in BIGINT profile and the retained row-backed placement
+- Status **[I]** for the opt-in fixed-coordinate profile and the retained row-backed placement
 - Requirements `GFS-FINAL-PAGED-HTAP-001` and `GFS-TX-001`
-- Decisions [ADR 0061](../../adr/0061-v3-paged-consolidation.md) and
-  [ADR 0076](../../adr/0076-v3-retained-row-placement.md)
+- Decisions [ADR 0061](../../adr/0061-v3-paged-consolidation.md),
+  [ADR 0076](../../adr/0076-v3-retained-row-placement.md) and
+  [ADR 0096](../../adr/0096-v3-mixed-coordinate-consolidation.md)
 - Composition [V3 column segments](v3-durable-column-segments.md),
   [commit staging](v3-private-commit-staging.md), [root ownership](v3-file-root-ownership.md)
   and [concurrent table writers](concurrent-table-writers.md)
 
-## Opt-in BIGINT preparation authority and state
+## Opt-in coordinate preparation authority and state
 
 The database owner retains the V3 epoch from which it reads the catalog,
 schema and live row identities. The resident and paged preparation routes
 share the column placement rule. The paged route admits only non-ROW tables
 with nonempty durable deltas, a dense live RowId sequence, at least 256
-rows and at most 32 all-BIGINT NOT NULL columns. If any table requiring
-placement falls outside that profile, the existing catalog-wide operation
+rows and at most 32 columns of an admitted
+[fixed-coordinate schema](v3-typed-coordinate-segments.md). This includes
+nullable BIGINT, BOOLEAN, DATE, DECIMAL and exact temporal and interval
+types. If any table requiring placement falls outside that profile, the existing catalog-wide operation
 retains authority. An empty eligible set keeps the existing no-op behavior.
 Activation is opt-in until native end-to-end equivalence and performance
 evidence supports changing the default.
@@ -35,10 +38,10 @@ or rejection.
 | State and event | Guard and action | Successor and outcome |
 | --- | --- | --- |
 | Healthy, request consolidation | Pin the exact catalog epoch and admit the complete requested operation. Check table schema, typed layout, count and scratch limits before reserving work. | Admission delegates unsupported shapes to the ordinary route. Rejection alters no durable bytes. |
-| Preparing, scan selected tables | Traverse checked live RowIds and values under the retained base. Store the exact signed BIGINT cells and stable RowIds with private bounds. | A complete private plan, or failure with no published change. |
+| Preparing, scan selected tables | Traverse checked live RowIds and values under the retained base. Store exact signed coordinates and stable RowIds with private bounds, including the canonical validity word for nullable or mixed schemas. | A complete private plan, or failure with no published change. |
 | Prepared, concurrent commit | The owner releases serialization between planning and publish. Other independently admitted commits can advance the catalog. | Keep the private scratch and its original table witnesses. |
 | Publish | Check each selected table's identity, revision and schema on the current catalog. Rebase unchanged tables against that catalog. Bind final physical coordinates only now. | Same-table change rejects with conflict. An unrelated commit is preserved. |
-| Encode candidate | Rebuild one canonical segment and dense live row directory per selected table, using identical new versions in the directory and witness pages. Preserve schema, key state, stable RowIds and allocation counters. Reuse untouched descriptor branches. | One private successor covers the entire request. No allocation or I/O failure before arm changes main or WAL. |
+| Encode candidate | For a full stage rebuild one canonical segment and dense live row directory per selected table, using identical new versions in the directory and witness pages. For an admitted incremental stage retain unchanged segment coordinates and exact original row versions. Preserve schema, key state, stable RowIds and allocation counters. Reuse untouched descriptor branches. | One private successor covers the entire request. No allocation or I/O failure before arm changes main or WAL. |
 | Armed and committed | The ordinary V3 WAL and anchor sequence publishes that exact plan in one generation. | On acknowledgement, a newly acquired epoch sees all placement changes. A previously acquired epoch retains its former typed graph. A post-arm I/O error is indeterminate. |
 
 ## Bounds and refinement obligations
@@ -50,7 +53,8 @@ The checked route delegates any catalog with a compound key to the ordinary
 consolidation reader. For each selected table, require live count equal to its
 RowId high water. Prepare selected tables in catalog order. The checked cursor
 still verifies each reached page, row locator, typed cell and dense identity,
-but stages its nonnullable BIGINT lanes directly. Old index pages and unchanged
+and stages nonnullable BIGINT lanes directly or checked fixed-coordinate
+values with canonical validity. Old index pages and unchanged
 table rows need no second read under the already verified owner. A closed owner
 or a stale or unavailable proof cannot supply these facts. Staging failures in
 the selected input still reject in encounter order before publication.
@@ -64,7 +68,7 @@ that failed to match can be retagged. A failed or indeterminate publication
 does not transfer the proof.
 
 For the opt-in route with multiple participants, at least eight nonnullable
-columns and four complete groups, the writer can prepare one group's column
+BIGINT columns and four complete groups, the writer can prepare one group's column
 payloads concurrently. The serialized caller admits the destination of the
 first column and checks the full group's scratch before exposing it as
 immutable typed lanes. Workers borrow these lanes and own disjoint payload
@@ -85,7 +89,8 @@ for one and several participants and qualify end-to-end before expanding
 the default profile.
 
 For `R` live rows and `C` columns in a selected table, the fixed-width
-scratch retains `R × (8 + 8C)` bytes. Its final offset and each transfer
+scratch retains `R × (8 + 8C)` bytes for dense BIGINT or
+`R × (16 + 8C)` for the coordinate-and-validity stage. Its final offset and each transfer
 are checked. Native temporary memory consists of bounded cursor pages, a
 physical segment group, and bounded WAL staging. Stage one typed input
 row per checked live locator, load each group in ordinal order, and avoid
@@ -101,12 +106,12 @@ roots, exact placement decision and a no-op retry. Exercise catalog-wide
 publication, a changed table conflict, disjoint writer merge, retained
 snapshots, checked staging errors, native WAL failure and reopen. Measure
 latency and peak memory against the ordinary route before enabling a
-default. General column types, incremental multi-segment placement and
+default. Variable-width and approximate column types, incremental multi-segment placement and
 background scheduling remain separate obligations.
 
 [ADR 0088](../../adr/0088-v3-incremental-column-groups.md) adds an incremental
 group rewrite inside this optional prepared mode. An existing segment with an
-exact checked dense BIGINT extent retains unchanged physical groups and
+exact checked dense RowId extent and admitted fixed-coordinate schema retains unchanged physical groups and
 qualified directory refs under its original segment identity. The bounded
 dirty-group path preserves row versions and index authority, verifies the
 reached clean tiles and writes only the dirty groups and edited locator

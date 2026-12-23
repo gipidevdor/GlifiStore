@@ -168,7 +168,7 @@ any count, length, offset or child ID from the payload.
 | Catalog, table metadata and schema | [Name tree](models/v3-catalog-name-tree.md), [table descriptor](models/v3-table-descriptor.md) and [schema stream](models/v3-schema-stream.md) |
 | Stable RowId, visible version and exact live rank | [Row directory cursor](models/v3-row-cursor.md), [counted directory branches](models/v3-order-statistic-row-directory.md) and [row records](models/v3-row-pages.md) |
 | SQL scalar values and out-of-row data | [Typed row values](models/v3-row-values.md), [compact BIGINT rows](models/v3-compact-bigint-rows.md), [narrow BIGINT rows](models/v3-narrow-bigint-rows.md), [overflow chunks](models/v3-overflow-leaf.md) and [contiguous TEXT descriptors](models/v3-contiguous-overflow.md) |
-| Unary physical primary-key index | [Primary index](models/v3_primary_index.md) |
+| Unary and two-member BIGINT physical primary-key index | [Primary index](models/v3_primary_index.md) · [BIGINT pair](models/v3-bigint-pair-primary-index.md) |
 | Consolidated BIGINT prefix | [Segment, column directory, witness and block codecs](models/v3-durable-column-segments.md) |
 
 An immutable root epoch keeps its generation's references valid while the
@@ -210,11 +210,35 @@ rejects a reached counted branch. The pager and WAL format versions remain
 V3. [Counted directory decision](../adr/0091-v3-counted-row-directory.md) ·
 [Rank authority](models/v3-order-statistic-row-directory.md).
 
+### Fixed-width pair primary index
+
+Role 8 retains the 24-byte node prefix and the 12-byte leaf or 20-byte
+branch slot. Representation version 3 binds exactly two nonnullable
+BIGINT primary-key members to their owning table and schema. The key type
+tag at byte 19 is 13, the little-endian version at byte 20 is 3 and the
+little-endian degree field at byte 22 is 2. A key occupies 16 bytes, with
+the signed 64-bit little-endian members in declared key order. All comparisons
+use lexicographic signed order. The leaf and branch capacities are 582 and
+452 entries respectively. External slots are excluded in this mode.
+
+Complete logical replacement emits an index private to the successor
+generation. An ordered row-backed DELETE can retain unchanged records and
+rebuild the surviving tuple tree. Layout-only consolidation can retain
+its qualified root. Compound-key files with a null index root retain their
+ordinary checked constraint route. Existing scalar versions 1 and 2 have
+unchanged wire contracts. Readers that predate mode 3 reject a reached pair
+node. Other tuple domains, prefix and range strategies, incremental pair
+path-copying and separately declared secondary indexes remain open.
+[Pair index decision](../adr/0095-v3-bigint-pair-primary-index.md) ·
+[Operational model](models/v3-bigint-pair-primary-index.md).
+
 ## WAL wire records
 
 The ordinary WAL is empty or holds one pending transaction. The optional
 retained-redo profile holds a bounded installed prefix, possibly followed
-by one incomplete successor. The optional large fresh-tail intent
+by one incomplete successor. The deferred-home profile holds a bounded
+fresh redo chain whose final checkpoint can lag the acknowledged generation.
+The optional large fresh-tail intent
 holds one prepared or separately sealed transaction with its full images
 at checked main-file destinations. The optional metadata-only COW intent
 holds one 160-byte checked provisional record. A complete ordinary or retained redo
@@ -252,7 +276,7 @@ WAL arm. The admitted durable redo governs recovery after reopen.
 | 108 | 1 | Base anchor mode |
 | 109 | 1 | Target anchor mode |
 | 110 | 1 | WAL framing mode (0 full, 1 compact resident) |
-| 111 | 1 | Publication mode (0 ordinary redo, 1 retained prefix, 2 sealed fresh-tail intent, 3 metadata-only COW intent) |
+| 111 | 1 | Publication mode (0 ordinary redo, 1 retained prefix, 2 sealed fresh-tail intent, 3 metadata-only COW intent, 4 deferred home checkpoint) |
 | 112 | 8 | Compact stored frame extent, zero in full mode |
 | 120 | 8 | Reserved zero |
 
@@ -364,6 +388,16 @@ fresh main transfer; the target parity anchor and complete transferred
 images share one main synchronization. The marker must be retired and
 synchronized before acknowledgement. See [COW intent](models/v3-cow-intent.md).
 
+Publication mode 4 uses the complete logical redo and aligned bounded prefix
+framing of mode 1. Each record admits only a strictly fresh tail with the
+final RootSet, empty credits and ledgers, and an exact predecessor. Records
+of other publication modes cannot extend this prefix. Every acknowledged
+record is fully synchronized in the WAL and transferred to main; the main
+anchor synchronization is deferred until checkpoint or prefix rollover.
+Recovery checks all complete records and their target boundaries through
+the exact fresh-page overlay, then replays the complete prefix. See
+[deferred home checkpoints](models/v3-deferred-home-checkpoint.md).
+
 ## Publication and WAL classification
 
 The existing serialized commit authority prepares all after-images, allocation
@@ -412,6 +446,15 @@ installed prefix under the same writer authority. The installed home
 boundary makes a returned retirement failure definite and retryable; no
 new record can arm until the pending empty synchronization succeeds.
 [ADR 0081](../adr/0081-v3-retained-redo-prefix.md).
+
+The optional deferred-home profile synchronizes the complete redo record
+and installs its fresh pages before publishing the new epoch. It keeps
+the original stable base anchors throughout the bounded append prefix.
+Checkpoint synchronizes the latest home boundary before retiring the WAL;
+the single-successor alternating case needs one main barrier, while a longer
+prefix can repair both anchors with two ordered main barriers. A failed
+checkpoint remains retryable and blocks the next arm until settled.
+[ADR 0093](../adr/0093-v3-deferred-home-checkpoint.md).
 
 For the admitted fresh-tail intent, fully synchronize the prepared
 aligned intent, transfer and recheck the complete fresh main tail and
@@ -472,6 +515,7 @@ existing typed outcome for the stage.
 | Incomplete | A short header, incomplete ordinary redo, or short prepared intent metadata/padding requires the exact unchanged base. Require the admitted stable pair, exact stable main extent and a valid selected RootSet boundary. A reached complete header must bind to the exact selected base anchor. Retire only after this admission. |
 | Complete | At least one valid anchor must exactly match base or target. The additional admissible valid peer is the alternating base's exact persisted predecessor while that base anchors its parity slot. Validate the complete archive, base and target extent, consumed allocation authority and target RootSet overlay before writes, including the exact predecessor relation for alternating targets. Synchronize the WAL, replay and repair both anchors in the prescribed order. Replaying an applied transaction repeats the exact target safely. |
 | Retained prefix | Validate the bounded canonical records, padding, exact consecutive base/target bindings and unchanged credit authority. The newest complete record and its exact predecessor bind the admitted current main boundaries. Replay the newest record using the ordinary checks, repair anchors and retire the entire sidecar. A short suffix is admitted only at the checked append boundary. |
+| Deferred home prefix | Validate every complete record, fresh roles, exact predecessor and target boundary through the bounded overlay, and bind an original-base or latest anchor. Replay every complete record even when home data is absent or torn, synchronize the latest mirrored anchors in guarded order, then retire the sidecar. An incomplete suffix has no new authority. |
 | Prepared fresh-tail intent | Require both original stable base anchors, the exact base boundary and empty allocation authority, and an observed main extent between the exact base and target lengths. An absent or canonical short commit seal has provisional-tail authority only. Truncate to the base extent, synchronize main, then retire and synchronize the intent. |
 | Sealed fresh-tail intent | Require the exact target extent, ordinary complete-record anchor binding, untouched actual base and predecessor, every fresh target page in exact qualified order, the complete sealed digest and exact target boundary. Verify all before mutation. Synchronize the checked intent and main data, repair and synchronize both target anchors, then retire the WAL. Missing or damaged sealed data rejects. |
 | Metadata-only COW intent | Verify the actual untouched base parity anchor, base RootSet and predecessor and bounded provisional extent. With exact complete ordered qualified fresh-tail digest, validate target boundary and repair its parity anchor. With incomplete or invalid provisional images, restore the authorized peer and truncate only the provisional extent; a reached positional I/O error or contradictory independent base rejects. Synchronize main before retiring and synchronizing the sole marker. Empty WAL continues to require the ordinary strict anchor pair. |

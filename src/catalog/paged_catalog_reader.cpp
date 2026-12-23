@@ -278,6 +278,26 @@ class CatalogRecovery {
         return {};
     }
 
+    [[nodiscard]] Result<void> add_pair_key(paged::PrimaryIndexBinding binding, std::uint64_t id,
+                                            paged::BigintPairKey key) {
+        const auto ordinal = table_->row_ids.ordinal_of(id);
+        if (!ordinal) {
+            return corrupt("paged primary key does not name a live row");
+        }
+        const auto base_count = table_->base ? table_->base->row_count : 0;
+        const std::array columns{binding.key_column, *binding.second_key_column};
+        for (std::size_t part = 0; part < columns.size(); ++part) {
+            Value scratch;
+            const auto& cell = *ordinal < base_count
+                                   ? table_->base->read_cell(*ordinal, columns[part], scratch)
+                                   : table_->delta.read_cell(*ordinal - base_count, columns[part], scratch);
+            if (cell != Value{key[part]}) {
+                return corrupt("paged primary key does not resolve to its live row");
+            }
+        }
+        return {};
+    }
+
     /// Retain the proven key order, allocating a permutation only after an inversion.
     void observe_key_rank(std::size_t ordinal) {
         if (!table_->base) {
@@ -471,7 +491,9 @@ class CheckedPrimaryPath {
                        const NativeCatalogCensus& census) noexcept
         : identity_(identity), binding_(binding), census_(census) {}
 
-    [[nodiscard]] Result<std::optional<std::uint64_t>> lookup(paged::PageRef root, const Value& key,
+    template <typename Key>
+        requires(std::same_as<Key, Value> || std::same_as<Key, paged::BigintPairKey>)
+    [[nodiscard]] Result<std::optional<std::uint64_t>> lookup(paged::PageRef root, const Key& key,
                                                               const PagedCatalogPageReader& read) {
         std::size_t depth = 0;
         const auto open = [&](paged::PageRef ref, paged::PageImage& scratch,
@@ -479,8 +501,13 @@ class CheckedPrimaryPath {
             return read_node(ref, frames_.at(depth++), scratch, reader);
         };
         const paged::PrimaryIndexNodeReader reader = std::cref(open);
-        return paged::lookup_primary_index(root, identity_, binding_, key, read, &reader,
-                                           ordered_ ? &current_ : nullptr);
+        if constexpr (std::same_as<Key, paged::BigintPairKey>) {
+            return paged::lookup_bigint_pair_index(root, identity_, binding_, key, read, &reader,
+                                                   ordered_ ? &current_ : nullptr);
+        } else {
+            return paged::lookup_primary_index(root, identity_, binding_, key, read, &reader,
+                                               ordered_ ? &current_ : nullptr);
+        }
     }
 
     /// Only a complete ordinary exact-hit row lookup participates in a coverage proof.
@@ -630,7 +657,10 @@ class TableScan {
 
 /// Check key and index compatibility, scan any row directory and optionally verify the index count.
 [[nodiscard]] Result<PagedCatalogTableSummary> TableScan::run() {
-    if (!schema_.primary_key_columns.empty() && limits_.verify_primary_keys &&
+    const auto pair = paged::bigint_pair_index_binding(table_.table_id, table_.schema_version,
+                                                       schema_.columns, schema_.primary_key_columns);
+    const bool indexed_pair = pair && !table_.primary_index.is_null();
+    if (!indexed_pair && !schema_.primary_key_columns.empty() && limits_.verify_primary_keys &&
         !limits_.defer_composite_keys && !recovery_ && !limits_.verify_ordered_composite_keys) {
         return std::unexpected(Error{ErrorCode::unsupported, "paged catalog reader needs a tuple index"});
     }
@@ -642,7 +672,11 @@ class TableScan {
         index_binding_ = {table_.table_id, table_.schema_version, key->type,
                           static_cast<std::uint32_t>(*key_column_)};
     }
-    if (census_ && key_column_ && limits_.verify_primary_keys && index_binding_.key_type == SqlType::bigint) {
+    if (indexed_pair) {
+        index_binding_ = *pair;
+    }
+    if (census_ && (key_column_ || indexed_pair) && limits_.verify_primary_keys &&
+        index_binding_.key_type == SqlType::bigint) {
         index_path_.emplace(identity_, index_binding_, *census_);
     }
     if (census_ && schema_.primary_key_columns.empty() &&
@@ -650,7 +684,7 @@ class TableScan {
         std::ranges::all_of(schema_.columns, ColumnSegment::stores_dense_bigints)) {
         fixed_bigint_width_ = schema_.columns.size();
     }
-    if (!key_column_ && !table_.primary_index.is_null()) {
+    if (!key_column_ && !indexed_pair && !table_.primary_index.is_null()) {
         return corrupt("paged table has a primary index without a key column");
     }
     if (!table_.segment_manifest.is_null()) {
@@ -666,7 +700,8 @@ class TableScan {
             return std::unexpected(std::move(rows.error()));
         }
     }
-    if (key_column_ && table_.primary_index.is_null() != (counts_.live_rows == 0)) {
+    if ((key_column_ && table_.primary_index.is_null() != (counts_.live_rows == 0)) ||
+        (indexed_pair && counts_.live_rows == 0)) {
         return corrupt("paged table key index presence does not match its live rows");
     }
     if (segment_ && counts_.live_rows < table_.consolidated_rows) {
@@ -693,7 +728,7 @@ class TableScan {
         if (counts_.primary_keys != counts_.live_rows) {
             return corrupt("paged table key count does not match its live rows");
         }
-        if (recovery_) {
+        if (recovery_ && key_column_) {
             recovery_->finish_index(*key_column_);
         }
     }
@@ -848,6 +883,26 @@ Result<void> TableScan::accept_row(const paged::RowDirectoryEntry& entry, Row&& 
             return verified;
         }
     }
+    if (index_binding_.second_key_column && limits_.verify_primary_keys && !recovery_) {
+        const auto* first = std::get_if<std::int64_t>(&row.values[index_binding_.key_column]);
+        const auto* second = std::get_if<std::int64_t>(&row.values[*index_binding_.second_key_column]);
+        if (!first || !second) {
+            return corrupt("paged primary tuple differs from schema");
+        }
+        const paged::BigintPairKey key{*first, *second};
+        const auto found = index_path_ ? index_path_->lookup(table_.primary_index, key, read_)
+                                       : paged::lookup_bigint_pair_index(table_.primary_index, identity_,
+                                                                         index_binding_, key, read_);
+        if (!found) {
+            return std::unexpected(found.error());
+        }
+        if (*found != entry.row_id) {
+            return corrupt("paged primary key does not resolve to its live row");
+        }
+        if (index_path_) {
+            index_path_->observe();
+        }
+    }
     ++counts_.live_rows;
     if (recovery_) {
         return recovery_->add_row(entry.row_id, std::move(row));
@@ -858,7 +913,7 @@ Result<void> TableScan::accept_row(const paged::RowDirectoryEntry& entry, Row&& 
         const auto order = compare_composite_key_members(key, [&](std::size_t column) {
             return previous_composite_key_[component++] <=> row.values[column];
         });
-        if (limits_.defer_composite_keys) {
+        if (limits_.defer_composite_keys || index_binding_.second_key_column) {
             if (!(order < 0)) {
                 counts_.ordered_composite_keys = false;
                 previous_composite_key_.clear();
@@ -1011,7 +1066,18 @@ TableScan::check_index_node(const paged::PrimaryIndexView& node,
         if (node->size() > counts_.live_rows - counts_.primary_keys) {
             return corrupt("paged primary index has extra entries");
         }
-        if (recovery_ && index_binding_.key_type == SqlType::bigint) {
+        if (recovery_ && index_binding_.second_key_column) {
+            for (std::size_t slot = 0; slot < node->size(); ++slot) {
+                const auto key = paged::read_bigint_pair_key(node->key(slot));
+                if (!key) {
+                    return std::unexpected(key.error());
+                }
+                if (auto admitted = recovery_->add_pair_key(index_binding_, *node->row_id(slot), *key);
+                    !admitted) {
+                    return admitted;
+                }
+            }
+        } else if (recovery_ && index_binding_.key_type == SqlType::bigint) {
             for (std::size_t slot = 0; slot < node->size(); ++slot) {
                 // The node opener has checked exactly eight inline bytes for every BIGINT key.
                 const auto bytes = node->key(slot).inline_bytes.first<sizeof(std::uint64_t)>();
@@ -1884,7 +1950,9 @@ struct PagedTableCursor::Impl {
         const auto primary = std::ranges::find(columns, true, &Column::primary_key);
         if (primary != columns.end()) {
             primary_column = static_cast<std::size_t>(primary - columns.begin());
-        } else if (!table.primary_index.is_null()) {
+        } else if (!table.primary_index.is_null() &&
+                   !paged::bigint_pair_index_binding(table.table_id, table.schema_version, columns,
+                                                     owned_schema.primary_key_columns)) {
             return corrupt("paged table has a primary index without a key column");
         }
         // The entire decoded schema stream already fits the catalog byte ceiling.
@@ -1990,7 +2058,8 @@ struct PagedTableCursor::Impl {
     }
 
     [[nodiscard]] Result<void> complete_locators() const {
-        if (primary_column && table.primary_index.is_null() != (rows == 0)) {
+        if ((primary_column && table.primary_index.is_null() != (rows == 0)) ||
+            (!primary_column && !table.primary_index.is_null() && rows == 0)) {
             return corrupt("paged table key index presence does not match its live rows");
         }
         if (rows < table.consolidated_rows) {
@@ -2143,7 +2212,7 @@ struct PagedTableCursor::Impl {
         return std::move(*row);
     }
 
-    [[nodiscard]] Result<bool> advance_into(Row& result) {
+    [[nodiscard]] Result<bool> advance_into(Row& result, paged::RowDirectoryEntry* entry, bool materialize) {
         auto record = next_record();
         if (!record) {
             return std::unexpected(std::move(record.error()));
@@ -2152,9 +2221,13 @@ struct PagedTableCursor::Impl {
             return false;
         }
         const auto& located = **record;
+        if (entry) {
+            *entry = located.entry;
+        }
         if (!located.image) {
             // The complete checked segment row establishes its canonical tagged extent during projection.
-            auto bytes = segment->row_into(located.entry, result);
+            auto bytes = materialize ? segment->row_into(located.entry, result)
+                                     : segment->verify_coordinate_row_storage(located.entry);
             if (!bytes) {
                 return std::unexpected(std::move(bytes.error()));
             }
@@ -2168,6 +2241,9 @@ struct PagedTableCursor::Impl {
             // Segment schemas cannot supply the ordinary row-backed TEXT observation.
             text_order_observation.reset();
             return true;
+        }
+        if (!materialize) {
+            return corrupt("paged consolidation retained locator differs");
         }
         // A row-backed record has its own checked owning decoder, including overflow and TEXT.
         result = Row{};
@@ -2560,6 +2636,47 @@ struct PagedTableCursor::Impl {
         return type == SqlType::bigint || type == SqlType::text ? primary_column : std::nullopt;
     }
 
+    [[nodiscard]] std::optional<paged::PrimaryIndexBinding> indexed_pair() const noexcept {
+        if (!fresh() || table.primary_index.is_null()) {
+            return std::nullopt;
+        }
+        return paged::bigint_pair_index_binding(table.table_id, table.schema_version, schema().columns,
+                                                schema().primary_key_columns);
+    }
+
+    [[nodiscard]] Result<std::optional<Row>> find_pair(paged::PrimaryIndexBinding binding,
+                                                       paged::BigintPairKey key) {
+        auto row =
+            read_bound_paged_pair_row(epoch->anchor(), table, schema(), key, checked_reader, row_budget());
+        if (!row) {
+            return row;
+        }
+        if (*row) {
+            auto extent = measure_catalog_append(std::span<const Row>{&**row, 1}, resident_bytes);
+            if (!extent) {
+                return std::unexpected(std::move(extent.error()));
+            }
+            return row;
+        }
+        for (;;) {
+            auto record = next_record();
+            if (!record) {
+                return std::unexpected(std::move(record.error()));
+            }
+            if (!*record) {
+                return std::nullopt;
+            }
+            auto decoded = decode_record(**record);
+            if (!decoded) {
+                return std::unexpected(std::move(decoded.error()));
+            }
+            if (decoded->values[binding.key_column] == Value{key[0]} &&
+                decoded->values[*binding.second_key_column] == Value{key[1]}) {
+                return corrupt("paged index omits a matching live row");
+            }
+        }
+    }
+
     /// Prove absence using the directory, reusing native scratch for exact inline BIGINT records.
     [[nodiscard]] Result<void> verify_absent_primary(const Value& key,
                                                      std::optional<PagedTextPrimaryGap>& gap) {
@@ -2840,6 +2957,7 @@ struct PagedTableCursor::Impl {
     std::optional<paged::InlineTextRowShape> inline_text;
     std::optional<PagedTableBindingCache::Entry::ObservedTextRange> text_order_observation;
     std::optional<PagedTableBindingCache::Entry::SmallDenseSource> small_dense_capture;
+    std::optional<bool> coordinate_consolidation;
     bool projected_bigints = false;
     bool projected_scan_completed = false;
     bool rewound = false;
@@ -3059,14 +3177,29 @@ Result<std::optional<Row>> PagedTableCursor::next() {
     });
 }
 
-Result<bool> PagedTableCursor::next_into(Row& result) try {
+Result<bool> PagedTableCursor::next_into(Row& result) {
+    return read_row_into(result, nullptr, true);
+}
+
+Result<bool> PagedTableCursor::read_row_into(Row& result, paged::RowDirectoryEntry* entry,
+                                             bool materialize) try {
     if (!impl_ || impl_->state == Impl::State::rejected) {
         return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
     }
     if (impl_->state == Impl::State::ended) {
         return false;
     }
-    auto next = impl_->advance_into(result);
+    if (entry) {
+        // The bound schema belongs to this immutable epoch for the cursor's entire lifetime.
+        if (!impl_->coordinate_consolidation) {
+            impl_->coordinate_consolidation = paged::supports_column_segment_schema(impl_->schema().columns);
+        }
+        if (impl_->projection || !*impl_->coordinate_consolidation) {
+            return paged::page_error(ErrorCode::invalid_argument,
+                                     "paged coordinate consolidation differs from the cursor schema");
+        }
+    }
+    auto next = impl_->advance_into(result, entry, materialize);
     if (!next) {
         impl_->finish(Impl::State::rejected);
     } else if (!*next) {
@@ -3099,6 +3232,15 @@ PagedTableCursor::next_dense_consolidation(std::span<std::int64_t> output, bool 
     return read_dense_bigints(output, nullptr, nullptr, &entry, !materialize)
         .transform([&](DenseBigintStep step) -> std::optional<paged::RowDirectoryEntry> {
             return step == DenseBigintStep::end ? std::nullopt : std::optional{entry};
+        });
+}
+
+Result<std::optional<paged::RowDirectoryEntry>>
+PagedTableCursor::next_coordinate_consolidation(Row& result, bool materialize) {
+    paged::RowDirectoryEntry entry{};
+    return read_row_into(result, &entry, materialize)
+        .transform([&](bool found) -> std::optional<paged::RowDirectoryEntry> {
+            return found ? std::optional{entry} : std::nullopt;
         });
 }
 
@@ -3800,6 +3942,27 @@ Result<void> PagedTableCursor::rewind() {
 
 std::optional<std::size_t> PagedTableCursor::indexed_primary_column() const noexcept {
     return impl_ ? impl_->indexed_primary_column() : std::nullopt;
+}
+
+bool PagedTableCursor::has_bigint_pair_index() const noexcept {
+    return impl_ && impl_->indexed_pair().has_value();
+}
+
+Result<std::optional<Row>> PagedTableCursor::find_bigint_pair(std::array<std::int64_t, 2> key) try {
+    if (!impl_ || impl_->state == Impl::State::rejected) {
+        return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
+    }
+    const auto binding = impl_->indexed_pair();
+    if (!binding) {
+        return paged::page_error(ErrorCode::invalid_argument, "paged tuple lookup requires a fresh index");
+    }
+    auto row = impl_->find_pair(*binding, key);
+    impl_->finish(row ? Impl::State::ended : Impl::State::rejected);
+    return row;
+} catch (const std::bad_alloc&) {
+
+    impl_->finish(Impl::State::rejected);
+    return limit("cannot allocate paged table point lookup");
 }
 
 Result<std::optional<Row>> PagedTableCursor::find_primary(const Value& key) {

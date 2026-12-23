@@ -1,0 +1,13 @@
+/private/var/tmp/glifistore-deferred.WPEkmf/multi-table-probe.cpp: OK
+/private/var/tmp/glifistore-deferred.WPEkmf/multi-table-campaign.py: OK
+/private/var/tmp/glifistore-deferred.WPEkmf/prior-multi-table-probe: OK
+/private/var/tmp/glifistore-deferred.WPEkmf/candidate-multi-table-probe: OK
+/private/var/tmp/glifistore-deferred.WPEkmf/prior-build/libglifistore_engine.a: OK
+/private/var/tmp/glifistore-deferred.WPEkmf/prior-build/libglifistore_storage.a: OK
+/private/var/tmp/glifistore-deferred.WPEkmf/prior-build/libglifistore_grammar.a: OK
+/private/var/tmp/glifistore-deferred.WPEkmf/prior-build/libglifistore_foundation.a: OK
+/private/var/tmp/glifistore-deferred.WPEkmf/candidate-build/libglifistore_engine.a: OK
+/private/var/tmp/glifistore-deferred.WPEkmf/candidate-build/libglifistore_storage.a: OK
+/private/var/tmp/glifistore-deferred.WPEkmf/candidate-build/libglifistore_grammar.a: OK
+/private/var/tmp/glifistore-deferred.WPEkmf/candidate-build/libglifistore_foundation.a: OK
+/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib: OK

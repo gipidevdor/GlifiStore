@@ -77,6 +77,19 @@ An eligible singleton INSERT stores one new row and copies the paths that
 extend its directory and primary index. The checked table descriptor adopts
 the new roots and advances the stable RowId counter in that same commit.
 
+A composite primary key of exactly two nonnullable BIGINT members has a
+physical V3 index in its declared member order. Representation 3 uses
+tag 13 and degree 2 with 16-byte keys, 582 leaf entries or 452 branch
+entries per page. Complete logical replacements construct the tree together
+with the row directory. An ordered row-backed DELETE can preserve survivor
+records. A checked physical placement change can retain the qualified root.
+Simple exact equality probes resolve both member values against the live
+row, and absence is verified through the row directory. Legacy compound
+keys without a root and other compound domains retain their ordinary
+checked constraint path. Pair prefix/range probes, incremental pair
+path-copying and secondary-index DDL remain open.
+[BIGINT pair index](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0095-v3-bigint-pair-primary-index.md).
+
 ## Write and recovery outcomes
 
 An empty WAL has no pending transaction. Ordinary and retained complete redo records contain
@@ -120,6 +133,12 @@ third synchronization is amortized across prefix retirement. An explicit
 older SQL snapshots are pinned. Open checks the entire retained prefix,
 replays the newest complete admissible record and retires the log.
 [Retained redo model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-retained-redo-prefix.md).
+The separate optional deferred-home profile uses checked publication mode 4.
+A bounded prefix admits strictly fresh successors, synchronizes complete redo
+and finishes home transfers before acknowledgement. The original main anchors
+remain stable until checkpoint. Recovery validates and replays every complete
+record before synchronizing the latest home boundary and retiring WAL.
+[Deferred home model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-deferred-home-checkpoint.md).
 The optional large fresh-tail intent profile begins at 4,096 eligible
 fresh frames with the target RootSet as the final page. The writer
 fully synchronizes a small prepared WAL record, transfers and fully

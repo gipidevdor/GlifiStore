@@ -170,12 +170,13 @@ through the same exact reference codec.
   consolidated typed table. The latter is eligible for upgrade on
   consolidation if its actual checked schema and row count admit the
   new mode. Unsupported already-consolidated row-backed tables remain
-  a no-op. The opt-in existing dense BIGINT consolidation preparation
-  must delegate the entire catalog request to ordinary preparation
-  when a pending typed physical placement or upgrade requires it;
-  it cannot skip that table while publishing others. The ordinary
-  private table path already verifies typed rows and keys. No new
-  physical projection is inferred from the logical prefix alone.
+  a no-op. The opt-in prepared consolidation admits existing fixed-coordinate
+  schemas for complete staging and for bounded dirty-group placement under
+  its exact owner and dense RowId proof. A pending metadata-only physical
+  upgrade or a shape outside that admission delegates the catalog request
+  to ordinary preparation. The ordinary private table path already verifies
+  typed rows and keys. Physical projection requires the segment manifest
+  and its checked physical owner.
 - PagedDmlTable::consolidated_bigint_segment currently denotes
   any admitted physical manifest. Generalize its name/meaning to
   physical segment presence and independently retain the explicit
@@ -201,12 +202,14 @@ at most a current and pending adjacent group. The existing private
 catalog staging and retained epoch/page limits remain independent
 bounds; no second table-sized resident coordinate store is needed.
 
-Phase-two refinements can reuse the same semantic proof to qualify
-typed coordinate scans and range/statistics operators, a private
-column-major checked group with per-column validity for parallel
-encoding, and further incremental segment consolidation. They are
-not part of admitting this wire mode and do not supply correctness
-evidence until implemented and measured.
+The [incremental column-group model](v3-incremental-column-groups.md)
+extends the opt-in prepared path under ADR 0096. Each mixed source
+stages signed coordinates and one validity word per row, retaining
+the ordinary checked tile domain and exact canonical row width.
+Clean group verification can reuse checked tile frames without owning
+a reconstructed row. Typed coordinate scans, range/statistics operators,
+parallel preparation of mixed coordinates and broader incremental
+mutation or scheduling remain separate refinement obligations.
 
 ## Checked typed tile reuse and owning row admission
 
@@ -280,7 +283,10 @@ values. Compare every typed alternative and exact DECIMAL scale,
 metadata-only earlier placement upgrade, no-op repeated consolidation,
 pinned older reader, direct typed primary lookup, SELECT, supported
 JOIN and aggregate, insert after consolidation, UPDATE/DELETE and
-layout demotion, reopen, rollback, fault cuts and reclamation.
+layout demotion, reopen, rollback, fault cuts and reclamation. Verify exact
+unchanged typed carrier addresses and row versions across an appended suffix,
+nullable BIGINT-only mode, incompatible packed geometry fallback and the first
+reached malformed clean tile diagnostic before any publication.
 Exercise unsupported mixed TEXT/REAL row-backed placement and the
 unchanged packed all-BIGINT controls. Preserve malformed and rejected
 files. Measure latency, throughput, peak RSS, physical extent, WAL

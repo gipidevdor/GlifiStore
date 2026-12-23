@@ -866,9 +866,9 @@ void stage_sql_successors(const std::filesystem::path& directory) {
     const auto initial = take(detail::plan_catalog_publication(*file, candidate, {"alpha", "zebra"}));
     success(detail::publish_paged_catalog(*file, initial));
     const auto first = take(detail::read_paged_catalog_metadata(*file));
-    require(first.tables.size() == 2 && first.tables[0].table.primary_index.is_null() &&
+    require(first.tables.size() == 2 && !first.tables[0].table.primary_index.is_null() &&
                 !first.tables[1].table.primary_index.is_null(),
-            "a typed unary index and the composite schema use the same V3 root");
+            "typed unary and BIGINT pair indexes use the same V3 root");
 
     take(detail::run_statement(candidate, take(sql::parse("DELETE FROM zebra WHERE k = 25")), {}));
     candidate.generation = 2;
@@ -1743,6 +1743,180 @@ void incremental_column_groups(const std::filesystem::path& directory) {
     success(new_segment.verify_storage());
 }
 
+/// Check retained typed carriers, canonical NULL extents and packed-geometry fallback.
+void incremental_coordinate_groups(const std::filesystem::path& directory, bool retain_geometry,
+                                   bool nullable_bigints = false) {
+    const auto stride = paged::column_segment_group_rows();
+    const auto mixed_rows = retain_geometry ? 4 * stride + 17 : 4 * stride - 1;
+    const auto rows = nullable_bigints ? 2 * stride + 17 : mixed_rows;
+    constexpr std::size_t extra = 32;
+    const auto mixed_name = retain_geometry ? "mixed-groups" : "mixed-geometry";
+    const std::string name = nullable_bigints ? "nullable-groups" : mixed_name;
+    const auto path = directory / (name + ".gsdb");
+    const auto before_path = directory / (name + "-before.gsdb");
+    const auto after_path = directory / (name + "-after.gsdb");
+    const auto make_row = [nullable_bigints](std::size_t ordinal) {
+        const auto id = static_cast<std::int64_t>(ordinal);
+        if (nullable_bigints) {
+            return Row{{Value{id}, id % 3 == 0 ? Value{} : Value{-id}, Value{-id},
+                        id % 5 == 0 ? Value{} : Value{id * -17}, Value{-id * 1000}, Value{id * 17}, Value{id},
+                        Value{}}};
+        }
+        return Row{{Value{id}, id % 3 == 0 ? Value{} : Value{id % 2 == 0},
+                    Value{take(Date::from_days(static_cast<std::int32_t>(-id)))},
+                    id % 5 == 0 ? Value{} : Value{take(Decimal::from_parts(-id * 17, 2))},
+                    Value{take(Timestamp::from_microseconds(-id * 1000))},
+                    Value{take(Time::from_coordinate(id * 1'000'000))},
+                    Value{take(YearMonthInterval::from_coordinate(-id))}, Value{}}};
+    };
+    const auto seed = [&](auto& owner, std::size_t first, std::size_t count) {
+        while (count != 0) {
+            const auto group = std::min<std::size_t>(count, 64);
+            std::string sql = "INSERT INTO ledger VALUES ";
+            std::vector<Value> values;
+            values.reserve(group * 8);
+            for (std::size_t offset = 0; offset < group; ++offset) {
+                sql += offset ? ",(?,?,?,?,?,?,?,?)" : "(?,?,?,?,?,?,?,?)";
+                auto row = make_row(first + offset);
+                std::ranges::move(row.values, std::back_inserter(values));
+            }
+            take(owner.execute(sql, values));
+            first += group;
+            count -= group;
+        }
+    };
+    constexpr auto select = "SELECT * FROM ledger ORDER BY id";
+    const auto copy = [&](const std::filesystem::path& target) {
+        require(std::filesystem::copy_file(path, target) &&
+                    std::filesystem::file_size(path.string() + ".wal") == 0 &&
+                    std::filesystem::copy_file(path.string() + ".wal", target.string() + ".wal"),
+                "capture an exact typed root and its bound empty WAL");
+    };
+    const auto check_result = [&](auto& owner) {
+        const auto result = take(owner.query(select));
+        require(result.rows.size() == rows + extra, "the typed result contains every appended row");
+        for (std::size_t ordinal = 0; ordinal < result.rows.size(); ++ordinal) {
+            require(result.rows[ordinal].values == make_row(ordinal + 1).values,
+                    "typed coordinates, signed domains and null alternatives survive placement");
+        }
+    };
+    {
+        const auto db = take(Database::open(path, {.enable_paged_consolidation = true}));
+        take(db.execute(
+            nullable_bigints
+                ? "CREATE TABLE ledger (id BIGINT PRIMARY KEY,a BIGINT,b BIGINT NOT NULL,"
+                  "c BIGINT,d BIGINT NOT NULL,e BIGINT NOT NULL,f BIGINT NOT NULL,g BIGINT) STORAGE HYBRID"
+                : "CREATE TABLE ledger (id BIGINT PRIMARY KEY,flag BOOLEAN,day DATE NOT NULL,"
+                  "amount DECIMAL(8,2),instant TIMESTAMP(3) NOT NULL,clock TIME(0) NOT NULL,"
+                  "months INTERVAL YEAR TO MONTH NOT NULL,empty BIGINT) STORAGE HYBRID"));
+        auto transaction = take(db.begin_transaction());
+        seed(transaction, 1, rows);
+        success(transaction.commit());
+        success(db.consolidate());
+        auto append = take(db.begin_transaction());
+        seed(append, rows + 1, extra);
+        success(append.commit());
+        auto pinned = take(db.begin_transaction());
+        copy(before_path);
+        const auto bytes = std::filesystem::file_size(path);
+        success(db.consolidate());
+        copy(after_path);
+        check_result(db);
+        check_result(pinned);
+        pinned.rollback();
+        const auto placed = std::filesystem::file_size(path);
+        require(placed > bytes, "typed conversion publishes its checked physical root");
+        success(db.consolidate());
+        require(std::filesystem::file_size(path) == placed, "a complete typed placement is a no-op");
+    }
+    const auto previous = take(paged::File::open(before_path));
+    const auto current = take(paged::File::open(after_path));
+    const auto before = take(detail::read_paged_catalog_metadata(*previous)).tables.front().table;
+    const auto after = take(detail::read_paged_catalog_metadata(*current)).tables.front().table;
+    require(before.consolidated_rows == rows && after.consolidated_rows == rows + extra &&
+                after.data_revision() == before.data_revision() && after.schema == before.schema &&
+                after.primary_index == before.primary_index,
+            "physical placement leaves logical authority and the primary index unchanged");
+    const auto checked_mode = [&](const paged::File& file, const paged::TableDescriptor& table) {
+        paged::PageImage image;
+        success(file.read_page(table.segment_manifest, paged::PageKind::segment_manifest, image));
+        require(image.at(paged::kPageHeaderBytes + 4) == (nullable_bigints ? std::byte{1} : std::byte{3}),
+                "the admitted fixture retains its intended existing column segment mode");
+    };
+    checked_mode(*previous, before);
+    checked_mode(*current, after);
+    auto old_epoch = take(previous->pin_root_epoch());
+    auto new_epoch = take(current->pin_root_epoch());
+    std::vector<paged::PageRef> old_blocks;
+    std::vector<paged::PageRef> new_blocks;
+    const auto make_reader = [](const paged::File& file, const paged::RootEpoch& epoch,
+                                std::vector<paged::PageRef>& blocks) {
+        return paged::SegmentPageReader{
+            [&file, &epoch, &blocks](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+                if (kind == paged::PageKind::column_block) {
+                    blocks.push_back(ref);
+                }
+                return file.read_snapshot_page(epoch, ref, kind, bytes);
+            }};
+    };
+    const auto old_read = make_reader(*previous, *old_epoch, old_blocks);
+    const auto new_read = make_reader(*current, *new_epoch, new_blocks);
+    auto cursor = take(detail::PagedTableCursor::open(old_epoch, "ledger", *previous));
+    const auto& columns = cursor.schema().columns;
+    auto old_segment = take(paged::ColumnSegmentReader::open(old_epoch->anchor(), before, columns, old_read));
+    auto new_segment = take(paged::ColumnSegmentReader::open(new_epoch->anchor(), after, columns, new_read));
+    require((old_segment.segment_id() == new_segment.segment_id()) == retain_geometry,
+            "only compatible packed geometry retains the old segment identity");
+    const auto staged = take(detail::prepare_paged_consolidation(*previous, old_epoch));
+    require(staged && !staged->has_parallel_work(), "the cold complete typed stage has no dense workers");
+    const auto full = take(detail::plan_paged_consolidation_commit(*previous, *staged));
+    if (retain_geometry) {
+        const auto old_anchor = take(previous->anchor());
+        const auto new_anchor = take(current->anchor());
+        require(new_anchor.high_water - old_anchor.high_water <
+                    full.target().high_water - full.base().high_water,
+                "only the typed dirty-group union contributes new frames");
+    }
+    Row unused{{Value{-99}}};
+    auto first = take(cursor.next_coordinate_consolidation(unused, false));
+    require(first && first->row_id == 1 && unused.values == std::vector<Value>{Value{-99}},
+            "clean verification leaves the caller's owning row untouched");
+    Row decoded;
+    require(take(old_segment.verify_coordinate_row_storage(*first)) ==
+                    take(old_segment.row_into(*first, decoded)) &&
+                decoded.values == make_row(1).values,
+            "verification and owning projection debit the exact same nullable typed width");
+    auto stale = *first;
+    ++stale.version;
+    rejects(old_segment.verify_coordinate_row_storage(stale), ErrorCode::corruption,
+            "an altered logical version cannot borrow a clean typed tile");
+    auto old_directory = take(paged::RowDirectoryCursor::open(old_epoch, before, old_read));
+    auto new_directory = take(paged::RowDirectoryCursor::open(new_epoch, after, new_read));
+    for (std::size_t ordinal = 0; ordinal < rows + extra; ++ordinal) {
+        const auto old = take(old_directory.next());
+        const auto placed = take(new_directory.next());
+        require(old && placed && old->row_id == ordinal + 1 && placed->row_id == old->row_id &&
+                    (retain_geometry ? old->version == placed->version : placed->version == after.revision),
+                "the admitted route preserves its complete identity/version law");
+        if (retain_geometry && ordinal < rows) {
+            require(*placed == *old, "a retained locator keeps every identity coordinate");
+        }
+        if (ordinal == stride) {
+            old_blocks.clear();
+            new_blocks.clear();
+            require(take(old_segment.row(*old)).values == take(new_segment.row(*placed)).values &&
+                        !old_blocks.empty() && (old_blocks == new_blocks) == retain_geometry,
+                    "the retained typed carrier has the exact old qualified address");
+        }
+    }
+    require(!take(old_directory.next()) && !take(new_directory.next()),
+            "placement leaves no missing or extra RowIds");
+    success(old_segment.verify_storage());
+    success(new_segment.verify_storage());
+    const auto reopened = take(Database::open(path));
+    check_result(reopened);
+}
+
 /// Exercise the worker admission boundary without revalidating three large file catalogs.
 void checked_parallel_segment() {
     constexpr std::size_t width = 8;
@@ -2185,6 +2359,90 @@ void counted_directory_rank_through_sql(const std::filesystem::path& directory) 
     }
 }
 
+/// Exercise the persisted tuple index through creation, arbitrary mutation, consolidation and recovery.
+void bigint_pair_index_through_sql(const std::filesystem::path& directory) {
+    constexpr std::size_t count = paged::kMaxBigintPairLeafEntries + 19;
+    const auto path = directory / "bigint-pair.gsdb";
+    {
+        const auto database =
+            take(Database::open(path, {.max_workers = 1, .enable_paged_consolidation = true}));
+        take(database.execute("CREATE TABLE pairs (a BIGINT NOT NULL, b BIGINT NOT NULL, payload TEXT, "
+                              "PRIMARY KEY(b,a)) STORAGE HYBRID"));
+        auto transaction = take(database.begin_transaction());
+        std::string sql = "INSERT INTO pairs VALUES ";
+        std::vector<Value> values;
+        for (std::size_t slot = 0; slot < count; ++slot) {
+            if (slot != 0) {
+                sql += ',';
+            }
+            sql += "(?,?,?)";
+            const auto key = static_cast<std::int64_t>(count - slot) - 1;
+            values.emplace_back(key % 17);
+            values.emplace_back(key / 17);
+            values.emplace_back(std::to_string(key));
+        }
+        take(transaction.execute(sql, std::span<const Value>{values}));
+        success(transaction.commit());
+        const auto check = [&](std::int64_t a, std::int64_t b, std::string_view expected) {
+            const std::array<Value, 2> args{a, b};
+            const auto result = take(database.query("SELECT payload FROM pairs WHERE a=? AND b=?", args));
+            require(result.rows.size() == 1 &&
+                        result.rows.front().values == std::vector<Value>{Value{std::string{expected}}},
+                    "pair point returns exact mixed payload in declaration order");
+        };
+        check(3, 5, "88");
+        const std::array<Value, 2> tuple_args{std::int64_t{5}, std::int64_t{3}};
+        const auto tuple = take(database.query("SELECT payload FROM pairs WHERE (b,a)=(?,?)", tuple_args));
+        require(tuple.rows.size() == 1 &&
+                    tuple.rows.front().values == std::vector<Value>{Value{std::string{"88"}}},
+                "tuple equality matches conjunction");
+        const std::array<Value, 2> absent_args{std::int64_t{-1}, std::int64_t{5}};
+        require(take(database.query("SELECT payload FROM pairs WHERE a=? AND b=?", absent_args)).rows.empty(),
+                "existing prefix with absent member returns no row");
+        rejects(database.execute("INSERT INTO pairs VALUES (3,5,'duplicate')"), ErrorCode::constraint,
+                "persistent pair uniqueness still rejects duplicates atomically");
+        auto pinned = take(database.begin_transaction());
+        take(database.execute("UPDATE pairs SET a=20,payload='changed' WHERE a=3 AND b=5"));
+        check(20, 5, "changed");
+        require(
+            take(pinned.query("SELECT payload FROM pairs WHERE a=3 AND b=5")).rows.front().values.front() ==
+                Value{std::string{"88"}},
+            "old snapshot retains the exact earlier tuple index");
+        pinned.rollback();
+        take(database.execute("DELETE FROM pairs WHERE a=4 AND b=5"));
+        require(take(database.query("SELECT payload FROM pairs WHERE a=4 AND b=5")).rows.empty(),
+                "unordered pair DELETE rebuilds the exact index");
+        success(database.consolidate());
+        check(20, 5, "changed");
+        take(database.reclaim_pages());
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto& table = metadata.tables.front().table;
+        require(!table.primary_index.is_null(), "reclamation retains the pair root");
+        paged::PageImage image;
+        success(file->read_page(table.primary_index, paged::PageKind::index, image));
+        const auto node = take(
+            paged::PrimaryIndexView::open(image, table.primary_index, take(file->anchor()).identity,
+                                          {table.table_id, table.schema_version, SqlType::bigint, 1, 0}));
+        require(node.height() == 1, "pair rows cross a physical leaf boundary");
+        const auto summary = take(detail::read_paged_catalog(*file));
+        require(summary.live_rows == count - 1 && summary.primary_keys == count - 1,
+                "full checked catalog covers every pair entry and live row");
+        const auto recovered = take(detail::recover_paged_catalog(*file));
+        require(recovered.tables.at("pairs").row_ids.size() == count - 1,
+                "recovery resolves every tuple to a live RowId");
+    }
+    const auto reopened = take(Database::open(path));
+    const auto point = take(reopened.query("SELECT payload FROM pairs WHERE a=20 AND b=5"));
+    require(point.rows.size() == 1 && point.rows.front().values.front() == Value{std::string{"changed"}},
+            "reopened pair lookup retains the exact updated coordinate");
+    take(reopened.execute("DELETE FROM pairs"));
+    require(take(reopened.query("SELECT a FROM pairs")).rows.empty(),
+            "whole-table delete removes the tuple root");
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -2198,6 +2456,12 @@ int main(int argc, char** argv) try {
             counted_directory_rank_through_sql(scratch.path());
         } else if (profile == "--incremental-column-groups") {
             incremental_column_groups(scratch.path());
+        } else if (profile == "--incremental-mixed-groups") {
+            incremental_coordinate_groups(scratch.path(), true);
+        } else if (profile == "--incremental-geometry-fallback") {
+            incremental_coordinate_groups(scratch.path(), false);
+        } else if (profile == "--incremental-nullable-groups") {
+            incremental_coordinate_groups(scratch.path(), true, true);
         } else {
             throw std::runtime_error("unknown paged catalog writer test profile");
         }
@@ -2216,6 +2480,7 @@ int main(int argc, char** argv) try {
     erase_and_reopen(scratch.path());
     erase_at_full_name_probe_budget(scratch.path());
     stage_sql_successors(scratch.path());
+    bigint_pair_index_through_sql(scratch.path());
     raw_consolidation_exact_content(scratch.path());
     erase_through_public_sql(scratch.path());
     packed_directory_runs(scratch.path());

@@ -86,7 +86,12 @@ class TableGraph {
         }
         const auto key = std::ranges::find(schema_.columns, true, &Column::primary_key);
         if (key == schema_.columns.end()) {
-            return page_error(ErrorCode::corruption, "paged table index has no owning key");
+            const auto pair = bigint_pair_index_binding(table_.table_id, table_.schema_version,
+                                                        schema_.columns, schema_.primary_key_columns);
+            if (!pair) {
+                return page_error(ErrorCode::corruption, "paged table index has no owning key");
+            }
+            return walk_index(table_.primary_index, *pair, std::nullopt, 0);
         }
         const PrimaryIndexBinding binding{table_.table_id, table_.schema_version, key->type,
                                           static_cast<std::uint32_t>(key - schema_.columns.begin())};

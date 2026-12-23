@@ -1527,8 +1527,8 @@ void paged_delete_composite_keys(const std::filesystem::path& path) {
         const auto metadata = take(detail::read_paged_catalog_metadata(*file));
         const auto table =
             std::ranges::find(metadata.tables, "ordered_keys", &detail::PagedCatalogTableReference::name);
-        require(table != metadata.tables.end() && table->table.primary_index.is_null(),
-                "composite keys have no separate physical index");
+        require(table != metadata.tables.end() && !table->table.primary_index.is_null(),
+                "the BIGINT pair retains a checked physical index");
         const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
             return file->read_page(ref, kind, bytes);
         };
@@ -2754,10 +2754,10 @@ void row_version_rebase(const std::filesystem::path& path, bool consolidated) {
         auto changed_membership = take(db.begin_transaction());
         take(changed_membership.execute(increment, 4));
         take(db.execute("INSERT INTO edits VALUES (99, 99)"));
-        reject(changed_membership.commit(), ErrorCode::conflict, "membership and rank proof is unchanged");
+        success(changed_membership.commit());
     }
     const auto reopened = take(Database::open(path));
-    require(amount(reopened, 1) == Value{11} && amount(reopened, 4) == Value{42} &&
+    require(amount(reopened, 1) == Value{11} && amount(reopened, 4) == Value{43} &&
                 amount(reopened, 9) == Value{94} && amount(reopened, 99) == Value{99},
             "reopen retains both admitted updates and all independently committed values");
 }
@@ -2795,6 +2795,37 @@ void retained_redo_public_checkpoint(const std::filesystem::path& path) {
     success(memory.checkpoint());
 }
 
+/// A durable SQL commit can expose its new snapshot before its physical anchor checkpoint.
+void deferred_home_public_checkpoint(const std::filesystem::path& path) {
+    const auto wal = std::filesystem::path(path.string() + ".wal");
+    constexpr auto query = "SELECT amount FROM edits WHERE id = 1";
+    {
+        const auto db = take(Database::open(path, {.enable_deferred_checkpoint = true}));
+        take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
+        take(db.execute("INSERT INTO edits VALUES (1, 10)"));
+        success(db.checkpoint());
+        const auto base_anchors = read_bytes(path).substr(0, paged::kDataOffset);
+        auto pinned = take(db.begin_transaction());
+        for (int step = 0; step < 3; ++step) {
+            take(db.execute("UPDATE edits SET amount = amount + 1 WHERE id = 1"));
+        }
+        require(read_bytes(wal).at(111) == 4 &&
+                    read_bytes(path).substr(0, paged::kDataOffset) == base_anchors &&
+                    take(db.query(query)).rows.at(0).values.at(0) == Value{13},
+                "SQL acknowledges the checked redo before changing the main anchors");
+        success(db.checkpoint());
+        require(std::filesystem::file_size(wal) == 0 &&
+                    take(pinned.query(query)).rows.at(0).values.at(0) == Value{10},
+                "deferred checkpoint preserves the earlier transaction snapshot");
+        take(db.execute("UPDATE edits SET amount = amount + 1 WHERE id = 1"));
+        require(read_bytes(wal).at(111) == 4, "close can leave a complete deferred prefix");
+    }
+    const auto reopened = take(Database::open(path));
+    require(take(reopened.query(query)).rows.at(0).values.at(0) == Value{14} &&
+                std::filesystem::file_size(wal) == 0,
+            "ordinary reopen replays the deferred prefix and settles its checkpoint");
+}
+
 } // namespace
 
 int main() try {
@@ -2818,6 +2849,7 @@ int main() try {
     logical_layout_dependencies(scratch.path() / "logical-layout-revisions.gsdb", false);
     logical_layout_dependencies(scratch.path() / "logical-layout-staged.gsdb", true);
     retained_redo_public_checkpoint(scratch.path() / "retained-redo-checkpoint.gsdb");
+    deferred_home_public_checkpoint(scratch.path() / "deferred-home-checkpoint.gsdb");
     bounded_primary_range_update(scratch.path() / "bounded-primary-range.gsdb");
     gapped_segment_duplicate_insert(scratch.path() / "gapped-segment-duplicate.gsdb");
     ordered_point_append(scratch.path() / "ordered-point-append.gsdb");

@@ -32,8 +32,9 @@ full or losslessly compact frames and checked 32-byte footer. Header byte
 111 equals one for retention and zero for the ordinary single-record
 profile. The field is covered by the existing header and ordered footer
 checksums. Value two selects the separate [sealed fresh-tail intent](v3-tail-intent.md)
-profile, and value three the [metadata-only COW intent](v3-cow-intent.md).
-Neither metadata mode appends after a retained prefix; unknown values reject. The retained mode admits only an
+profile, value three the [metadata-only COW intent](v3-cow-intent.md), and
+value four the [fresh deferred home profile](v3-deferred-home-checkpoint.md).
+Prefixes admit only their original publication mode; unknown values reject. The retained mode admits only an
 alternating target, logical record extent at most 1 MiB, no Reserve pages
 in the record, and no old destination except the target RootSet itself
 when the ordinary exact predecessor reuse proof admits that destination.

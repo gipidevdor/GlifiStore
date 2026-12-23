@@ -172,10 +172,13 @@ transaction retain the original snapshot plus that transaction's own changes.
 Failed database-dependent statements conservatively record observations as well.
 At most 256 distinct table names may be observed per transaction; excess returns
 `limit` before applying a new statement. File-backed transactions restricted to
-successful exact-hit, unchanged-key sparse BIGINT point updates on one table can
+successful exact-hit, unchanged-key sparse BIGINT point updates can
 validate a bounded set of stable row identities and record versions under the
-original and latest roots. The exact immutable index, schema, membership and
-placement guards must hold. A SELECT, failed observation, miss, range, other
+original and latest roots. Exact schema and selected row identities, versions
+and values must match, with checked placement and the current cardinality
+within each statement's successful work allowance. Independent inserts or
+deletes can change the key index and encounter ranks. The total is bounded to
+64 edited table/key pairs. A SELECT, failed observation, miss, range, other
 mutation or unsupported shape retains table validation. Commit persistence and
 publication remain ordered under one writer authority. See
 [table validation](models/concurrent-table-writers.md) and
@@ -183,8 +186,8 @@ publication remain ordered under one writer authority. See
 Read-only transactions must not manufacture a new write generation.
 
 `DatabaseOptions::enable_group_commit` admits at most eight overlapping
-writers with exact-hit unchanged-key histories on the same table and at most
-64 distinct keys in the group. The leader validates actual row and snapshot
+writers with exact-hit unchanged-key histories across one or more tables and
+at most 64 distinct table/key pairs in the group. The leader validates actual row and snapshot
 owners and publishes the union once before any member acknowledges. Incompatible
 requests retain their ordinary independent outcomes in the captured order.
 The optional common preparation result follows the [group model](models/v3-bounded-group-commit.md).
@@ -206,6 +209,15 @@ capacity pressure or reopen. Checkpoint has no logical write generation, works
 with earlier snapshots retained, and reports a retryable retirement error for a
 healthy owner. Memory database checkpoint is a no-op. See
 [retained redo](models/v3-retained-redo-prefix.md).
+
+Durable owners can also opt into `enable_deferred_checkpoint`. An admitted
+strictly fresh small commit synchronizes its complete redo and transfers its
+home pages before acknowledging. The main anchors may lag the published SQL
+epoch until explicit checkpoint or the bounded prefix is drained. Checkpoint
+settles the latest home boundary and then retires the WAL; reopen replays the
+entire checked chain. A failed checkpoint is retryable without losing an
+acknowledged epoch. Earlier retained readers continue resolving their qualified
+main pages. [Deferred home checkpoint](models/v3-deferred-home-checkpoint.md).
 
 The optional large fresh-tail intent profile permits only a complete,
 disjoint fresh physical extension. It synchronizes the prepared intent,

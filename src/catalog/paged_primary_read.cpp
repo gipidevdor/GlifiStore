@@ -306,6 +306,39 @@ read_bound_paged_primary_row(const paged::Anchor& anchor, const paged::TableDesc
     return paged::page_error(ErrorCode::limit, "cannot allocate paged primary row");
 }
 
+Result<std::optional<Row>>
+read_bound_paged_pair_row(const paged::Anchor& anchor, const paged::TableDescriptor& table,
+                          const paged::SchemaDefinition& schema, paged::BigintPairKey key,
+                          const PagedCatalogPageReader& reader, std::size_t row_bytes) try {
+    const auto binding = paged::bigint_pair_index_binding(table.table_id, table.schema_version,
+                                                          schema.columns, schema.primary_key_columns);
+    if (!reader || !paged::valid_anchor(anchor) || !binding || table.primary_index.is_null()) {
+        return paged::page_error(ErrorCode::invalid_argument, "invalid bound paged primary pair");
+    }
+    auto allowance = std::numeric_limits<std::uint64_t>::max();
+    const PagedCatalogPageReader checked = read_checked_point_page(anchor, reader, allowance);
+    const auto found =
+        paged::lookup_bigint_pair_index(table.primary_index, anchor.identity, *binding, key, checked);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    if (!*found) {
+        return std::nullopt;
+    }
+    auto resolved = read_record(anchor, table, schema, **found, row_bytes, checked, {});
+    if (!resolved) {
+        return std::unexpected(std::move(resolved.error()));
+    }
+    if (resolved->row.values[binding->key_column] != Value{key[0]} ||
+        resolved->row.values[*binding->second_key_column] != Value{key[1]}) {
+        return paged::page_error(ErrorCode::corruption, "paged primary key does not resolve to its live row");
+    }
+    return std::move(resolved->row);
+} catch (const std::bad_alloc&) {
+
+    return paged::page_error(ErrorCode::limit, "cannot allocate paged primary row");
+}
+
 /// Borrow checked file pages through one cache pin per synchronous copy.
 Result<std::optional<Row>> read_paged_primary_row(paged::File& file, std::string_view table, const Value& key,
                                                   PagedPrimaryReadLimits limits,

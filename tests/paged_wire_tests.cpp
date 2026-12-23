@@ -285,8 +285,16 @@ void alternating_anchor_images() {
     foreign_prefix[88] ^= std::byte{1};
     require(!paged::matches_retained_wal_prefix(std::span{foreign_prefix}.first(89), base),
             "short retained header cannot name another identity");
+    foreign_prefix = retained_wire;
+    foreign_prefix[72] ^= std::byte{1};
+    require(!paged::matches_retained_wal_prefix(std::span{foreign_prefix}.first(73), base),
+            "short retained header cannot name another target birth");
+    auto invalid_compact_suffix = retained_wire;
+    rewrite(invalid_compact_suffix, 112, static_cast<std::uint64_t>(4 * paged::kWalFrameBytes));
+    require(!paged::matches_retained_wal_prefix(std::span{invalid_compact_suffix}.first(120), base),
+            "short retained header must admit its fully reached compact geometry");
     bad_compact = compact_wire;
-    bad_compact[111] = std::byte{4};
+    bad_compact[111] = std::byte{5};
     repair_crc(bad_compact, 104);
     error_is(paged::decode_wal_header(bad_compact), ErrorCode::corruption,
              "unknown retained discriminator rejects");
@@ -336,6 +344,40 @@ void alternating_anchor_images() {
     error_is(paged::encode_wal_header(
                  {base, fresh_target, fresh_count, compact_bytes, paged::WalPublication::cow_intent}),
              ErrorCode::invalid_argument, "COW metadata cannot select compact frames");
+    auto deferred_wire = intent_wire;
+    deferred_wire[111] = std::byte{4};
+    repair_crc(deferred_wire, 104);
+    const paged::WalHeader deferred{base, fresh_target, fresh_count, 0, paged::WalPublication::deferred_home};
+    require(take(paged::encode_wal_header(deferred)) == deferred_wire &&
+                take(paged::decode_wal_header(deferred_wire)) == deferred &&
+                take(paged::wal_stored_extent(deferred)) == take(paged::wal_extent(fresh_count)),
+            "deferred home records preserve the complete logical redo and bind their own mode");
+    for (std::size_t count = 0; count < deferred_wire.size(); ++count) {
+        require(paged::matches_retained_wal_prefix(std::span{deferred_wire}.first(count), base,
+                                                   paged::WalPublication::deferred_home),
+                "short deferred prefixes bind their own original mode");
+    }
+    require(!paged::matches_retained_wal_prefix(std::span{deferred_wire}.first(112), base),
+            "a deferred suffix cannot extend an installed-redo chain");
+    for (const auto offset : {64U, 72U, 80U}) {
+        auto wrong = deferred_wire;
+        wrong[offset] ^= std::byte{1};
+        require(!paged::matches_retained_wal_prefix(std::span{wrong}.first(offset + 1), base,
+                                                    paged::WalPublication::deferred_home),
+                "short deferred header cannot contradict derived fresh coordinates");
+    }
+    auto invalid_tail = deferred_wire;
+    rewrite(invalid_tail, 40, base.high_water);
+    require(!paged::matches_retained_wal_prefix(std::span{invalid_tail}.first(48), base,
+                                                paged::WalPublication::deferred_home) &&
+                !paged::matches_retained_wal_prefix(std::span{deferred_wire}.first(48), base,
+                                                    paged::WalPublication::deferred_home, fresh_count - 1),
+            "short deferred header cannot name an empty tail or exceed remaining logical quota");
+    error_is(paged::encode_wal_header({base, target, fresh_count, 0, paged::WalPublication::deferred_home}),
+             ErrorCode::invalid_argument, "deferred home cannot reuse an old address");
+    error_is(paged::encode_wal_header(
+                 {base, fresh_target, fresh_count + 1, 0, paged::WalPublication::deferred_home}),
+             ErrorCode::invalid_argument, "deferred home requires exact fresh coverage");
     auto one_target = target;
     one_target.high_water = base.high_water;
     one_target.root.id = base.root.id;

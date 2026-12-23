@@ -399,7 +399,8 @@ struct PreparedPagedGeneration {
 [[nodiscard]] bool may_group_commit(const detail::TransactionState& transaction) noexcept {
     return transaction.database->enable_group_commit && transaction.paged_working &&
            !transaction.paged_working->empty() && transaction.exact_hit_updates_only &&
-           transaction.observed_tables.size() == 1;
+           !transaction.observed_tables.empty() &&
+           transaction.observed_tables.size() <= detail::kMaxSparseUpdateBatch;
 }
 
 /// No file mutation occurs on a declined group. The existing writer owns the union's durable boundary.
@@ -1545,7 +1546,8 @@ detail::acquire_executor(detail::DatabaseState& database) {
         auto file = storage::paged::File::open_or_create_with_limits(
             path, {.retain_small_redo = options.retain_small_redo,
                    .enable_tail_intent = options.enable_tail_intent,
-                   .enable_cow_commit = options.enable_cow_commit});
+                   .enable_cow_commit = options.enable_cow_commit,
+                   .enable_deferred_checkpoint = options.enable_deferred_checkpoint});
         if (!file) {
             return std::unexpected(std::move(file.error()));
         }

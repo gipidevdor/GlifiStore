@@ -339,6 +339,11 @@ class PagedTableCursor {
     [[nodiscard]] Result<std::optional<storage::paged::RowDirectoryEntry>>
     next_dense_consolidation(std::span<std::int64_t> output, bool materialize);
 
+    /// Return the checked locator and, for a dirty group, the complete typed row. Clean
+    /// segment rows still validate their whole reached tiles and exact canonical extent.
+    [[nodiscard]] Result<std::optional<storage::paged::RowDirectoryEntry>>
+    next_coordinate_consolidation(Row& result, bool materialize);
+
     using DenseBigintSource =
         std::variant<storage::paged::CheckedInlineBigintStream, std::span<const std::int64_t>>;
     /// Borrow the checked complete inline stream, or decode a reached dense row into scratch.
@@ -418,6 +423,8 @@ class PagedTableCursor {
 
     /// Resolve an exact key on a fresh indexed source. The hit, miss or rejection ends the source.
     [[nodiscard]] Result<std::optional<Row>> find_primary(const Value& key);
+    [[nodiscard]] bool has_bigint_pair_index() const noexcept;
+    [[nodiscard]] Result<std::optional<Row>> find_bigint_pair(std::array<std::int64_t, 2> key);
 
     /// Consume the statement cursor. Only a native first traversal can use or supply a gap.
     [[nodiscard]] Result<std::optional<Row>> find_primary(const Value& key, const PagedTextPrimaryGaps& gaps,
@@ -430,6 +437,9 @@ class PagedTableCursor {
 
     [[nodiscard]] Result<std::optional<Row>> seek_primary(const Value& key, const PagedTextPrimaryGaps* gaps,
                                                           std::optional<PagedTextPrimaryGap>* learned);
+
+    [[nodiscard]] Result<bool> read_row_into(Row& result, storage::paged::RowDirectoryEntry* entry,
+                                             bool materialize);
 
     [[nodiscard]] Result<DenseBigintStep>
     read_dense_bigints(std::span<std::int64_t> output, const DenseBigintRange* range,

@@ -88,6 +88,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Delta row directory and visible ordinal ownership | [Copy-on-write delta directory](models/delta-row-directory.md); `src/core/delta_rows.hpp` |
 | Immutable column definitions shared across catalog generations | [Shared table columns](models/shared-table-columns.md); `src/core/table_columns.hpp` |
 | Composite primary-key schema, tuple identity and ordered points | [Composite primary keys](models/composite-primary-key.md); `src/core/composite_primary_key.hpp`, `src/catalog/catalog_validation.cpp`, `src/execution/executor.cpp` |
+| V3 persisted two-BIGINT tuple primary index | [Pair primary index](models/v3-bigint-pair-primary-index.md), [ADR 0095](../adr/0095-v3-bigint-pair-primary-index.md) |
 | Adaptive mutation and composite append preparation | [Bulk writes](models/parallel-write-preparation.md), [composite append](models/parallel-composite-append.md); `src/core/database.cpp`, `src/execution/executor.cpp` |
 | Result rows and borrowed typed access | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/types.hpp` |
 | Native reference measurement, serial workloads, concurrent clients and process-exit recovery | [Campaign](models/native-reference-campaign.md), [serial workloads](models/native-reference-workloads.md), [concurrent clients](models/native-reference-concurrency.md), [native telemetry](models/native-benchmark-telemetry.md); `benchmarks/reference_workloads.cpp`, `benchmarks/reference_concurrency.cpp`, `benchmarks/reference_large.cpp`, `src/platform/benchmark_process_metrics.hpp`, `engineering/reference_campaign.py` |
@@ -146,6 +147,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | In-memory point staging, extent rebase and publication | [Memory point transactions](models/memory-point-update-transactions.md) · [ADR 0033](../adr/0033-memory-primary-key-update.md) · `src/core/database.cpp` |
 | Independent v3 root-only open, checked page reads and append-only WAL | [V3 file foundation](models/v3-file-foundation.md), [deferred empty WAL sync](../adr/0071-v3-defer-empty-wal-sync.md), [alternating durable anchors](models/v3-alternating-durable-anchors.md), [compact resident redo](models/v3-compact-resident-wal.md); `src/storage/paged/` |
 | Bounded installed redo prefix and explicit checkpoint | [Retained redo](models/v3-retained-redo-prefix.md), [ADR 0081](../adr/0081-v3-retained-redo-prefix.md) |
+| Bounded fresh redo acknowledgement and deferred home checkpoint | [Deferred home checkpoint](models/v3-deferred-home-checkpoint.md), [ADR 0093](../adr/0093-v3-deferred-home-checkpoint.md) |
 | Large fresh-tail publication with separate commit seal | [Tail intent](models/v3-tail-intent.md), [ADR 0084](../adr/0084-v3-tail-intent.md) |
 | Fresh-tail publication with a metadata-only COW intent | [COW intent](models/v3-cow-intent.md), [ADR 0087](../adr/0087-v3-cow-intent.md) |
 | Bounded dirty column group path copies | [Incremental column groups](models/v3-incremental-column-groups.md), [ADR 0088](../adr/0088-v3-incremental-column-groups.md) |

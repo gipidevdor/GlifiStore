@@ -525,22 +525,29 @@ sharing the previous row and index graph when the placement rule
 still selects rows. Pure placement preserves logical contents, RowIds,
 row versions and the logical table revision under ADR 0086.
 
-The optional prepared consolidation profile also admits incremental
-replacement of dirty column groups under ADR 0088. It binds a checked
-predecessor extent and dense live RowIds, a nonnullable BIGINT schema
-of at most 32 columns and at most eight dirty 1,792-row groups.
-Dirty groups contain record overlays, newly appended positions or an
-extended partial prior group. Clean groups and unaffected directory
-subtrees retain their qualified page references. The writer emits the
-dirty witness and column pages, changes only the affected row-record
-locators and publishes one new immutable manifest. A full ordered
-checked traversal still validates reached clean tiles and witnesses.
-Only dirty cells require reconstruction and encoding. For `D` dirty
-groups and `C` columns this part of the work is `O(D × 1792 × C)`,
-in addition to the retained locator and validation scan and the changed
-tree paths. Ineligible shapes retain the complete staged path. The
-mixed-coordinate segment mode, fragmented RowIds and adaptive
-background consolidation require further placement refinements.
+The optional prepared consolidation profile admits incremental replacement of
+dirty column groups under ADRs 0088 and 0096. It binds a checked predecessor
+extent and dense live RowIds, an admitted fixed-coordinate schema of at most
+32 columns and at most eight dirty 1,792-row groups. Dirty groups contain record
+overlays, newly appended positions or an extended partial prior group. Clean
+groups and unaffected directory subtrees retain their qualified page references.
+The writer emits dirty witness and column pages, changes only the affected
+row-record locators and publishes one new immutable manifest. A full ordered
+checked traversal validates the reached clean tiles, typed domains, canonical
+row byte charges and witnesses. The dense nonnullable BIGINT path retains its
+native scratch and worker callback. Nullable BIGINT and mixed exact-coordinate
+types use signed coordinate lanes and a per-row canonical validity word.
+DECIMAL scale, temporal precision and interval qualifiers retain the declared
+schema's checked interpretation. Only dirty cells require owning row
+reconstruction and new group encoding. For `D` dirty groups and `C` columns
+this part costs `O(D × 1792 × C)`, in addition to the retained locator and
+typed tile validation scan and changed tree paths. Private scratch holds at
+most `8D × 1792 × (C+2)` bytes for mixed coordinates and at most
+`8D × 1792 × (C+1)` for the dense nonnullable BIGINT profile. An incompatible geometry
+can retain full staged consolidation with canonical new versions. The
+ordinary path remains available for fragmented identities and other
+unadmitted shapes. Mixed UPDATE placement and adaptive background
+consolidation remain separate refinements.
 [Incremental group model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-incremental-column-groups.md).
 
 See the [durable BIGINT segment model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-durable-column-segments.md),
@@ -549,8 +556,8 @@ and [consolidation model](https://github.com/gipidevdor/GlifiStore/blob/main/doc
 
 ## 4.5 Primary index and checked point access {#book_storage_index}
 
-A populated table with an admitted single-column primary key persists an
-ordered index tree. Its leaves map typed keys to stable RowIds, and its
+A populated table with an admitted single-column or two-BIGINT primary key
+persists an ordered index tree. Its leaves map typed keys to stable RowIds, and its
 branch lower fences identify children of strictly decreasing height.
 The index is bound to the table identity, schema version and key type.
 Each key is compared according to the SQL type's admitted ordering. BIGINT uses signed
@@ -595,6 +602,25 @@ and checks adjacent keys by the same typed comparator. Duplicate detection, fram
 part of the writer cost. A composite primary key stores its declared
 tuple order in the schema. The compound-key verifier applies this order
 during writes and physical validation.
+
+ADR 0095 admits a physical index for exactly two nonnullable BIGINT primary-key
+members in their declared schema tuple order. Its leaf and branch nodes use
+the existing primary-index page kind, slot structure and bounded height,
+with mode 3, type tag 13, version 3 and tuple degree 2. A key contributes two
+explicit little-endian 64-bit signed coordinates, compared lexicographically
+in the declared order. The existing row directory remains the locator
+authority. Each hit resolves and checks both typed key coordinates under
+the same retained generation. The column projection and equality binding
+must satisfy the exact admitted shape and work guard. The miss path verifies
+the directory and rows to establish absence, retaining O(N) reached-row work
+in this case. Full logical replacement rebuilds the checked tuple tree and
+atomically publishes its root with the row directory. Pure physical placement
+retains its key identity. Existing compound schemas with a null index remain
+readable with ordinary checked uniqueness and acquire a tree when their
+logical replacement satisfies admission. Incremental composite mutation,
+prefix/range probes, broader tuple domains and secondary indexes remain
+separate obligations.
+[Physical pair-index model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bigint-pair-primary-index.md).
 
 Cold native catalog verification retains at most one checked unary BIGINT
 index page per active lookup depth. Each row still proves its membership
@@ -677,6 +703,20 @@ Incompatible requests use individual commit validation. The one
 catalog and file authority remains responsible for the complete target.
 [Exact-hit model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-row-version-validation.md) ·
 [Group commit model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-group-commit.md).
+
+ADR 0094 extends the admitted exact-hit sparse UPDATE refinement across
+disjoint independent table/key pairs and independently changed membership.
+The private overlay retains the original statement work bound; the current
+live count must lie within the intersection of those bounds. Each selected
+original and current key, RowId, version and complete value must agree
+under its exact retained owner. Schema, placement and other metadata
+guards remain authoritative. Encounter-rank evidence is invalidated when
+its source directory changes. A successful group constructs one catalog and
+root through the existing file authority, staging the changed per-table
+directory paths and descriptors. Ineligible shapes and definite sparse
+rejection retain the ordinary commit route. General predicates and absence
+validation need further proof.
+[Exact-hit row-version model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-row-version-validation.md).
 
 ### Worked concurrent transaction schedule
 
@@ -927,6 +967,47 @@ timing and process-attributed resource use.
 
 See the [alternating anchor operational model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-alternating-durable-anchors.md).
 
+### Optional deferred home checkpoint
+
+[ADR 0093](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0093-v3-deferred-home-checkpoint.md)
+adds an optional publication mode with WAL discriminator 4. Every record
+describes one exact alternating successor, strictly consecutive fresh frame
+destinations and a final RootSet. Both the base and target have empty
+allocation credits and ledgers. The mode binds a single exclusive writer,
+main-file descriptor, sidecar descriptor and current logical epoch.
+The admitted prefix is bounded by eight complete records and one MiB of
+checked logical and padded stored extent. Compatible records share one
+immutable original base. The existing synchronous redo and COW paths
+retain their other admission domains.
+
+For a new record, write and fully synchronize its complete redo. Transfer
+all fresh home images synchronously through the checked main transport.
+Only then may the writer publish the new immutable logical epoch and
+acknowledge the commit. The main anchors and full main-file synchronization
+remain deferred, while the durable redo covers every acknowledged fresh
+page. Readers resolve pages in the existing main-file owner. A reached
+incompatible publication or exhausted prefix boundary first settles the
+pending home checkpoint. Explicit checkpoint writes one or two ordered
+anchors as required, synchronizes, then retires and synchronizes the WAL.
+A close without checkpoint releases descriptors, leaving the complete
+synchronized redo authority for reopen. Failed post-arm writes yield the
+ordinary indeterminate outcome; unsettled checkpoint failures block
+new arms until retry has settled their obligation.
+
+Recovery admits the exact original base and all complete records in the
+checked consecutive prefix, with at most one compatible incomplete
+suffix. It compares every record with its exact predecessor and target,
+checks frame bounds, role geometry, checksums and the surviving permitted anchor and any valid peer,
+and validates all target root boundaries through an overlay of the
+unchanged original base and the admitted redo records. The main file may
+retain only part of its newer fresh extent. Replaying all complete records
+in order and settling the final mirrored anchors establishes the recovered
+target. The durability argument requires complete synchronized redo,
+preservation of the original base and exact ordered checkpoint barriers.
+A device-level post-sync loss qualification and background scheduling are
+further obligations.
+[Deferred home checkpoint model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-deferred-home-checkpoint.md).
+
 ### Prepared fresh-tail intent and metadata-only COW
 
 Two optional intent modes avoid duplicated full page images when
@@ -1148,11 +1229,14 @@ subject to explicit ceilings.
 | Decode one row of C cells and L copied variable bytes | O(C + L + PB), with P reached pages | Owning row, checked page scratch, bounded overflow window. |
 | Dense direct column projection after shape admission | O(K) lane reconstruction for K requested ordinals | Checked group or row carrier and output. Account separately for full page checks. |
 | Indexed hit | Tree-node checks and typed comparison bytes, including external key reads, plus selected row | One index path traversal, directory traversal, reached value pages and bounded fence scratch. |
+| Two-BIGINT exact tuple hit or unproved absence | O(log_F N) index pages at fanout F plus value and directory checks for N rows; absence can require O(N) reached rows | One checked index and row path for a hit; ordinary bounded checked catalog traversal for absence. |
 | Counted directory live rank, verified owner | Reached branch and leaf validation plus prefix accumulation | A bounded checked directory path and constant rank accumulators; complete cold proof remains a separate cost. |
 | Monotone unary BIGINT catalog census, R live rows, I index pages | Complete row checks and ordinary logical lookup; native index closure reads O(I) pages | At most 33 checked path images. A coverage decline can require the ordinary final full index walk. |
 | Complete table rewrite of R rows and C columns | At least Ω(RC + L) for full row data including L variable bytes | Bounded streaming owner, active row, private spool and key proof. An inversion can require sorted runs and merges. |
 | Copy-on-write point path | Reached tree and page checks plus O(FB) frame preparation and transfer for F changed path/record images | Bounded path and row scratch, immutable old page references, complete successor frames. |
 | Commit or admitted full redo | O(FB) byte work | Logical redo extent 160 + 16,408F, bounded ordinary or compact resident framing, large staging windows and prepared image owner. |
+| Optional deferred home prefix | O(FB) byte work per fresh record and ordered checkpoint anchors, for B page bytes and F fresh frames | At most eight records and one MiB of logical and padded prefix; one WAL synchronization per admitted append, synchronous home transfer and explicit or admission-triggered checkpoint. |
+| Mixed incremental column groups | O(RC) reached typed domain and locator validation, plus O(D × 1792 × C) dirty encoding for R rows, C columns and D dirty groups | One-group scratch and up to 8D × 1792 × (C+2) scratch-file bytes with typed validity; unchanged group and directory references remain owned by their epochs. |
 | Explicit reclamation census | O(R + ceil(A/64) + C_r log(1 + C_r)) census work for R reached references, A initialized band addresses and C_r credits | Bounded census scratch and graph read budget. Typed graph traversal, checks and WAL are additional. |
 | Reused unchanged-table census, U distinct addresses and C credit exclusions | O(U + C log(1 + U)) set union and exclusions, with the original logical read count | Four bounded owner-local subgraph witnesses; ordinary catalog checks and new or invalidated subgraphs remain in the census. |
 
@@ -1322,7 +1406,7 @@ from 656.149 to 577.346 ms, while process-attributed commit writes
 decrease from 573,739,008 to 386,506,752 bytes. The external reference
 P50 is 152.791 ms. Complete loading and checkpoint reaches 3.429 s
 with COW, compared with ordinary 3.527 s and reference 3.463 s.
-The [COW measurements](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/group-cow-results.md)
+The [COW measurements](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/group-cow-results.md)
 and [exact I/O witness](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/cow-protocol-witness.json)
 preserve the distinction between requested bytes, process writes and
 latency.
@@ -1334,12 +1418,12 @@ decrease from 4,280 to 18, attributed writes from 281,620,480 to
 With four dirty groups, the candidate adds 33 pages and takes 112.658 ms
 against the predecessor's 299.862 ms. Peak RSS remains around 17.4 MiB.
 The retained validation scan accounts for continued work on full extent
-even with few changed pages. The [incremental campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/incremental-results.md)
+even with few changed pages. The [incremental campaign](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/incremental-results.md)
 includes clean/small controls, independent verification of group
 identities and all reopened cells, and the limitations of sparse
 updates across mixed-prefix placement.
 
-### Current checked-census, rank and reuse observations
+### Earlier checked-census, rank and reuse observations
 
 The 23 December [qualification record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md)
 contains 715 accepted timings across the ordinary system matrix and the
@@ -1351,7 +1435,7 @@ manifest SHA-256 is
 All ordinary system profiles preserve their prior logical inputs and
 durability boundaries. The previous group's 930 accepted timings and six
 separate COW protocol witnesses retain their original source identities in
-the distinct [22 December group/COW record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/README.md).
+the distinct [22 December group/COW record](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/README.md).
 The older [durable-prefix record](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/README.md)
 is archived at its immutable revision.
 
@@ -1404,12 +1488,72 @@ retain separate obligations. For full relational results and the
 bounded native intermediate measurements, see @ref book_verification
 and @ref performance_results.
 
+### Latest deferred home, independent publication and mixed placement evidence
+
+The later 23 December [qualification record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/README.md)
+contains 606 accepted observations, comprising the 355 system observations
+and 251 dedicated writer, mixed-coordinate and physical pair-index timings.
+The [full report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/results.md)
+binds the predecessor `44b885394fc28fb303d2b00d9f654b9938e2e2eb` and
+the measured candidate manifest
+`86ff91fc93eede87fb14e508849500ccdbb99b86996bfc824f88c236402b5d9f`.
+
+| Dedicated durability scenario, 100k rows/table | Prior group+COW complete UPDATE/s | Candidate group+COW | Optional group-deferred | External reference |
+| --- | ---: | ---: | ---: | ---: |
+| 8 writers, steady | 76.49 | 328.06 | 377.98 | 248.72 |
+| 8 writers, membership changed between preparation and commit | 65.95 | 170.86 | 240.38 | 204.08 |
+| 1 writer, steady | 75.82 | 77.45 | 139.74 | 236.97 |
+
+The two-table fixture measures 32 exact UPDATEs, including independent
+membership changes in its stale case, and explicit final checkpoint.
+The eight-writer steady deferred-mode acknowledgement rate reaches 410.87
+UPDATE/s. The final checkpoint takes 6.790 ms with 144 KiB of redo pending.
+Peak process RSS is 15.00 MiB against 9.97 MiB for the reference. The
+stale candidate observes zero UPDATE conflicts across all trials; the
+preceding grouped mode observes 32. Four physical UPDATE generations
+cover its 32 exact updates. The independent structural publications are
+accounted separately. The [complete writer report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md)
+preserves its distinct acknowledgement, final checkpoint and reference
+preparation boundaries.
+
+The eight-column [mixed placement report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md)
+measures the second explicit consolidation after an append of 32 rows.
+At one million rows the incremental operation retains all 558 clean groups
+and every original row version. Added pages fall from 4,838 to 11,
+process-attributed writes from 302.516 to 0.238 MiB and latency from
+1,350.034 to 247.518 ms. Peak RSS changes from 14.672 to 17.031 MiB.
+A geometry-changing 7,199-row control takes the full placement route and
+adds 43 pages in either revision. Mixed mutation before the timed
+operation remains separate.
+
+The [physical pair-index campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/pair-results.md)
+records the cost of the new durable tree. At 100k the complete tuple hit
+takes 27.417 µs, compared with 37.069 ms previously and 7.000 µs in the
+reference. An absent tuple takes 12.608 ms against 0.0056 ms. Loading the
+index increases file extent from 5.797 to 8.500 MiB versus 2.875 MiB for
+the reference; key-changing UPDATE preparation increases from 83.816
+to 112.527 ms against 0.0203 ms. The current ordinary mixed writer profile
+and million-row commit and checkpoint remain behind the reference, with
+577.641 and 594.486 ms in the two layouts against 114.163 ms for the
+latter. Optional deferred admission, persistent retirement and general
+mixed/tuple incremental mutation retain separate development and
+qualification obligations.
+
 ### Assurance boundary
 
-The 23 December accepted campaign records 126 passing final Release
-and 126 ASan/UBSan tests, 46 ThreadSanitizer inventory cases and all
-enabled static-analysis targets. The final coverage and bounded fuzzing
-results are in the integrated verification report in @ref book_verification.
+The latest campaign records 129 passing final Release and 129 ASan/UBSan tests,
+both installed consumers, 49/49 ThreadSanitizer cases, all enabled
+static-analysis targets, and 10,594
+bounded fuzz executions without error artifacts. Its finite deferred checkpoint
+abstraction enumerates 181 states and 457 transitions. Both supplemental
+instrumented eight-writer group-deferred witnesses resolve all four UPDATE
+generations and the exact reopened cells with zero conflicts or race diagnostics.
+Instrumented coverage passes 129/129 tests across 49 separate executable
+scopes with 146 correctly attributed profiles.
+The preceding checked-rank record retains
+its 126 final Release and ASan/UBSan passes, 46 ThreadSanitizer inventory
+cases, static analysis, coverage and bounded fuzzing results. The integrated
+verification records are linked in @ref book_verification.
 The protected native
 performance gate is inconclusive because it requires macOS build
 26B131 and the recorded host ran build 26C91.

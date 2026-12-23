@@ -8,7 +8,7 @@
 
 Ciascun giro avvia i client nativi sullo stesso snapshot e li sincronizza prima della conferma. Il motore di riferimento usa connessioni durevoli indipendenti e un gate di ammissione al singolo writer, in modo da evitare replay dovuti a busy. La preparazione del riferimento comprende l'attesa del gate. La latenza dalla sottomissione include questa attesa e la maturazione del commit, mentre la misura dal commit riguarda la sola chiamata di conferma. Il tempo completo include il checkpoint finale. La differenza fra generazioni native prima e dopo riapertura misura il raggruppamento effettivamente ottenuto. Le righe di ogni profilo sono verificate integralmente prima della chiusura e dopo la riapertura.
 
-[CSV verificato](group-summary.csv) · [Osservazioni grezze](group-raw.jsonl)
+[CSV verificato](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/group-summary.csv) · [Osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/group-raw.jsonl)
 
 ### 10.000 righe, 64 aggiornamenti, 1 partecipanti
 
@@ -270,7 +270,7 @@ Ciascun giro avvia i client nativi sullo stesso snapshot e li sincronizza prima 
 
 Stesso input SQL, stessa cardinalità e stessi valori della campagna precedente. L'intervallo commit e checkpoint comprende la pubblicazione, la verifica della dimensione WAL intermedia e il checkpoint esplicito. La verifica dopo la riapertura controlla ogni cella con il cursore nativo e con finestre SQL ordinate del riferimento. La telemetria di I/O esprime i byte attribuiti dal sistema operativo al processo; il testimone separato delle richieste software documenta il layout e l'ordine delle sincronizzazioni.
 
-[CSV verificato](cow-bulk-summary.csv) · [Osservazioni grezze](cow-bulk-raw.jsonl)
+[CSV verificato](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/cow-bulk-summary.csv) · [Osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/cow-bulk-raw.jsonl)
 
 ### 128 righe × 3 colonne
 

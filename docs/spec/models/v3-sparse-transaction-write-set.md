@@ -41,7 +41,7 @@ and unsupported layouts retain ordinary private table staging.
 | Declined shape or bounded edit admission | Retain the current overlay while streaming the base in RowId order, omitting removed identities, replacing updated rows and appending live new identities in order. Use the existing paged private table owner for a general operation. | Ordinary transformation, first failure and private rollback contract. |
 | Read-your-writes requires general encounter traversal | Materialize only the merged logical source into the existing checked paged table buffer; cache that private owner until the next accepted edit. Direct access to a known edited successor row can borrow its exact typed cells. | Exact ordinary order, schema, live RowIds and result rules. |
 | Prepare commit | Rebase unchanged table dependencies using the existing serialized authority, verify exact descriptor and source coordinates, and use the existing bounded point paths when the net edit is one update, insert or erase and its layout agrees. A net empty edit still carries the correct high water and successful statement revision. | One private successor or the original admitted failure; no relaxed uniqueness, generation or durability rule. |
-| One through 64 unchanged-key replacements without a usable single-point ordinal path, one table, same assigned identities and layout | Rebind every exact key and RowId through the actual current owner in RowId order, retaining the reached old revision and segment witnesses. Pack replacement records through the existing bounded writer. Traverse only the directory branches whose qualified ranges contain an edit, rewrite each reached leaf/ancestor once, validate inherited fences and exclude retained links to displaced directory pages. The original index and segment remain immutable. | One private successor with the original logical identities, untouched exact record/child references and checked replacement coordinates. No fabricated encounter ordinal enters publication. |
+| One through 64 total unchanged-key replacements without a usable single-point ordinal path, or replacements spanning several tables with unchanged assigned identities and placement in each | Rebind every exact key and RowId through the actual current owner in table-name and RowId order, retaining the reached old revision and segment witnesses. Pack replacement records through the existing bounded writer. Traverse only the directory branches whose qualified ranges contain an edit, rewrite each reached leaf/ancestor once, validate inherited fences and exclude retained links to displaced directory pages. Each original index and segment remains immutable. Stage the changed descriptors and finish one catalog root. | One private successor with the original logical identities, untouched exact record/child references and checked replacement coordinates. No fabricated encounter ordinal enters publication. |
 | Bounded physical net edits | Use the structural and mixed path union transitions specified below when their source, count and layout guards agree. | One ordinary atomic generation and all previous readers remain valid. |
 | Other multipoint physical edits or unsupported path | The merged private source and ordinary paged replacement remain available. | One ordinary atomic generation and all previous readers remain valid. |
 
@@ -106,7 +106,7 @@ set and base index. The map retains O(K·C) cells and O(K) metadata, with
 no table-sized row owner and no native I/O beyond the reached point
 paths. A statement-local map owns at most M prepared changes, and
 transferring prepared map nodes makes private settlement allocation-free.
-For K from one through 64 admitted update rows, actual routed directory nodes T
+For K from one through 64 admitted update rows across admitted tables, actual routed directory nodes T
 are bounded by K times the checked height plus one, K(H+1). Rebinding costs at most K
 ordinary point paths. After packing replacement records, branch partition,
 copying and physical ID membership checks require
@@ -118,10 +118,16 @@ uses its existing capped resident pages and staged-image transfer for
 the O(T) new directory pages. The complete unchanged primary index and
 segment keep their prior references. Worst-case adversarial fanout and
 height are independently bounded by the current page codec.
+The multi-table union additionally merges the ordered catalog names and stages
+one descriptor per changed table. With M catalog names of at most L bytes this
+adds O(M L) name comparison/encoding work and the existing catalog-tree
+page bound. A private spanning union retains K coordinate references and
+one sequence of bounded page images. A failed sparse limit before arm discards
+that complete private union before ordinary reconstruction.
 Declined sparse admission and the general reader or commit fallback
 retain their original paged O(N·C) scan/materialization work; a failed
 speculative shape check adds only bounded private/key work. The
-committed format, table dependency conflicts, WAL authority, pinned
+committed format, general table dependency conflicts, WAL authority, pinned
 epochs and indeterminate outcome are unchanged.
 
 Verify dense/gapped RowIds, missing and present keys, reversed equality,

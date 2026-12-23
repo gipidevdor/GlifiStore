@@ -9,6 +9,7 @@
 #include "storage/paged/rows.hpp"
 #include "storage/paged/wire.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <functional>
@@ -36,6 +37,16 @@ struct Limits {
     bool enable_cow_commit = false;
     /// Internal dispatch threshold for the COW metadata intent (the wire admits any positive extent).
     std::uint64_t cow_commit_min_frames = 1;
+    /// Acknowledge bounded fresh redo before synchronizing its home checkpoint.
+    bool enable_deferred_checkpoint = false;
+
+    /// Full logical and page-aligned physical admission even without compact storage.
+    [[nodiscard]] std::uint64_t deferred_frame_limit() const noexcept {
+        const auto cap = std::min(wal_bytes, kRetainedWalBytes);
+        const auto aligned = cap - cap % kPageBytes;
+        constexpr auto framing = kWalHeaderBytes + kWalFooterBytes;
+        return enable_deferred_checkpoint && aligned >= framing ? (aligned - framing) / kWalFrameBytes : 0;
+    }
 };
 
 /// A serialized owner of append-only page images in a private, unlinked file.
@@ -135,7 +146,7 @@ class File {
     [[nodiscard]] Limits limits() const noexcept;
     [[nodiscard]] Result<Anchor> anchor() const;
     [[nodiscard]] Result<RootSet> root_set() const;
-    /// Under exclusive file authority, settle all installed redo retirement obligations.
+    /// Under exclusive file authority, settle deferred home and durable redo retirement obligations.
     /// A failed retirement is retryable without changing any acknowledged generation.
     [[nodiscard]] Result<void> checkpoint();
     /// Return the next RootSet reference when the retired address is currently eligible.

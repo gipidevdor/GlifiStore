@@ -1,0 +1,6 @@
+PASS: exact new source manifest SHA-256 86ff91fc93eede87fb14e508849500ccdbb99b86996bfc824f88c236402b5d9f; nine registered accepted result files.
+PASS: registry retains the accepted deferred-home campaign first and checked-rank second.
+PASS: old group/COW retained 158 of 168 verified files; exactly the 10 registered raw/statistics files retired.
+PASS: historical links bind immutable local Git archive 44b885394fc28fb303d2b00d9f654b9938e2e2eb; no obsolete raw links in the local historical reports.
+PASS: preceding checked-rank campaign 207 checksums and bytes independently verified against the same immutable Git revision.
+Remote publication of the archive revision was not performed in this iteration; the archive is verified in local Git history.

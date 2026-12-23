@@ -85,6 +85,10 @@ work required to adopt the paged HTAP design in live SQL.
 - [0090 Reuse the checked catalog census and index closure](0090-v3-checked-catalog-census.md)
 - [0091 Counted V3 row-directory branches](0091-v3-counted-row-directory.md)
 - [0092 Reuse checked immutable table reachability](0092-v3-incremental-reachability.md)
+- [0093 Bounded deferred home checkpoints](0093-v3-deferred-home-checkpoint.md)
+- [0094 Independent exact-hit publication](0094-v3-independent-exact-hit-publication.md)
+- [0095 Persistent BIGINT-pair primary index](0095-v3-bigint-pair-primary-index.md)
+- [0096 Mixed-coordinate consolidation](0096-v3-mixed-coordinate-consolidation.md)
 
 The [decision archive](https://github.com/gipidevdor/GlifiStore/tree/8a004c20f530151a4fdf59fbe01f997856e1c95d/docs/adr)
 preserves the original records for retired components.

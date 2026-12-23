@@ -59,6 +59,8 @@ transform_paged_dml(const PagedDmlTable& table, const sql::Statement& statement,
 
 struct PagedPointUpdate {
     std::optional<PagedWriteRow> row;
+    /// Largest cardinality fitting the actual successful assignment and total predicate work.
+    std::size_t rebase_rows = 0;
 };
 
 struct PagedDmlProbeRow {

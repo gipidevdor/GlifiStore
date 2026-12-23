@@ -6,11 +6,15 @@
 An optional admission mode allows overlapping commit calls to share one
 physical publication. The SQL transactions remain independently prepared and
 own their private snapshots. Only successful exact-hit immutable-key BIGINT
-UPDATE histories on one table, with a combined maximum of 64 disjoint keys,
+UPDATE histories, with a combined maximum of 64 disjoint (table, key) pairs,
 may share a generation. The requests overlap in real time. Their serial order
 is queue order within the captured group; no observer can require an
 intermediate root between their overlapping invocations and responses. The
 single publication is the linearization point for all accepted members.
+One participant can update several tables within the total pair bound.
+Every observed table must be a written table and the whole participant
+history must satisfy exact-hit row admission. A grouping decline retains
+that participant's full ordinary transaction and its atomic outcome.
 Physical generation and record versions identify changes, with monotonic
 logical versions rather than a count of API commit calls in this mode.
 No external transaction identifier, catalog or durable second authority is
@@ -39,9 +43,9 @@ fair mutex scheduling or whole-operation wait freedom.
 | --- | --- | --- |
 | Eligible private transaction, queue space | Register its borrowed request under the queue lock. | Waiting, with the caller and database owner live. |
 | First waiting request and no active leader | Become leader, collect for the bounded interval, capture and remove the current queue. | At most eight captured requests, all still live. |
-| Captured request set, one writer and exclusive file gate | Check current healthy epoch and exact provenance; select one table and immutable-key writes. Compare every member with the actual latest descriptor and its retained original owner. | Compatible private union, decline, or checked pre-arm failure. |
-| Member's original descriptor changed | Reuse exact row-dependency proof against original and latest, with schema, membership, placement and version/value guards. | Stale disjoint rows may rebase; a miss, ABA or incompatible shape declines grouping. |
-| All member witnesses admitted | Require disjoint primary keys, unchanged row IDs/high-water/cardinality, exact fixed cell extent and total at most 64 edits. Copy bounded replacement rows into a private overlay bound to the latest owner; use ordinary union path-copy planner. | One prepared successor. Two members requiring one key cannot share a group. |
+| Captured request set, one writer and exclusive file gate | Check current healthy epoch and exact provenance; select immutable-key writes ordered by table and key. Compare every member with each actual latest descriptor and its retained original owner. | Compatible private union, decline, or checked pre-arm failure. |
+| Member's original descriptor changed | Reuse exact row-dependency proof against original and latest, with schema, cardinality/work, placement and version/value guards. | Stale disjoint rows may rebase; a miss, ABA or incompatible shape declines grouping. |
+| All member witnesses admitted | Require disjoint (table, key) pairs, unchanged selected RowIds, exact current fixed-cell extent and total at most 64 edits. Copy bounded replacement rows into per-table private overlays bound to the latest owner; stage row-directory path copies and catalog descriptors together with one writer and publish one catalog root. | One prepared successor. Two members requiring one key in the same table cannot share a group. |
 | Group declined by shape, overlapping key, dependency or definite conflict/capacity/unsupported resource rejection before arm | Invoke ordinary individual commit in captured request order; each validates actual preceding publication. | Independent success, definite rejection, conflict or indeterminate as in the existing route. |
 | Group preparation returns a reached non-decline checked error | Return that common error to all captured members; keep their active private contexts. No file generation has been advanced. | No speculative retry hides the reached error. |
 | Complete group plan | Use one existing file commit and the prepared publication owner. | After durable acknowledgement update exact catalog extent, publish once, tear down every successful member's private context. |
@@ -59,14 +63,12 @@ UPDATE shapes and direct CREATE, INSERT and DELETE keep their existing dispatch.
 
 Every admitted source binds a registered immutable epoch and one exact
 `PagedSparseWriteWitness`. Before copying, check complete schema and immutable
-key shape, original and successor RowId, source and current row cardinality,
-high-water, fixed-width footprint and placement identities. Reuse earlier
+key shape, original and successor RowId, source cardinality and fixed-width extent, current checked cardinality within the retained SQL work bound, monotone high-water and placement identities. Reuse earlier
 checked metadata only under its actual epoch and owner. When physical
 identity changed, the existing exact row proof validates the original/value
 and current witnesses; an unsupported rebase declines. Since all admitted
 updates only read their selected rows and immutable schema, no member changes
-any other member's values, predicates, key rank, visibility or resource
-geometry. Publication assigns the same new version to disjoint changed rows;
+any other member's selected values, predicates, visibility or resource geometry within the newly checked domain. Publication assigns the same new version to disjoint changed rows;
 a later observation still detects an intervening change and ABA. There is no
 new durability protocol and the same page and WAL limits govern the union.
 
@@ -80,12 +82,16 @@ obtaining the writer/file authority. No concurrent mutation of a private
 transaction handle is admitted.
 
 For P <= 8 callers, K <= 64 distinct edited keys, C <= 32 columns of the
-admitted fixed-width table and H the checked primary/directory heights,
-admission costs O(P + K log(K+1)) bounded key-set operations, O(K C) cell
-copying, and O(K H + K C) checked row work when versions need revalidation.
+admitted fixed-width table, T touched table sources, M catalog tables, maximum
+name length L and H the aggregate checked lookup height, admission costs
+O(P + T L log M + K log(K+1)) bounded table/key-set operations, O(K C)
+cell copying, and O(K H + K C) checked row work when versions need revalidation
+at the format's fixed page size and fanout. Complete checkpoint admission and
+the catalog name-tree rewrite retain their existing bounds.
 The ordinary physical union planner stores its existing checked sparse
 records and path unions; unsupported physical geometry may use its ordinary
-full table reconstruction, with the existing O(N C) and I/O bounds. The
+full table reconstruction, with the existing O(sum(N C)) and I/O bounds
+for the touched tables. The
 private combined overlay retains O(K C) values and O(K) nodes, plus the
 existing bounded member owners and ordinary plan. A declined group adds at
 most the bounded admission/traversal cost before at most P ordinary commits.
@@ -95,12 +101,24 @@ unbounded additional participants, disk state or retry.
 
 ## Refinement witnesses
 
-Verify same-snapshot and stale disjoint exact-hit transactions, same-key
+Verify same-snapshot and stale disjoint exact-hit transactions on one and multiple tables (including equal key values in distinct tables), same-key
 conflict and ABA, mixed incompatible shapes, capped queue, pinned snapshots,
 atomic reopened union, serial/autocommit controls, and reached native
 pre-arm/arm I/O failure. Check the physical generation delta and sync count
 against individual commits. Retain independent checks of result/error
 ordering and worker acknowledgement, and measure throughput/latency/RSS
 with one, two, four and eight overlapping commits at representative scales.
-General group commit for arbitrary SQL, WAL-only acknowledgement, and
-independent checkpoint publication remain separate refinement obligations.
+General group commit for arbitrary SQL and acknowledgement before checked
+home transfer remain separate refinement obligations. The optional
+[deferred home checkpoint](v3-deferred-home-checkpoint.md) uses its own
+checked file-level admission and recovery contract for the complete group.
+
+The [local paired measurements](../../../engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md)
+exercise one- and eight-participant two-table groups at 10,000 and 100,000
+rows per table. In the 100,000-row eight-participant profile, 32 successful
+UPDATEs used four median publication generations in the candidate grouped
+COW and deferred modes, with or without independent membership changes.
+The preceding grouped COW route used medians of 32 and 31 update generations,
+respectively. Membership mutation generations are accounted for separately.
+Armed WAL and main failure witnesses verify the complete multi-table recovery
+outcome, and a pinned old owner verifies complete earlier values.

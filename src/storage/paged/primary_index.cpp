@@ -15,12 +15,15 @@
 #include <concepts>
 #include <limits>
 #include <string_view>
+#include <type_traits>
 
 namespace glifistore::storage::paged {
 namespace {
 
 constexpr std::uint16_t kInlineVersion = 1;
 constexpr std::uint16_t kExternalVersion = 2;
+constexpr std::uint16_t kPairVersion = 3;
+constexpr std::uint8_t kPairTag = 13;
 constexpr std::size_t kFixedKeyBytes = 9;
 constexpr auto kExternalSlot = std::numeric_limits<std::uint16_t>::max();
 static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
@@ -80,7 +83,10 @@ std::uint8_t type_tag(SqlType type) noexcept {
 /// Require a named table, schema, supported scalar and bounded key column.
 bool valid_binding(PrimaryIndexBinding binding) noexcept {
     return binding.table_id != 0 && binding.schema_version != 0 && type_tag(binding.key_type) != 0 &&
-           binding.key_column < kMaxRowValueColumns;
+           binding.key_column < kMaxRowValueColumns &&
+           (!binding.second_key_column ||
+            (binding.key_type == SqlType::bigint && *binding.second_key_column < kMaxRowValueColumns &&
+             *binding.second_key_column != binding.key_column));
 }
 
 /// Forbid child self-links and births newer than their parent.
@@ -235,7 +241,7 @@ void put_node_prefix(std::span<std::byte> body, PrimaryIndexBinding binding, std
     put(body, 8, binding.schema_version);
     put(body, 16, static_cast<std::uint16_t>(count));
     put(body, 18, height);
-    put(body, 19, type_tag(binding.key_type));
+    put(body, 19, binding.second_key_column ? kPairTag : type_tag(binding.key_type));
 }
 
 /// Validate typed entries and encode the packed key directory for the chosen level.
@@ -244,6 +250,10 @@ Result<PageImage> encode_node(PageRef ref, Identity identity, PrimaryIndexBindin
                               std::uint8_t height, std::span<const Entry> entries) {
     constexpr bool leaf = std::same_as<Entry, PrimaryIndexEntry>;
     constexpr auto slot_bytes = leaf ? kPrimaryIndexLeafSlotBytes : kPrimaryIndexBranchSlotBytes;
+    if (binding.second_key_column) {
+        return std::unexpected(
+            Error{ErrorCode::invalid_argument, "scalar paged primary index binding required"});
+    }
     auto admitted = admit_node<leaf>(ref, identity, binding, entries.size());
     if (!admitted) {
         return std::unexpected(std::move(admitted.error()));
@@ -326,13 +336,18 @@ Result<PageImage> encode_node(PageRef ref, Identity identity, PrimaryIndexBindin
 
 /// Encode already typed private path entries without constructing SQL values or borrowed wrappers.
 template <typename Entry>
-    requires(std::same_as<Entry, BigintPrimaryIndexEntry> || std::same_as<Entry, BigintPrimaryIndexChild>)
+    requires(std::same_as<Entry, BigintPrimaryIndexEntry> || std::same_as<Entry, BigintPrimaryIndexChild> ||
+             std::same_as<Entry, BigintPairIndexEntry> || std::same_as<Entry, BigintPairIndexChild>)
 Result<PageImage> encode_bigint_node(PageRef ref, Identity identity, PrimaryIndexBinding binding,
                                      std::uint8_t height, std::span<const Entry> entries) {
-    constexpr bool leaf = std::same_as<Entry, BigintPrimaryIndexEntry>;
+    constexpr bool pair =
+        std::same_as<Entry, BigintPairIndexEntry> || std::same_as<Entry, BigintPairIndexChild>;
+    constexpr bool leaf =
+        std::same_as<Entry, BigintPrimaryIndexEntry> || std::same_as<Entry, BigintPairIndexEntry>;
     constexpr auto slot_bytes = leaf ? kPrimaryIndexLeafSlotBytes : kPrimaryIndexBranchSlotBytes;
-    constexpr auto key_bytes = sizeof(std::int64_t);
-    if (binding.key_type != SqlType::bigint) {
+    constexpr auto key_bytes = pair ? kBigintPairKeyBytes : sizeof(std::int64_t);
+    using Key = std::conditional_t<pair, BigintPairKey, std::int64_t>;
+    if (binding.key_type != SqlType::bigint || binding.second_key_column.has_value() != pair) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index node"});
     }
     auto admitted = admit_node<leaf>(ref, identity, binding, entries.size());
@@ -343,11 +358,11 @@ Result<PageImage> encode_bigint_node(PageRef ref, Identity identity, PrimaryInde
     std::array<std::byte, kPagePayloadBytes> body;
     put_node_prefix(body, binding, height, entries.size());
     auto key_offset = *admitted;
-    std::int64_t previous{};
+    Key previous{};
     for (std::size_t ordinal = 0; ordinal < entries.size(); ++ordinal) {
         const auto& entry = entries[ordinal];
         const auto slot = kPrimaryIndexHeaderBytes + ordinal * slot_bytes;
-        std::int64_t key;
+        Key key;
         if constexpr (leaf) {
             if (entry.row_id == 0) {
                 return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index row"});
@@ -355,12 +370,19 @@ Result<PageImage> encode_bigint_node(PageRef ref, Identity identity, PrimaryInde
             put(body, slot + 4, entry.row_id);
             key = entry.key;
         } else {
-            if (!valid_child(ref, entry.ref)) {
+            const auto child = [&] {
+                if constexpr (pair) {
+                    return entry.page;
+                } else {
+                    return entry.ref;
+                }
+            }();
+            if (!valid_child(ref, child)) {
                 return std::unexpected(
                     Error{ErrorCode::invalid_argument, "invalid paged primary index child"});
             }
-            put(body, slot + 4, entry.ref.id);
-            put(body, slot + 12, entry.ref.birth);
+            put(body, slot + 4, child.id);
+            put(body, slot + 12, child.birth);
             key = entry.minimum;
         }
         if (ordinal != 0 && key <= previous) {
@@ -376,12 +398,17 @@ Result<PageImage> encode_bigint_node(PageRef ref, Identity identity, PrimaryInde
         }
         put(body, slot, static_cast<std::uint16_t>(key_offset));
         put(body, slot + 2, static_cast<std::uint16_t>(key_bytes));
-        put(body, key_offset, std::bit_cast<std::uint64_t>(key));
+        if constexpr (pair) {
+            put(body, key_offset, std::bit_cast<std::uint64_t>(key[0]));
+            put(body, key_offset + sizeof(std::int64_t), std::bit_cast<std::uint64_t>(key[1]));
+        } else {
+            put(body, key_offset, std::bit_cast<std::uint64_t>(key));
+        }
         previous = key;
         key_offset += key_bytes;
     }
-    put(body, 20, kInlineVersion);
-    put(body, 22, std::uint16_t{0});
+    put(body, 20, pair ? kPairVersion : kInlineVersion);
+    put(body, 22, pair ? std::uint16_t{2} : std::uint16_t{0});
     return encode_page(PageKind::index, ref, identity, std::span(body).first(key_offset));
 }
 
@@ -582,12 +609,29 @@ std::strong_ordering compare_keys(SqlType type, std::span<const std::byte> left,
     std::unreachable();
 }
 
+BigintPairKey decode_pair(std::span<const std::byte> bytes) noexcept {
+    return {std::bit_cast<std::int64_t>(get<std::uint64_t>(bytes, 0)),
+            std::bit_cast<std::int64_t>(get<std::uint64_t>(bytes, sizeof(std::int64_t)))};
+}
+
+bool valid_bound_key(PrimaryIndexBinding binding, std::span<const std::byte> bytes) noexcept {
+    return binding.second_key_column ? bytes.size() == kBigintPairKeyBytes
+                                     : valid_key_bytes(binding.key_type, bytes);
+}
+
+std::strong_ordering compare_bound_keys(PrimaryIndexBinding binding, std::span<const std::byte> left,
+                                        std::span<const std::byte> right) noexcept {
+    return binding.second_key_column ? decode_pair(left) <=> decode_pair(right)
+                                     : compare_keys(binding.key_type, left, right);
+}
+
 /// Validate inline bytes or the external key witness while keeping the modes disjoint.
-bool valid_key_view(PrimaryIndexKeyView key, SqlType type) noexcept {
+bool valid_key_view(PrimaryIndexKeyView key, PrimaryIndexBinding binding) noexcept {
     if (key.external) {
-        return key.inline_bytes.empty() && valid_external(*key.external, type);
+        return key.inline_bytes.empty() && !binding.second_key_column &&
+               valid_external(*key.external, binding.key_type);
     }
-    return valid_key_bytes(type, key.inline_bytes);
+    return valid_bound_key(binding, key.inline_bytes);
 }
 
 class TextKeyReader {
@@ -680,7 +724,7 @@ Result<std::strong_ordering> compare_external(PrimaryIndexKeyView left, PrimaryI
 /// Materialize a checked key into bounded owning storage for the caller.
 Result<Value> read_primary_index_key(PrimaryIndexKeyView key, Identity identity, PrimaryIndexBinding binding,
                                      const PrimaryIndexPageReader& reader) try {
-    if (!valid_binding(binding) || !valid_key_view(key, binding.key_type)) {
+    if (!valid_binding(binding) || binding.second_key_column || !valid_key_view(key, binding)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged primary index key descriptor"});
     }
     if (!key.external) {
@@ -710,12 +754,11 @@ Result<Value> read_primary_index_key(PrimaryIndexKeyView key, Identity identity,
 Result<std::strong_ordering> compare_primary_index_keys(PrimaryIndexKeyView left, PrimaryIndexKeyView right,
                                                         Identity identity, PrimaryIndexBinding binding,
                                                         const PrimaryIndexPageReader& reader) {
-    if (!valid_binding(binding) || !valid_key_view(left, binding.key_type) ||
-        !valid_key_view(right, binding.key_type)) {
+    if (!valid_binding(binding) || !valid_key_view(left, binding) || !valid_key_view(right, binding)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged primary index key descriptor"});
     }
     if (!left.external && !right.external) {
-        return compare_keys(binding.key_type, left.inline_bytes, right.inline_bytes);
+        return compare_bound_keys(binding, left.inline_bytes, right.inline_bytes);
     }
     return compare_external(left, right, identity, binding, reader);
 }
@@ -752,18 +795,21 @@ Result<PrimaryIndexView> PrimaryIndexView::open_body(std::span<const std::byte> 
     const auto version = get<std::uint16_t>(body, 20);
     const auto column = get<std::uint16_t>(body, 22);
     const auto external_keys = version == kExternalVersion;
+    const auto pair = binding.second_key_column.has_value();
+    const auto valid_mode =
+        pair ? version == kPairVersion && column == 2
+             : (version == kInlineVersion && column == 0) ||
+                   (external_keys && binding.key_type == SqlType::text && column == binding.key_column);
     const auto slot_bytes = height == 0 ? kPrimaryIndexLeafSlotBytes : kPrimaryIndexBranchSlotBytes;
     if (get<std::uint64_t>(body, 0) != binding.table_id ||
         get<std::uint64_t>(body, 8) != binding.schema_version ||
-        get<std::uint8_t>(body, 19) != type_tag(binding.key_type) ||
-        (version != kInlineVersion && !external_keys) ||
-        (external_keys ? (binding.key_type != SqlType::text || column != binding.key_column) : column != 0) ||
+        get<std::uint8_t>(body, 19) != (pair ? kPairTag : type_tag(binding.key_type)) || !valid_mode ||
         height > kMaxPrimaryIndexHeight || count < (height == 0 ? 1U : 2U) ||
         count > (body.size() - kPrimaryIndexHeaderBytes) / slot_bytes) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged primary index header"});
     }
     const PrimaryIndexView view{body, count, height, ref, identity, binding, external_keys};
-    if (binding.key_type == SqlType::bigint && !external_keys &&
+    if (!pair && binding.key_type == SqlType::bigint && !external_keys &&
         detail::validate_primary_bigint_slots(body, count, height == 0, ref)) {
         return view;
     }
@@ -795,16 +841,14 @@ Result<PrimaryIndexView> PrimaryIndexView::open_body(std::span<const std::byte> 
                     Error{ErrorCode::invalid_argument, "paged index node requires a reader"});
             }
             found_external = true;
-        } else if (length > kMaxInlinePrimaryKeyBytes ||
-                   !valid_key_bytes(binding.key_type, key.inline_bytes)) {
+        } else if (length > kMaxInlinePrimaryKeyBytes || !valid_bound_key(binding, key.inline_bytes)) {
             return std::unexpected(Error{ErrorCode::corruption, "invalid paged primary index key value"});
         }
         if (ordinal != 0) {
             Result<std::strong_ordering> order =
-                previous.external || key.external
-                    ? compare_external(previous, key, identity, binding, reader)
-                    : Result<std::strong_ordering>{
-                          compare_keys(binding.key_type, previous.inline_bytes, key.inline_bytes)};
+                previous.external || key.external ? compare_external(previous, key, identity, binding, reader)
+                                                  : Result<std::strong_ordering>{compare_bound_keys(
+                                                        binding, previous.inline_bytes, key.inline_bytes)};
             if (!order) {
                 return std::unexpected(std::move(order.error()));
             }
@@ -829,7 +873,7 @@ std::size_t PrimaryIndexView::slot(std::size_t ordinal) const noexcept {
 
 /// Return an inline span or a qualified external key witness.
 PrimaryIndexKeyView PrimaryIndexView::key(std::size_t ordinal) const noexcept {
-    if (binding_.key_type == SqlType::bigint) {
+    if (binding_.key_type == SqlType::bigint && !binding_.second_key_column) {
         const auto key_offset = slot(count_) + ordinal * sizeof(std::int64_t);
         return {body_.subspan(key_offset, sizeof(std::int64_t))};
     }
@@ -862,12 +906,12 @@ std::optional<PageRef> PrimaryIndexView::child(std::size_t ordinal) const noexce
 /// Binary-search typed keys and distinguish exact leaf matches from branch routing.
 Result<std::optional<std::size_t>> PrimaryIndexView::locate(std::span<const std::byte> probe,
                                                             const PrimaryIndexPageReader& reader) const {
-    if (!valid_key_bytes(binding_.key_type, probe)) {
+    if (!valid_bound_key(binding_, probe)) {
         return std::unexpected(
             Error{ErrorCode::invalid_argument, "invalid paged primary index encoded probe"});
     }
     const auto leaf = height_ == 0;
-    if (binding_.key_type == SqlType::bigint) {
+    if (binding_.key_type == SqlType::bigint && !binding_.second_key_column) {
         // Every checked BIGINT node has exactly eight contiguous bytes per key.
         // The fixed geometry avoids rereading slot offsets or dispatching a type
         // comparison at each step of the search.
@@ -888,13 +932,13 @@ Result<std::optional<std::size_t>> PrimaryIndexView::locate(std::span<const std:
     }
     if (!external_keys_) {
         const auto boundary = partition_ordinal(count_, [&](std::size_t ordinal) {
-            const auto order = compare_keys(binding_.key_type, key(ordinal).inline_bytes, probe);
+            const auto order = compare_bound_keys(binding_, key(ordinal).inline_bytes, probe);
             return leaf ? order < 0 : order <= 0;
         });
         if (!leaf) {
             return boundary == 0 ? std::nullopt : std::optional{boundary - 1};
         }
-        if (boundary == count_ || compare_keys(binding_.key_type, key(boundary).inline_bytes, probe) != 0) {
+        if (boundary == count_ || compare_bound_keys(binding_, key(boundary).inline_bytes, probe) != 0) {
             return std::nullopt;
         }
         return boundary;
@@ -961,22 +1005,12 @@ Result<bool> matches_edge(const PrimaryIndexView& node, Identity identity, Prima
 } // namespace
 
 /// Follow checked branch links and heights, returning the exact leaf match if present.
+namespace {
+
 Result<std::optional<std::uint64_t>>
-primary_index_detail::lookup(PageRef root, Identity identity, PrimaryIndexBinding binding, const Value& key,
-                             const PrimaryIndexPageReader& reader, const PrimaryIndexNodeReader* open,
-                             PrimaryIndexPathObservation* path) {
-    if (path) {
-        path->size = 0;
-    }
-    if (identity == Identity{} || !valid_binding(binding) || !reader || root.id > kMaxPageId ||
-        (root.id == 0) != (root.birth == 0)) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index lookup"});
-    }
-    std::array<std::byte, kFixedKeyBytes> fixed_key;
-    const auto probe = encode_probe(binding.key_type, key, fixed_key);
-    if (!probe) {
-        return std::unexpected(probe.error());
-    }
+lookup_encoded(PageRef root, Identity identity, PrimaryIndexBinding binding, std::span<const std::byte> probe,
+               const PrimaryIndexPageReader& reader, const PrimaryIndexNodeReader* open,
+               PrimaryIndexPathObservation* path) {
     if (root.is_null()) {
         return std::nullopt;
     }
@@ -1011,7 +1045,7 @@ primary_index_detail::lookup(PageRef root, Identity identity, PrimaryIndexBindin
                 return std::unexpected(
                     Error{ErrorCode::corruption, "paged primary index edge does not match"});
             }
-            const auto position = node->locate(*probe, reader);
+            const auto position = node->locate(probe, reader);
             if (!position) {
                 return std::unexpected(position.error());
             }
@@ -1048,6 +1082,65 @@ primary_index_detail::lookup(PageRef root, Identity identity, PrimaryIndexBindin
     });
 }
 
+} // namespace
+
+Result<std::optional<std::uint64_t>>
+primary_index_detail::lookup(PageRef root, Identity identity, PrimaryIndexBinding binding, const Value& key,
+                             const PrimaryIndexPageReader& reader, const PrimaryIndexNodeReader* open,
+                             PrimaryIndexPathObservation* path) {
+    if (path) {
+        path->size = 0;
+    }
+    if (identity == Identity{} || !valid_binding(binding) || binding.second_key_column || !reader ||
+        root.id > kMaxPageId || (root.id == 0) != (root.birth == 0)) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index lookup"});
+    }
+    std::array<std::byte, kFixedKeyBytes> fixed_key;
+    const auto probe = encode_probe(binding.key_type, key, fixed_key);
+    if (!probe) {
+        return std::unexpected(probe.error());
+    }
+    return lookup_encoded(root, identity, binding, *probe, reader, open, path);
+}
+
+Result<std::optional<std::uint64_t>>
+primary_index_detail::lookup_pair(PageRef root, Identity identity, PrimaryIndexBinding binding,
+                                  BigintPairKey key, const PrimaryIndexPageReader& reader,
+                                  const PrimaryIndexNodeReader* open, PrimaryIndexPathObservation* path) {
+    if (path) {
+        path->size = 0;
+    }
+    if (identity == Identity{} || !valid_binding(binding) || !binding.second_key_column || !reader ||
+        root.id > kMaxPageId || (root.id == 0) != (root.birth == 0)) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index lookup"});
+    }
+    std::array<std::byte, kBigintPairKeyBytes> probe;
+    put(probe, 0, std::bit_cast<std::uint64_t>(key[0]));
+    put(probe, sizeof(std::int64_t), std::bit_cast<std::uint64_t>(key[1]));
+    return lookup_encoded(root, identity, binding, probe, reader, open, path);
+}
+
+std::optional<PrimaryIndexBinding> bigint_pair_index_binding(std::uint64_t table, std::uint64_t schema,
+                                                             std::span<const Column> columns,
+                                                             std::span<const std::size_t> key) noexcept {
+    if (key.size() != 2 || key[0] == key[1] || !std::ranges::all_of(key, [&](std::size_t column) {
+            return column < columns.size() && column < kMaxRowValueColumns &&
+                   columns[column].type == SqlType::bigint && !columns[column].nullable;
+        })) {
+        return std::nullopt;
+    }
+    PrimaryIndexBinding binding{table, schema, SqlType::bigint, static_cast<std::uint32_t>(key[0]),
+                                static_cast<std::uint32_t>(key[1])};
+    return valid_binding(binding) ? std::optional{binding} : std::nullopt;
+}
+
+Result<BigintPairKey> read_bigint_pair_key(PrimaryIndexKeyView key) {
+    if (key.external || key.inline_bytes.size() != kBigintPairKeyBytes) {
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged primary pair key"});
+    }
+    return decode_pair(key.inline_bytes);
+}
+
 /// Encode sorted typed entries at leaf height with row references.
 Result<PageImage> encode_primary_index_leaf(PageRef ref, Identity identity, PrimaryIndexBinding binding,
                                             std::span<const PrimaryIndexEntry> entries) {
@@ -1074,6 +1167,21 @@ Result<PageImage> encode_bigint_primary_index_leaf(PageRef ref, Identity identit
 Result<PageImage> encode_bigint_primary_index_branch(PageRef ref, Identity identity,
                                                      PrimaryIndexBinding binding, std::uint8_t height,
                                                      std::span<const BigintPrimaryIndexChild> children) {
+    if (height == 0 || height > kMaxPrimaryIndexHeight) {
+        return std::unexpected(
+            Error{ErrorCode::invalid_argument, "invalid paged primary index branch height"});
+    }
+    return encode_bigint_node(ref, identity, binding, height, children);
+}
+
+Result<PageImage> encode_bigint_pair_index_leaf(PageRef ref, Identity identity, PrimaryIndexBinding binding,
+                                                std::span<const BigintPairIndexEntry> entries) {
+    return encode_bigint_node(ref, identity, binding, 0, entries);
+}
+
+Result<PageImage> encode_bigint_pair_index_branch(PageRef ref, Identity identity, PrimaryIndexBinding binding,
+                                                  std::uint8_t height,
+                                                  std::span<const BigintPairIndexChild> children) {
     if (height == 0 || height > kMaxPrimaryIndexHeight) {
         return std::unexpected(
             Error{ErrorCode::invalid_argument, "invalid paged primary index branch height"});

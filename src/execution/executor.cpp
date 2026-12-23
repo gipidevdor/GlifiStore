@@ -7729,11 +7729,12 @@ struct CompositePointKey {
 
 /// Bind exactly the key members and prove the ordinary predicate has a fixed work charge.
 std::optional<CompositePointKey> bind_composite_point_key(const Table& table, const sql::Expr& predicate,
-                                                          std::span<const Value> parameters) {
+                                                          std::span<const Value> parameters,
+                                                          bool paged_pair = false) {
     using Kind = sql::Expression::Kind;
     const auto& key = table.primary_key_columns;
     const auto* order = checked_composite_key_order(table);
-    if (!order || key.size() < 2 || key.size() > kInlineRowDegree || !predicate ||
+    if ((!order && !paged_pair) || key.size() < 2 || key.size() > kInlineRowDegree || !predicate ||
         predicate->kind != Kind::binary || predicate->children.size() != 2) {
         return std::nullopt;
     }
@@ -13946,11 +13947,30 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                                                           &prepared.bindings, nullptr);
             return argument && !std::holds_alternative<std::monostate>(*argument) ? argument : nullptr;
         }();
+        const auto pair_point = [&]() -> std::optional<std::array<std::int64_t, 2>> {
+            if (point || parameter_count != parameters.size() || !cursor.has_bigint_pair_index() ||
+                prepared.group_query || !prepared.group_indices.empty() || ranked || !prepared.streaming ||
+                distinct_rows || offset != 0 ||
+                std::ranges::any_of(prepared.projections, &SelectProjection::expression)) {
+                return std::nullopt;
+            }
+            table.primary_key_columns = cursor.schema().primary_key_columns;
+            const auto key = bind_composite_point_key(table, statement.where, parameters, true);
+            const auto upper_bound = cursor.row_id_high_water();
+            const auto projection_work = prepared.projections.size();
+            if (!key || key->degree != 2 || upper_bound > kMaxRows || projection_work > work ||
+                upper_bound > (work - projection_work) / key->work()) {
+                return std::nullopt;
+            }
+            const auto* first = std::get_if<std::int64_t>(key->components[0]);
+            const auto* second = std::get_if<std::int64_t>(key->components[1]);
+            return first && second ? std::optional{std::array{*first, *second}} : std::nullopt;
+        }();
         const auto grouping_column =
             prepared.group_indices.size() == 1 ? std::optional{prepared.group_indices.front()} : std::nullopt;
         const bool terminal_count = counts_query_without_rows(statement, prepared);
-        const bool projected =
-            !point && !terminal_count && prepare_paged_lanes(cursor, statement, table, prepared);
+        const bool projected = !point && !pair_point && !terminal_count &&
+                               prepare_paged_lanes(cursor, statement, table, prepared);
         if (projected && bigint) {
             bigint->column = find_column(table, cursor.schema().columns[bigint->column].name);
         }
@@ -14294,6 +14314,12 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                 append(evaluation);
                 return remaining != std::uint64_t{0};
             });
+        } else if (pair_point) {
+            const auto row = checked_result(cursor.find_bigint_pair(*pair_point));
+            if (row) {
+                const InputRows input{std::span<const Row>{&*row, 1}};
+                append(Evaluation{&table, &input, parameters, nullptr, &work, 0, &prepared.bindings});
+            }
         } else if (point) {
             const auto row = checked_result(
                 parameter_count == parameters.size() && std::holds_alternative<std::string>(*point)
@@ -15568,6 +15594,7 @@ Result<std::optional<PagedPointUpdate>> prepare_paged_point_update(const PagedDm
     if (parameter_count != parameters.size()) {
         fail("SQL parameter count mismatch");
     }
+    result.rebase_rows = source.rows + std::min(kMaxRows - source.rows, work / kComparisonPredicateWork);
     return result;
 } catch (ExecutionFailure& failure) {
 

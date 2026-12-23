@@ -179,7 +179,10 @@ using vfs::detail::NativeFile;
             if (auto read = wal.read(start, received); !read) {
                 return std::unexpected(std::move(read.error()));
             }
-            if (!matches_retained_wal_prefix(received, predecessor->header->target)) {
+            const auto maximum_frames =
+                (remaining_logical - kWalHeaderBytes - kWalFooterBytes) / kWalFrameBytes;
+            if (!matches_retained_wal_prefix(received, predecessor->header->target,
+                                             predecessor->header->publication, maximum_frames)) {
                 return page_error(ErrorCode::corruption,
                                   "retained paged WAL short suffix differs from its base");
             }
@@ -195,7 +198,8 @@ using vfs::detail::NativeFile;
     if (!header) {
         return std::unexpected(header.error());
     }
-    if (predecessor && (!header->retained() || header->base != predecessor->header->target)) {
+    if (predecessor && (header->publication != predecessor->header->publication ||
+                        header->base != predecessor->header->target)) {
         return page_error(ErrorCode::corruption,
                           "retained paged WAL successor does not bind its predecessor");
     }
@@ -220,7 +224,7 @@ using vfs::detail::NativeFile;
         }
         return inspect_tail_intent(wal, observed, *header, header_bytes);
     }
-    if (header->retained()) {
+    if (header->retained_prefix()) {
         const auto cap = std::min(wal_quota, kRetainedWalBytes);
         if (observed > cap || start > cap || retained_wal_extent(*end) > cap - start) {
             return page_error(ErrorCode::limit, "retained paged WAL exceeds physical extent quota");
@@ -229,7 +233,7 @@ using vfs::detail::NativeFile;
     if (available < *end) {
         return WalScan{WalState::incomplete, *header};
     }
-    if (!header->retained() && available != *end) {
+    if (!header->retained_prefix() && available != *end) {
         return std::unexpected(Error{ErrorCode::corruption, "trailing bytes after paged WAL footer"});
     }
 
@@ -250,6 +254,10 @@ using vfs::detail::NativeFile;
         }
         previous = page->ref.id;
         const auto reserve = page->kind == PageKind::reserve;
+        if (header->deferred_home() &&
+            (reserve || (page->kind == PageKind::root_set) != (page->ref == header->target.root))) {
+            return page_error(ErrorCode::corruption, "deferred paged WAL contains an invalid fresh role");
+        }
         if (page->ref.id > header->base.high_water) {
             if (page->ref.id != covered_tail + 1) {
                 return std::unexpected(
@@ -277,7 +285,7 @@ using vfs::detail::NativeFile;
                 return std::unexpected(
                     Error{ErrorCode::corruption, "paged WAL target frame is not its RootSet"});
             }
-            if (header->retained()) {
+            if (header->retained_prefix()) {
                 auto roots = decode_checked_root_set(frame.last<kPageBytes>(), *page, header->target);
                 if (!roots) {
                     return std::unexpected(std::move(roots.error()));
@@ -286,7 +294,7 @@ using vfs::detail::NativeFile;
                                              header->target.identity, roots->previous_root,
                                              roots->previous_mode};
                 if (previous_anchor != header->base || !roots->reusable.is_null() ||
-                    !roots->retirement.is_null()) {
+                    !roots->retirement.is_null() || (header->deferred_home() && roots->credit_count != 0)) {
                     return page_error(ErrorCode::corruption,
                                       "retained paged WAL RootSet differs from its base");
                 }
@@ -341,7 +349,7 @@ using vfs::detail::NativeFile;
         return std::unexpected(
             Error{ErrorCode::corruption, "paged WAL footer does not bind the transaction"});
     }
-    if (header->retained() &&
+    if (header->retained_prefix() &&
         (!locations.reserved().empty() || !locations.reclaimed().empty() || locations.reused_count > 1 ||
          (locations.reused_count == 1 && locations.reused_ids.front() != header->target.root.id))) {
         return page_error(ErrorCode::corruption, "retained paged WAL changes ordinary allocation credits");
@@ -365,7 +373,7 @@ using vfs::detail::NativeFile;
 } // namespace
 
 /// Inspect the ordinary record or a bounded exact chain, keeping its newest complete record.
-Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std::uint64_t file_quota) {
+Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std::uint64_t file_quota) try {
     const auto observed = wal.size();
     if (!observed) {
         return std::unexpected(observed.error());
@@ -377,6 +385,7 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
     auto remaining = wal_quota;
     auto first = std::uint64_t{0};
     std::optional<WalScan> previous;
+    std::vector<DeferredWalRecord> deferred;
     for (std::size_t index = 0; index < kRetainedWalRecords; ++index) {
         const auto* predecessor = previous ? &*previous : nullptr;
         auto record = inspect_record(wal, *observed, first, wal_quota, remaining, file_quota, predecessor);
@@ -384,9 +393,13 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
             return record;
         }
         if (record->state == WalState::incomplete) {
-            return previous ? std::move(*previous) : std::move(*record);
+            if (previous) {
+                previous->deferred_records = std::move(deferred);
+                return std::move(*previous);
+            }
+            return record;
         }
-        if (!record->header->retained()) {
+        if (!record->header->retained_prefix()) {
             return record;
         }
         const auto logical = wal_extent(record->header->frame_count);
@@ -398,7 +411,11 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
         if (auto checked = check_wal_padding(wal, first + *stored, *observed, next); !checked) {
             return std::unexpected(std::move(checked.error()));
         }
+        if (record->header->deferred_home()) {
+            deferred.push_back({*record->header, record->locations});
+        }
         if (*observed <= next) {
+            record->deferred_records = std::move(deferred);
             return record;
         }
         // Every complete prefix is bounded before inspecting its successor's first frame.
@@ -408,6 +425,9 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
         previous = std::move(*record);
     }
     return page_error(ErrorCode::corruption, "retained paged WAL record count exceeds its bound");
+} catch (const std::bad_alloc&) {
+
+    return page_error(ErrorCode::limit, "insufficient memory for deferred paged WAL records");
 }
 
 /// Check root bounds, then verify the exact page identity and birth after reading.

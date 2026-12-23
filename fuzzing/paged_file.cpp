@@ -10,6 +10,7 @@
 #include "vfs/fault_hook.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -149,6 +150,25 @@ glifistore::detail::CatalogState fixture(std::string_view name, std::int64_t key
     return catalog;
 }
 
+/// A two-member signed tuple with reversed encounter order and an independent TEXT payload.
+glifistore::detail::CatalogState pair_fixture() {
+    using namespace glifistore;
+    detail::CatalogState catalog;
+    catalog.generation = 1;
+    auto& table = catalog.tables["pair"];
+    table.storage = StorageMode::row;
+    table.columns = {{"a", SqlType::bigint, false, false},
+                     {"b", SqlType::bigint, false, false},
+                     {"label", SqlType::text, false, false}};
+    table.primary_key_columns = {1, 0};
+    table.delta.push_back(Row{{std::int64_t{-4}, std::int64_t{7}, std::string{"first"}}});
+    table.delta.push_back(Row{{std::int64_t{5}, std::int64_t{-3}, std::string{"second"}}});
+    success(table.row_ids.finish_recovery(0));
+    success(table.row_ids.append(2));
+    table.revision = 1;
+    return catalog;
+}
+
 class Harness {
   public:
     /// Seeds representative main and WAL states and verifies their expected generations.
@@ -182,6 +202,7 @@ class Harness {
 
         verify_seed(healthy_, 1);
         verify_seed(successor_, 2);
+        seed_deferred_pairs();
     }
 
     /// Mutates a bounded file pair and checks that any accepted recovery stays exact on reopen.
@@ -196,7 +217,12 @@ class Harness {
             pair.main.assign(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(split));
             pair.wal.assign(bytes.begin() + static_cast<std::ptrdiff_t>(split), bytes.end());
         } else {
-            pair = (control & 3U) == 0U ? healthy_ : successor_;
+            if ((control & 32U) == 0U) {
+                pair = (control & 3U) == 0U ? healthy_ : successor_;
+            } else {
+                const auto kind = control & 3U;
+                pair = kind == 0U ? deferred_first_ : kind == 1U ? deferred_second_ : installed_pair_;
+            }
             for (std::size_t index = 0; index + 4 < body.size(); index += 5) {
                 auto& image = (body[index] & 1U) == 0U ? pair.main : pair.wal;
                 const auto offset = length_at(body, index + 1);
@@ -250,6 +276,76 @@ class Harness {
     }
 
   private:
+    /// Reopen a known pair generation under the ordinary file owner and check the exact cells.
+    void verify_pair_seed(const Pair& pair, std::uint64_t generation) const {
+        using namespace glifistore;
+        write_image(main_path_, pair.main);
+        write_image(wal_path_, pair.wal);
+        auto file = take(paged::File::open(main_path_, kLimits));
+        const auto recovered = take(detail::recover_paged_catalog(*file));
+        const auto& table = recovered.tables.at("pair");
+        const std::array<Value, 3> first{std::int64_t{-4}, std::int64_t{7}, std::string{"first"}};
+        const std::array<Value, 3> second{std::int64_t{5}, std::int64_t{-3}, std::string{"second"}};
+        require(recovered.generation == generation && recovered.tables.size() == 1 &&
+                    table.primary_key_columns == std::vector<std::size_t>{1, 0} && table.delta.size() == 2 &&
+                    std::ranges::equal(table.delta[0], first) && std::ranges::equal(table.delta[1], second),
+                "paged fuzz deferred tuple seed differs from the exact row oracle");
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        require(metadata.tables.size() == 1 && !metadata.tables.front().table.primary_index.is_null(),
+                "paged fuzz deferred tuple seed is missing its physical index");
+        file.reset();
+        check_extent();
+        require(file_bytes(wal_path_) == 0, "paged fuzz deferred tuple seed did not retire WAL");
+    }
+
+    /// Alternate seed: actual pair-index pages followed by a fresh root-only deferred record.
+    void seed_deferred_pairs() {
+        using namespace glifistore::detail;
+        const glifistore::test::ScratchDirectory seed_scratch;
+        const auto path = seed_scratch.path() / "tuple.gsdb";
+        auto wal = path;
+        wal += ".wal";
+        auto limits = kLimits;
+        limits.enable_deferred_checkpoint = true;
+        auto file = take(paged::File::create(path, kFixtureIdentity, limits));
+        auto catalog = pair_fixture();
+        const auto first = take(plan_catalog_publication(*file, catalog, {"pair"}));
+        success(publish_paged_catalog(*file, first));
+        const auto capture_pair = [&] {
+            Pair pair{read_image(path), read_image(wal)};
+            require(pair.main.size() <= kMaximumPairBytes &&
+                        pair.wal.size() <= kMaximumPairBytes - pair.main.size(),
+                    "paged fuzz deferred pair exceeds 384 KiB");
+            return pair;
+        };
+        deferred_first_ = capture_pair();
+        require(deferred_first_.wal.size() >= paged::kWalHeaderBytes,
+                "paged fuzz deferred tuple WAL header missing");
+        const auto first_header =
+            take(paged::decode_wal_header(std::span{deferred_first_.wal}.first(paged::kWalHeaderBytes)));
+        require(first_header.deferred_home() && first_header.base.generation == 0 &&
+                    first_header.target.generation == 1,
+                "paged fuzz tuple fixture did not enter deferred-home mode");
+        catalog.generation = 2;
+        const auto second = take(plan_catalog_publication(*file, catalog, {}));
+        success(publish_paged_catalog(*file, second));
+        file.reset();
+        deferred_second_ = capture_pair();
+        require(deferred_second_.wal.size() >= deferred_first_.wal.size() + paged::kWalHeaderBytes &&
+                    std::ranges::equal(deferred_first_.wal,
+                                       std::span{deferred_second_.wal}.first(deferred_first_.wal.size())),
+                "paged fuzz tuple fixture did not retain the first deferred record");
+        const auto second_header = take(paged::decode_wal_header(
+            std::span{deferred_second_.wal}.subspan(deferred_first_.wal.size(), paged::kWalHeaderBytes)));
+        require(second_header.deferred_home() && second_header.base == first_header.target &&
+                    second_header.target.generation == 2,
+                "paged fuzz tuple fixture did not append the second deferred record");
+        verify_pair_seed(deferred_first_, 1);
+        verify_pair_seed(deferred_second_, 2);
+        installed_pair_ = capture();
+        require(installed_pair_.wal.empty(), "installed pair fuzz seed unexpectedly retained WAL");
+    }
+
     /// Reopen the expected type-checked catalog after actual V3 recovery.
     void verify_seed(const Pair& pair, std::uint64_t generation) const {
         write_image(main_path_, pair.main);
@@ -283,6 +379,9 @@ class Harness {
     std::filesystem::path wal_path_;
     Pair healthy_;
     Pair successor_;
+    Pair deferred_first_;
+    Pair deferred_second_;
+    Pair installed_pair_;
 };
 
 } // namespace

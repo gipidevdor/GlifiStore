@@ -26,7 +26,19 @@ struct PrimaryIndexBinding {
     std::uint64_t schema_version;
     SqlType key_type;
     std::uint32_t key_column{};
+    std::optional<std::uint32_t> second_key_column{};
 };
+
+using BigintPairKey = std::array<std::int64_t, 2>;
+inline constexpr std::size_t kBigintPairKeyBytes = 2 * sizeof(std::int64_t);
+inline constexpr std::size_t kMaxBigintPairLeafEntries =
+    (kPagePayloadBytes - kPrimaryIndexHeaderBytes) / (kPrimaryIndexLeafSlotBytes + kBigintPairKeyBytes);
+inline constexpr std::size_t kMaxBigintPairBranchEntries =
+    (kPagePayloadBytes - kPrimaryIndexHeaderBytes) / (kPrimaryIndexBranchSlotBytes + kBigintPairKeyBytes);
+
+[[nodiscard]] std::optional<PrimaryIndexBinding>
+bigint_pair_index_binding(std::uint64_t table, std::uint64_t schema, std::span<const Column> columns,
+                          std::span<const std::size_t> key) noexcept;
 
 struct PrimaryIndexOverflow {
     std::uint64_t row_id;
@@ -57,6 +69,16 @@ struct BigintPrimaryIndexChild {
     PageRef ref;
 };
 
+struct BigintPairIndexEntry {
+    BigintPairKey key;
+    std::uint64_t row_id;
+};
+
+struct BigintPairIndexChild {
+    BigintPairKey minimum;
+    PageRef page;
+};
+
 struct PrimaryIndexExternalKey {
     std::uint32_t logical_size;
     PrimaryIndexOverflow owner;
@@ -67,6 +89,8 @@ struct PrimaryIndexKeyView {
     std::span<const std::byte> inline_bytes;
     std::optional<PrimaryIndexExternalKey> external{};
 };
+
+[[nodiscard]] Result<BigintPairKey> read_bigint_pair_key(PrimaryIndexKeyView key);
 
 using PrimaryIndexPageReader = std::function<Result<void>(PageRef, PageKind, std::span<std::byte>)>;
 
@@ -109,7 +133,8 @@ class PrimaryIndexView {
     [[nodiscard]] bool matches(PageRef ref, Identity identity, PrimaryIndexBinding binding) const noexcept {
         return ref_ == ref && identity_ == identity && binding_.table_id == binding.table_id &&
                binding_.schema_version == binding.schema_version && binding_.key_type == binding.key_type &&
-               binding_.key_column == binding.key_column;
+               binding_.key_column == binding.key_column &&
+               binding_.second_key_column == binding.second_key_column;
     }
 
     /// An ordinal must be less than size().
@@ -177,6 +202,13 @@ encode_bigint_primary_index_leaf(PageRef ref, Identity identity, PrimaryIndexBin
 encode_bigint_primary_index_branch(PageRef ref, Identity identity, PrimaryIndexBinding binding,
                                    std::uint8_t height, std::span<const BigintPrimaryIndexChild> children);
 
+[[nodiscard]] Result<PageImage> encode_bigint_pair_index_leaf(PageRef ref, Identity identity,
+                                                              PrimaryIndexBinding binding,
+                                                              std::span<const BigintPairIndexEntry> entries);
+[[nodiscard]] Result<PageImage>
+encode_bigint_pair_index_branch(PageRef ref, Identity identity, PrimaryIndexBinding binding,
+                                std::uint8_t height, std::span<const BigintPairIndexChild> children);
+
 namespace primary_index_detail {
 
 [[nodiscard]] Result<std::optional<std::uint64_t>> lookup(PageRef root, Identity identity,
@@ -184,6 +216,12 @@ namespace primary_index_detail {
                                                           const PrimaryIndexPageReader& reader,
                                                           const PrimaryIndexNodeReader* open = nullptr,
                                                           PrimaryIndexPathObservation* path = nullptr);
+
+[[nodiscard]] Result<std::optional<std::uint64_t>> lookup_pair(PageRef root, Identity identity,
+                                                               PrimaryIndexBinding binding, BigintPairKey key,
+                                                               const PrimaryIndexPageReader& reader,
+                                                               const PrimaryIndexNodeReader* open = nullptr,
+                                                               PrimaryIndexPathObservation* path = nullptr);
 
 } // namespace primary_index_detail
 
@@ -194,6 +232,14 @@ lookup_primary_index(PageRef root, Identity identity, PrimaryIndexBinding bindin
                      Reader&& read_page, const PrimaryIndexNodeReader* open = nullptr,
                      PrimaryIndexPathObservation* path = nullptr) {
     return primary_index_detail::lookup(root, identity, binding, key, std::ref(read_page), open, path);
+}
+
+template <RowPageReader Reader>
+[[nodiscard]] Result<std::optional<std::uint64_t>>
+lookup_bigint_pair_index(PageRef root, Identity identity, PrimaryIndexBinding binding, BigintPairKey key,
+                         Reader&& reader, const PrimaryIndexNodeReader* open = nullptr,
+                         PrimaryIndexPathObservation* path = nullptr) {
+    return primary_index_detail::lookup_pair(root, identity, binding, key, std::ref(reader), open, path);
 }
 
 } // namespace glifistore::storage::paged

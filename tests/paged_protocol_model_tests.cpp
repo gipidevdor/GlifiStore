@@ -749,6 +749,164 @@ void check_cow_intent() {
     std::cout << "V3 COW intent abstraction: " << visited.size() << " states, " << edges << " transitions\n";
 }
 
+enum class DeferredPhase : std::uint8_t {
+    idle,
+    partial_append,
+    complete_append,
+    synced_append,
+    transferred,
+    first_anchor,
+    first_synced,
+    second_anchor,
+    home_synced,
+    retiring
+};
+
+struct DeferredState {
+    std::uint8_t base = 1;
+    std::uint8_t redo = 1;
+    std::uint8_t visible = 1;
+    std::uint8_t acknowledged = 1;
+    std::uint8_t home = 1;
+    std::array<std::uint8_t, 2> anchors{1, 1};
+    std::size_t first_slot = 0;
+    DeferredPhase phase = DeferredPhase::idle;
+    auto operator<=>(const DeferredState&) const = default;
+};
+
+/// Zero denotes a torn slot. Recovery has the complete logical fresh-page chain through redo.
+void verify_deferred(const DeferredState& state) {
+    require(state.base <= state.home && state.home <= state.redo && state.redo <= kModeledRedoGeneration &&
+                state.redo - state.base <= kModeledPrefix && state.acknowledged <= state.visible &&
+                state.visible <= state.redo,
+            "deferred publication escaped the bounded synchronized redo authority");
+    require(std::ranges::any_of(
+                state.anchors,
+                [&](auto generation) { return generation == state.base || generation == state.redo; }),
+            "deferred checkpoint lost its last recoverable anchor");
+    if (state.phase >= DeferredPhase::home_synced) {
+        require(state.home == state.redo && state.anchors.front() == state.redo &&
+                    state.anchors.back() == state.redo,
+                "deferred retirement precedes the complete home barrier");
+    }
+}
+
+DeferredState recover_deferred(DeferredState state, bool complete_append) {
+    verify_deferred(state);
+    if (complete_append) {
+        require(state.phase == DeferredPhase::complete_append,
+                "incomplete suffix acquired recovery authority");
+        ++state.redo;
+    }
+    state.base = state.redo;
+    state.home = state.redo;
+    state.visible = state.redo;
+    state.anchors.fill(state.redo);
+    state.first_slot = 0;
+    state.phase = DeferredPhase::idle;
+    return state;
+}
+
+std::vector<DeferredState> deferred_successors(const DeferredState& state) {
+    std::vector<DeferredState> next;
+    auto candidate = state;
+    switch (state.phase) {
+    case DeferredPhase::idle:
+        if (state.redo < kModeledRedoGeneration && state.redo - state.base < kModeledPrefix) {
+            candidate.phase = DeferredPhase::partial_append;
+            next.push_back(candidate);
+        }
+        if (state.redo != state.base) {
+            candidate = state;
+            const auto base_slot = static_cast<std::size_t>(state.base % 2);
+            candidate.first_slot = state.anchors[base_slot] == state.base ? 1 - base_slot
+                                   : state.anchors.front() == state.redo  ? 1
+                                                                          : 0;
+            candidate.phase = DeferredPhase::first_anchor;
+            next.push_back(candidate);
+        }
+        break;
+    case DeferredPhase::partial_append:
+        candidate.phase = DeferredPhase::complete_append;
+        next.push_back(candidate);
+        break;
+    case DeferredPhase::complete_append:
+        candidate.phase = DeferredPhase::synced_append;
+        ++candidate.redo;
+        next.push_back(candidate);
+        next.push_back(recover_deferred(state, true));
+        break;
+    case DeferredPhase::synced_append:
+        candidate.phase = DeferredPhase::transferred;
+        candidate.visible = state.redo;
+        next.push_back(candidate);
+        break;
+    case DeferredPhase::transferred:
+        candidate.acknowledged = state.visible;
+        candidate.phase = DeferredPhase::idle;
+        next.push_back(candidate);
+        break;
+    case DeferredPhase::first_anchor:
+    case DeferredPhase::second_anchor: {
+        const auto first = state.phase == DeferredPhase::first_anchor;
+        const auto slot = first ? state.first_slot : 1 - state.first_slot;
+        // Before the barrier the reached slot can retain old bytes, tear, or completely persist.
+        for (const auto reached : {state.anchors[slot], std::uint8_t{0}, state.redo}) {
+            auto cut = state;
+            cut.anchors[slot] = reached;
+            next.push_back(recover_deferred(cut, false));
+        }
+        candidate.anchors[slot] = state.redo;
+        candidate.home = state.redo;
+        candidate.phase = first ? DeferredPhase::first_synced : DeferredPhase::home_synced;
+        next.push_back(candidate);
+        break;
+    }
+    case DeferredPhase::first_synced:
+        candidate.phase = DeferredPhase::second_anchor;
+        next.push_back(candidate);
+        break;
+    case DeferredPhase::home_synced:
+        candidate.phase = DeferredPhase::retiring;
+        next.push_back(candidate);
+        break;
+    case DeferredPhase::retiring:
+        next.push_back(state); // A failed retirement sync is retryable with the home boundary durable.
+        break;
+    }
+    next.push_back(recover_deferred(state, false));
+    return next;
+}
+
+void check_deferred_home() {
+    std::set<DeferredState> visited{DeferredState{}};
+    std::vector<DeferredState> work{DeferredState{}};
+    std::size_t edges = 0;
+    bool acknowledged_before_home = false;
+    bool full = false;
+    bool checkpoint = false;
+    for (std::size_t cursor = 0; cursor < work.size(); ++cursor) {
+        const auto state = work[cursor];
+        verify_deferred(state);
+        acknowledged_before_home |= state.acknowledged > state.home;
+        full |= state.redo - state.base == kModeledPrefix;
+        checkpoint |= state.phase == DeferredPhase::retiring;
+        for (const auto& successor : deferred_successors(state)) {
+            require(successor.redo >= state.redo && successor.acknowledged >= state.acknowledged &&
+                        successor.visible >= state.acknowledged,
+                    "deferred recovery regressed an acknowledged generation");
+            ++edges;
+            if (visited.insert(successor).second) {
+                work.push_back(successor);
+            }
+        }
+    }
+    require(acknowledged_before_home && full && checkpoint,
+            "deferred home exploration omitted an acknowledgement or checkpoint boundary");
+    std::cout << "V3 deferred home abstraction: " << visited.size() << " states, " << edges
+              << " transitions\n";
+}
+
 } // namespace
 
 int main() {
@@ -757,6 +915,7 @@ int main() {
         check_retained_redo();
         check_tail_intent();
         check_cow_intent();
+        check_deferred_home();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "V3 abstract protocol: " << error.what() << '\n';

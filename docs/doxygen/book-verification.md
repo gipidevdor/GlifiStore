@@ -637,27 +637,30 @@ Both retained campaigns use native Release builds on an Apple M4 arm64
 system (Mac16,3), with ten logical processors, 16 GiB RAM and Apple Clang
 21.0.0, macOS build 26C91. Each ordinary system campaign accepted 355
 observations across 25 profiles, with 3,386 summary rows independently
-recalculated. The group/COW campaign adds 575 dedicated observations for
-930 accepted timing observations in total. The six native protocol
-witnesses form a separate exact I/O check. The 23 December campaign adds
-100 cold-writer, 40 reclamation, 175 packed JOIN and 45 counted-rank
-observations to its 355 system observations, for 715 accepted timings.
-Its separate native requested-read witnesses establish the exact census
-and reclamation I/O transitions. The retained records identify the exact
-predecessor revision and candidate source manifest.
+recalculated. The earlier 23 December campaign adds 100 cold-writer,
+40 reclamation, 175 packed JOIN and 45 counted-rank observations to its
+355 system observations, for 715 accepted timings. The later campaign adds
+200 multi-table writer, 24 mixed-coordinate placement and 27 composite-index
+observations to its 355 system observations, for 606 accepted timings.
+Its optional checkpoint and group arms have separate admitted measurement
+boundaries. The prior 22 December group/COW record of 930 observations,
+including 575 dedicated timing observations and six separate native protocol
+witnesses, remains in its immutable archive.
 
 | Campaign | Measured predecessor | Integrated candidate source manifest SHA-256 |
 | --- | --- | --- |
-| 22 December 2026, group commit, COW and incremental execution | `09592a75dd59c50775326f46dcb464c738d22ab7` | `da3cdf1ccfbd8d971d18f527feebce987d036712011324c390633d81e0cb7633` |
 | 23 December 2026, checked census, counted directories, packed JOIN and incremental reachability | `4cf2405963b5f9bee1638f368d498d20704279dd` | `e09013a0a47f134c63c341ff4b1ebe2ed74ae6a97ca7031f5c4db53e9e0fe2a8` |
+| 23 December 2026, deferred home checkpoint, independent exact-hit groups, mixed placement and pair indexes | `44b885394fc28fb303d2b00d9f654b9938e2e2eb` | `86ff91fc93eede87fb14e508849500ccdbb99b86996bfc824f88c236402b5d9f` |
 
 [21 December report and reproduction record (immutable Git archive)](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-compact-overlap-2026-12-21/README.md) ·
 [Narrow-row report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/07b0ef413875d81167f2eb060b1f56134d8b42a4/engineering/evidence/native-v3-narrow-text-durability-2026-12-22/README.md) ·
 [Alternating-placement report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-alternating-placement-2026-12-22/README.md) ·
 [Compact-redo and source-reuse report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/b8a1b470f6a4288131d9521fc84cdfb6b6864d5b/engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md) ·
 [Durable-prefix report and reproduction record (immutable Git archive)](https://github.com/gipidevdor/GlifiStore/blob/09592a75dd59c50775326f46dcb464c738d22ab7/engineering/evidence/native-v3-durable-prefix-2026-12-22/README.md) ·
-[Group/COW report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/README.md) ·
-[Checked-rank and reachability report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md)
+[Group/COW report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/README.md) ·
+[Checked-rank and reachability report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md) ·
+[Deferred-home and independent publication report and reproduction record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/README.md) ·
+[Complete 606-observation report](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/results.md)
 
 ### Demonstration A. Separate read tails from write throughput
 
@@ -723,7 +726,7 @@ shape, which motivates the next checked census refinement.
 The reference arm accounts for waiting at its single-writer gate in
 submission and complete operation latency. The four participant counts,
 singleton overhead controls and independent post-reopen value checks
-are retained in the [group campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/group-cow-results.md).
+are retained in the [group campaign](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/group-cow-results.md).
 
 The 23 December cold-writer campaign preserves the same 64 writes and
 acknowledgment boundary. First-round preparation and total throughput
@@ -841,7 +844,7 @@ accounting. Eligible direct BIGINT projections also reuse the compact
 sort payload. Small and ordinary JOIN shapes continue to have mixed
 results. The ordinary grouped JOIN at 100,000 rows in that campaign
 remained slightly slower than its paired predecessor in both product layouts.
-[Compound JOIN campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/compound-results.md).
+[Compound JOIN campaign](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/compound-results.md).
 
 The current packed JOIN campaign separately measures a three-relation
 query with a direct derived source and two small dimension inputs. All
@@ -868,6 +871,72 @@ expression controls conservative type admission. The 175-observation
 retains the paired spreads, physical resource counters and original
 timed boundaries. General operator planning and repeated binding remain
 open.
+
+### Demonstration D. Separate independent writer admission from durability batching
+
+The later two-table campaign measures 200 independent observations across
+eight fixtures and five arms. Each fixture consists of two three-BIGINT
+tables and 32 point UPDATEs. The stale-membership scenario inserts and
+deletes independent rows after each preparation round. The prior
+group+COW arm and candidate group+COW arm share the synchronous durable
+boundary, allowing the effects of cross-table group admission and exact-hit
+revalidation to be compared. A separate candidate arm enables bounded
+deferred home checkpoints, retaining COW fallback. It records both
+acknowledgement throughput and complete throughput including the explicit
+checkpoint, as well as the pre-checkpoint WAL extent. The serial-reference
+adapter includes its own write gate; every final row is checked
+independently outside the timing.
+
+| Two tables, 100k rows each | Prior group+COW UPDATE/s complete | Candidate group+COW | Candidate group-deferred | Reference |
+| --- | ---: | ---: | ---: | ---: |
+| 8 writers, steady | 76.49 | 328.06 | 377.98 | 248.72 |
+| 8 writers, stale membership | 65.95 | 170.86 | 240.38 | 204.08 |
+| 1 writer, steady | 75.82 | 77.45 | 139.74 | 236.97 |
+| 1 writer, stale membership | 27.82 | 27.14 | 52.62 | 85.92 |
+
+In the eight-writer steady case the candidate group+COW/prior group+COW
+median paired throughput ratio is 4.239×. The incremental contribution of
+the deferred mode to complete throughput is a paired 1.157×. Its median
+acknowledgement throughput is 410.87 UPDATE/s; the final checkpoint
+takes 6.790 ms with 144 KiB of redo pending before the checkpoint.
+The median peak RSS is 15.00 MiB against 9.97 MiB for the reference.
+The stale-membership candidate records zero UPDATE conflicts across all
+observations, while the preceding modes record 32. The eight-participant
+candidate uses four physical UPDATE publications. Independent structural
+mutations are counted separately for generation accounting and included
+in the elapsed throughput boundary. The single-participant controls
+show persistent reference throughput advantages.
+[Multi-table observations](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/multi-table-results.md).
+
+### Demonstration E. Measure the physical cost of a new strategy
+
+Two further matched campaigns separate physical storage costs from
+successful lookup and placement latency. The 27 composite-key observations
+cover 1k, 10k and 100k rows with three nonnullable BIGINT columns. The
+declared tuple point hit at 100k moves from 37.069 ms to 27.417 µs against
+7.000 µs in the reference. The missed tuple still takes 12.608 ms against
+0.0056 ms. Loading takes 100.960 ms, compared with 87.545 ms in the prior
+source and 77.745 ms in the reference. The main-file extent increases
+from 5.797 to 8.500 MiB against 2.875 MiB. Key-changing UPDATE preparation
+takes 112.527 ms against 83.816 ms before and 0.0203 ms in the reference.
+The separate durable and RSS indicators establish the remaining costs
+of full logical replacement and authoritative absence.
+[Composite-index observations](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/pair-results.md).
+
+The 24 mixed-coordinate placement observations measure the explicit second
+consolidation after a 32-row append, with setup and mutation excluded.
+At one million rows × eight columns, all 558 clean groups retain
+their qualified references, every original row version is unchanged,
+latency moves from 1,350.034 to 247.518 ms and file growth from 4,838
+to 11 pages. The process-attributed writes decrease from 302.516 to 0.238
+MiB. Peak RSS increases from 14.672 to 17.031 MiB. The 7,199-row control
+crosses the packed geometry boundary; both arms rebuild their segment
+with 43 additional pages, and the complete row and locator oracles pass.
+The ordinary full validation scan remains part of the measured incremental
+operation. These exact proofs constrain the physical optimization while
+leaving the costs of earlier mixed mutation, variable-width coordinates
+and adaptive scheduling to other experiments.
+[Mixed-placement observations](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md).
 
 ## 5.6 Verification as a layered argument {#book_verification_assurance}
 
@@ -901,10 +970,38 @@ witnesses the allowed state transition at the tested failure cut. Controlled
 race fixtures and dynamic race detectors examine particular instrumented
 executions.
 
-The latest retained campaign records the following integrated checks for its
-measured source identities.
+The latest campaign verifies the following measured boundaries and
+current exact Release and model outcomes.
 
-| Verification profile | 23 December 2026 retained outcome |
+| Verification or measurement profile | Later 23 December 2026 retained outcome |
+| --- | --- |
+| Native Release | 129/129 tests and installed consumer passed. |
+| Native ASan/UBSan | 129/129 final tests and installed consumer passed. |
+| Static analysis | All enabled final native targets and dedicated probe checks passed with LLVM 23.1.7. |
+| Instrumented coverage | 129/129 tests, 146 correctly attributed raw profiles, 49 separate executable scopes. Per-source and changed mapped-branch observations retained. |
+| ThreadSanitizer | 49/49 native inventory cases passed, including the reference concurrency profiles. |
+| Deferred-home group TSan supplement | Two full four-group schedules, zero conflicts, exact all-cell and reopen checks, zero race diagnostics. |
+| Bounded native fuzzing | 10,000 SQL frontend and 594 paged-file runs, including explicit deferred prefix and composite-index seeds; zero failure artifacts. |
+| Finite deferred checkpoint transition model | 181 states and 457 transitions explored under its admitted finite abstraction. |
+| Protected native performance admission | Inconclusive, host build 26C91 differs from pinned 26B131. |
+| General paired system campaign | 355 accepted observations, 25 profiles and 3,386 summary rows independently recalculated. |
+| Dedicated multi-table writers | 200 observations accepted, complete row and reopen oracles. |
+| Dedicated mixed-coordinate consolidation | 24 observations accepted, complete typed row, locator and retained-group oracles. |
+| Dedicated physical pair-index campaign | 27 observations accepted, complete independent final cell and order checks. |
+| Total accepted timing observations | 606. |
+
+The [retained verification and measurement record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-deferred-home-2026-12-23/README.md)
+binds the source manifests, finite model, native fault and release
+experiments and exact observations. The matrix of ordinary durable
+settings retains the mixed writer gap and million-row commit and
+checkpoint cost. Its optional group/deferred measurements have separate
+premises, so the accepted system matrix and the protected admission
+remain distinct empirical contracts.
+
+The preceding checked-rank and reachability campaign retains the following
+integrated checks for its measured source identities.
+
+| Verification profile | Earlier 23 December 2026 retained outcome |
 | --- | --- |
 | Native Release | 126/126 final tests and installed consumer passed. |
 | Native ASan/UBSan | 126/126 final tests and installed consumer passed. |
@@ -923,7 +1020,7 @@ measured source identities.
 
 The exact logs are linked in the
 [retained checked-rank and reachability correctness and measurement record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/README.md).
-The distinct [22 December group/COW record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-group-cow-2026-12-22/README.md)
+The distinct [22 December group/COW record](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/README.md)
 contains its own 930 observations, six separate native COW witnesses,
 125/125 final Release and ASan/UBSan tests and 45 distinct TSan cases.
 The test count pertains to the recorded configuration and source identity.

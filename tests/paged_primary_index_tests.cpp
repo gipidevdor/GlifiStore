@@ -72,6 +72,84 @@ paged::PageImage edit_payload(const paged::PageImage& image, paged::PageRef ref,
     return take(paged::encode_page(paged::PageKind::index, ref, kDatabase, body));
 }
 
+/// Independent tuple wire and branched descent witnesses, including scalar-mode rejection.
+void bigint_pair_wire_order() {
+    const paged::PrimaryIndexBinding binding{kBigint.table_id, kBigint.schema_version, SqlType::bigint, 2, 0};
+    const auto minimum = std::numeric_limits<std::int64_t>::min();
+    const auto maximum = std::numeric_limits<std::int64_t>::max();
+    const std::array entries{paged::BigintPairIndexEntry{{minimum, maximum}, 9},
+                             paged::BigintPairIndexEntry{{-1, minimum}, 3},
+                             paged::BigintPairIndexEntry{{-1, maximum}, 5}};
+    auto left = take(paged::encode_bigint_pair_index_leaf(kLeaf, kDatabase, binding, entries));
+    const std::array right_entries{paged::BigintPairIndexEntry{{0, minimum}, 2},
+                                   paged::BigintPairIndexEntry{{maximum, maximum}, 7}};
+    const auto right = take(paged::encode_bigint_pair_index_leaf(kRight, kDatabase, binding, right_entries));
+    const std::array children{paged::BigintPairIndexChild{entries.front().key, kLeaf},
+                              paged::BigintPairIndexChild{right_entries.front().key, kRight}};
+    const auto root = take(paged::encode_bigint_pair_index_branch(kRoot, kDatabase, binding, 1, children));
+    std::array<std::byte, 24 + 3 * (12 + 16)> expected{};
+    put(expected, 0, binding.table_id);
+    put(expected, 8, binding.schema_version);
+    put(expected, 16, std::uint16_t{3});
+    expected[19] = std::byte{13};
+    put(expected, 20, std::uint16_t{3});
+    put(expected, 22, std::uint16_t{2});
+    for (std::size_t slot = 0; slot < entries.size(); ++slot) {
+        const auto offset = 24 + 12 * slot;
+        const auto key = 24 + 12 * entries.size() + 16 * slot;
+        put(expected, offset, static_cast<std::uint16_t>(key));
+        put(expected, offset + 2, std::uint16_t{16});
+        put(expected, offset + 4, entries[slot].row_id);
+        put(expected, key, std::bit_cast<std::uint64_t>(entries[slot].key[0]));
+        put(expected, key + 8, std::bit_cast<std::uint64_t>(entries[slot].key[1]));
+    }
+    require(std::ranges::equal(expected, std::span{left}.subspan(paged::kPageHeaderBytes, expected.size())),
+            "mode 3 body matches the independent little-endian tuple oracle");
+    auto node = take(paged::PrimaryIndexView::open(left, kLeaf, kDatabase, binding));
+    require(take(paged::read_bigint_pair_key(node.key(1))) == entries[1].key &&
+                !node.matches(kLeaf, kDatabase, kBigint),
+            "pair binding and borrowed bytes retain their owner");
+    rejects(paged::PrimaryIndexView::open(left, kLeaf, kDatabase, kBigint), ErrorCode::corruption,
+            "scalar reader rejects the tuple mode");
+    auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) -> Result<void> {
+        const auto* image = ref == kLeaf ? &left : ref == kRight ? &right : ref == kRoot ? &root : nullptr;
+        if (!image || kind != paged::PageKind::index) {
+            return std::unexpected(Error{ErrorCode::io, "unexpected pair page"});
+        }
+        std::ranges::copy(*image, bytes.begin());
+        return {};
+    };
+    for (const auto& entry : entries) {
+        require(take(paged::lookup_bigint_pair_index(kRoot, kDatabase, binding, entry.key, read)) ==
+                    entry.row_id,
+                "left tuple lookup matches exact signed coordinates");
+    }
+    for (const auto& entry : right_entries) {
+        require(take(paged::lookup_bigint_pair_index(kRoot, kDatabase, binding, entry.key, read)) ==
+                    entry.row_id,
+                "right tuple lookup matches exact signed coordinates");
+    }
+    require(!take(paged::lookup_bigint_pair_index(kRoot, kDatabase, binding, {-1, 0}, read)),
+            "tuple with an existing leading coordinate can be absent");
+    rejects(paged::lookup_primary_index(kRoot, kDatabase, binding, Value{-1}, read),
+            ErrorCode::invalid_argument, "scalar traversal cannot enter a pair index");
+    auto duplicate = entries;
+    duplicate[2].key = duplicate[1].key;
+    rejects(paged::encode_bigint_pair_index_leaf(kLeaf, kDatabase, binding, duplicate), ErrorCode::constraint,
+            "equal tuples cannot occupy separate leaf slots");
+    for (const auto offset : {std::size_t{19}, std::size_t{20}, std::size_t{22}, std::size_t{26}}) {
+        auto malformed =
+            edit_payload(left, kLeaf, [&](std::span<std::byte> bytes) { bytes[offset] = std::byte{0}; });
+        rejects(paged::PrimaryIndexView::open(malformed, kLeaf, kDatabase, binding), ErrorCode::corruption,
+                "checked tuple parser rejects a resealed mode, degree or length mutation");
+    }
+    auto wrong_fence = entries;
+    wrong_fence.front().key[1] = -1;
+    left = take(paged::encode_bigint_pair_index_leaf(kLeaf, kDatabase, binding, wrong_fence));
+    rejects(paged::lookup_bigint_pair_index(kRoot, kDatabase, binding, entries.front().key, read),
+            ErrorCode::corruption, "checked branch fence disagrees with a resealed tuple child");
+}
+
 /// Checks that typed comparison is independent of little-endian byte order.
 void bigint_wire_order() {
     const Value minimum{std::numeric_limits<std::int64_t>::min()};
@@ -1259,6 +1337,7 @@ void erase_inline_text_path() {
 int main() {
     try {
         bigint_wire_order();
+        bigint_pair_wire_order();
         fixed_bigint_slot_validation();
         typed_bigint_image_equivalence();
         real_text_and_boolean();

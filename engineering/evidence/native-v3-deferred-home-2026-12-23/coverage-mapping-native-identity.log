@@ -1,0 +1,3 @@
+Release and analysis compile commands byte-identical; Release binary hashes unchanged.
+ASan/UBSan 166 compile commands identical after scratch build directory substitution.
+ThreadSanitizer compile commands byte-identical and all 49 inventory cases unchanged.

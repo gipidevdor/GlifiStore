@@ -6,9 +6,11 @@
 #include "core/consolidation_test_hook.hpp"
 #include "core/group_commit_test_hook.hpp"
 #include "core/state.hpp"
+#include "execution/paged_dml.hpp"
 #include "execution/paged_table.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
+#include "glifistore/sql/parser.hpp"
 #include "scratch_directory.hpp"
 #include "storage/paged/file.hpp"
 #include "storage/paged/primary_index.hpp"
@@ -444,6 +446,92 @@ void row_version_writer_overlap(const glifistore::test::ScratchDirectory& scratc
                 query_rows(pinned, "edits", "id, amount") ==
                     Rows{{Value{1}, Value{10}}, {Value{2}, Value{20}}},
             "both exact-hit writers acknowledge while the earlier snapshot remains immutable");
+}
+
+/// Exact successful statement work establishes the cardinality ceiling independently of encounter rank.
+void point_rebase_work_bound() {
+    using namespace glifistore;
+    current_case = "exact-hit cardinality/work witness";
+    const storage::paged::SchemaDefinition schema{
+        "edits", {{"id", SqlType::bigint, true, false}, {"amount", SqlType::bigint, false, false}}};
+    constexpr std::string_view text =
+        "UPDATE edits SET amount = CASE WHEN ? IS JSON AND ? IS JSON AND ? IS JSON AND ? IS JSON "
+        "AND ? IS JSON AND ? IS JSON AND ? IS JSON AND ? IS JSON THEN amount + 1 ELSE 0 END WHERE id = 1";
+    const auto parsed = take(sql::parse(text));
+    const auto& update = std::get<sql::Update>(parsed);
+    auto document = std::string(detail::kMaxTextBytes - 1, ' ');
+    document.push_back('0');
+    const std::vector<Value> parameters(8, Value{std::move(document)});
+    const auto prepare = [&](std::size_t count, bool last) {
+        const detail::PagedDmlTable source{schema, StorageMode::row, count, 0, count};
+        const detail::PagedDmlPrimaryProbe probe =
+            [&](const Value& key) -> Result<std::optional<detail::PagedDmlProbeRow>> {
+            require(key == Value{1}, "the checked point key is unchanged");
+            const auto rank = last ? count - 1 : 0;
+            return detail::PagedDmlProbeRow{{rank + 1, Row{{Value{1}, Value{10}}}}, rank};
+        };
+        return detail::prepare_paged_point_update(source, update, parameters, probe, true);
+    };
+    const auto small = take(prepare(1, false));
+    require(small && small->row && small->row->values.values[1] == Value{11} && small->rebase_rows > 1 &&
+                small->rebase_rows < detail::kMaxRows,
+            "actual variable assignment work leaves a nontrivial cardinality ceiling");
+    for (const auto last : {false, true}) {
+        const auto boundary = take(prepare(small->rebase_rows, last));
+        require(boundary && boundary->row && boundary->row->values.values[1] == Value{11} &&
+                    boundary->rebase_rows == small->rebase_rows,
+                "the original result and work admission hold at the exact final row count");
+        const auto exceeded = prepare(small->rebase_rows + 1, last);
+        require(!exceeded && exceeded.error().code == ErrorCode::limit,
+                "the next row exceeds the same total-work budget independently of rank");
+    }
+}
+
+/// Generalize exact-hit dependencies only across independent rows and their actual owner.
+void row_version_membership_and_tables(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    current_case = "disjoint row membership and multiple-table rebase";
+    const auto path = scratch.path() / "row-membership-tables.gsdb";
+    const Rows old_left{{Value{1}, Value{10}}, {Value{2}, Value{20}}, {Value{3}, Value{30}}};
+    const Rows old_right{{Value{1}, Value{100}}, {Value{2}, Value{200}}, {Value{3}, Value{300}}};
+    const Rows target_left{
+        {Value{1}, Value{10}}, {Value{2}, Value{23}}, {Value{3}, Value{31}}, {Value{4}, Value{40}}};
+    const Rows target_right{{Value{2}, Value{201}}, {Value{3}, Value{300}}};
+    {
+        const auto db = take(Database::open(path, {.max_workers = 1}));
+        take(db.execute("CREATE TABLE a (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+        take(db.execute("CREATE TABLE b (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+        take(db.execute("INSERT INTO a VALUES (1, 10), (2, 20), (3, 30)"));
+        take(db.execute("INSERT INTO b VALUES (1, 100), (2, 200), (3, 300)"));
+        auto pinned = take(db.begin_transaction());
+        auto older = take(db.begin_transaction());
+        take(older.execute("UPDATE a SET amount = amount + 1 WHERE id = 2"));
+        take(older.execute("UPDATE b SET amount = amount + 1 WHERE id = 2"));
+        take(older.execute("UPDATE a SET amount = amount + 2 WHERE id = 2"));
+        take(db.execute("INSERT INTO a VALUES (4, 40)"));
+        take(db.execute("DELETE FROM b WHERE id = 1"));
+        take(db.execute("UPDATE a SET amount = amount + 1 WHERE id = 3"));
+        success(older.commit());
+        require(query_rows(db, "a", "id, amount") == target_left &&
+                    query_rows(db, "b", "id, amount") == target_right &&
+                    query_rows(pinned, "a", "id, amount") == old_left &&
+                    query_rows(pinned, "b", "id, amount") == old_right,
+                "different cardinalities, stable selected RowIds and all independent values survive");
+        auto replaced_identity = take(db.begin_transaction());
+        take(replaced_identity.execute("UPDATE a SET amount = 999 WHERE id = 2"));
+        take(replaced_identity.execute("UPDATE b SET amount = 999 WHERE id = 2"));
+        take(db.execute("DELETE FROM b WHERE id = 2"));
+        take(db.execute("INSERT INTO b VALUES (2, 201)"));
+        const auto result = replaced_identity.commit();
+        require(!result && result.error().code == ErrorCode::conflict &&
+                    query_rows(db, "a", "id, amount") == target_left &&
+                    query_rows(db, "b", "id, amount") == target_right,
+                "same key and value with a new RowId conflicts the entire multi-table transaction");
+    }
+    const auto reopened = take(Database::open(path));
+    require(query_rows(reopened, "a", "id, amount") == target_left &&
+                query_rows(reopened, "b", "id, amount") == target_right,
+            "reopen retains all independent changes and the complete atomic outcome");
 }
 
 /// A checked miss writes only the generation but still conflicts with an older writer.
@@ -1106,10 +1194,10 @@ void run_consolidation_interleaving(const glifistore::test::ScratchDirectory& sc
 }
 
 /// Exercises the paged path across native groups, both conflict outcomes and two durability boundaries.
-void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirectory& scratch) {
+void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirectory& scratch, bool mixed) {
     using namespace glifistore;
-    current_case = "paged consolidation interleaving";
-    const Directory fixture(scratch.path() / "paged-consolidation");
+    current_case = mixed ? "typed paged consolidation interleaving" : "paged consolidation interleaving";
+    const Directory fixture(scratch.path() / (mixed ? "typed-paged-consolidation" : "paged-consolidation"));
     const auto path = fixture.path / "database.gsdb";
     constexpr std::int64_t rows = 769; // Three full BIGINT column blocks and a partial tail.
     const DatabaseOptions options{.enable_paged_consolidation = true};
@@ -1120,8 +1208,10 @@ void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirecto
     {
         const auto db = take(Database::open(path, options));
         auto seed = take(db.begin_transaction());
-        take(seed.execute("CREATE TABLE a_column (id BIGINT PRIMARY KEY NOT NULL, v BIGINT NOT NULL) "
-                          "STORAGE COLUMN"));
+        take(seed.execute(mixed ? "CREATE TABLE a_column (id BIGINT PRIMARY KEY NOT NULL, v BIGINT NOT NULL, "
+                                  "flag BOOLEAN) STORAGE COLUMN"
+                                : "CREATE TABLE a_column (id BIGINT PRIMARY KEY NOT NULL, v BIGINT NOT NULL) "
+                                  "STORAGE COLUMN"));
         take(seed.execute("CREATE TABLE b_hybrid (id BIGINT NOT NULL, v BIGINT NOT NULL) STORAGE HYBRID"));
         take(seed.execute("CREATE TABLE z_points (n BIGINT) STORAGE ROW"));
         std::string column_rows = "INSERT INTO a_column VALUES ";
@@ -1131,7 +1221,11 @@ void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirecto
                 column_rows += ',';
                 hybrid_rows += ',';
             }
-            column_rows += '(' + std::to_string(id) + ',' + std::to_string(-id) + ')';
+            column_rows += '(' + std::to_string(id) + ',' + std::to_string(-id);
+            if (mixed) {
+                column_rows += id % 2 == 0 ? ",NULL" : ",TRUE";
+            }
+            column_rows += ')';
             hybrid_rows += '(' + std::to_string(id) + ',' + std::to_string(id) + ')';
         }
         take(seed.execute(column_rows));
@@ -1164,8 +1258,8 @@ void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirecto
         success(db.consolidate());
         require(std::filesystem::file_size(path) == consolidated_extent,
                 "a fully placed catalog has a no-op consolidation");
-        take(db.execute("INSERT INTO a_column VALUES (?, ?)", rows + 1, -(rows + 1)));
-        const auto winner = "INSERT INTO a_column VALUES (" + std::to_string(rows + 2) + ',' +
+        take(db.execute("INSERT INTO a_column (id,v) VALUES (?, ?)", rows + 1, -(rows + 1)));
+        const auto winner = "INSERT INTO a_column (id,v) VALUES (" + std::to_string(rows + 2) + ',' +
                             std::to_string(-(rows + 2)) + ')';
         const auto conflict = consolidate_after_insert(db, winner);
         require(!conflict && conflict.error().code == ErrorCode::conflict &&
@@ -1192,6 +1286,15 @@ void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirecto
     require(count(db, "a_column") == Value{rows + 2} && count(db, "b_hybrid") == Value{rows} &&
                 count(db, "z_points") == Value{std::int64_t{1}},
             "reopen keeps all acknowledged values across the paged route");
+    if (mixed) {
+        const std::array parameters{Value{rows + 2}};
+        require(take(db.query("SELECT COUNT(flag) FROM a_column")).rows.at(0).values.at(0) ==
+                        Value{(rows + 1) / 2} &&
+                    take(db.query("SELECT flag FROM a_column WHERE id = ?", parameters))
+                            .rows.at(0)
+                            .values.at(0) == Value{},
+                "recovery retains nullable typed coordinates and the appended defaults");
+    }
 }
 
 /// A metadata-only placement settles its exact old children through ordinary WAL recovery.
@@ -1873,6 +1976,106 @@ void bounded_group_commit(const glifistore::test::ScratchDirectory& scratch) {
     }
 }
 
+/// Independent exact-hit histories across tables share a single catalog/root publication.
+void multi_table_group_commit(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace group = detail::group_commit_testing;
+    using Cut = GroupIoProbe::Cut;
+    constexpr std::array cuts{Cut::none, Cut::wal_write, Cut::main_sync};
+    const Rows old_a{{Value{1}, Value{10}}, {Value{2}, Value{20}}};
+    const Rows old_b{{Value{1}, Value{100}, Value{10}},
+                     {Value{2}, Value{200}, Value{20}},
+                     {Value{3}, Value{300}, Value{30}}};
+    const Rows base_a{{Value{1}, Value{10}}, {Value{2}, Value{20}}, {Value{3}, Value{30}}};
+    const Rows base_b{{Value{2}, Value{200}, Value{20}}, {Value{3}, Value{300}, Value{30}}};
+    const Rows target_a{{Value{1}, Value{11}}, {Value{2}, Value{21}}, {Value{3}, Value{30}}};
+    const Rows target_b{{Value{2}, Value{202}, Value{20}}, {Value{3}, Value{300}, Value{33}}};
+    for (std::size_t scenario = 0; scenario < cuts.size(); ++scenario) {
+        const auto cut = cuts[scenario];
+        current_case = "multi-table group publication " + std::to_string(scenario);
+        const auto path = scratch.path() / ("multi-group-" + std::to_string(scenario) + ".gsdb");
+        {
+            const auto db = take(Database::open(path, {.max_workers = 1}));
+            take(db.execute("CREATE TABLE a (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+            take(db.execute("CREATE TABLE b (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL, "
+                            "other BIGINT NOT NULL) STORAGE ROW"));
+            take(db.execute("INSERT INTO a VALUES (1, 10), (2, 20)"));
+            take(db.execute("INSERT INTO b VALUES (1, 100, 10), (2, 200, 20), (3, 300, 30)"));
+        }
+        const auto generation = [&] {
+            const auto file = take(storage::paged::File::open(path));
+            return take(file->anchor()).generation;
+        }();
+        {
+            const auto db = take(Database::open(path, {.max_workers = 1, .enable_group_commit = true}));
+            auto pinned = take(db.begin_transaction());
+            auto left = take(db.begin_transaction());
+            auto right = take(db.begin_transaction());
+            // Both callers update two tables, including the same numeric key in different tables.
+            take(left.execute("UPDATE a SET amount = amount + 1 WHERE id = 2"));
+            take(left.execute("UPDATE b SET other = other + 3 WHERE id = 3"));
+            take(right.execute("UPDATE a SET amount = amount + 1 WHERE id = 1"));
+            take(right.execute("UPDATE b SET amount = amount + 2 WHERE id = 2"));
+            // Different live count and rank geometry in each table before the group's admission.
+            take(db.execute("INSERT INTO a VALUES (3, 30)"));
+            take(db.execute("DELETE FROM b WHERE id = 1"));
+            GroupRendezvous rendezvous(2);
+            GroupIoProbe io_probe{path, cut};
+            Result<void> left_result;
+            Result<void> right_result;
+            std::jthread leader([&] {
+                group::Observer event{&rendezvous, GroupRendezvous::queued, GroupRendezvous::collect};
+                group::ObserverScope group_scope(event);
+                fault::Observer io{&io_probe, GroupIoProbe::observe};
+                fault::ObserverScope io_scope(io);
+                left_result = left.commit();
+            });
+            rendezvous.elected.acquire();
+            std::jthread follower([&] {
+                group::Observer event{&rendezvous, GroupRendezvous::queued, nullptr};
+                group::ObserverScope scope(event);
+                right_result = right.commit();
+            });
+            rendezvous.registered.wait();
+            rendezvous.resume.release();
+            leader.join();
+            follower.join();
+            if (cut == Cut::none) {
+                success(std::move(left_result));
+                success(std::move(right_result));
+                require(io_probe.main_syncs == 1 && io_probe.wal_syncs == 2,
+                        "the independent multi-table group shares one three-sync boundary");
+                require(query_rows(db, "a", "id, amount") == target_a &&
+                            query_rows(db, "b", "id, amount, other") == target_b &&
+                            query_rows(pinned, "a", "id, amount") == old_a &&
+                            query_rows(pinned, "b", "id, amount, other") == old_b,
+                        "the complete grouped successor and pinned old cells are visible");
+            } else {
+                require(io_probe.fired && !left_result && !right_result &&
+                            left_result.error().code == ErrorCode::indeterminate &&
+                            right_result.error().code == ErrorCode::indeterminate,
+                        "every member receives the same armed failure outcome");
+                const auto closed_left = left.commit();
+                const auto closed_right = right.commit();
+                require(!closed_left && closed_left.error().code == ErrorCode::closed && !closed_right &&
+                            closed_right.error().code == ErrorCode::closed,
+                        "both member contexts close after the indeterminate outcome");
+            }
+        }
+        {
+            const auto file = take(storage::paged::File::open(path));
+            const auto expected = generation + (cut == Cut::wal_write ? 2 : 3);
+            require(take(file->anchor()).generation == expected,
+                    "the full union requires exactly one new generation after the two independent mutations");
+        }
+        const auto reopened = take(Database::open(path));
+        require(query_rows(reopened, "a", "id, amount") == (cut == Cut::wal_write ? base_a : target_a) &&
+                    query_rows(reopened, "b", "id, amount, other") ==
+                        (cut == Cut::wal_write ? base_b : target_b),
+                "recovery admits only a complete multi-table successor or its exact predecessor");
+    }
+}
+
 /// Both independent contexts survive a definite allocation rejection during group planning.
 void group_prepare_allocation_failure(const glifistore::test::ScratchDirectory& scratch) {
     using namespace glifistore;
@@ -1963,13 +2166,15 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--consolidation-interleaving") {
             run_consolidation_interleaving(scratch, false);
             run_consolidation_interleaving(scratch, true);
-            run_paged_consolidation_interleaving(scratch);
+            run_paged_consolidation_interleaving(scratch, false);
+            run_paged_consolidation_interleaving(scratch, true);
             run_retained_placement_fault(scratch);
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--group-commit") {
             cold_catalog_census(scratch);
             bounded_group_commit(scratch);
+            multi_table_group_commit(scratch);
             overlapping_group_keys(scratch);
             group_prepare_allocation_failure(scratch);
             return 0;
@@ -1978,6 +2183,8 @@ int main(int argc, char** argv) {
             run_private_preparation_overlap(scratch, false);
             run_private_preparation_overlap(scratch, true);
             row_version_writer_overlap(scratch);
+            row_version_membership_and_tables(scratch);
+            point_rebase_work_bound();
             for (const auto scenario :
                  std::array{ReadOverlapCase{"tail-wal", true, false, true, false},
                             ReadOverlapCase{"predecessor-main", false, true, false, false},

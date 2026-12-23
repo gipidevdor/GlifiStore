@@ -1,0 +1,75 @@
+{
+  "probe": {
+    "path": "/private/var/tmp/glifistore-deferred.WPEkmf/multi-table-probe.cpp",
+    "sha256": "966ed343d6561e822bb22807a0acfba9d8e716c9f5d96ac80e31c94d62aa2cc7"
+  },
+  "runner_sha256": "3093755275f455ef23ede1a28b17639044c6f31efe715fefece7d2130687bfce",
+  "source_manifest": {
+    "path": "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-deferred-home-2026-12-23/candidate-source-sha256.txt",
+    "sha256": "86ff91fc93eede87fb14e508849500ccdbb99b86996bfc824f88c236402b5d9f"
+  },
+  "build_cache": {
+    "GLIFISTORE_THREAD_SANITIZER": "TRUE",
+    "GLIFISTORE_SANITIZERS": "FALSE",
+    "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+    "CMAKE_BUILD_TYPE": "Debug"
+  },
+  "compiler": "Apple clang version 21.0.0 (clang-2100.5.3.3)\nTarget: arm64-apple-darwin27.3.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "archives": {
+    "/private/var/tmp/glifistore-deferred.WPEkmf/fuzz-build/libglifistore_engine.a": "5cf2f4508bdf931fee74e2e577a56cd67229b2d534c01c71468b2d623565a551",
+    "/private/var/tmp/glifistore-deferred.WPEkmf/fuzz-build/libglifistore_storage.a": "e0e55724cc7c674e759bef9883599f98a6f1e270813bfc3e7229d3eeafff4b4f",
+    "/private/var/tmp/glifistore-deferred.WPEkmf/fuzz-build/libglifistore_grammar.a": "8eb320e0109c2053b1504f598d809fbbd96920e516c8201f13ed1e7a7bf389f5",
+    "/private/var/tmp/glifistore-deferred.WPEkmf/fuzz-build/libglifistore_foundation.a": "d6bcb90c66d8927a4715b04bc1dde3a9c4e2b4407c0a46dcf51c1de4144d9016"
+  },
+  "reference_library": {
+    "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib": "71fe46b392955c6149b0b35d8d5008989dc41457c8c7d0091201d11d9a2a0d6b"
+  },
+  "fixture": {
+    "rows_per_table": 1000,
+    "updates": 32,
+    "participants": 8,
+    "mode": "group-deferred",
+    "max_attempts_per_shape": 4
+  },
+  "instrumentation": "undefined TSan runtime symbols present in each linked native archive",
+  "link_argv": [
+    "/usr/bin/c++",
+    "-std=c++23",
+    "-O1",
+    "-g",
+    "-arch",
+    "arm64",
+    "-fsanitize=thread",
+    "-fno-omit-frame-pointer",
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror",
+    "-Wconversion",
+    "-Wshadow",
+    "-Wold-style-cast",
+    "-Wimplicit-fallthrough",
+    "-Werror=unused-result",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/src",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/include",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/benchmarks",
+    "-isystem",
+    "/opt/homebrew/opt/sqlite/include",
+    "/private/var/tmp/glifistore-deferred.WPEkmf/multi-table-probe.cpp",
+    "/private/var/tmp/glifistore-deferred.WPEkmf/fuzz-build/libglifistore_engine.a",
+    "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
+    "/private/var/tmp/glifistore-deferred.WPEkmf/fuzz-build/libglifistore_storage.a",
+    "/private/var/tmp/glifistore-deferred.WPEkmf/fuzz-build/libglifistore_grammar.a",
+    "/private/var/tmp/glifistore-deferred.WPEkmf/fuzz-build/libglifistore_foundation.a",
+    "-framework",
+    "CoreFoundation",
+    "-o",
+    "/private/var/tmp/glifistore-deferred.WPEkmf/multi-table-tsan-probe"
+  ],
+  "binary": {
+    "path": "/private/var/tmp/glifistore-deferred.WPEkmf/multi-table-tsan-probe",
+    "sha256": "a97667c85865055680099d7418868e64fd55973ccff6fda9bb5b48e7aaf5fc5e",
+    "format": "/private/var/tmp/glifistore-deferred.WPEkmf/multi-table-tsan-probe: Mach-O 64-bit executable arm64",
+    "dependencies": "/private/var/tmp/glifistore-deferred.WPEkmf/multi-table-tsan-probe:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t@rpath/libclang_rt.tsan_osx_dynamic.dylib (compatibility version 0.0.0, current version 0.0.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+  }
+}

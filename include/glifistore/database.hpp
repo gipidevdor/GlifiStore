@@ -227,7 +227,7 @@ struct DatabaseOptions {
     ParallelThresholds parallel_thresholds{};
     /// Prepare eligible bulk mutation inputs in parallel.
     bool enable_parallel_writes = true;
-    /// Stage eligible durable BIGINT consolidation in bounded private groups.
+    /// Stage eligible durable fixed-coordinate consolidation in bounded private groups.
     bool enable_paged_consolidation = false;
     /// Retain a bounded prefix of fully installed durable redo until checkpoint.
     bool retain_small_redo = false;
@@ -235,8 +235,10 @@ struct DatabaseOptions {
     bool enable_tail_intent = false;
     /// Admit metadata-only COW intent for fresh-tail durable commits.
     bool enable_cow_commit = false;
-    /// Coalesce overlapping exact-hit point UPDATE commits with disjoint keys.
+    /// Coalesce overlapping exact-hit point UPDATE commits with disjoint table/key pairs.
     bool enable_group_commit = false;
+    /// Acknowledge bounded fresh redo before synchronizing its home checkpoint.
+    bool enable_deferred_checkpoint = false;
 };
 
 /// @brief Move-only reader for a completed SQL statement result.
@@ -481,7 +483,7 @@ class Database {
     /// An empty eligible set returns success without publishing a generation.
     [[nodiscard]] Result<void> consolidate() const;
 
-    /// @brief Retire fully installed durable redo and synchronize the WAL.
+    /// @brief Synchronize any deferred home boundary, retire durable redo and synchronize the WAL.
     /// @return Success or a checked I/O failure; retry is safe for a healthy owner.
     /// Memory databases have no durable redo. A checkpoint creates no SQL generation.
     [[nodiscard]] Result<void> checkpoint() const;

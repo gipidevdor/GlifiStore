@@ -3,7 +3,7 @@
 355 osservazioni indipendenti accettate in 25 profili completi.
 Revisione di base `09592a75dd59c50775326f46dcb464c738d22ab7`. Manifesto candidato `da3cdf1ccfbd8d971d18f527feebce987d036712011324c390633d81e0cb7633`.
 
-[Tabella CSV completa](paired-summary.csv) · [Dati grezzi](paired-raw.jsonl.gz) · [Ambiente e identità](environment.json) · [Comandi](commands.jsonl) · [Esito](outcome.json)
+[Tabella CSV completa](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/paired-summary.csv) · [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/paired-raw.jsonl.gz) · [Ambiente e identità](environment.json) · [Comandi](commands.jsonl) · [Esito](outcome.json)
 
 Le osservazioni ruotano i cinque bracci sullo stesso host Apple nativo Release, con i medesimi input, confini e oracoli. I confronti sono mediane separate delle osservazioni indipendenti. C/P mostra la mediana dei rapporti candidato/precedente delle coppie, seguita dal minimo e massimo osservati. Per le latenze e le risorse un rapporto sotto 1 indica riduzione. Per il throughput un rapporto sopra 1 indica incremento. Le misure di CPU, energia e traffico I/O sono attribuite al processo. P95 e P99 descrivono le popolazioni di campioni ammesse. Le misure di recupero riguardano il processo, e la grande estensione riguarda partizioni distinte, con cache fisica gestita dal sistema operativo.
 
@@ -2376,7 +2376,7 @@ Le sei esecuzioni del fault engine verificano ogni cella dopo riapertura, la geo
 
 Ciascun giro avvia i client nativi sullo stesso snapshot e li sincronizza prima della conferma. Il motore di riferimento usa connessioni durevoli indipendenti e un gate di ammissione al singolo writer, in modo da evitare replay dovuti a busy. La preparazione del riferimento comprende l'attesa del gate. La latenza dalla sottomissione include questa attesa e la maturazione del commit, mentre la misura dal commit riguarda la sola chiamata di conferma. Il tempo completo include il checkpoint finale. La differenza fra generazioni native prima e dopo riapertura misura il raggruppamento effettivamente ottenuto. Le righe di ogni profilo sono verificate integralmente prima della chiusura e dopo la riapertura.
 
-[CSV verificato](group-summary.csv) · [Osservazioni grezze](group-raw.jsonl)
+[CSV verificato](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/group-summary.csv) · [Osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/group-raw.jsonl)
 
 #### 10.000 righe, 64 aggiornamenti, 1 partecipanti
 
@@ -2638,7 +2638,7 @@ Ciascun giro avvia i client nativi sullo stesso snapshot e li sincronizza prima 
 
 Stesso input SQL, stessa cardinalità e stessi valori della campagna precedente. L'intervallo commit e checkpoint comprende la pubblicazione, la verifica della dimensione WAL intermedia e il checkpoint esplicito. La verifica dopo la riapertura controlla ogni cella con il cursore nativo e con finestre SQL ordinate del riferimento. La telemetria di I/O esprime i byte attribuiti dal sistema operativo al processo; il testimone separato delle richieste software documenta il layout e l'ordine delle sincronizzazioni.
 
-[CSV verificato](cow-bulk-summary.csv) · [Osservazioni grezze](cow-bulk-raw.jsonl)
+[CSV verificato](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/cow-bulk-summary.csv) · [Osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/cow-bulk-raw.jsonl)
 
 #### 128 righe × 3 colonne
 
@@ -2718,7 +2718,7 @@ La misura parte da un segmento fisico BIGINT nonnullable di otto colonne, con ch
 
 Il confronto temporale copre l'intera seconda consolidazione pubblica, inclusa la pubblicazione durevole. La preparazione iniziale, la cattura del predecessore e gli oracoli sono fuori dall'intervallo. Tutte le celle vengono confrontate con la formula indipendente dopo riapertura. Il probe controlla inoltre l'identità delle righe, la versione logica, la radice della chiave primaria e le coordinate PageRef di ogni gruppo preesistente osservato. Nel candidato ogni gruppo pulito conserva i propri riferimenti e ogni versione di riga; i gruppi sporchi sono riscritti. Le due revisioni usano entrambe la modalità di consolidamento paginata esplicitamente abilitata e la durabilità ordinaria. Il nuovo percorso conserva la scansione di validazione dei gruppi raggiunti e limita la ricostruzione delle celle ai gruppi sporchi.
 
-[Osservazioni](incremental-raw.jsonl) · [CSV completo](incremental-summary.csv) · [Ambiente e identità](incremental-environment.json) · [Comandi](incremental-commands.jsonl)
+[Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/incremental-raw.jsonl) · [CSV completo](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/incremental-summary.csv) · [Ambiente e identità](incremental-environment.json) · [Comandi](incremental-commands.jsonl)
 
 ### Sintesi per profilo
 
@@ -2865,7 +2865,7 @@ La prima query segue la riapertura del database durevole. La popolazione dei cam
 
 Il piccolo profilo USING raggiunge la soglia di ammissione inline. Il piccolo profilo ON usa il comparatore ordinario. I profili USING/NATURAL inline e paginati esercitano tuple di interi con segno ripetute e sorgenti promosse. Il profilo ON selettivo si avvicina al limite del lavoro logico delle coppie nell'algoritmo ordinario. Il profilo ON skew presenta tuple destre ripetute. Le verifiche native di fallimento SQL avvengono fuori dagli intervalli misurati e comprendono errori di proiezione e precedenza del limite di lavoro ON. Il motore di riferimento adotta il proprio contratto per il limite di lavoro e la divisione.
 
-[CSV completo](compound-summary.csv) · [Dati grezzi](compound-raw.jsonl) · [Ambiente](compound-environment.json) · [Comandi](compound-commands.jsonl)
+[CSV completo](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/compound-summary.csv) · [Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/compound-raw.jsonl) · [Ambiente](compound-environment.json) · [Comandi](compound-commands.jsonl)
 
 ### Mediana delle query calde
 

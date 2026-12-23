@@ -8,7 +8,7 @@
 
 The control states are `Q = {Input, Encoded, Checked, Descending, Located, Absent, Rejected}`. The entry states are input to an encoder or decoder, or a requested lookup bound to a pinned snapshot. Encode, decode and point lookup are separate modes. The caller owns the input values and the snapshot throughout the call. An encoded image owns its page bytes and carries no publication authority.
 
-- An empty index has a null root and contains no entries. Index operations receive a table identity, schema version and one SQL scalar key type. The stored node must carry the matching binding and an admitted representation version. Both versions use binary TEXT collation.
+- An empty index has a null root and contains no entries. Index operations receive a table identity, schema version and the admitted scalar or BIGINT pair binding. The stored node must carry the matching binding and an admitted representation version. The scalar versions use binary TEXT collation.
 - A node moves from an input list to an encoded image only when its keys belong to the bound type, the list fits one page and each adjacent key compares strictly greater than its predecessor. Leaves require at least one entry with a nonzero row identity. Branches require at least two child lower fences. References have a legal page ID, a nonzero birth at most the parent birth, and a distinct ID from the parent.
 - A node moves from available bytes to a checked view only after the outer V3 page identity and kind, inner binding, exact extent, every slot, canonical key representation, strict key order and node role agree. A view borrows the caller's immutable page image. Requesting the key at an ordinal outside the checked count violates the view's caller precondition.
 - For a present root, a point lookup validates the probe and reads one checked node at each level. It chooses the last fence at or below the probe. A descent must decrease the height by one, match the selected lower fence exactly and keep the visited node's last key below any inherited upper fence. An empty root, a probe below the root's first fence or a leaf miss returns an absent result.
@@ -26,6 +26,19 @@ keys compare exactly across scales and encode a reduced coefficient and scale.
 [ADR 0034](../../adr/0034-sql-temporal-decimal-types.md) defines their byte widths
 and canonical domains for its types. [ADR 0035](../../adr/0035-sql-time-and-interval-encodings.md)
 extends the type map.
+
+### Two-member BIGINT tuple representation
+
+Version 3 extends the same primary tree to exactly two nonnullable BIGINT
+members in declared key order. It uses tag 13, degree 2 in the final header
+field and 16 bytes per key, with the same leaf and branch geometry. Both
+members compare in signed lexicographic order. The complete schema binding
+identifies the member ordinals. It admits no external key slots. Scalar
+bindings cannot interpret tuple nodes. The leaf capacity is 582 and the
+branch capacity is 452. All existing scalar versions retain their semantics.
+The tuple mode's state transitions, whole-graph and SQL lookup proof
+obligations are defined by the [BIGINT pair model](v3-bigint-pair-primary-index.md)
+and [ADR 0095](../../adr/0095-v3-bigint-pair-primary-index.md).
 
 ## Outcomes and refinement obligations
 

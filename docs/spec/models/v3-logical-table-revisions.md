@@ -22,7 +22,7 @@ generation.
 | Writing transaction observes another table without writing it | Validate table existence, TableId, schema and logical revision. | A purely physical layout change cannot cause a conflict; a logical change or change-and-revert still conflicts. |
 | Writing transaction has a general write on a changed physical descriptor | Existing physical-revision validation. | Ordinary conservative conflict under an unsupported rebase. |
 | Exact-hit sparse UPDATE source, only physical revision changed | Verify same logical revision, table and schema, row count and high-water plus complete original and latest row identity and values for each edited key. Rebind the private row overlay to the latest physical owner. | Preserve new physical placement and every unaffected row through ordinary sparse or complete publication. |
-| Exact-hit sparse UPDATE source, logical revision changed | Existing narrower row-version, immutable index, membership, placement and changed-directory checks. | Changed selected record, metadata-only logical miss or unsupported shape conflicts. |
+| Exact-hit sparse UPDATE source, logical revision changed | Narrower row-version, exact key/RowId, cardinality/work, placement and changed-directory checks. | Changed selected record, metadata-only logical miss or unsupported shape conflicts. |
 
 The full pure placement witness is private to the consolidation staging
 owner. It names the exact retained epoch, preceding descriptor and
@@ -60,7 +60,7 @@ consolidation route and does not change its bounds.
 Separating revisions costs one bounded eight-byte field in descriptors
 where they differ, no new pages and O(1) metadata work per selected table.
 Read-only dependency validation remains O(D log T) checked catalog-name
-comparisons for D observations and T tables. The narrow same-table
+comparisons for D observations and T tables. The narrow exact-hit
 rebase checks at most 64 original and current indexed rows with the same
 source, temporary ownership and I/O bounds as the row-version model.
 A full rebuild retains its ordinary time and extent bounds, including

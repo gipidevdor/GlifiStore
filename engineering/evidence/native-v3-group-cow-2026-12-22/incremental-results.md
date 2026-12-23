@@ -6,7 +6,7 @@ La misura parte da un segmento fisico BIGINT nonnullable di otto colonne, con ch
 
 Il confronto temporale copre l'intera seconda consolidazione pubblica, inclusa la pubblicazione durevole. La preparazione iniziale, la cattura del predecessore e gli oracoli sono fuori dall'intervallo. Tutte le celle vengono confrontate con la formula indipendente dopo riapertura. Il probe controlla inoltre l'identità delle righe, la versione logica, la radice della chiave primaria e le coordinate PageRef di ogni gruppo preesistente osservato. Nel candidato ogni gruppo pulito conserva i propri riferimenti e ogni versione di riga; i gruppi sporchi sono riscritti. Le due revisioni usano entrambe la modalità di consolidamento paginata esplicitamente abilitata e la durabilità ordinaria. Il nuovo percorso conserva la scansione di validazione dei gruppi raggiunti e limita la ricostruzione delle celle ai gruppi sporchi.
 
-[Osservazioni](incremental-raw.jsonl) · [CSV completo](incremental-summary.csv) · [Ambiente e identità](incremental-environment.json) · [Comandi](incremental-commands.jsonl)
+[Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/incremental-raw.jsonl) · [CSV completo](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/incremental-summary.csv) · [Ambiente e identità](incremental-environment.json) · [Comandi](incremental-commands.jsonl)
 
 ## Sintesi per profilo
 

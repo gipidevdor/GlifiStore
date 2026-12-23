@@ -157,12 +157,14 @@ set and keeps unchanged table descriptors reachable. Explicit consolidation
 can persist a native segment for an admitted BIGINT shape. A retained
 row-backed placement uses the exact checked catalog checkpoint and retains
 the schema, index, directory, row and overflow references. The
-`enable_paged_consolidation` option admits a separate bounded direct
-preparation path for eligible durable BIGINT consolidation.
+`enable_paged_consolidation` option admits a bounded direct preparation path
+for eligible dense fixed-coordinate schemas, including nullable and mixed
+coordinate groups. It retains checked clean groups and rewrites admitted
+dirty groups through the same immutable directory authority.
 [Public SQL publication](spec/models/v3-public-sql-publication.md) ·
 [Explicit consolidation](spec/models/v3-paged-consolidation.md)
 
-The writer admits destination pages before arming the WAL. It synchronizes
+The ordinary writer protocol admits destination pages before arming the WAL. It synchronizes
 the complete WAL, installs the after-images and synchronizes the target
 anchor in its parity slot. Alternating mode retains the exact base anchor.
 Mirrored mode also synchronizes the second target anchor. The writer retires
@@ -174,6 +176,13 @@ their exact order. The protocol keeps a recoverable redo authority across
 partial native transfers. [Alternating anchor model](spec/models/v3-alternating-durable-anchors.md) ·
 [Bounded commit transfers](spec/models/v3-bulk-commit-transfer.md) ·
 [Native observations](../engineering/evidence/native-v3-wal-apply-2026-12-15/README.md)
+
+The optional `enable_deferred_checkpoint` profile bounds a strictly fresh
+redo chain to eight records and one MiB. Its complete synchronized redo
+and completed home transfer permit SQL acknowledgement before the main
+anchor barrier. Checkpoint synchronizes the latest home boundary and then
+retires the chain. Recovery validates and replays all complete records.
+[Deferred home checkpoint](spec/models/v3-deferred-home-checkpoint.md).
 
 With `enable_cow_commit`, an admitted fresh contiguous tail uses a
 160-byte metadata intent, binding the exact predecessor and target roots
@@ -224,9 +233,11 @@ completing a file-backed statement therefore have different progress
 properties. Native atomic metadata, shared-owner
 lifetime, blocking worker coordination and storage I/O each have their
 own progress contract. The dependency protocol uses table granularity.
-The admitted exact-hit path validates stable RowIds and record versions.
+The admitted exact-hit path validates stable RowIds and record versions
+across independent membership changes within the original logical work
+envelope and across separately written tables.
 With `enable_group_commit`, up to eight overlapping compatible callers
-with at most 64 disjoint edited keys share one durable publication under
+with at most 64 disjoint table/key writes share one durable publication under
 the same writer authority. The ordinary table dependency guard governs
 other SQL histories. General predicate validation and serializable isolation
 remain separate verification obligations.

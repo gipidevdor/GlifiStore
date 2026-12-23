@@ -303,7 +303,7 @@ void seal_footer(std::span<std::byte> bytes) {
 
 /// Assembles a redo header, ordered page frames and sealed footer.
 std::vector<std::byte> redo(TestIdentity identity, TestRoot base, TestRoot target,
-                            std::span<const TestImage> pages, bool retained = false) {
+                            std::span<const TestImage> pages, std::uint8_t publication = 0) {
     std::vector<std::byte> bytes(kWalHeaderBytes + pages.size() * kFrameBytes + kFooterBytes);
     auto header = std::span(bytes).first(kWalHeaderBytes);
     store_text(header, "GLIFW003");
@@ -321,7 +321,7 @@ std::vector<std::byte> redo(TestIdentity identity, TestRoot base, TestRoot targe
     std::ranges::copy(identity, header.begin() + 88);
     store(header, 108, base.mode, 1);
     store(header, 109, target.mode, 1);
-    store(header, 111, static_cast<std::uint8_t>(retained), 1);
+    store(header, 111, publication, 1);
     store(header, 104, checksum(header), 4);
     for (std::size_t index = 0; index < pages.size(); ++index) {
         auto frame = std::span(bytes).subspan(kWalHeaderBytes + index * kFrameBytes, kFrameBytes);
@@ -340,8 +340,8 @@ std::vector<std::byte> redo(TestIdentity identity, TestRoot base, TestRoot targe
 
 /// Build compact bytes independently, sealing the footer over the complete reconstructed frames.
 std::vector<std::byte> compact_redo(TestIdentity identity, TestRoot base, TestRoot target,
-                                    std::span<const TestImage> pages, bool retained = false) {
-    auto logical = redo(identity, base, target, pages, retained);
+                                    std::span<const TestImage> pages, std::uint8_t publication = 0) {
+    auto logical = redo(identity, base, target, pages, publication);
     std::size_t extent = 0;
     for (const auto& image : pages) {
         extent += kFramePrefixBytes + kPageHeaderBytes + static_cast<std::size_t>(load(image, 40, 4));
@@ -1754,11 +1754,11 @@ void retained_redo_prefix(const Scratch& scratch) {
     const auto log = wal_path(path);
     const auto base = fixture.base_main();
     const auto first =
-        aligned_redo(redo(fixture.identity, fixture.base, fixture.target, fixture.successor, true));
+        aligned_redo(redo(fixture.identity, fixture.base, fixture.target, fixture.successor, 1));
     const TestRoot fourth{4, 2, 2, 1};
     const std::array<TestImage, 1> fourth_images{
         alternating_root_set(fixture.identity, fourth, fixture.target)};
-    const auto second_record = redo(fixture.identity, fixture.target, fourth, fourth_images, true);
+    const auto second_record = redo(fixture.identity, fixture.target, fourth, fourth_images, 1);
     auto complete = first;
     complete.append_range(aligned_redo(second_record));
     const std::array fourth_pages{fixture.successor.front(), fourth_images.front()};
@@ -1826,7 +1826,7 @@ void retained_redo_prefix(const Scratch& scratch) {
     false_base.mode = 0;
     const std::array<TestImage, 1> wrong_witness{
         alternating_root_set(fixture.identity, fixture.target, false_base)};
-    damaged = aligned_redo(redo(fixture.identity, fixture.base, fixture.target, wrong_witness, true));
+    damaged = aligned_redo(redo(fixture.identity, fixture.base, fixture.target, wrong_witness, 1));
     damaged.append_range(aligned_redo(second_record));
     rejects(fourth_main, damaged);
     damaged = first;
@@ -1851,7 +1851,7 @@ void retained_redo_prefix(const Scratch& scratch) {
                                     extended_images[1]};
     auto extended_wal = first;
     extended_wal.append_range(
-        aligned_redo(compact_redo(fixture.identity, fixture.target, extended, extended_images, true)));
+        aligned_redo(compact_redo(fixture.identity, fixture.target, extended, extended_images, 1)));
     write_file(path, base);
     write_file(log, {});
     file = take(paged::File::open(path, limits));
@@ -1980,6 +1980,210 @@ struct TailIntentFixture {
         return original.descriptor(target);
     }
 };
+
+/// Two fresh generations; the final catalog reference resolves into the preceding WAL record.
+struct DeferredHomeFixture {
+    TailIntentFixture first;
+    TestRoot latest{4, 6, 6, 1};
+    std::array<TestImage, 1> images{
+        alternating_root_set(first.original.identity, latest, first.target, {4, 3})};
+
+    [[nodiscard]] paged::Anchor descriptor() const {
+        return first.original.descriptor(latest);
+    }
+
+    [[nodiscard]] std::vector<std::byte> provisional() const {
+        auto bytes = first.provisional_main();
+        bytes.append_range(std::as_bytes(std::span{images}));
+        return bytes;
+    }
+
+    [[nodiscard]] std::vector<std::byte> installed() const {
+        auto bytes = provisional();
+        const auto image = anchor(first.original.identity, latest);
+        std::ranges::copy(image, bytes.begin());
+        std::ranges::copy(image, bytes.begin() + kPageBytes);
+        return bytes;
+    }
+
+    [[nodiscard]] std::vector<std::byte> first_archive(bool compact = false) const {
+        const auto& base = first.original;
+        return aligned_redo(compact ? compact_redo(base.identity, base.base, first.target, first.images, 4)
+                                    : redo(base.identity, base.base, first.target, first.images, 4));
+    }
+
+    [[nodiscard]] std::vector<std::byte> second_record() const {
+        return redo(first.original.identity, first.target, latest, images, 4);
+    }
+
+    [[nodiscard]] std::vector<std::byte> archive(bool compact = false) const {
+        auto bytes = first_archive(compact);
+        bytes.append_range(aligned_redo(second_record()));
+        return bytes;
+    }
+};
+
+void deferred_home_recovery(const Scratch& scratch) {
+    const DeferredHomeFixture fixture;
+    const auto path = scratch.path("deferred-home-recovery");
+    const auto log = wal_path(path);
+    const auto base = fixture.first.base_main();
+    const auto target = fixture.installed();
+    const auto provisional = fixture.provisional();
+    const auto archive = fixture.archive();
+    const paged::Limits limits{.enable_deferred_checkpoint = true};
+    auto staged = take(paged::StagedPageImages::create(fixture.first.images.size()));
+    success(staged.append(std::span{fixture.first.images}));
+
+    const auto prepare = [&] {
+        write_file(path, base);
+        write_file(log, {});
+        return take(paged::File::open(path, limits));
+    };
+    auto file = prepare();
+    auto old = take(file->pin_root_epoch());
+    success(file->commit(fixture.first.descriptor(), staged));
+    expect_pair(path, fixture.first.provisional_main(), fixture.first_archive());
+    auto middle = take(file->pin_root_epoch());
+    success(file->commit(fixture.descriptor(), fixture.images));
+    expect_pair(path, provisional, archive);
+    TestImage observed;
+    success(file->read_snapshot_page(*old, old->anchor().root, paged::PageKind::root_set, observed));
+    require(observed == fixture.first.original.migrated.front(), "deferred base snapshot remains exact");
+    success(file->read_snapshot_page(*middle, middle->anchor().root, paged::PageKind::root_set, observed));
+    require(observed == fixture.first.images.back(), "deferred middle snapshot remains exact");
+    success(file->read_page(fixture.descriptor().root, paged::PageKind::root_set, observed));
+    require(observed == fixture.images.front(), "live deferred target resolves transferred pages");
+    success(file->checkpoint());
+    expect_pair(path, target, {});
+    file.reset();
+
+    const auto recover = [&](std::span<const std::byte> main, std::span<const std::byte> wal,
+                             paged::Anchor expected, std::span<const std::byte> expected_main) {
+        write_file(path, main);
+        write_file(log, wal);
+        const auto opened = take(paged::File::open(path));
+        require(take(opened->anchor()) == expected, "deferred recovery publishes the complete chain");
+        require(std::ranges::equal(read_file(path), expected_main) && read_file(log).empty(),
+                "deferred recovery installs exact home bytes and retires its complete chain");
+    };
+    for (const auto& complete : {archive, fixture.archive(true)}) {
+        recover(base, complete, fixture.descriptor(), target);
+        recover(std::span{provisional}.first(base.size() + kPageBytes + 19), complete, fixture.descriptor(),
+                target);
+        recover(provisional, complete, fixture.descriptor(), target);
+        auto partial_anchor = provisional;
+        std::ranges::copy(std::span{target}.first(kPageBytes), partial_anchor.begin() + kPageBytes);
+        partial_anchor[63] ^= std::byte{1};
+        recover(partial_anchor, complete, fixture.descriptor(), target);
+    }
+    const auto second = fixture.second_record();
+    for (const auto count : {std::size_t{1}, kWalHeaderBytes - 1, kWalHeaderBytes, second.size() - 1}) {
+        auto interrupted = fixture.first_archive();
+        interrupted.append_range(std::span{second}.first(count));
+        recover(base, interrupted, fixture.first.descriptor(), fixture.first.target_main(true));
+    }
+    const auto rejects = [&](std::span<const std::byte> main, const std::vector<std::byte>& wal) {
+        write_file(path, main);
+        write_file(log, wal);
+        const auto rejected = paged::File::open(path);
+        require(!rejected && rejected.error().code == ErrorCode::corruption,
+                "invalid deferred prefix rejects before mutation");
+        require(std::ranges::equal(read_file(path), main) && read_file(log) == wal,
+                "deferred rejection preserves both files");
+    };
+    auto damaged = archive;
+    damaged[kWalHeaderBytes + kFramePrefixBytes + 48] ^= std::byte{1};
+    rejects(provisional, damaged);
+    rejects(target, fixture.first_archive());
+    auto wrong_role = fixture.first_archive();
+    const std::array<TestImage, 1> wrong_image{
+        alternating_root_set(fixture.first.original.identity, fixture.latest, fixture.first.target, {3, 3})};
+    wrong_role.append_range(aligned_redo(
+        redo(fixture.first.original.identity, fixture.first.target, fixture.latest, wrong_image, 4)));
+    rejects(base, wrong_role);
+    auto mixed_mode = fixture.first_archive();
+    mixed_mode.append_range(aligned_redo(
+        redo(fixture.first.original.identity, fixture.first.target, fixture.latest, fixture.images, 1)));
+    rejects(base, mixed_mode);
+    for (const auto offset : {64U, 72U, 80U}) {
+        auto interrupted = fixture.first_archive();
+        auto wrong = fixture.second_record();
+        wrong[offset] ^= std::byte{1};
+        interrupted.append_range(std::span{wrong}.first(offset + 1));
+        rejects(base, interrupted);
+    }
+
+    // Both compact resident records and full staged records use the same complete-prefix authority.
+    file = prepare();
+    success(file->commit(fixture.first.descriptor(), fixture.first.images));
+    expect_pair(path, fixture.first.provisional_main(), fixture.first_archive(true));
+    success(file->commit(fixture.descriptor(), fixture.images));
+    file.reset();
+    expect_pair(path, provisional, fixture.archive(true));
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == fixture.descriptor(), "compact deferred chain survives owner close");
+    file.reset();
+    expect_pair(path, target, {});
+
+    // Rollover retains only a new prefix after synchronizing all earlier acknowledged roots.
+    file = prepare();
+    auto previous = fixture.first.original.base;
+    for (std::size_t step = 0; step < paged::kRetainedWalRecords + 1; ++step) {
+        const TestRoot next{previous.generation + 1, previous.high_water + 1, previous.high_water + 1, 1};
+        const std::array<TestImage, 1> image{
+            alternating_root_set(fixture.first.original.identity, next, previous)};
+        success(file->commit(fixture.first.original.descriptor(next), image));
+        if (step == paged::kRetainedWalRecords) {
+            require(read_file(log) ==
+                        aligned_redo(redo(fixture.first.original.identity, previous, next, image, 4)),
+                    "deferred prefix bound checkpoints before starting the next record");
+        }
+        previous = next;
+    }
+    success(file->checkpoint());
+    require(read_file(log).empty(), "explicit checkpoint drains the rolled-over prefix");
+    file.reset();
+
+    // A reused predecessor is incompatible with deferred fresh writes. Drain before ordinary arm.
+    file = prepare();
+    success(file->commit(fixture.first.descriptor(), staged));
+    const TestRoot reused{4, fixture.first.target.high_water, fixture.first.original.base.root, 1};
+    const std::array<TestImage, 1> reused_images{
+        alternating_root_set(fixture.first.original.identity, reused, fixture.first.target, {4, 3})};
+    require(file->reusable_root_destination() == fixture.first.original.descriptor(reused).root,
+            "ordinary predecessor reuse remains admitted with a deferred prefix");
+    success(file->commit(fixture.first.original.descriptor(reused), reused_images));
+    require(read_file(log).empty(),
+            "incompatible reused publication drains the prefix before ordinary retirement");
+    file.reset();
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == fixture.first.original.descriptor(reused),
+            "ordinary successor after deferred checkpoint reopens exactly");
+    file.reset();
+
+    write_file(path, base);
+    write_file(log, {});
+    file = take(paged::File::open(path, {.enable_cow_commit = true, .enable_deferred_checkpoint = true}));
+    success(file->commit(fixture.first.descriptor(), staged));
+    constexpr auto frames = paged::kRetainedWalBytes / paged::kPageBytes;
+    const TestRoot large{4, fixture.first.target.high_water + frames,
+                         fixture.first.target.high_water + frames, 1};
+    std::vector<TestImage> many;
+    many.reserve(frames);
+    for (std::size_t step = 1; step < frames; ++step) {
+        many.push_back(
+            page(fixture.first.original.identity, 7, fixture.first.target.high_water + step, 4, {}));
+    }
+    many.push_back(
+        alternating_root_set(fixture.first.original.identity, large, fixture.first.target, {4, 3}));
+    success(file->commit(fixture.first.original.descriptor(large), many));
+    require(read_file(log).empty(), "large fresh COW fallback settles the pending deferred home boundary");
+    file.reset();
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == fixture.first.original.descriptor(large),
+            "large COW successor reopens after draining the deferred prefix");
+}
 
 /// Independently check rollback, sealed repair, exact rejection, quota and ordinary fallback.
 void tail_intent_recovery(const Scratch& scratch) {
@@ -2994,6 +3198,143 @@ struct Injection {
     }
 };
 
+/// Observe real native barriers and verify that interruption leaves every acknowledged generation recoverable.
+void interrupted_deferred_home(const Scratch& scratch) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const DeferredHomeFixture fixture;
+    const auto path = scratch.path("deferred-home-cuts");
+    const auto log = wal_path(path);
+    const auto base = fixture.first.base_main();
+    const auto target = fixture.installed();
+    const auto archive = fixture.archive();
+    const paged::Limits limits{.enable_deferred_checkpoint = true};
+    auto staged = take(paged::StagedPageImages::create(fixture.first.images.size()));
+    success(staged.append(std::span{fixture.first.images}));
+    const auto prepare = [&] {
+        write_file(path, base);
+        write_file(log, {});
+        auto file = take(paged::File::open(path, limits));
+        success(file->commit(fixture.first.descriptor(), staged));
+        return file;
+    };
+
+    struct Trace {
+        const std::filesystem::path& path;
+        const std::filesystem::path& log;
+        std::array<char, 8> order{};
+        std::size_t count = 0;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& state = *static_cast<Trace*>(context);
+            if (event.operation == sync && event.boundary == before &&
+                (event.path == state.path || event.path == state.log)) {
+                if (state.count < state.order.size()) {
+                    state.order[state.count] = event.path == state.path ? 'M' : 'W';
+                }
+                ++state.count;
+            }
+            return {};
+        }
+    };
+
+    auto file = prepare();
+    Trace trace{path, log};
+    fault::Observer trace_observer{&trace, Trace::observe};
+    {
+        const fault::ObserverScope scope(trace_observer);
+        success(file->commit(fixture.descriptor(), fixture.images));
+        require(trace.count == 1 && trace.order.front() == 'W',
+                "deferred acknowledgement synchronizes only its complete redo");
+        expect_pair(path, fixture.provisional(), archive);
+        success(file->checkpoint());
+    }
+    require(trace.count == 4 && std::string_view{trace.order.data(), trace.count} == "WMMW",
+            "deferred multi-generation checkpoint installs both anchors before retirement");
+    std::cout
+        << "V3 deferred checkpoint witness: one WAL sync per fresh append; WMMW for append plus checkpoint\n";
+    file.reset();
+    expect_pair(path, target, {});
+
+    const auto second_offset = static_cast<std::uint64_t>(fixture.first_archive().size());
+    const auto second_home = static_cast<std::uint64_t>(fixture.first.provisional_main().size());
+    const std::array append_cuts{
+        CutPoint{"deferred-header-prefix", true, write, before, second_offset, 1, 23, false},
+        CutPoint{"deferred-wal-sync", true, sync, before, 0, 1, 0, true},
+        CutPoint{"deferred-home-prefix", false, write, before, second_home, 1, 49, true},
+    };
+    for (const auto& cut : append_cuts) {
+        file = prepare();
+        Injection injection{cut, cut.wal ? log : path};
+        fault::Observer observer{&injection, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto outcome = file->commit(fixture.descriptor(), fixture.images);
+            require(injection.fired && !outcome && outcome.error().code == ErrorCode::indeterminate,
+                    "armed deferred successor failure is indeterminate");
+        }
+        file.reset();
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) ==
+                    (cut.recovers_target ? fixture.descriptor() : fixture.first.descriptor()),
+                "interrupted deferred append recovers the complete redo prefix");
+        file.reset();
+        expect_pair(path, cut.recovers_target ? target : fixture.first.target_main(true), {});
+    }
+
+    const std::array checkpoint_cuts{
+        CutPoint{"deferred-first-anchor", false, write, before, kPageBytes, 1, 51, true},
+        CutPoint{"deferred-first-sync", false, sync, before, 0, 1, 0, true},
+        CutPoint{"deferred-second-anchor", false, write, before, 0, 1, 51, true},
+        CutPoint{"deferred-second-sync", false, sync, before, 0, 2, 0, true},
+        CutPoint{"deferred-retire", true, resize, before, 0, 1, 0, true},
+        CutPoint{"deferred-retire-sync", true, sync, before, 0, 1, 0, true},
+    };
+    for (const auto& cut : checkpoint_cuts) {
+        for (const bool retry_in_place : {true, false}) {
+            file = prepare();
+            success(file->commit(fixture.descriptor(), fixture.images));
+            Injection injection{cut, cut.wal ? log : path};
+            fault::Observer observer{&injection, Injection::observe};
+            {
+                const fault::ObserverScope scope(observer);
+                const auto outcome = file->checkpoint();
+                require(injection.fired && !outcome && outcome.error().code == ErrorCode::io &&
+                            take(file->anchor()) == fixture.descriptor(),
+                        "checkpoint failure retains acknowledged logical target and retry authority");
+            }
+            if (retry_in_place) {
+                success(file->checkpoint());
+            } else {
+                file.reset();
+                file = take(paged::File::open(path));
+            }
+            require(take(file->anchor()) == fixture.descriptor(),
+                    "checkpoint retry keeps durable generation");
+            file.reset();
+            expect_pair(path, target, {});
+        }
+    }
+    for (const auto& cut : {CutPoint{"deferred-recovery-home", false, write, before, base.size(), 1, 7, true},
+                            CutPoint{"deferred-recovery-anchor", false, write, before, 0, 1, 45, true},
+                            CutPoint{"deferred-recovery-sync", false, sync, before, 0, 2, 0, true}}) {
+        write_file(path, base);
+        write_file(log, archive);
+        Injection injection{cut, path};
+        fault::Observer observer{&injection, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto reopened = paged::File::open(path);
+            require(injection.fired && !reopened && reopened.error().code == ErrorCode::indeterminate,
+                    "interrupted deferred recovery retains all replay authority");
+        }
+        file = take(paged::File::open(path));
+        require(take(file->anchor()) == fixture.descriptor(), "recovery cut retries the complete prefix");
+        file.reset();
+        expect_pair(path, target, {});
+    }
+}
+
 /// An interrupted private append remains retryable; an interrupted install replays the canonical WAL.
 void interrupted_staged_commit(const Scratch& scratch, const RecoveryFixture& fixture) {
     using enum fault::Boundary;
@@ -3629,8 +3970,8 @@ void interrupted_retained_redo(const Scratch& scratch) {
     const std::array<TestImage, 1> images{alternating_root_set(fixture.identity, fourth, fixture.target)};
     const std::array pages{fixture.successor.front(), images.front()};
     const auto first =
-        aligned_redo(redo(fixture.identity, fixture.base, fixture.target, fixture.successor, true));
-    const auto record = redo(fixture.identity, fixture.target, fourth, images, true);
+        aligned_redo(redo(fixture.identity, fixture.base, fixture.target, fixture.successor, 1));
+    const auto record = redo(fixture.identity, fixture.target, fourth, images, 1);
     const auto start = static_cast<std::uint64_t>(first.size());
     const auto end = start + record.size();
     const auto path = scratch.path("retained-redo-cuts");
@@ -4061,7 +4402,7 @@ void interrupted_cow_intent(const Scratch& scratch) {
     const auto& original = fixture.original;
     success(file->commit(original.descriptor(original.target), original.successor));
     const auto retained =
-        aligned_redo(redo(original.identity, original.base, original.target, original.successor, true));
+        aligned_redo(redo(original.identity, original.base, original.target, original.successor, 1));
     expect_pair(path, original.target_main(false), retained);
     const TestRoot fourth{4, 5, 5, 1};
     const std::array<TestImage, 3> next{
@@ -4490,6 +4831,7 @@ int main() {
         alternating_anchor_recovery(scratch);
         compact_wal_recovery(scratch);
         retained_redo_prefix(scratch);
+        deferred_home_recovery(scratch);
         tail_intent_recovery(scratch);
         cow_intent_recovery(scratch);
         compact_wal_alternating_peer(scratch);
@@ -4505,6 +4847,7 @@ int main() {
         interrupted_native_commit(scratch, fixture);
         interrupted_alternating_commit(scratch);
         interrupted_retained_redo(scratch);
+        interrupted_deferred_home(scratch);
         interrupted_tail_intent(scratch);
         interrupted_cow_intent(scratch);
         interrupted_compact_wal(scratch);

@@ -84,3 +84,21 @@ monotone acknowledged and durable generations, seal authority after complete
 data, and the absence of acknowledgement of a provisional tail. Actual
 record framing, byte checks, interrupted repair and native fault tests
 remain separate refinement obligations.
+
+## Deferred home checkpoint
+
+A fifth finite abstraction covers [deferred home checkpoints](v3-deferred-home-checkpoint.md).
+The model bounds the prefix to three complete generations and the total
+extent to six generations. Its synchronized redo, visible epoch, last
+acknowledgement, synchronized home boundary, original base and two anchor
+slots are separate coordinates. It explores incomplete and complete appends,
+WAL synchronization, home transfer, acknowledgement, both checkpoint anchor
+writes and barriers, and retryable retirement. An interrupted anchor write
+can preserve its prior bytes, tear, or completely persist. A complete
+unsynchronized append can survive or disappear. Recovery of the admitted
+complete prefix resolves the same acknowledged generation or a later complete
+successor. The checker verifies the bounded chain and a surviving exact anchor
+through every modeled cut and requires witnesses for acknowledgement before
+the home barrier, a full prefix and retirement. The actual compact wire,
+short suffix, exact fresh page replay, checkpoint retries and snapshot
+preservation are exercised separately by the native file and SQL fixtures.

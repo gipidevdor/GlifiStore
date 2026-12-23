@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace glifistore::vfs::detail {
 class NativeFile;
@@ -47,6 +48,11 @@ struct WalFrameLocations {
     }
 };
 
+struct DeferredWalRecord {
+    WalHeader header;
+    WalFrameLocations locations;
+};
+
 struct WalScan {
     WalState state;
     std::optional<WalHeader> header;
@@ -54,6 +60,8 @@ struct WalScan {
     std::optional<RootSet> retained_roots{};
     std::optional<RootSet> retained_base_roots{};
     std::optional<std::uint32_t> intent_crc{};
+    // At most kRetainedWalRecords checked records; populated only for deferred home recovery.
+    std::vector<DeferredWalRecord> deferred_records{};
 };
 
 /// Recover a checked positional ID from the reused prefix and complete fresh tail.

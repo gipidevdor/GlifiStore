@@ -737,6 +737,8 @@ void durable_typed_coordinate_segment() {
         take(paged::ColumnSegmentReader::open(short_rows.anchor(), short_descriptor, columns, short_read));
     expect_error(wrong_type.row(short_rows.locator(0)), ErrorCode::corruption,
                  "a group with a valid envelope and mismatched type rejects");
+    expect_error(wrong_type.verify_coordinate_row_storage(short_rows.locator(0)), ErrorCode::corruption,
+                 "clean-group verification cannot retain a mismatched declared type");
     auto forged = std::vector<std::byte>(body.first(50).begin(), body.first(50).end());
     const std::array<std::int64_t, 3> wrong{0, 2, 1};
     const auto bad_block = take(encode_bigint_column_block({wrong, {}}));
@@ -746,8 +748,16 @@ void durable_typed_coordinate_segment() {
     short_rows.pages.at(2) = take(paged::encode_page(header.kind, header.ref, header.identity, forged));
     auto bad_lane =
         take(paged::ColumnSegmentReader::open(short_rows.anchor(), short_descriptor, columns, short_read));
-    expect_error(bad_lane.row(short_rows.locator(0)), ErrorCode::corruption,
+    const auto bad_row = bad_lane.row(short_rows.locator(0));
+    expect_error(bad_row, ErrorCode::corruption,
                  "typed tile validation rejects a malformed later BOOLEAN lane before exposing row zero");
+    auto bad_retained =
+        take(paged::ColumnSegmentReader::open(short_rows.anchor(), short_descriptor, columns, short_read));
+    const auto retained = bad_retained.verify_coordinate_row_storage(short_rows.locator(0));
+    expect_error(retained, ErrorCode::corruption,
+                 "clean-group verification rejects a malformed later BOOLEAN lane");
+    require(retained.error().message == bad_row.error().message,
+            "verification preserves the first reached typed-domain diagnostic");
     expect_error(bad_lane.row_into(short_rows.locator(0), reused), ErrorCode::corruption,
                  "a rejected tile cannot publish its previously decoded row or extent");
     expect_error(paged::ColumnSegmentReader::read_point(short_rows.anchor(), short_descriptor, columns,

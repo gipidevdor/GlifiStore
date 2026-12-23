@@ -16,7 +16,11 @@ authority for the ordinary profile. The implemented
 after fully synchronized home publication. The [bounded exact-hit group commit](v3-bounded-group-commit.md) refinement
 can combine overlapping disjoint row replacements into a single installed
 physical generation. The [metadata-only COW intent](v3-cow-intent.md) can
-transfer that complete fresh target without full-image redo. Acknowledgement
+transfer that complete fresh target without full-image redo. The implemented
+[deferred home checkpoint](v3-deferred-home-checkpoint.md) admits a bounded
+fresh complete-redo chain, acknowledgement after WAL synchronization and
+home transfer, and a later main barrier. It validates and replays all
+admitted complete records before retirement. Acknowledgement
 from WAL before home installation and general multigeneration group
 membership remain separate proposed transitions here.
 

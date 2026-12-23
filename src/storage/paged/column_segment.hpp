@@ -135,6 +135,10 @@ class ColumnSegmentReader {
     /// Validate the complete reached dense BIGINT tile and witness without reconstructing the row.
     [[nodiscard]] Result<void> verify_dense_row_storage(const RowDirectoryEntry& entry);
 
+    /// Validate every reached coordinate tile and the row witness, returning the exact tagged
+    /// catalog cell extent without constructing an owning row.
+    [[nodiscard]] Result<std::size_t> verify_coordinate_row_storage(const RowDirectoryEntry& entry);
+
     /// Require the exact segment, ordinal, RowId and row version before reading a value.
     [[nodiscard]] Result<std::optional<std::int64_t>> value(const RowDirectoryEntry& entry,
                                                             std::size_t column);

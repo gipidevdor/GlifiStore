@@ -247,14 +247,15 @@ template <typename Checksum>
            header.frame_count <= header.target.high_water &&
            header.frame_count >= header.target.high_water - header.base.high_water &&
            valid_compact_geometry(header) &&
-           (header.publication == WalPublication::ordinary || header.retained() ||
+           (header.publication == WalPublication::ordinary || header.retained_prefix() ||
             header.metadata_intent()) &&
-           (!header.retained() ||
+           (!header.retained_prefix() ||
             (header.target.mode == AnchorMode::alternating &&
              header.frame_count <=
                  (kRetainedWalBytes - kWalHeaderBytes - kWalFooterBytes) / kWalFrameBytes)) &&
-           (!header.metadata_intent() ||
-            (header.target.mode == AnchorMode::alternating && header.compact_frame_bytes == 0 &&
+           (!header.metadata_intent() || header.compact_frame_bytes == 0) &&
+           (!(header.metadata_intent() || header.deferred_home()) ||
+            (header.target.mode == AnchorMode::alternating &&
              header.frame_count == header.target.high_water - header.base.high_water &&
              header.target.root.id == header.target.high_water));
 }
@@ -544,9 +545,11 @@ Result<WalHeader> decode_wal_header(std::span<const std::byte> bytes) {
 }
 
 /// Match all known coordinates, discriminators and fixed bytes of a short retained successor header.
-bool matches_retained_wal_prefix(std::span<const std::byte> bytes, const Anchor& base) noexcept {
+bool matches_retained_wal_prefix(std::span<const std::byte> bytes, const Anchor& base,
+                                 WalPublication publication, std::uint64_t maximum_frames) noexcept {
     if (bytes.size() >= kWalHeaderBytes || !valid_anchor(base) ||
-        base.generation == std::numeric_limits<std::uint64_t>::max()) {
+        base.generation == std::numeric_limits<std::uint64_t>::max() ||
+        (publication != WalPublication::retained && publication != WalPublication::deferred_home)) {
         return false;
     }
     WalHeaderImage expected{};
@@ -558,11 +561,12 @@ bool matches_retained_wal_prefix(std::span<const std::byte> bytes, const Anchor&
     put<std::uint64_t, 24>(out, base.generation + 1);
     put<std::uint64_t, 32>(out, base.high_water);
     put_ref<48>(out, base.root);
+    put<std::uint64_t, 72>(out, base.generation + 1);
     put<std::uint64_t, 88>(out, base.identity.low);
     put<std::uint64_t, 96>(out, base.identity.high);
     put<std::uint8_t, 108>(out, std::to_underlying(base.mode));
     put<std::uint8_t, 109>(out, std::to_underlying(AnchorMode::alternating));
-    put<std::uint8_t, 111>(out, 1);
+    put<std::uint8_t, 111>(out, std::to_underlying(publication));
     const auto matches = [&](std::size_t first, std::size_t last) {
         if (bytes.size() <= first) {
             return true;
@@ -570,8 +574,52 @@ bool matches_retained_wal_prefix(std::span<const std::byte> bytes, const Anchor&
         const auto count = std::min(bytes.size(), last) - first;
         return std::ranges::equal(bytes.subspan(first, count), out.subspan(first, count));
     };
-    return matches(0, 40) && matches(48, 64) && matches(88, 104) && matches(108, 110) && matches(111, 112) &&
-           matches(120, 128) &&
+    if (bytes.size() >= 48) {
+        const auto high_water = core::read_le<std::uint64_t>(bytes.subspan<40, 8>());
+        if (high_water < base.high_water || high_water > kMaxPageId) {
+            return false;
+        }
+        constexpr auto retained_frames =
+            (kRetainedWalBytes - kWalHeaderBytes - kWalFooterBytes) / kWalFrameBytes;
+        const auto bound = std::min(maximum_frames, retained_frames);
+        const auto fresh = high_water - base.high_water;
+        if (fresh > bound) {
+            return false;
+        }
+        if (publication == WalPublication::deferred_home) {
+            put<std::uint64_t, 64>(out, high_water);
+            put<std::uint64_t, 80>(out, fresh);
+            if (fresh == 0 || !matches(64, 72) || !matches(80, 88)) {
+                return false;
+            }
+        }
+        if (bytes.size() >= 72) {
+            const auto root_id = core::read_le<std::uint64_t>(bytes.subspan<64, 8>());
+            if (root_id == 0 || root_id > high_water) {
+                return false;
+            }
+        }
+        if (bytes.size() >= 88) {
+            const auto frames = core::read_le<std::uint64_t>(bytes.subspan<80, 8>());
+            if (frames == 0 || frames < fresh || frames > bound || frames > high_water) {
+                return false;
+            }
+            if (bytes.size() > 110 && bytes[110] == std::byte{1}) {
+                if (frames < 2 || frames > kCompactWalMaxFrames) {
+                    return false;
+                }
+                if (bytes.size() >= 120) {
+                    const auto extent = core::read_le<std::uint64_t>(bytes.subspan<112, 8>());
+                    if (extent < frames * kCompactWalFrameHeaderBytes ||
+                        extent > frames * kWalFrameBytes - kCompactWalMinimumSaving) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return matches(0, 40) && matches(48, 64) && matches(72, 80) && matches(88, 104) && matches(108, 110) &&
+           matches(111, 112) && matches(120, 128) &&
            (bytes.size() <= 110 ||
             (bytes[110] == std::byte{} ? matches(112, 120) : bytes[110] == std::byte{1}));
 }

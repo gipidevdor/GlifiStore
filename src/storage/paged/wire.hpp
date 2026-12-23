@@ -159,7 +159,13 @@ struct RootSet {
     [[nodiscard]] bool operator==(const RootSet&) const = default;
 };
 
-enum class WalPublication : std::uint8_t { ordinary = 0, retained = 1, tail_intent = 2, cow_intent = 3 };
+enum class WalPublication : std::uint8_t {
+    ordinary = 0,
+    retained = 1,
+    tail_intent = 2,
+    cow_intent = 3,
+    deferred_home = 4,
+};
 
 struct WalHeader {
     Anchor base;
@@ -170,6 +176,14 @@ struct WalHeader {
 
     [[nodiscard]] bool retained() const noexcept {
         return publication == WalPublication::retained;
+    }
+
+    [[nodiscard]] bool deferred_home() const noexcept {
+        return publication == WalPublication::deferred_home;
+    }
+
+    [[nodiscard]] bool retained_prefix() const noexcept {
+        return retained() || deferred_home();
     }
 
     [[nodiscard]] bool tail_intent() const noexcept {
@@ -218,7 +232,9 @@ compact_wal_frame_extent(std::span<const std::byte, kPageHeaderBytes> page_heade
 [[nodiscard]] Result<WalHeaderImage> encode_wal_header(const WalHeader& header);
 [[nodiscard]] Result<WalHeader> decode_wal_header(std::span<const std::byte> bytes);
 /// Verify the reached fixed bytes of an interrupted next retained header against its exact base.
-[[nodiscard]] bool matches_retained_wal_prefix(std::span<const std::byte> bytes, const Anchor& base) noexcept;
+[[nodiscard]] bool matches_retained_wal_prefix(std::span<const std::byte> bytes, const Anchor& base,
+                                               WalPublication publication = WalPublication::retained,
+                                               std::uint64_t maximum_frames = kMaxWalFrames) noexcept;
 [[nodiscard]] Result<WalFrameImage> encode_wal_frame(std::span<const std::byte> image, const Anchor& target);
 /// Encode the checksum over the current image after admitting its target reference.
 [[nodiscard]] WalFramePrefix encode_prepared_wal_prefix(std::span<const std::byte, kPageBytes> image,

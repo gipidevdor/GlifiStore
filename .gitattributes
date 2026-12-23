@@ -105,3 +105,14 @@ engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/counted-fuzz
 engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/packed-join-probe-static-command.txt -text whitespace=-blank-at-eol
 engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/rank-admission-1m-prior.log -text whitespace=-blank-at-eof
 engineering/evidence/native-v3-checked-rank-reachability-2026-12-23/rank-syntax.log -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-deferred-home-2026-12-23/pair-fuzz-seed/deferred-first -text -diff -whitespace
+engineering/evidence/native-v3-deferred-home-2026-12-23/pair-fuzz-seed/deferred-second -text -diff -whitespace
+engineering/evidence/native-v3-deferred-home-2026-12-23/pair-fuzz-seed/installed-index-degree -text -diff -whitespace
+engineering/evidence/native-v3-deferred-home-2026-12-23/pair-fuzz-seed/installed-index-tag -text -diff -whitespace
+engineering/evidence/native-v3-deferred-home-2026-12-23/pair-fuzz-seed/installed-index-version -text -diff -whitespace
+engineering/evidence/native-v3-deferred-home-2026-12-23/pair-fuzz-seed/installed-pair-reseal -text -diff -whitespace
+engineering/evidence/native-v3-deferred-home-2026-12-23/checked-fuzz-console.log -text whitespace=-blank-at-eof
+engineering/evidence/native-v3-deferred-home-2026-12-23/checked-fuzz-paged_file.log -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-deferred-home-2026-12-23/checked-fuzz-sql_frontend.log -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md -text whitespace=-blank-at-eof
+engineering/evidence/native-v3-deferred-home-2026-12-23/coverage-initial-mapping-rejection.log -text whitespace=-blank-at-eof

@@ -63,6 +63,11 @@ not the mutable on-disk anchor slots. Existing file read guards prohibit
 content access to a RootSet or base Reserve credit. Main I/O uses checked
 positional transfers to disjoint reached bytes; WAL operations use its
 separate retained descriptor. Sync and retirement keep the ordinary order.
+In the admitted [deferred home profile](v3-deferred-home-checkpoint.md),
+the overlapped fresh transfer finishes after the WAL synchronization and
+the new epoch publishes while the checked home anchor is still pending.
+The subsequent checkpoint holds exclusive file authority and synchronizes
+the latest home boundary before retiring the bounded prefix.
 
 The additional admitted reused address is the exact predecessor RootSet
 under the [RootSet retirement](v3-root-set-retirement.md) rule. That rule

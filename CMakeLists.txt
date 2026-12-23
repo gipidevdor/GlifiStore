@@ -296,6 +296,14 @@ if(BUILD_TESTING)
     add_test(NAME paged_incremental_column_groups
         COMMAND glifistore_paged_catalog_writer_tests --incremental-column-groups)
     set_tests_properties(paged_incremental_column_groups PROPERTIES LABELS "quick;storage;concurrency")
+    add_test(NAME paged_incremental_mixed_groups
+        COMMAND glifistore_paged_catalog_writer_tests --incremental-mixed-groups)
+    add_test(NAME paged_incremental_geometry_fallback
+        COMMAND glifistore_paged_catalog_writer_tests --incremental-geometry-fallback)
+    add_test(NAME paged_incremental_nullable_groups
+        COMMAND glifistore_paged_catalog_writer_tests --incremental-nullable-groups)
+    set_tests_properties(paged_incremental_mixed_groups paged_incremental_geometry_fallback
+        paged_incremental_nullable_groups PROPERTIES LABELS "quick;storage;concurrency")
     add_test(NAME paged_counted_directory_rank
         COMMAND glifistore_paged_catalog_writer_tests --counted-directory-rank)
     set_tests_properties(paged_counted_directory_rank PROPERTIES LABELS "quick;storage;concurrency")

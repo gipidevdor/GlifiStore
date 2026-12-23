@@ -52,13 +52,17 @@ predicati e assenze, gli indici secondari/compositi persistenti, il motore
 vettoriale generalizzato, il reclamation incrementale, il consolidamento
 adattivo in background e la qualificazione fisica restano aperti.
 
+## Archivio delle misure
+
+La campagna storica completa è conservata nella [revisione Git immutabile](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/README.md) `44b885394fc28fb303d2b00d9f654b9938e2e2eb`. I dieci file di osservazioni e statistiche sono recuperabili da quel commit. I rapporti, i sorgenti dei probe, i comandi e le evidenze di correttezza rimangono in questo checkout.
+
 ## Campagne accettate
 
 Il manifesto SHA-256 del candidato misurato è
 `da3cdf1ccfbd8d971d18f527feebce987d036712011324c390633d81e0cb7633`.
 La revisione precedente ha manifesto
 `0d889121fa35f063f6f29d9bc1eb5d95a3bfa008d57b98ac7636f09ff819c710`.
-Il [rapporto completo](results.md) conserva i 25 profili di sistema con
+Il [rapporto completo](https://github.com/gipidevdor/GlifiStore/blob/44b885394fc28fb303d2b00d9f654b9938e2e2eb/engineering/evidence/native-v3-group-cow-2026-12-22/results.md) conserva i 25 profili di sistema con
 355 osservazioni e 3.386 statistiche ricalcolate; i quattro controlli
 dedicati aggiungono 240 osservazioni di group commit, 75 bulk COW,
 60 di consolidamento incrementale e 200 di JOIN composte. Tutte le 930
