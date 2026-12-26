@@ -4,49 +4,38 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
-      "evidence_id": "GFS-EVID-NATIVE-V3-ADAPTIVE-GROUP-CENSUS-JOIN-20261223",
-      "directory": "engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23",
+      "evidence_id": "GFS-EVID-NATIVE-V3-GENERATION-CHECKPOINT-20261226",
+      "directory": "engineering/evidence/native-v3-generation-checkpoint-2026-12-26",
       "accepted_source_manifest": "candidate-source-sha256.txt",
       "results": [
         "paired-raw.jsonl.gz",
         "paired-summary.csv",
-        "adaptive-group-raw.jsonl",
-        "adaptive-group-summary.csv",
-        "adaptive-group-ratios.csv",
-        "join-pipeline-raw.jsonl",
-        "join-pipeline-summary.csv",
         "pair-raw.jsonl",
-        "pair-summary.csv",
-        "pair-retained-checkpoint-raw.jsonl",
-        "pair-retained-checkpoint-summary.csv",
-        "dense-reclamation-raw.jsonl",
-        "dense-reclamation-summary.csv",
-        "dense-reclamation-small-raw.jsonl",
-        "dense-reclamation-small-summary.csv",
-        "large-diagnostic-raw.jsonl",
-        "large-diagnostic-summary.csv"
+        "pair-summary.csv"
       ],
-      "accepted_source": "sha256:f1f7b5b0ccaff973bc458acdda2ec828328689e54597be949cbe8123133c1f53"
+      "accepted_source": "sha256:fc0d600945a45f2cfd6536e133caa8b4ecafa8e1bd25c4c246c87a89c6682e44"
     },
     {
-      "evidence_id": "GFS-EVID-NATIVE-V3-SPARSE-PAIR-TYPED-RANGE-20261223",
-      "directory": "engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23",
+      "evidence_id": "GFS-EVID-NATIVE-V3-DENSE-LEAVES-FOLD-RELEASE-20261226",
+      "directory": "engineering/evidence/native-v3-dense-leaves-fold-release-2026-12-26",
       "accepted_source_manifest": "candidate-source-sha256.txt",
       "results": [
-        "paired-raw.jsonl.gz",
-        "paired-summary.csv",
-        "small-checkpoint-raw.jsonl",
-        "small-checkpoint-summary.csv",
+        "bulk-consumption-raw.jsonl",
+        "grouped-join-raw.jsonl",
+        "pair-canonical-raw.jsonl",
         "pair-raw.jsonl",
-        "pair-summary.csv",
         "pair-retained-checkpoint-raw.jsonl",
+        "paired-raw.jsonl.gz",
+        "sparse-release-raw.jsonl",
+        "bulk-consumption-summary.csv",
+        "grouped-join-summary.csv",
+        "pair-canonical-summary.csv",
         "pair-retained-checkpoint-summary.csv",
-        "join-pipeline-raw.jsonl",
-        "join-pipeline-summary.csv",
-        "large-diagnostic-raw.jsonl",
-        "large-diagnostic-summary.csv"
+        "pair-summary.csv",
+        "paired-summary.csv",
+        "sparse-release-summary.csv"
       ],
-      "accepted_source": "sha256:297cc4a108455078b89fb259212ce25342cca2f5e17f910aa25864ab80859a8c"
+      "accepted_source": "sha256:b2c47858800001c14113baaeab484471267455723078d84a5657310186d4fb89"
     }
   ]
 }

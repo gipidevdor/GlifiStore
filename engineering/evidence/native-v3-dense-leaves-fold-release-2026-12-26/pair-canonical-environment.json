@@ -1,0 +1,37 @@
+{
+  "scales": [
+    1000,
+    10000,
+    100000,
+    1000000
+  ],
+  "repeats": 3,
+  "boundary": "canonical",
+  "platform": "macOS-27.3.1-arm64-arm-64bit",
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91\n",
+  "prior_binary_sha256": "e252411684be28b1006454dc69a9f91e8f07dc878b06d54f4134d2ab85edfc2d",
+  "candidate_binary_sha256": "3c31c4ea42764ab5ec71c3fb50fa3a9b451db748722fb7c0d1fb371857bfa1d5",
+  "probe_source_sha256": "ba4f18c35eb619f12cccf37495f9fb42a948c36e3d94122378643e08bd5a9b04",
+  "runner_source_sha256": "2326c714d1f9ccebd8575d08d7626fa1b7b63f6b8beb919b5d13948f4fb0e20b",
+  "build_identity_sha256": "cf3fd50d05d6af2ef68eb6b16bd707748d4268f355281575610d5cff0e554681",
+  "argv": [
+    "/private/var/tmp/glifistore-next-mb3h7tmr/pair_campaign.py",
+    "run",
+    "--prior",
+    "/private/var/tmp/glifistore-next-mb3h7tmr/pair-prior",
+    "--candidate",
+    "/private/var/tmp/glifistore-next-mb3h7tmr/pair-candidate",
+    "--scratch",
+    "/private/var/tmp/glifistore-next-mb3h7tmr",
+    "--output",
+    "/private/var/tmp/glifistore-next-mb3h7tmr/pair-canonical-results",
+    "--boundary",
+    "canonical",
+    "--repeats",
+    "3"
+  ],
+  "prior_linked_libraries": "/private/var/tmp/glifistore-next-mb3h7tmr/pair-prior:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)\n",
+  "candidate_linked_libraries": "/private/var/tmp/glifistore-next-mb3h7tmr/pair-candidate:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)\n",
+  "reference_library_sha256": "71fe46b392955c6149b0b35d8d5008989dc41457c8c7d0091201d11d9a2a0d6b",
+  "reference_header_sha256": "d6c84557261893439b341d2e6c35187ae3ea24fbfd843ad94616f72d89242b8c"
+}
