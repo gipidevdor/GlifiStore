@@ -3418,6 +3418,76 @@ void interrupted_relational_row_window() {
             "transferred, oversized and pending frames preserve every value and successor on reverse replay");
 }
 
+/// A due checkpoint retries under the same owner until a full census and native barrier succeed.
+void scheduled_physical_release(const Scratch& scratch) {
+    const RetiredRootFixture fixture;
+    const auto path = scratch.path("scheduled-sparse-release");
+    const auto original = checkpoint(fixture.identity, fixture.base, fixture.original);
+    write_file(path, original);
+    write_file(wal_path(path), {});
+
+    struct Attempts {
+        std::size_t calls = 0;
+        bool fail = false;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& target = *static_cast<Attempts*>(context);
+            if (event.operation == fault::Operation::punch_hole &&
+                event.boundary == fault::Boundary::before) {
+                ++target.calls;
+                if (target.fail) {
+                    return {fault::Effect::fail_io};
+                }
+            }
+            return {};
+        }
+    } attempts;
+
+    fault::Observer observer{&attempts, Attempts::observe};
+    const fault::ObserverScope scope(observer);
+    for (const auto distance : {std::uint64_t{0}, std::numeric_limits<std::uint64_t>::max()}) {
+        auto file = take(paged::File::open(path, {.checkpoint_release_interval = distance}));
+        success(file->checkpoint());
+        require(attempts.calls == 0, "disabled and below-threshold checkpoints avoid sparse calls");
+    }
+    const paged::Limits limits{.checkpoint_release_interval = fixture.base.generation};
+    auto file = take(paged::File::open(path, limits));
+    {
+        const auto pinned =
+            take(file->pin_page(fixture.descriptor(fixture.base).root, paged::PageKind::root_set));
+        success(file->checkpoint());
+        require(attempts.calls == 0 && std::ranges::equal(pinned.bytes(), fixture.original.back()),
+                "pin defers the due traversal without invalidating the retained page");
+    }
+    attempts.fail = true;
+    const auto interrupted = file->checkpoint();
+    require(!interrupted && interrupted.error().code == ErrorCode::io && attempts.calls == 1,
+            "a failed physical submission remains observable after checkpoint");
+    expect_pair(path, original, {});
+    attempts.fail = false;
+    const auto retry = file->checkpoint();
+    if (!retry && retry.error().code == ErrorCode::unsupported) {
+        expect_pair(path, original, {});
+        return;
+    }
+    success(retry);
+    success(file->checkpoint());
+    require(attempts.calls == 2, "successful retry consumes the due generation exactly once");
+    require(take(file->release_unreachable_space()) == 1 && attempts.calls == 3,
+            "explicit release bypasses the scheduler without recursive admission");
+    success(file->checkpoint());
+    require(attempts.calls == 3, "a completed census leaves the same generation idle");
+    success(file->commit(fixture.descriptor(fixture.target), fixture.successor));
+    success(file->checkpoint());
+    require(attempts.calls == 3 && take(file->anchor()) == fixture.descriptor(fixture.target),
+            "one successor is below the interval of two even on a previously admitted owner");
+    file.reset();
+    file = take(paged::File::open(path, limits));
+    success(file->checkpoint());
+    require(attempts.calls == 4 && take(file->anchor()) == fixture.descriptor(fixture.target),
+            "reopen recomputes from the retained authority even when the range is already sparse");
+}
+
 /// A sparse call can fail around any effective prefix without introducing a private generation.
 void interrupted_physical_release(const Scratch& scratch) {
     const RetiredRootFixture fixture;
@@ -5908,6 +5978,7 @@ int main() {
         interrupted_reclamation(scratch);
         durable_read_gate_admission(scratch);
         interrupted_reclamation_census();
+        scheduled_physical_release(scratch);
         interrupted_physical_release(scratch);
         interrupted_relational_row_window();
 #endif

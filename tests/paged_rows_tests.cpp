@@ -351,6 +351,12 @@ void directory_pages() {
                 leaf.entry(0) == entries[0] && leaf.find(9) == entries[1] && leaf.find(20) == entries[2] &&
                 !leaf.find(19) && !leaf.route(5) && !leaf.entry(3),
             "numeric directory lookups preserve record, tombstone and segment bindings");
+    for (std::size_t slot = 0; slot < entries.size(); ++slot) {
+        require(leaf.entry(slot) == old_leaf.entry(slot),
+                "compact and legacy traversal preserve all checked locator variants");
+    }
+    require(!leaf.entry(std::numeric_limits<std::size_t>::max()),
+            "out-of-range access declines before forming a compact byte offset");
     const auto reject_compact = [&](const auto& malformed, std::string_view message) {
         const auto sealed =
             take(paged::encode_page(paged::PageKind::row_directory, kLeft, kIdentity, malformed));

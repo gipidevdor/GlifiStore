@@ -1391,15 +1391,21 @@ struct DurableTransportPause {
     bool fired = false;
     bool write_started = false;
 
-    /// Pause the writer only after the selected native synchronization completed.
+    bool planning_read = false;
+
+    /// Pause at the first commit-plan read or the selected completed synchronization.
     static fault::Decision observe(void* context, const fault::Event& event) noexcept {
         auto& pause = *static_cast<DurableTransportPause*>(context);
         if (event.path == pause.boundary_path && event.operation == fault::Operation::write &&
             event.boundary == fault::Boundary::before) {
             pause.write_started = true;
         }
-        if (!pause.fired && pause.write_started && event.path == pause.boundary_path &&
-            event.operation == fault::Operation::sync && event.boundary == fault::Boundary::after) {
+        const bool reached = pause.planning_read
+                                 ? !pause.write_started && event.operation == fault::Operation::read &&
+                                       event.boundary == fault::Boundary::before
+                                 : pause.write_started && event.operation == fault::Operation::sync &&
+                                       event.boundary == fault::Boundary::after;
+        if (!pause.fired && event.path == pause.boundary_path && reached) {
             pause.fired = true;
             pause.reached.release();
             pause.resume.acquire();
@@ -1542,9 +1548,10 @@ struct ReadOverlapCase {
     bool consolidated;
     bool wal_boundary;
     bool reject;
+    bool planning_read = false;
 };
 
-/// Witness old-root SQL during actual after-arm transport, then ordinary ack or terminal poison.
+/// Witness old-root SQL during private planning or armed transport, then ordinary ack or terminal poison.
 void run_durable_read_overlap(const glifistore::test::ScratchDirectory& scratch, ReadOverlapCase scenario) {
     using namespace glifistore;
     namespace paged = glifistore::storage::paged;
@@ -1600,6 +1607,7 @@ void run_durable_read_overlap(const glifistore::test::ScratchDirectory& scratch,
         DurableTransportPause pause{scenario.wal_boundary ? std::filesystem::path(path.string() + ".wal")
                                                           : path,
                                     scenario.reject ? fault::Effect::fail_io : fault::Effect::proceed};
+        pause.planning_read = scenario.planning_read;
         std::optional<Result<void>> writer_result;
         std::exception_ptr writer_failure;
         std::exception_ptr reader_failure;
@@ -1608,7 +1616,7 @@ void run_durable_read_overlap(const glifistore::test::ScratchDirectory& scratch,
             try {
                 auto transaction = take(db.begin_transaction());
                 take(transaction.execute("UPDATE facts SET a=20,b=-20 WHERE id=1"));
-                fault::Observer observer{&pause, DurableTransportPause::observe};
+                fault::Observer observer{&pause, DurableTransportPause::observe, scenario.planning_read};
                 const fault::ObserverScope scope(observer);
                 writer_result.emplace(transaction.commit());
             } catch (...) {
@@ -2455,7 +2463,8 @@ int main(int argc, char** argv) {
             row_version_membership_and_tables(scratch);
             point_rebase_work_bound();
             for (const auto scenario :
-                 std::array{ReadOverlapCase{"tail-wal", true, false, true, false},
+                 std::array{ReadOverlapCase{"private-point-plan", true, false, false, false, true},
+                            ReadOverlapCase{"tail-wal", true, false, true, false},
                             ReadOverlapCase{"predecessor-main", false, true, false, false},
                             ReadOverlapCase{"tail-poison", true, true, true, true},
                             ReadOverlapCase{"predecessor-poison", false, false, false, true}}) {

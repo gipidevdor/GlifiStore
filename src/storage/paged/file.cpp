@@ -1234,6 +1234,8 @@ struct File::Impl {
     Anchor current;
     RootSet roots;
     Limits limits;
+    // Writer-owned hint only. Reopen starts at zero and every attempt proves both roots anew.
+    std::uint64_t last_release_generation = 0;
     bool poisoned = false;
     // A checked existing empty sidecar has no write authority until its locked file is synchronized.
     bool pending_empty_wal_sync = false;
@@ -2102,7 +2104,30 @@ Result<RootSet> File::root_set() const {
     return impl_->roots;
 }
 
-Result<void> File::checkpoint() try {
+Result<void> File::checkpoint() {
+    if (auto settled = settle_checkpoint(); !settled) {
+        return settled;
+    }
+    const auto& state = *impl_;
+    const auto interval = state.limits.checkpoint_release_interval;
+    const auto generation = state.current.generation;
+    if (interval == 0 || generation < state.last_release_generation ||
+        generation - state.last_release_generation < interval) {
+        return {};
+    }
+    // Only participant admission can defer the census. Preserve errors from every subsequent step.
+    if (!state.reclamation_participants_clear()) {
+        return {};
+    }
+    auto released = release_ranges(true);
+    if (!released) {
+        return std::unexpected(std::move(released.error()));
+    }
+    return {};
+}
+
+/// Perform only the mandatory redo work, independently of physical maintenance.
+Result<void> File::settle_checkpoint() try {
     auto& state = *impl_;
     if (state.poisoned) {
         return page_error(ErrorCode::indeterminate, "paged file must be reopened");
@@ -2124,7 +2149,11 @@ std::optional<PageRef> File::reusable_root_destination() const noexcept {
 }
 
 /// Admit only the complement of both durable content graphs beneath an empty redo horizon.
-Result<std::size_t> File::release_unreachable_space() try {
+Result<std::size_t> File::release_unreachable_space() {
+    return release_ranges(false);
+}
+
+Result<std::size_t> File::release_ranges(bool checkpoint_settled) try {
     auto& state = *impl_;
     const auto owner = anchor();
     if (!owner) {
@@ -2142,8 +2171,10 @@ Result<std::size_t> File::release_unreachable_space() try {
     if (!state.reclamation_participants_clear()) {
         return page_error(ErrorCode::busy, "paged space release is blocked by an older reader");
     }
-    if (auto settled = checkpoint(); !settled) {
-        return std::unexpected(std::move(settled.error()));
+    if (!checkpoint_settled) {
+        if (auto settled = settle_checkpoint(); !settled) {
+            return std::unexpected(std::move(settled.error()));
+        }
     }
     const auto redo = state.wal.size();
     if (!redo) {
@@ -2243,6 +2274,9 @@ Result<std::size_t> File::release_unreachable_space() try {
         if (auto synced = state.main.sync(); !synced) {
             return std::unexpected(std::move(synced.error()));
         }
+    }
+    if (released) {
+        state.last_release_generation = owner->generation;
     }
     return released;
 } catch (const std::bad_alloc&) {

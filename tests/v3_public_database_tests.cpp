@@ -3059,6 +3059,37 @@ void retained_redo_public_checkpoint(const std::filesystem::path& path) {
     success(memory.checkpoint());
 }
 
+/// An older transaction defers only optional physical work after a durable public checkpoint.
+void scheduled_checkpoint(const std::filesystem::path& path) {
+    const DatabaseOptions options{.enable_deferred_checkpoint = true, .checkpoint_release_interval = 1};
+    const auto memory = take(Database::open(":memory:", options));
+    success(memory.checkpoint());
+    const auto wal = std::filesystem::path(path.string() + ".wal");
+    {
+        const auto db = take(Database::open(path, options));
+        success(db.checkpoint());
+        take(db.execute("CREATE TABLE paced (id BIGINT PRIMARY KEY)"));
+        take(db.execute("INSERT INTO paced VALUES (1)"));
+        {
+            auto pinned = take(db.begin_transaction());
+            take(db.execute("INSERT INTO paced VALUES (2)"));
+            success(db.checkpoint());
+            require(std::filesystem::file_size(wal) == 0 &&
+                        take(pinned.query("SELECT id FROM paced")).rows.size() == 1,
+                    "deferred maintenance allows redo retirement without moving the pinned generation");
+        }
+        const auto attempt = db.checkpoint();
+        if (!attempt) {
+            require(attempt.error().code == ErrorCode::unsupported, "native sparse support is checked");
+        } else {
+            success(db.checkpoint());
+        }
+    }
+    const auto reopened = take(Database::open(path));
+    require(take(reopened.query("SELECT id FROM paced ORDER BY id")).rows.at(1).values.at(0) == Value{2},
+            "both committed rows survive scheduled physical release and reopen");
+}
+
 /// Explicit sparsification preserves SQL data and the logical file under deferred checkpoints.
 void public_unreachable_release(const std::filesystem::path& path) {
     const auto memory = take(Database::open(":memory:"));
@@ -3230,6 +3261,7 @@ int main(int argc, char** argv) try {
     logical_layout_dependencies(scratch.path() / "logical-layout-revisions.gsdb", false);
     logical_layout_dependencies(scratch.path() / "logical-layout-staged.gsdb", true);
     retained_redo_public_checkpoint(scratch.path() / "retained-redo-checkpoint.gsdb");
+    scheduled_checkpoint(scratch.path() / "scheduled-checkpoint.gsdb");
     public_unreachable_release(scratch.path() / "release-unreachable-space.gsdb");
     deferred_home_public_checkpoint(scratch.path() / "deferred-home-checkpoint.gsdb", true);
     deferred_home_public_checkpoint(scratch.path() / "automatic-small-checkpoint.gsdb", false);

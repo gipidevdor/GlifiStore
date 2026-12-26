@@ -249,6 +249,9 @@ struct DatabaseOptions {
     /// Admit existing bounded group publication when prospective compatible writers overlap.
     /// The explicit group preference retains its original admission policy.
     bool enable_automatic_group_commit = true;
+    /// Minimum generation distance between sparse releases on explicit checkpoints.
+    /// Zero disables scheduling. The first interval counts from generation zero on each open.
+    std::uint64_t checkpoint_release_interval = 0;
 };
 
 /// @brief Move-only reader for a completed SQL statement result.
@@ -496,6 +499,8 @@ class Database {
     /// @brief Synchronize any deferred home boundary, retire durable redo and synchronize the WAL.
     /// @return Success or a checked I/O failure; retry is safe for a healthy owner.
     /// Memory databases have no durable redo. A checkpoint creates no SQL generation.
+    /// With checkpoint_release_interval enabled, a pinned reader defers maintenance.
+    /// A sparse maintenance error can follow successful durable redo retirement.
     [[nodiscard]] Result<void> checkpoint() const;
 
     /// @brief Certify unreachable V3 file pages for reuse by later commits.

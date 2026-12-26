@@ -228,8 +228,13 @@ using PagedPublication = concurrency::ImmutablePublication<detail::PagedSqlGener
 /// Keep one durable writer across preparation, optional shared-read transport and publication.
 class PagedWriteAccess {
   public:
-    explicit PagedWriteAccess(detail::DatabaseState& database)
-        : writer_(database.writer_mutex), gate_(database.commit_mutex) {}
+    explicit PagedWriteAccess(detail::DatabaseState& database) : PagedWriteAccess(database, std::defer_lock) {
+        gate_.lock();
+    }
+
+    /// Retain the sole mutator while a checked private plan reads immutable pages.
+    PagedWriteAccess(detail::DatabaseState& database, std::defer_lock_t)
+        : writer_(database.writer_mutex), gate_(database.commit_mutex, std::defer_lock) {}
 
     /// The file may borrow this gate only through its synchronous checked transport.
     [[nodiscard]] std::unique_lock<std::shared_mutex>& gate() noexcept {
@@ -276,20 +281,30 @@ struct PreparedPagedGeneration {
     const auto owner = transaction.database;
     auto& database = *owner;
     if (transaction.paged_working && !transaction.paged_working->empty()) {
-        PagedWriteAccess access(database);
+        PagedWriteAccess access(database, std::defer_lock);
         if (auto healthy = require_healthy_database(&database); !healthy) {
             return healthy;
         }
         const auto& latest = database.file->published_epoch_for_writer();
+        // The writer mutex excludes every file mutation. Exact-owner bounded planning
+        // needs only positional reads and private images, never a shared checkpoint cache.
+        const bool private_plan =
+            transaction.bounded_primary_writes_only && latest == transaction.paged_snapshot;
+        if (!private_plan) {
+            access.gate().lock();
+        }
         const auto* extent = database.paged_catalog_extent ? &*database.paged_catalog_extent : nullptr;
-        auto plan = transaction.paged_working->plan_commit(*latest, transaction.observed_tables, extent,
-                                                           &database.paged_checkpoint,
-                                                           transaction.bounded_primary_writes_only);
+        auto plan = transaction.paged_working->plan_commit(
+            *latest, transaction.observed_tables, extent, private_plan ? nullptr : &database.paged_checkpoint,
+            transaction.bounded_primary_writes_only);
         if (!plan) {
             if (plan.error().code == ErrorCode::conflict) {
                 context.reset();
             }
             return std::unexpected(std::move(plan.error()));
+        }
+        if (private_plan) {
+            access.gate().lock();
         }
         if (auto committed = publish_paged_mutation(database, plan->plan, access); !committed) {
             if (committed.error().code == ErrorCode::indeterminate) {
@@ -1602,7 +1617,8 @@ detail::acquire_executor(detail::DatabaseState& database) {
                    .enable_cow_commit = options.enable_cow_commit,
                    .enable_deferred_checkpoint = options.enable_deferred_checkpoint,
                    .enable_large_cow_commit = options.enable_large_cow_commit,
-                   .enable_small_deferred_commit = options.enable_small_deferred_commit});
+                   .enable_small_deferred_commit = options.enable_small_deferred_commit,
+                   .checkpoint_release_interval = options.checkpoint_release_interval});
         if (!file) {
             return std::unexpected(std::move(file.error()));
         }

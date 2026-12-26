@@ -43,6 +43,9 @@ struct Limits {
     bool enable_large_cow_commit = false;
     /// Automatically select checked bounded checkpoint prefixes for small eligible public writes.
     bool enable_small_deferred_commit = false;
+    /// Minimum generation distance between sparse releases on explicit checkpoints.
+    /// Zero disables scheduling. The first interval counts from generation zero on each open.
+    std::uint64_t checkpoint_release_interval = 0;
     static constexpr std::uint64_t kLargeCowCommitMinFrames = 4096;
 
     /// Use the explicit wider COW preference first; automatic selection never overrides sealed intent.
@@ -239,6 +242,8 @@ class File {
                                       std::unique_lock<std::shared_mutex>* read_gate = nullptr);
 
   private:
+    [[nodiscard]] Result<void> settle_checkpoint();
+    [[nodiscard]] Result<std::size_t> release_ranges(bool checkpoint_settled);
     [[nodiscard]] Result<void> commit_staged(const Anchor& target, const StagedPageImages& images,
                                              std::unique_lock<std::shared_mutex>* read_gate,
                                              StagedPageImages* consuming);

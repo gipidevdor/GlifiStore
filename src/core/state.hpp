@@ -406,7 +406,8 @@ struct DatabaseState {
     // The writer uses the first lane's binding cache only under exclusive file access.
     std::unique_ptr<PagedReadLane[]> paged_reads;
     ResidentOperatorPool relational_rows;
-    // Admission evidence is scoped to the file and exact anchor under commit_mutex.
+    // Writers replace admission evidence only under both locks. Private planning
+    // borrows the exact extent under writer_mutex; private staging uses commit_mutex.
     std::optional<PagedCatalogExtent> paged_catalog_extent;
     // Shared private preparations serialize checkpoint-cache admission. Exclusive
     // file access excludes them and also authorizes commit-side cache access.
