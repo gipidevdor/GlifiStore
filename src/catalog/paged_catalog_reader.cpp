@@ -671,7 +671,7 @@ class TableScan {
     [[nodiscard]] Result<void> walk_directory(paged::PageRef ref, TreeEdge<std::uint64_t> edge,
                                               std::size_t depth,
                                               TreePages<paged::kMaxRowDirectoryHeight>& pages);
-    [[nodiscard]] Result<void> verify_row(const paged::RowDirectoryEntry& entry);
+    [[nodiscard]] Result<void> verify_row(const paged::RowDirectoryEntry& entry, bool checked_bounds);
     template <typename Key>
         requires(std::same_as<Key, Value> || std::same_as<Key, paged::BigintPairKey>)
     [[nodiscard]] Result<void> verify_key(const paged::RowDirectoryEntry& entry, const Key& key);
@@ -811,8 +811,10 @@ class TableScan {
         counts_.counted_directory = false;
     }
     if (node->height() == 0) {
+        const auto checked_bounds =
+            node->covers_table_bounds(previous_row_, table_.row_id_high_water, table_.revision);
         for (std::size_t index = 0; index < node->size(); ++index) {
-            if (auto row = verify_row(*node->entry(index)); !row) {
+            if (auto row = verify_row(*node->entry(index), checked_bounds); !row) {
                 return row;
             }
         }
@@ -838,9 +840,9 @@ class TableScan {
 }
 
 /// Checks the row locator, decodes its values and calls the visitor for a live row.
-[[nodiscard]] Result<void> TableScan::verify_row(const paged::RowDirectoryEntry& entry) {
-    if (entry.row_id <= previous_row_ || entry.row_id > table_.row_id_high_water ||
-        entry.version > table_.revision) {
+[[nodiscard]] Result<void> TableScan::verify_row(const paged::RowDirectoryEntry& entry, bool checked_bounds) {
+    if (!checked_bounds && (entry.row_id <= previous_row_ || entry.row_id > table_.row_id_high_water ||
+                            entry.version > table_.revision)) {
         return corrupt("paged directory row exceeds table identity or revision witnesses");
     }
     previous_row_ = entry.row_id;
@@ -2241,6 +2243,17 @@ struct PagedTableCursor::Impl {
         return {};
     }
 
+    /// Open record scratch only on the first reached row-backed locator.
+    [[nodiscard]] Result<paged::RowRecordImage> read_record(const paged::RowDirectoryEntry& entry,
+                                                            const paged::RowRecordLocation& location) {
+        if (!records) {
+            records = std::make_unique<TableRecordReader>(epoch->anchor().identity, checked_reader,
+                                                          record_reader, file ? &overflow_reader : nullptr,
+                                                          file ? &contiguous_reader : nullptr);
+        }
+        return records->record(entry, location);
+    }
+
     /// Borrow the checked record until the next cursor step.
     [[nodiscard]] Result<std::optional<LocatedRecord>> next_record() {
         auto entry = next_locator();
@@ -2254,12 +2267,7 @@ struct PagedTableCursor::Impl {
         if (!location) {
             return LocatedRecord{std::nullopt, {}, **entry};
         }
-        if (!records) {
-            records = std::make_unique<TableRecordReader>(epoch->anchor().identity, checked_reader,
-                                                          record_reader, file ? &overflow_reader : nullptr,
-                                                          file ? &contiguous_reader : nullptr);
-        }
-        auto image = records->record(**entry, *location);
+        auto image = read_record(**entry, *location);
         if (!image) {
             return std::unexpected(std::move(image.error()));
         }
@@ -2923,6 +2931,17 @@ struct PagedTableCursor::Impl {
                                                 schema().primary_key_columns);
     }
 
+    /// Settle the reached row's diagnostic before any later locator can be charged.
+    [[nodiscard]] static Result<void> require_absence(Result<bool> matches) {
+        if (!matches) {
+            return std::unexpected(std::move(matches.error()));
+        }
+        if (*matches) {
+            return corrupt("paged index omits a matching live row");
+        }
+        return {};
+    }
+
     /// Visit the authoritative directory after a checked index miss. The callback settles each full row.
     template <std::invocable<const LocatedRecord&> Match>
         requires std::same_as<std::invoke_result_t<const Match&, const LocatedRecord&>, Result<bool>>
@@ -2936,22 +2955,19 @@ struct PagedTableCursor::Impl {
                 finish_text_order_observation();
                 return {};
             }
-            auto matches = match(**record);
-            if (!matches) {
-                return std::unexpected(std::move(matches.error()));
-            }
-            if (*matches) {
-                return corrupt("paged index omits a matching live row");
+            if (auto absent = require_absence(match(**record)); !absent) {
+                return absent;
             }
         }
     }
 
-    /// Both fixed-width domains can reuse the complete checked inline BIGINT decoder.
-    template <typename OwningMatch, typename NativeMatch>
-        requires std::same_as<std::invoke_result_t<const OwningMatch&, const Row&>, bool> &&
-                 std::same_as<std::invoke_result_t<const NativeMatch&, std::span<const std::int64_t>>, bool>
+    /// A native row-only cursor checks live key projections inside the authoritative leaf visit.
+    template <std::size_t Keys, typename OwningMatch, typename NativeMatch>
+        requires(Keys == 1 || Keys == 2) &&
+                std::same_as<std::invoke_result_t<const OwningMatch&, const Row&>, bool> &&
+                std::same_as<std::invoke_result_t<const NativeMatch&, std::span<const std::int64_t>>, bool>
     [[nodiscard]] Result<void> verify_absent_bigints(const OwningMatch& owning, const NativeMatch& native,
-                                                     std::span<const std::size_t> projection_ordinals = {}) {
+                                                     const std::array<std::size_t, Keys>& ordinals) {
         const auto decode = [&](const LocatedRecord& record) {
             return decode_record(record).transform([&](Row&& row) { return owning(row); });
         };
@@ -2959,29 +2975,44 @@ struct PagedTableCursor::Impl {
         if (width > paged::kMaxInlineBigintRowColumns || !projected_bigints) {
             return walk_absent(decode);
         }
-        std::array<std::int64_t, paged::kMaxInlineBigintRowColumns> scratch{};
-        const auto values =
-            std::span{scratch}.first(projection_ordinals.empty() ? width : projection_ordinals.size());
-        const auto traverse = [&]<typename Decode>(const Decode& decode_native) {
-            return walk_absent([&](const LocatedRecord& record) -> Result<bool> {
-                if (!record.image || !decode_native(record.image->bytes)) {
-                    return decode(record);
-                }
-                if (auto admitted = admit_checked_extent(width * kCatalogBigintCellBytes); !admitted) {
-                    return std::unexpected(std::move(admitted.error()));
-                }
-                return native(values);
-            });
+        static_assert(paged::kMaxInlineBigintRowColumns <=
+                      std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
+        const auto bytes = width * kCatalogBigintCellBytes;
+        const auto budget = row_budget();
+        std::array<std::int64_t, Keys> values{};
+        const auto inspect = [&](const paged::RowDirectoryEntry& entry, paged::PageRef page,
+                                 const paged::RowRecordImage& image) -> Result<bool> {
+            if (!paged::decode_inline_bigint_projection(image.bytes, width, ordinals, values, budget)) {
+                return decode(LocatedRecord{image, page, entry});
+            }
+            if (auto admitted = admit_checked_extent(bytes); !admitted) {
+                return std::unexpected(std::move(admitted.error()));
+            }
+            return native(values);
         };
-        if (projection_ordinals.empty()) {
-            return traverse([&](std::span<const std::byte> bytes) {
-                return paged::decode_inline_bigint_row(bytes, values, row_budget());
+        if (!file || !table.segment_manifest.is_null()) {
+            return walk_absent([&](const LocatedRecord& record) {
+                return record.image ? inspect(record.entry, record.page, *record.image) : decode(record);
             });
         }
-        return traverse([&](std::span<const std::byte> bytes) {
-            return paged::decode_inline_bigint_projection(bytes, width, projection_ordinals, values,
-                                                          row_budget());
-        });
+        const auto visit = [&](const paged::RowDirectoryEntry& entry) -> Result<void> {
+            // The checked directory skips tombstones and rejects segment references without a manifest.
+            const auto& location = std::get<paged::RowRecordLocation>(entry.location);
+            try {
+                auto image = read_record(entry, location);
+                if (!image) {
+                    return std::unexpected(std::move(image.error()));
+                }
+                return require_absence(inspect(entry, location.page, *image));
+            } catch (const std::bad_alloc&) {
+                // Keep the point operation's diagnostic at the synchronous visitor boundary.
+                return limit("cannot allocate paged table point lookup");
+            }
+        };
+        if (auto visited = directory->visit_all(std::cref(visit)); !visited) {
+            return visited;
+        }
+        return complete_locators();
     }
 
     [[nodiscard]] bool has_checked_pair_construction(const paged::TableDescriptor& expected,
@@ -3171,9 +3202,9 @@ struct PagedTableCursor::Impl {
                 return decode_record(record).transform([&](Row&& row) { return owning(row); });
             });
         }
-        return verify_absent_bigints(owning, [&](std::span<const std::int64_t> values) {
-            return values[*primary_column] == *integer;
-        });
+        return verify_absent_bigints(
+            owning, [&](std::span<const std::int64_t> values) { return values.front() == *integer; },
+            std::array{*primary_column});
     }
 
     /// Borrow an exact checked hit only when both applicable physical allowances cover its read.

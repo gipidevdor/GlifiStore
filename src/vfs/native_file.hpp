@@ -185,6 +185,33 @@ class NativeFile {
 #endif
 
   public:
+    /// Expose only admitted sparse requests to the maintenance fault observer.
+    [[nodiscard]] Result<void> punch_hole(std::uint64_t offset, std::size_t bytes) {
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+        if (auto admitted = backend_.admit_hole(offset, bytes); !admitted) {
+            return admitted;
+        }
+        const auto before = testing::observe(
+            {testing::Operation::punch_hole, testing::Boundary::before, observed_path_, offset, bytes, 0});
+        if (before.effect != testing::Effect::proceed) {
+            assert(before.effect != testing::Effect::write_prefix);
+            return std::unexpected(testing::injected_error(before.effect));
+        }
+#endif
+        if (auto released = backend_.punch_hole(offset, bytes); !released) {
+            return released;
+        }
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+        const auto after = testing::observe(
+            {testing::Operation::punch_hole, testing::Boundary::after, observed_path_, offset, bytes, bytes});
+        if (after.effect != testing::Effect::proceed) {
+            assert(after.effect != testing::Effect::write_prefix);
+            return std::unexpected(testing::injected_error(after.effect));
+        }
+#endif
+        return {};
+    }
+
     /// Expose hook boundaries around native truncation after checking the target extent.
     [[nodiscard]] Result<void> resize(std::uint64_t bytes) {
 #ifdef GLIFISTORE_VFS_FAULT_TESTING

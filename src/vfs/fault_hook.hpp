@@ -18,7 +18,7 @@
 
 namespace glifistore::vfs::detail::testing {
 
-enum class Operation { write, resize, sync, sync_parent, read };
+enum class Operation { write, resize, sync, sync_parent, read, punch_hole };
 enum class Boundary { before, after, partial };
 enum class Effect { proceed, fail_io, fail_no_space, write_prefix, fail_diagnostic_allocation };
 

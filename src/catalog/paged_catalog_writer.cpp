@@ -3729,22 +3729,74 @@ template <typename Read, typename Emit>
         [](PagedWriteRow&& row) { return PagedPrivateRow{row.id, std::move(row.values)}; });
 }
 
+/// Keep the sorted callback's admission and diagnostics shared by both unary leaf writers.
+[[nodiscard]] Result<std::size_t> replacement_key_ordinal(const PagedTableWrite& source, std::size_t sorted) {
+    auto ordinal = source.read_key_ordinal(sorted);
+    if (ordinal && *ordinal >= source.row_count) {
+        return paged::page_error(ErrorCode::corruption, "paged replacement key ordinal exceeds rows");
+    }
+    return ordinal;
+}
+
+/// The completed immutable record pass proves each coordinate by ordinal, including signed endpoints.
+[[nodiscard]] Result<void> write_dense_replacement_leaves(CatalogWriter& writer,
+                                                          paged::PrimaryIndexBinding binding,
+                                                          const PagedTableWrite& source,
+                                                          const PagedDenseTableConstruction& witness,
+                                                          ReplacementIndexFences& level) {
+    assert(source.private_rows && witness.rows == source.row_count && witness.primary == binding.key_column);
+    constexpr auto capacity = paged::kMaxBigintPrimaryIndexLeafEntries;
+    static_assert(capacity <= 4 * (paged::kMaxPrimaryKeyBytes / sizeof(ReplacementIndexEntry)));
+    static_assert(kMaxRows <= std::numeric_limits<std::int64_t>::max());
+    std::vector<paged::BigintPrimaryIndexEntry> entries;
+    entries.reserve(std::min(source.row_count, capacity));
+    const auto flush = [&]() -> Result<void> {
+        auto page = writer.append([&](paged::PageRef ref) {
+            return paged::encode_bigint_primary_index_leaf(ref, writer.identity, binding, entries);
+        });
+        if (!page) {
+            return std::unexpected(std::move(page.error()));
+        }
+        const auto first = entries.front();
+        entries.clear();
+        return level.append({first.key, first.row_id, {}, *page});
+    };
+    std::size_t previous = 0;
+    for (std::size_t sorted = 0; sorted < source.row_count; ++sorted) {
+        const auto ordinal = replacement_key_ordinal(source, sorted);
+        if (!ordinal) {
+            return std::unexpected(ordinal.error());
+        }
+        if (sorted != 0 && *ordinal <= previous) {
+            return paged::page_error(ErrorCode::corruption, "paged replacement keys are not increasing");
+        }
+        // Ordinary packing reaches one more checked entry before emitting a full leaf.
+        if (entries.size() == capacity) {
+            if (auto written = flush(); !written) {
+                return written;
+            }
+        }
+        previous = *ordinal;
+        // Every intermediate was observed in the checked unit-step record pass.
+        entries.push_back(
+            {witness.first_key + static_cast<std::int64_t>(*ordinal), witness.first_row_id + *ordinal});
+    }
+    return flush();
+}
+
 /// Build leaves in checked canonical order, then page the first fence of each group upward.
-[[nodiscard]] Result<paged::PageRef> write_replacement_index(CatalogWriter& writer,
-                                                             paged::PrimaryIndexBinding binding,
-                                                             const PagedTableWrite& source,
-                                                             const ReplacementKeyOverflow& overflow,
-                                                             const PagedTableBuffer* dense_source) {
+[[nodiscard]] Result<paged::PageRef>
+write_replacement_index(CatalogWriter& writer, paged::PrimaryIndexBinding binding,
+                        const PagedTableWrite& source, const ReplacementKeyOverflow& overflow,
+                        const PagedTableBuffer* dense_source,
+                        const std::optional<PagedDenseTableConstruction>& witness) {
     using Entry = ReplacementIndexEntry;
     std::optional<ReplacementIndexFences> level(std::in_place);
     std::optional<Value> previous;
     const auto next_key = [&](std::size_t sorted) -> Result<Entry> {
-        const auto ordinal = source.read_key_ordinal(sorted);
+        const auto ordinal = replacement_key_ordinal(source, sorted);
         if (!ordinal) {
             return std::unexpected(ordinal.error());
-        }
-        if (*ordinal >= source.row_count) {
-            return paged::page_error(ErrorCode::corruption, "paged replacement key ordinal exceeds rows");
         }
         auto row = read_replacement_row(source, dense_source, *ordinal);
         if (!row) {
@@ -3802,9 +3854,11 @@ template <typename Read, typename Emit>
         group.front().child = *page;
         return level->append(std::move(group.front()));
     };
-    if (auto written = pack_replacement_index(binding.key_type, source.row_count, false, next_key, leaf);
-        !written) {
-        return std::unexpected(std::move(written.error()));
+    auto written_leaves =
+        witness ? write_dense_replacement_leaves(writer, binding, source, *witness, *level)
+                : pack_replacement_index(binding.key_type, source.row_count, false, next_key, leaf);
+    if (!written_leaves) {
+        return std::unexpected(std::move(written_leaves.error()));
     }
     previous.reset();
     std::vector<paged::PrimaryIndexChild> children;
@@ -4141,7 +4195,7 @@ write_replacement_table(CatalogWriter& writer, const TableReplacement& replaceme
         auto key_root = write_replacement_index(
             writer,
             {table_id, owner.schema_version, source.columns[column].type, static_cast<std::uint32_t>(column)},
-            source, overflow, dense_source);
+            source, overflow, dense_source, witness);
         if (!key_root) {
             return std::unexpected(std::move(key_root.error()));
         }

@@ -1699,6 +1699,45 @@ template <bool Pair> void checked_same_leaf_census() {
         auto file = take(paged::File::create(path, kDatabase));
         success(file->commit(fixture.anchor, fixture.pages));
         const auto epoch = take(file->pin_root_epoch());
+        // A callback reader keeps the step traversal as an independent control for native leaf visits.
+        const auto missing = key_at(scenario == Scenario::missing ? -30 : -38);
+        const auto compare_miss = [&](detail::PagedTableReadLimits limits) {
+            const auto probe = [&](bool native) -> Result<std::optional<Row>> {
+                auto source =
+                    native ? detail::PagedTableCursor::open(epoch, "same_leaf", *file, limits)
+                           : detail::PagedTableCursor::open(epoch, "same_leaf", fixture.reader(), limits);
+                if (!source) {
+                    return std::unexpected(std::move(source.error()));
+                }
+                if constexpr (Pair) {
+                    return source->find_bigint_pair(missing);
+                } else {
+                    return source->find_primary(missing);
+                }
+            };
+            const auto ordinary = probe(false);
+            const auto candidate = probe(true);
+            require(ordinary.has_value() == candidate.has_value(),
+                    "native and stepped absence agree on the reached admission");
+            if (!ordinary) {
+                require(ordinary.error().code == candidate.error().code &&
+                            ordinary.error().message == candidate.error().message &&
+                            ordinary.error().offset == candidate.error().offset,
+                        "native absence preserves the stepped locator and payload diagnostic");
+            } else {
+                require(!*ordinary && !*candidate,
+                        "a missing gap survives every fully checked record and row charge");
+            }
+        };
+        for (std::uint64_t pages = 0; pages <= 12; ++pages) {
+            compare_miss({.max_page_reads = pages});
+        }
+        for (std::uint64_t visits = 0; visits <= row_count; ++visits) {
+            compare_miss({.max_row_visits = visits});
+        }
+        compare_miss({.row_bytes = columns.size() * paged::kInlineBigintCellBytes - 1});
+        compare_miss({.row_bytes = columns.size() * paged::kInlineBigintCellBytes});
+        fixture.page_reads = 0;
         const auto ordinary = fixture.read();
         const auto maximum_reads = fixture.page_reads;
         for (std::uint64_t budget = 0; budget <= maximum_reads; ++budget) {

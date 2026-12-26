@@ -1266,6 +1266,84 @@ void relative_record_runs(const std::filesystem::path& directory) {
     }
 }
 
+/// Reuse exactly one fully checked dense record sequence across a leaf boundary and its lookahead.
+void dense_leaf_transfer(const std::filesystem::path& directory, StorageMode layout) {
+    constexpr auto leaf = paged::kMaxBigintPrimaryIndexLeafEntries;
+    constexpr auto count = 2 * leaf + 1;
+    const auto first = layout == StorageMode::column
+                           ? std::numeric_limits<std::int64_t>::min()
+                           : std::numeric_limits<std::int64_t>::max() - static_cast<std::int64_t>(count - 1);
+    const auto values = [first](std::size_t ordinal) {
+        return Row{{-7, first + static_cast<std::int64_t>(ordinal)}};
+    };
+    const std::array columns{Column{"payload", SqlType::bigint, false, false},
+                             Column{"id", SqlType::bigint, true, false}};
+    detail::PagedTableBuffer rows(columns.size());
+    for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+        success(rows.append(ordinal + 9, values(ordinal)));
+    }
+    const auto path =
+        directory / (layout == StorageMode::column ? "dense-index-column.gsdb" : "dense-index-row.gsdb");
+    const auto control = path.string() + ".control";
+    detail::PagedTableWrite write{.name = "dense",
+                                  .columns = columns,
+                                  .primary_key_columns = {},
+                                  .storage = layout,
+                                  .row_id_high_water = count + 8,
+                                  .consolidated_rows = layout == StorageMode::column ? count : 0,
+                                  .row_count = count,
+                                  .read = {},
+                                  .read_key_ordinal = {},
+                                  .private_rows = &rows};
+    for (const bool typed : {true, false}) {
+        auto file =
+            take(paged::File::open_or_create(typed ? path : std::filesystem::path(control), kDatabase));
+        const auto base = take(file->pin_root_epoch());
+        if (!typed) {
+            write.private_rows = nullptr;
+            write.read = [&](std::size_t ordinal) -> Result<detail::PagedWriteRow> {
+                return detail::PagedWriteRow{ordinal + 9, values(ordinal)};
+            };
+        }
+        const auto plan = [&] {
+            return detail::plan_paged_table_replacements(*file, *base, std::span{&write, 1});
+        };
+        for (const auto code : {ErrorCode::io, ErrorCode::corruption, ErrorCode::limit}) {
+            std::size_t calls = 0;
+            write.read_key_ordinal = [&](std::size_t sorted) -> Result<std::size_t> {
+                require(calls++ == sorted, "each sorted ordinal is reached once in order");
+                if (sorted == leaf) {
+                    if (code == ErrorCode::io) {
+                        return std::unexpected(Error{code, "lookahead ordinal failed"});
+                    }
+                    return code == ErrorCode::limit ? count : sorted - 1;
+                }
+                return sorted;
+            };
+            auto rejected = plan();
+            rejects(rejected, code == ErrorCode::io ? ErrorCode::io : ErrorCode::corruption,
+                    "an invalid lookahead stops before the next leaf");
+            require(calls == leaf + 1 && take(file->anchor()) == base->anchor(),
+                    "a failed leaf leaves the original generation authoritative");
+            const auto expected = code == ErrorCode::io      ? "lookahead ordinal failed"
+                                  : code == ErrorCode::limit ? "paged replacement key ordinal exceeds rows"
+                                                             : "paged replacement keys are not increasing";
+            require(rejected.error().message == expected, "both leaf routes preserve the first diagnostic");
+        }
+        write.read_key_ordinal = [](std::size_t sorted) -> Result<std::size_t> { return sorted; };
+        const auto accepted = take(plan());
+        require(accepted.constructions().front().has_value() == typed,
+                "only the immutable owner proves density");
+        success(detail::publish_paged_catalog(*file, accepted));
+    }
+    std::ifstream ordinary(control, std::ios::binary);
+    std::ifstream candidate(path, std::ios::binary);
+    require(ordinary.good() && candidate.good() &&
+                std::equal(std::istreambuf_iterator<char>(ordinary), {},
+                           std::istreambuf_iterator<char>(candidate), {}),
+            "typed unary index leaves and fences preserve every canonical byte at signed extremes");
+}
+
 /// A completed dense native construction supplies only its exact registered table extent.
 void checked_dense_construction(const std::filesystem::path& directory, StorageMode layout) {
     constexpr auto count = std::max(std::size_t{480}, paged::kMaxRowDirectoryLeafEntries + 2);
@@ -3055,6 +3133,8 @@ int main(int argc, char** argv) try {
     erase_through_public_sql(scratch.path());
     packed_directory_runs(scratch.path());
     relative_record_runs(scratch.path());
+    dense_leaf_transfer(scratch.path(), StorageMode::row);
+    dense_leaf_transfer(scratch.path(), StorageMode::column);
     checked_dense_construction(scratch.path(), StorageMode::row);
     checked_dense_construction(scratch.path(), StorageMode::column);
     hybrid_segment_and_record_pages(scratch.path());

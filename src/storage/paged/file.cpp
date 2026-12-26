@@ -2123,6 +2123,133 @@ std::optional<PageRef> File::reusable_root_destination() const noexcept {
     return impl_->reusable_root_destination();
 }
 
+/// Admit only the complement of both durable content graphs beneath an empty redo horizon.
+Result<std::size_t> File::release_unreachable_space() try {
+    auto& state = *impl_;
+    const auto owner = anchor();
+    if (!owner) {
+        return std::unexpected(owner.error());
+    }
+    if (owner->generation == 0) {
+        return std::size_t{0};
+    }
+    if (uses_allocation_ledgers(state.roots)) {
+        return page_error(ErrorCode::unsupported, "paged space release excludes allocation ledgers");
+    }
+    if (owner->high_water > kMaxMaintenancePageIds) {
+        return page_error(ErrorCode::limit, "paged space release exceeds the physical census limit");
+    }
+    if (!state.reclamation_participants_clear()) {
+        return page_error(ErrorCode::busy, "paged space release is blocked by an older reader");
+    }
+    if (auto settled = checkpoint(); !settled) {
+        return std::unexpected(std::move(settled.error()));
+    }
+    const auto redo = state.wal.size();
+    if (!redo) {
+        return std::unexpected(redo.error());
+    }
+    const auto physical = state.main.size();
+    if (!physical) {
+        return std::unexpected(physical.error());
+    }
+    const auto expected = main_extent(owner->high_water);
+    if (*redo != 0 || !expected || *physical != *expected) {
+        return page_error(ErrorCode::corruption, "paged stable release extent changed");
+    }
+    const auto anchors = read_anchors(state.main);
+    if (!anchors) {
+        return std::unexpected(anchors.error());
+    }
+    const auto slot = static_cast<std::size_t>(owner->generation % 2);
+    const auto& peer = (*anchors)[1 - slot];
+    if ((*anchors)[slot] != *owner || !peer ||
+        (*peer != *owner &&
+         (!possible_previous_anchor(*owner, *peer) || *peer != previous_anchor(*owner, state.roots)))) {
+        return page_error(ErrorCode::corruption, "paged space release anchor pair differs");
+    }
+    const auto roots = read_main_boundary(state.main, *owner);
+    if (!roots) {
+        return std::unexpected(roots.error());
+    }
+    if (*roots != state.roots) {
+        return page_error(ErrorCode::corruption, "paged space release owner changed");
+    }
+    if (auto checked = verify_reserve_pages(state.main, *owner, credits(*roots)); !checked) {
+        return std::unexpected(std::move(checked.error()));
+    }
+    if (auto checked = verify_previous_root_page(state.main, *owner, *roots); !checked) {
+        return std::unexpected(std::move(checked.error()));
+    }
+    auto census = ReclamationCensus::create(owner->high_water);
+    if (!census) {
+        return std::unexpected(std::move(census.error()));
+    }
+    const auto protect = [&](const Anchor& active, const RootSet& boundary) -> Result<void> {
+        if (uses_allocation_ledgers(boundary)) {
+            return page_error(ErrorCode::unsupported, "paged space release excludes historical ledgers");
+        }
+        // Predecessor credits can now be checked successor images. Preserve the addresses
+        // without granting either reuse authority or a right to read their old preimages.
+        for (const auto ref : {active.root, boundary.previous_root}) {
+            if (!ref.is_null()) {
+                if (auto marked = census->mark(ref.id); !marked) {
+                    return marked;
+                }
+            }
+        }
+        for (const auto id : credits(boundary)) {
+            if (auto marked = census->mark(id); !marked) {
+                return marked;
+            }
+        }
+        if (boundary.catalog.is_null()) {
+            return {};
+        }
+        return inspect_content(state.main, active, boundary,
+                               [&](std::uint64_t id) { return census->mark(id); });
+    };
+    if (auto checked = protect(*owner, *roots); !checked) {
+        return std::unexpected(std::move(checked.error()));
+    }
+    if (*peer != *owner) {
+        const auto historical = read_main_boundary(state.main, *peer);
+        if (!historical) {
+            return std::unexpected(historical.error());
+        }
+        if (auto checked = protect(*peer, *historical); !checked) {
+            return std::unexpected(std::move(checked.error()));
+        }
+    }
+    bool detached = false;
+    const auto released =
+        census->visit_absent_runs([&](std::uint64_t first, std::uint64_t pages) -> Result<void> {
+            const auto offset = page_offset(first);
+            if (!offset) {
+                return std::unexpected(offset.error());
+            }
+            if (*offset > *physical || pages > (*physical - *offset) / kPageBytes) {
+                return page_error(ErrorCode::corruption, "paged absent range exceeds owned extent");
+            }
+            if (!detached) {
+                state.cache_index.clear();
+                state.cache.clear();
+                state.reachability_cache = {};
+                detached = true;
+            }
+            return state.main.punch_hole(*offset, static_cast<std::size_t>(pages) * kPageBytes);
+        });
+    if (released && *released != 0) {
+        if (auto synced = state.main.sync(); !synced) {
+            return std::unexpected(std::move(synced.error()));
+        }
+    }
+    return released;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
+}
+
 Result<std::size_t> File::reclaim_pages() try {
     auto& state = *impl_;
     const auto base = anchor();

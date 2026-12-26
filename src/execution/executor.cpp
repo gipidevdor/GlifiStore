@@ -71,6 +71,11 @@ struct ExecutionFailure {
     throw ExecutionFailure{Error{code, std::move(message)}};
 }
 
+/// The same diagnostic covers ordinary visits and checked grouping replay.
+[[noreturn]] void reject_execution_work() {
+    fail("statement exceeds 10 million execution steps", ErrorCode::limit);
+}
+
 enum class Type {
     null,
     integer,
@@ -1379,6 +1384,7 @@ class PagedJoinRows {
         struct Bucket {
             std::int64_t key = 0;
             GroupSumProof proof;
+            std::uint64_t representative_pair = 0;
         };
 
         PairFoldColumns columns;
@@ -1410,7 +1416,8 @@ class PagedJoinRows {
             return true;
         }
 
-        [[nodiscard]] bool append(std::size_t ordinal, std::size_t right, std::int64_t cell) noexcept {
+        [[nodiscard]] bool append(std::size_t ordinal, std::size_t right, std::int64_t cell,
+                                  std::uint64_t pair) noexcept {
             if (right >= by_right.size() || !by_right[right]) {
                 return false;
             }
@@ -1420,6 +1427,7 @@ class PagedJoinRows {
                 assert(representatives < groups);
                 insertion_order[representatives++] = group;
                 proof.representative = ordinal;
+                buckets[group].representative_pair = pair;
             } else {
                 assert(representatives != 0 && count < kMaxQueryRows);
                 ++repeats[representatives - 1][group];
@@ -1435,10 +1443,25 @@ class PagedJoinRows {
             return true;
         }
 
+        [[nodiscard]] std::optional<std::uint64_t> representative_pair(std::size_t ordinal) const noexcept {
+            for (const auto& bucket : std::span{buckets}.first(groups)) {
+                if (bucket.proof.count != 0 && bucket.proof.representative == ordinal) {
+                    return bucket.representative_pair;
+                }
+            }
+            return std::nullopt;
+        }
+
+        enum class Replay { optional, required };
+
         /// Recreate the qualified native map topology only at representative insertions.
-        [[nodiscard]] std::optional<TerminalGroupOrder> ordered_groups(std::size_t budget) const try {
+        [[nodiscard]] std::optional<TerminalGroupOrder> ordered_groups(std::size_t budget,
+                                                                       Replay mode) const {
             TerminalGroupOrder result;
             const auto less = [&](std::int64_t left, std::int64_t right) {
+                if (mode == Replay::required && result.work == budget) {
+                    reject_execution_work();
+                }
                 ++result.work;
                 return left < right;
             };
@@ -1463,8 +1486,13 @@ class PagedJoinRows {
                     const auto* proof = order[existing.key];
                     const auto debit = result.work - before;
                     if (proof != &existing.proof || debit == 0 || result.work > budget ||
-                        visits - 1 > (budget - result.work) / debit ||
                         visits > proof->count - accounted[repeated]) {
+                        return std::nullopt;
+                    }
+                    if (visits - 1 > (budget - result.work) / debit) {
+                        if (mode == Replay::required) {
+                            reject_execution_work();
+                        }
                         return std::nullopt;
                     }
                     result.work += (visits - 1) * debit;
@@ -1480,9 +1508,6 @@ class PagedJoinRows {
                 result.groups[result.size++] = entry.second;
             }
             return result;
-        } catch (const std::bad_alloc&) {
-
-            return std::nullopt;
         }
     };
 
@@ -1492,7 +1517,8 @@ class PagedJoinRows {
         // The coordinate pages retire before either exclusively owned child.
         std::unique_ptr<PagedJoinRows> owned_left;
         std::unique_ptr<PagedJoinRows> owned_right;
-        PagedSqlCells coordinates;
+        // A complete terminal dense fold needs only its first pair for each distinct key.
+        std::optional<PagedSqlCells> coordinates;
         std::size_t depth;
         std::size_t count = 0;
         mutable std::optional<std::size_t> cached_row{};
@@ -1573,16 +1599,25 @@ class PagedJoinRows {
         assert(!override_ && !borrowed_small_ && offsets_ && size() == 0 && !point_source_ && !primary_ &&
                row_limit <= max_rows_);
         assert(prefers_pairs(left, right, false) && width_ == left.width_ + right.width_);
-        if (auto coordinates = PagedSqlCells::open(row_limit)) {
-            pairs_.emplace(PairedRows{&left,
-                                      &right,
-                                      {},
-                                      {},
-                                      std::move(*coordinates),
-                                      1 + std::max(pair_depth(left), pair_depth(right))});
-            if (fold && right.size() <= PairFold::kMaxRightRows) {
-                pairs_->fold.emplace(PairFold{*fold});
+        const bool bounded_fold = fold && right.size() <= PairFold::kMaxRightRows;
+        const bool representatives_only =
+            bounded_fold && left.stores_dense_rows() && right.stores_dense_rows();
+        std::optional<PagedSqlCells> coordinates;
+        if (!representatives_only) {
+            auto opened = PagedSqlCells::open(row_limit);
+            if (!opened) {
+                return;
             }
+            coordinates.emplace(std::move(*opened));
+        }
+        pairs_.emplace(PairedRows{&left,
+                                  &right,
+                                  {},
+                                  {},
+                                  std::move(coordinates),
+                                  1 + std::max(pair_depth(left), pair_depth(right))});
+        if (bounded_fold) {
+            pairs_->fold.emplace(PairFold{*fold});
         }
     }
 
@@ -1600,8 +1635,11 @@ class PagedJoinRows {
     }
 
     /// Record only keys already checked by the signed resident matcher.
-    void record_fold_key(std::size_t right, std::int64_t key) noexcept {
+    void record_fold_key(std::size_t right, std::int64_t key) {
         if (pairs_ && pairs_->fold && !pairs_->fold->record_key(right, key)) {
+            if (!pairs_->coordinates) {
+                fail("private JOIN fold key differs from its operand", ErrorCode::corruption);
+            }
             pairs_->fold.reset();
         }
     }
@@ -1613,10 +1651,27 @@ class PagedJoinRows {
 
     [[nodiscard]] std::optional<TerminalGroupOrder> terminal_group_order(std::size_t column,
                                                                          std::size_t budget) const {
+        if (pairs_ && !pairs_->coordinates) {
+            if (!has_terminal_fold(column)) {
+                fail("private JOIN fold differs from its completed stage", ErrorCode::corruption);
+            }
+            // No member replay remains. Settle a failing comparison prefix before any later
+            // map allocation, and let mandatory allocation errors reach the statement boundary.
+            auto order = pairs_->fold->ordered_groups(budget, PairFold::Replay::required);
+            if (!order) {
+                fail("private JOIN fold differs from its group order", ErrorCode::corruption);
+            }
+            return order;
+        }
         if (!platform::has_qualified_comparison_work() || !has_terminal_fold(column)) {
             return std::nullopt;
         }
-        return pairs_->fold->ordered_groups(budget);
+        try {
+            return pairs_->fold->ordered_groups(budget, PairFold::Replay::optional);
+        } catch (const std::bad_alloc&) {
+            // The optional fold retains all member coordinates for ordinary grouping.
+            return std::nullopt;
+        }
     }
 
     /// Called only after the completed matcher and ordinary group collection.
@@ -1640,14 +1695,19 @@ class PagedJoinRows {
             fail("private JOIN pair exceeds its source extent", ErrorCode::corruption);
         }
         const auto encoded = (std::uint64_t{left} << kPairFieldBits) | std::uint64_t{right};
-        if (auto added = pairs_->coordinates.write(pairs_->count, static_cast<std::int64_t>(encoded));
-            !added) {
-            throw ExecutionFailure{std::move(added.error())};
+        if (pairs_->coordinates) {
+            if (auto added = pairs_->coordinates->write(pairs_->count, static_cast<std::int64_t>(encoded));
+                !added) {
+                throw ExecutionFailure{std::move(added.error())};
+            }
         }
         const auto ordinal = pairs_->count++;
         if (auto& fold = pairs_->fold) {
             const auto cell = pairs_->left->cached_bigint(left, fold->columns.sum);
-            if (!cell || !fold->append(ordinal, right, *cell)) {
+            if (!cell || !fold->append(ordinal, right, *cell, encoded)) {
+                if (!pairs_->coordinates) {
+                    fail("private JOIN fold differs from its emitted pair", ErrorCode::corruption);
+                }
                 fold.reset();
             }
         }
@@ -2013,8 +2073,17 @@ class PagedJoinRows {
     [[nodiscard]] std::pair<std::size_t, std::size_t> pair_at(std::size_t ordinal) const {
         assert(pairs_ && ordinal < pairs_->count);
         if (pairs_->cached_row != ordinal) {
-            const auto encoded =
-                static_cast<std::uint64_t>(checked_result(pairs_->coordinates.read(ordinal)));
+            std::uint64_t encoded = 0;
+            if (pairs_->coordinates) {
+                encoded = static_cast<std::uint64_t>(checked_result(pairs_->coordinates->read(ordinal)));
+            } else {
+                assert(pairs_->fold);
+                const auto representative = pairs_->fold->representative_pair(ordinal);
+                if (!representative) {
+                    fail("private JOIN fold omits its representative", ErrorCode::corruption);
+                }
+                encoded = *representative;
+            }
             const auto left = static_cast<std::size_t>(encoded >> kPairFieldBits);
             const auto right = static_cast<std::size_t>(encoded & kPairFieldMask);
             if (left >= pairs_->left->size() || right >= pairs_->right->size()) {
@@ -2878,7 +2947,7 @@ struct Evaluation {
 /// Reject a charge before subtracting so the remaining work cannot underflow.
 void consume_work(std::size_t& budget, std::size_t units) {
     if (units > budget) {
-        fail("statement exceeds 10 million execution steps", ErrorCode::limit);
+        reject_execution_work();
     }
     budget -= units;
 }

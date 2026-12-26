@@ -278,6 +278,37 @@ class DarwinFile {
         return {};
     }
 
+    /// Validate an exact sparse interval before exposing it to hooks or to the filesystem.
+    [[nodiscard]] Result<void> admit_hole(std::uint64_t offset, std::size_t bytes) const {
+        if (auto admitted = admit_transfer(offset, bytes); !admitted) {
+            return admitted;
+        }
+        if (bytes == 0) {
+            return failure_with_optional_text(ErrorCode::invalid_argument, "empty sparse file range");
+        }
+        return {};
+    }
+
+    /// Deallocate one independently admitted absent extent on the owned descriptor.
+    [[nodiscard]] Result<void> punch_hole(std::uint64_t offset, std::size_t bytes) {
+        if (auto admitted = admit_hole(offset, bytes); !admitted) {
+            return admitted;
+        }
+        fpunchhole_t range{};
+        range.fp_offset = static_cast<off_t>(offset);
+        range.fp_length = static_cast<off_t>(bytes);
+        while (::fcntl(descriptor_, F_PUNCHHOLE, &range) == -1) {
+            const int native_code = errno;
+            if (native_code == ENOTSUP || native_code == ENOTTY) {
+                return failure_with_optional_text(ErrorCode::unsupported, "sparse deallocation unavailable");
+            }
+            if (native_code != EINTR) {
+                return native_io_failure("deallocate unreachable file range", native_code);
+            }
+        }
+        return {};
+    }
+
     /// Validate the target extent before requesting a checked truncate.
     [[nodiscard]] Result<void> resize(std::uint64_t bytes) {
         if (auto admitted = admit_resize(bytes); !admitted) {

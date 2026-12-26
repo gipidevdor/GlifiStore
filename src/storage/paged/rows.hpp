@@ -162,6 +162,14 @@ class RowDirectoryView {
 
     [[nodiscard]] std::uint64_t minimum() const noexcept;
     [[nodiscard]] std::uint64_t maximum_fence() const noexcept;
+
+    /// A checked leaf orders every RowId and bounds every slot's version by its page birth.
+    [[nodiscard]] bool covers_table_bounds(std::uint64_t previous, std::uint64_t high_water,
+                                           std::uint64_t revision) const noexcept {
+        return height_ == 0 && ref_.birth <= revision && minimum() > previous &&
+               maximum_fence() <= high_water;
+    }
+
     [[nodiscard]] std::optional<RowDirectoryEntry> entry(std::size_t position) const noexcept;
     [[nodiscard]] std::optional<RowDirectoryEntry> find(std::uint64_t row_id) const noexcept;
     [[nodiscard]] std::optional<RowDirectoryChild> child(std::size_t position) const noexcept;

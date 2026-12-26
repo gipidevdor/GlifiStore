@@ -505,6 +505,13 @@ class Database {
     /// Reclamation preserves the main file extent and the logical catalog.
     [[nodiscard]] Result<std::size_t> reclaim_pages() const;
 
+    /// @brief Request sparse deallocation of unreachable V3 file ranges after checkpoint.
+    /// @return Submitted page count, including existing holes, or a checked failure. Retained
+    /// older readers can return busy. Memory owners and unsupported filesystems return unsupported.
+    /// The logical extent, generation and reuse permissions are preserved. A native failure may
+    /// leave part of the unreachable storage deallocated. Retry performs a fresh proof.
+    [[nodiscard]] Result<std::size_t> release_unreachable_space() const;
+
   private:
     /// Share the database state created by the checked open factory.
     explicit Database(std::shared_ptr<detail::DatabaseState> state) : state_(std::move(state)) {}

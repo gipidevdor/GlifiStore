@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -32,6 +33,10 @@ class ReclamationCensus {
     /// Fill the prefix of destinations with the lowest absent and unprotected IDs.
     [[nodiscard]] Result<std::size_t> select(PageRef root, const RootSet& roots,
                                              std::span<std::uint64_t> destinations) const;
+
+    /// Submit each maximal absent run in order after the caller marks all protected roles.
+    using VisitAbsent = std::function<Result<void>(std::uint64_t first, std::uint64_t count)>;
+    [[nodiscard]] Result<std::size_t> visit_absent_runs(const VisitAbsent& visit) const;
 
   private:
     static constexpr std::size_t kBandCount = 16;

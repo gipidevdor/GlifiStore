@@ -40,6 +40,8 @@ struct RowDirectoryCursor::Impl {
         std::optional<RowDirectoryView> node;
         std::optional<std::uint64_t> upper;
         std::size_t next_slot = 0;
+        PageRef checked_record{};
+        bool checked_bounds = false;
     };
 
     Impl(std::shared_ptr<const RootEpoch> root_epoch, const TableDescriptor& descriptor,
@@ -97,6 +99,9 @@ struct RowDirectoryCursor::Impl {
         frame.node = *node;
         frame.upper = edge.upper;
         frame.next_slot = 0;
+        frame.checked_record = {};
+        frame.checked_bounds =
+            node->covers_table_bounds(previous_row, table.row_id_high_water, table.revision);
         ++depth;
         return {};
     }
@@ -138,8 +143,9 @@ struct RowDirectoryCursor::Impl {
         }
         --limits.max_row_visits;
         const auto entry = frame.node->entry(frame.next_slot++);
-        if (!entry || entry->row_id <= previous_row || entry->row_id > table.row_id_high_water ||
-            entry->version > table.revision) {
+        if (!entry || (!frame.checked_bounds &&
+                       (entry->row_id <= previous_row || entry->row_id > table.row_id_high_water ||
+                        entry->version > table.revision))) {
             return failure_with_optional_text(ErrorCode::corruption,
                                               "paged cursor row escapes its table identity or revision");
         }
@@ -148,9 +154,14 @@ struct RowDirectoryCursor::Impl {
             return std::nullopt;
         }
         if (const auto* record = std::get_if<RowRecordLocation>(&entry->location)) {
-            if (!content_page(*epoch, record->page) || on_path(record->page)) {
-                return failure_with_optional_text(
-                    ErrorCode::corruption, "paged cursor record reference escapes its checkpoint or path");
+            // The content range, credits and directory path remain immutable inside this leaf.
+            if (record->page != frame.checked_record) {
+                if (!content_page(*epoch, record->page) || on_path(record->page)) {
+                    return failure_with_optional_text(
+                        ErrorCode::corruption,
+                        "paged cursor record reference escapes its checkpoint or path");
+                }
+                frame.checked_record = record->page;
             }
         } else if (table.segment_manifest.is_null()) {
             return failure_with_optional_text(ErrorCode::corruption,

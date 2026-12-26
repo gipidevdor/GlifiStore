@@ -2221,6 +2221,24 @@ Result<void> Database::checkpoint() const {
     return retired;
 }
 
+Result<std::size_t> Database::release_unreachable_space() const {
+    if (auto healthy = require_healthy_database(state_.get()); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    PagedWriteAccess access(*state_);
+    if (auto healthy = require_healthy_database(state_.get()); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    if (!state_->paged_sql) {
+        return detail::failure_with_optional_text(ErrorCode::unsupported, "space release needs a V3 file");
+    }
+    auto released = state_->file->release_unreachable_space();
+    if (!released && released.error().code == ErrorCode::indeterminate) {
+        state_->poisoned.store(true, std::memory_order_release);
+    }
+    return released;
+}
+
 Result<std::size_t> Database::reclaim_pages() const try {
     if (auto healthy = require_healthy_database(state_.get()); !healthy) {
         return std::unexpected(std::move(healthy.error()));

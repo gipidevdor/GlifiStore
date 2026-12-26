@@ -173,6 +173,8 @@ class File {
     [[nodiscard]] Result<void> checkpoint();
     /// Return the next RootSet reference when the retired address is currently eligible.
     [[nodiscard]] std::optional<PageRef> reusable_root_destination() const noexcept;
+    /// Settle checkpoints and deallocate absent physical ranges under exclusive maintenance authority.
+    [[nodiscard]] Result<std::size_t> release_unreachable_space();
     /// Certify currently unreachable addresses and publish them as durable Reserve credits.
     [[nodiscard]] Result<std::size_t> reclaim_pages();
     /// Acquire this file's current immutable root and activate bounded epoch ownership.

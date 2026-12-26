@@ -3059,6 +3059,43 @@ void retained_redo_public_checkpoint(const std::filesystem::path& path) {
     success(memory.checkpoint());
 }
 
+/// Explicit sparsification preserves SQL data and the logical file under deferred checkpoints.
+void public_unreachable_release(const std::filesystem::path& path) {
+    const auto memory = take(Database::open(":memory:"));
+    reject(memory.release_unreachable_space(), ErrorCode::unsupported,
+           "a memory owner has no physical ranges");
+    const auto wal = std::filesystem::path(path.string() + ".wal");
+    const auto query = "SELECT id,amount FROM retained ORDER BY id";
+    {
+        const auto db = take(Database::open(path, {.enable_deferred_checkpoint = true}));
+        require(take(db.release_unreachable_space()) == 0, "empty file has no eligible sparse coordinates");
+        take(db.execute("CREATE TABLE retained (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
+        take(db.execute("INSERT INTO retained VALUES (1, 10), (2, 20)"));
+        {
+            auto pinned = take(db.begin_transaction());
+            take(db.execute("UPDATE retained SET amount = amount + 1 WHERE id = 1"));
+            reject(db.release_unreachable_space(), ErrorCode::busy,
+                   "older reader blocks sparse deallocation");
+            require(take(pinned.query(query)).rows.at(0).values.at(1) == Value{10},
+                    "blocked release preserves the exact old generation");
+        }
+        take(db.execute("UPDATE retained SET amount = amount + 1 WHERE id = 1"));
+        const auto extent = std::filesystem::file_size(path);
+        const auto released = db.release_unreachable_space();
+        require((released && *released != 0) ||
+                    (!released && released.error().code == ErrorCode::unsupported),
+                "checked maintenance accepts the eligible physical extent or reports native unavailability");
+        require(std::filesystem::file_size(path) == extent && std::filesystem::file_size(wal) == 0 &&
+                    take(db.query(query)).rows.at(0).values.at(1) == Value{12},
+                "public physical maintenance settles deferred publication and preserves logical values");
+    }
+    const auto db = take(Database::open(path));
+    const auto result = take(db.query(query));
+    require(result.rows.size() == 2 && result.rows.at(0).values == std::vector<Value>{Value{1}, Value{12}} &&
+                result.rows.at(1).values == std::vector<Value>{Value{2}, Value{20}},
+            "reopen checks every durable row after explicit sparse deallocation");
+}
+
 /// A durable SQL commit can expose its new snapshot before its physical anchor checkpoint.
 void deferred_home_public_checkpoint(const std::filesystem::path& path, bool explicit_profile) {
     const auto wal = std::filesystem::path(path.string() + ".wal");
@@ -3193,6 +3230,7 @@ int main(int argc, char** argv) try {
     logical_layout_dependencies(scratch.path() / "logical-layout-revisions.gsdb", false);
     logical_layout_dependencies(scratch.path() / "logical-layout-staged.gsdb", true);
     retained_redo_public_checkpoint(scratch.path() / "retained-redo-checkpoint.gsdb");
+    public_unreachable_release(scratch.path() / "release-unreachable-space.gsdb");
     deferred_home_public_checkpoint(scratch.path() / "deferred-home-checkpoint.gsdb", true);
     deferred_home_public_checkpoint(scratch.path() / "automatic-small-checkpoint.gsdb", false);
     automatic_mixed_deferred_prefix(scratch.path() / "automatic-mixed-checkpoint.gsdb");

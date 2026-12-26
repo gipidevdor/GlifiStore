@@ -3230,6 +3230,14 @@ void cached_grouping_comparison_budget(const Scratch& scratch) {
     require(!rejected && rejected.error().code == ErrorCode::limit &&
                 rejected.error().message == "statement exceeds 10 million execution steps",
             "one extra group projection exceeds the independently charged multi-topology budget");
+
+    // The full logical intermediate cap still governs a terminal fold with only one matched key.
+    take(
+        reopened.execute("INSERT INTO charged_dimension VALUES (0),(0),(0),(0),(0),(0),(0),(0),(0),(0),(0)"));
+    const auto crowded = reopened.query("SELECT d.id, COUNT(*), SUM(g.payload)" + std::string(suffix));
+    require(!crowded && crowded.error().code == ErrorCode::limit &&
+                crowded.error().message == "JOIN intermediate exceeds row or cell limit",
+            "the terminal fold retains complete pair admission before grouping");
 }
 
 /// Checks dense group counts across cache slots, incomplete calibration and signed bounds.
@@ -8878,6 +8886,9 @@ void paged_join_parity(const Scratch& scratch) {
         take(database.execute("CREATE TABLE paged_copies (k BIGINT NOT NULL, position BIGINT NOT NULL)"));
         take(database.execute("INSERT INTO paged_copies VALUES "
                               "(1,-16),(1,-15),(1,-14),(1,-13),(1,-12),(1,-11),(1,-10),(1,-9),(0,0),(4,16)"));
+        take(database.execute("CREATE TABLE paged_fold_keys (k BIGINT NOT NULL)"));
+        take(database.execute("INSERT INTO paged_fold_keys VALUES (1),(1),(1),(1),(1),(1),(1),(1),"
+                              "(1),(1),(1),(1),(0),(4),(-9223372036854775808),(9223372036854775807)"));
         take(database.execute("CREATE TABLE paged_fold_left (k BIGINT NOT NULL,n BIGINT NOT NULL,"
                               "other BIGINT NOT NULL)"));
         seed_paged_operator_rows(
@@ -9012,6 +9023,24 @@ void paged_join_parity(const Scratch& scratch) {
                   "JOIN paged_copies d ON a.qty=d.k GROUP BY d.position ORDER BY d.position");
     verify(paged, "SELECT d.k,COUNT(*),SUM(a.id),SUM(a.id) FROM paged_product a "
                   "JOIN paged_copies d ON a.qty=d.k GROUP BY d.k ORDER BY d.k");
+    // Sixteen right ordinals include duplicate hits, missing signed extremes and sparse left RowIds.
+    // Twelve copies of each matching middle key cross the ordinary coordinate resident window.
+    static_assert(12 * 1'598 > detail::PagedSqlCells::kResidentEntries);
+    constexpr auto terminal =
+        "SELECT d.k,COUNT(*),SUM(a.id) AS total,SUM(a.id) AS second_total FROM paged_product a "
+        "JOIN paged_fold_keys d ON a.qty=d.k GROUP BY d.k ORDER BY total DESC,d.k";
+    verify(paged, terminal);
+    verify(paged, "SELECT d.k,COUNT(*),SUM(a.id) FROM paged_product a JOIN paged_fold_keys d ON a.qty=d.k "
+                  "WHERE TRUE GROUP BY d.k ORDER BY d.k");
+    verify(paged, "SELECT d.k,COUNT(*),SUM(a.id) FROM paged_product a JOIN paged_fold_keys d ON a.id=d.k "
+                  "GROUP BY d.k ORDER BY d.k");
+    verify(paged, "SELECT d.k,COUNT(*),SUM(a.id) FROM paged_product a JOIN paged_fold_keys d ON a.qty=d.k "
+                  "GROUP BY d.k ORDER BY d.k DESC");
+    for (const auto* owner : {&memory, &paged}) {
+        take(owner->execute("INSERT INTO paged_fold_keys VALUES (1)"));
+    }
+    // The seventeenth right ordinal requires complete ordinary coordinates.
+    verify(paged, terminal);
     verify(paged, "SELECT d.k,COUNT(*),SUM(a.n) FROM paged_fold_left a "
                   "JOIN paged_copies d ON a.k=d.k WHERE a.n <> 1 GROUP BY d.k ORDER BY d.k");
     for (const auto* sql : {"SELECT d.k,COUNT(*),SUM(a.n) FROM paged_fold_left a "

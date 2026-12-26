@@ -2801,6 +2801,85 @@ void live_reclamation_selection(const Scratch& scratch) {
     expect_pair(path, damaged, {});
 }
 
+/// Admit the exact absent complement of the stable anchor pair, with no new allocation credits.
+void release_physical_ranges(const Scratch& scratch) {
+    const RetiredRootFixture fixture;
+    const auto path = scratch.path("sparse-space-release");
+    const auto wal = wal_path(path);
+    const auto original = checkpoint(fixture.identity, fixture.base, fixture.original);
+    const auto base = fixture.descriptor(fixture.base);
+    write_file(path, original);
+    write_file(wal, {});
+    auto file = take(paged::File::open(path));
+    {
+        const auto pinned = take(file->pin_page(base.root, paged::PageKind::root_set));
+        const auto rejected = file->release_unreachable_space();
+        require(!rejected && rejected.error().code == ErrorCode::busy &&
+                    std::ranges::equal(pinned.bytes(), fixture.original.back()),
+                "physical maintenance observes the raw pin horizon before native mutation");
+        expect_pair(path, original, {});
+    }
+    auto expected = original;
+    std::ranges::fill(std::span(expected).subspan(kDataStart + kPageBytes, kPageBytes), std::byte{});
+    const auto released = file->release_unreachable_space();
+    if (!released && released.error().code == ErrorCode::unsupported) {
+        expect_pair(path, original, {});
+        return;
+    }
+    require(take(released) == 1 && take(file->anchor()) == base && take(file->root_set()).credit_count == 0,
+            "sparse release preserves root witnesses and grants no reuse authority");
+    expect_pair(path, expected, {});
+    require(take(file->release_unreachable_space()) == 1,
+            "already empty ranges have identical authorization");
+    file.reset();
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == base && take(file->reclaim_pages()) == 1,
+            "a reopened sparse hole can only become reusable through ordinary reclamation");
+    const auto installed = read_file(path);
+    require(take(file->release_unreachable_space()) == 0, "Reserve and predecessor images remain occupied");
+    expect_pair(path, installed, {});
+    file.reset();
+
+    const TestRoot first{1, 4, 4};
+    const TestRoot current{2, 6, 6, 1};
+    const paged::PageRef old_catalog{2, 1};
+    const paged::PageRef live_catalog{5, 2};
+    const auto identity = base.identity;
+    std::array pages{
+        page(fixture.identity, 7, 1, 1, {}),
+        take(glifistore::detail::encode_catalog_identity_root(old_catalog, identity, {1, {}})),
+        page(fixture.identity, 7, 3, 1, {}),
+        root_set(fixture.identity, first, old_catalog.id, old_catalog.birth),
+        take(glifistore::detail::encode_catalog_identity_root(live_catalog, identity, {1, {}})),
+        alternating_root_set(fixture.identity, current, first, live_catalog),
+    };
+    const auto stable = alternating_checkpoint(fixture.identity, current, first, pages);
+    write_file(path, stable);
+    file = take(paged::File::open(path));
+    require(take(file->release_unreachable_space()) == 2,
+            "current and peer content and both physical roots exclude only the two dead images");
+    file.reset();
+    pages[0].fill(std::byte{});
+    pages[2].fill(std::byte{});
+    expect_pair(path, alternating_checkpoint(fixture.identity, current, first, pages), {});
+    require(take(take(paged::File::open(path))->anchor()) == wire_anchor(fixture.identity, current),
+            "the physically sparse alternating checkpoint reopens under its exact predecessor");
+
+    for (const auto retained : {old_catalog, live_catalog}) {
+        const auto malformed = page(fixture.identity, 3, retained.id, retained.birth, {});
+        auto broken = stable;
+        std::ranges::copy(malformed,
+                          std::span{broken}.subspan(kDataStart + (retained.id - 1) * kPageBytes).begin());
+        write_file(path, broken);
+        file = take(paged::File::open(path));
+        const auto corrupt = file->release_unreachable_space();
+        require(!corrupt && corrupt.error().code == ErrorCode::corruption,
+                "a malformed reached graph on either owner rejects before the first release");
+        expect_pair(path, broken, {});
+        file.reset();
+    }
+}
+
 /// A checked table proof can only survive publications that leave every named address intact.
 void checked_table_reachability_cache() {
     const RetiredRootFixture fixture;
@@ -3167,6 +3246,33 @@ void reclamation_census_windows() {
                                                          bitmap_addresses + 4, 0},
             "interleaved scratch chains match a complete bitmap after excluding protected coordinates");
 
+    auto gaps = take(paged::ReclamationCensus::create(bitmap_addresses + 5));
+    success(gaps.mark(2));
+    success(gaps.mark(2));
+    success(gaps.mark(bitmap_addresses + 3));
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> runs;
+    const auto record = [&](std::uint64_t start, std::uint64_t count) -> glifistore::Result<void> {
+        runs.emplace_back(start, count);
+        return {};
+    };
+    const std::vector<std::pair<std::uint64_t, std::uint64_t>> oracle{
+        {1, 1}, {3, bitmap_addresses}, {bitmap_addresses + 4, 2}};
+    require(take(gaps.visit_absent_runs(record)) == bitmap_addresses + 3 && runs == oracle,
+            "absent intervals cross words and bands in exact order and clip the last band");
+    runs.clear();
+    require(take(take(paged::ReclamationCensus::create(0)).visit_absent_runs(record)) == 0 && runs.empty(),
+            "an empty address space never dispatches a sparse interval");
+    const auto rejected_runs =
+        gaps.visit_absent_runs([&](std::uint64_t first, std::uint64_t count) -> glifistore::Result<void> {
+            if (first == 3) {
+                return paged::page_error(ErrorCode::io, "injected range rejection");
+            }
+            return record(first, count);
+        });
+    require(!rejected_runs && rejected_runs.error().code == ErrorCode::io && runs.size() == 1 &&
+                runs.front() == oracle.front(),
+            "a reached sparse range rejection retains exactly its accepted prefix");
+
     auto wide = take(paged::ReclamationCensus::create(paged::kMaxMaintenancePageIds));
     success(wide.mark(1));
     success(wide.mark(3));
@@ -3310,6 +3416,66 @@ void interrupted_relational_row_window() {
                 take(spool.read(second_offset, &next)).values == second.values && next == oversized_offset &&
                 take(spool.read(first_offset, &next)).values == first.values && next == second_offset,
             "transferred, oversized and pending frames preserve every value and successor on reverse replay");
+}
+
+/// A sparse call can fail around any effective prefix without introducing a private generation.
+void interrupted_physical_release(const Scratch& scratch) {
+    const RetiredRootFixture fixture;
+    const auto path = scratch.path("sparse-maintenance-cut");
+    const auto stable = checkpoint(fixture.identity, fixture.base, fixture.original);
+    auto sparse = stable;
+    std::ranges::fill(std::span(sparse).subspan(kDataStart + kPageBytes, kPageBytes), std::byte{});
+
+    struct Cut {
+        fault::Operation operation;
+        fault::Boundary boundary;
+        bool reached = false;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& target = *static_cast<Cut*>(context);
+            if (event.operation == target.operation && event.boundary == target.boundary) {
+                target.reached = true;
+                return {fault::Effect::fail_io};
+            }
+            return {};
+        }
+    };
+
+    for (const auto operation : {fault::Operation::punch_hole, fault::Operation::sync}) {
+        for (const auto boundary : {fault::Boundary::before, fault::Boundary::after}) {
+            write_file(path, stable);
+            write_file(wal_path(path), {});
+            auto file = take(paged::File::open(path));
+            success(file->checkpoint());
+            Cut cut{operation, boundary};
+            fault::Observer observer{&cut, Cut::observe};
+            {
+                const fault::ObserverScope scope(observer);
+                const auto failed = file->release_unreachable_space();
+                if (!failed && failed.error().code == ErrorCode::unsupported) {
+                    expect_pair(path, stable, {});
+                    return;
+                }
+                require(cut.reached && !failed && failed.error().code == ErrorCode::io &&
+                            take(file->anchor()) == fixture.descriptor(fixture.base),
+                        "a physical maintenance failure retains definite authority");
+            }
+            const bool before_release =
+                operation == fault::Operation::punch_hole && boundary == fault::Boundary::before;
+            expect_pair(path, before_release ? stable : sparse, {});
+            file.reset();
+            file = take(paged::File::open(path));
+            require(take(file->anchor()) == fixture.descriptor(fixture.base),
+                    "every deallocation cut reopens the exact acknowledged generation");
+            const auto retry = file->release_unreachable_space();
+            if (!retry && retry.error().code == ErrorCode::unsupported) {
+                expect_pair(path, stable, {});
+                return;
+            }
+            require(take(retry) == 1, "fresh independent census retries the failed range");
+            expect_pair(path, sparse, {});
+        }
+    }
 }
 
 /// A torn private window preserves its admitted marks and can retry the same slot.
@@ -5713,6 +5879,7 @@ int main() {
         compact_wal_alternating_peer(scratch);
         recover_reclaimed_pages(scratch);
         live_reclamation_selection(scratch);
+        release_physical_ranges(scratch);
         checked_table_reachability_cache();
         checked_row_page_reachability_cache();
         dense_row_reachability_graph();
@@ -5741,6 +5908,7 @@ int main() {
         interrupted_reclamation(scratch);
         durable_read_gate_admission(scratch);
         interrupted_reclamation_census();
+        interrupted_physical_release(scratch);
         interrupted_relational_row_window();
 #endif
         std::cout << "Paged create, append commit, root-only open, lazy checks, redo and rejection passed\n";
