@@ -42,6 +42,7 @@ constexpr std::int64_t kMaxRows = 100'000;
 constexpr std::int64_t kMaxAttempts = 10'000;
 constexpr std::int64_t kMaxMixedAttempts = 128;
 constexpr std::int64_t kBatch = 32;
+constexpr std::string_view kNativeCheckpointContract = "explicit-checkpoint-v1";
 constexpr std::string_view kSchema = "CREATE TABLE sample (id INTEGER PRIMARY KEY NOT NULL, "
                                      "v1 BIGINT NOT NULL, v2 BIGINT NOT NULL)";
 constexpr std::string_view kPoint = "SELECT id,v1,v2 FROM sample WHERE id=?";
@@ -254,6 +255,7 @@ Database native_fixture(const Options& options) {
     if (options.engine == "consolidated") {
         take(owner.consolidate());
     }
+    take(owner.checkpoint());
     verify_final(owner, options, 0);
     return owner;
 }
@@ -515,6 +517,9 @@ void print_base(const Options& options, std::int64_t setup_ns, std::int64_t wall
               << ",\"setup_ns\":" << setup_ns << ",\"wall_ns\":" << wall_ns
               << ",\"checkpoint_ns\":" << checkpoint_ns << ",\"main_bytes\":" << extent(options.path())
               << ",\"wal_bytes\":" << extent(options.wal());
+    if (!options.reference()) {
+        std::cout << ",\"native_checkpoint_contract\":\"" << kNativeCheckpointContract << '"';
+    }
 }
 
 void print_parallel(const Options& options, const ParallelRun& run, std::int64_t setup_ns,
@@ -563,7 +568,10 @@ void run_clients(const Options& options) {
         const auto setup_ns = elapsed(setup);
         const auto run = parallel_run<Database>(owners, options);
         verify_final(owner, options, run.sequence);
-        print_parallel(options, run, setup_ns, 0);
+        const auto checkpoint = Clock::now();
+        take(owner.checkpoint());
+        const auto checkpoint_ns = elapsed(checkpoint);
+        print_parallel(options, run, setup_ns, checkpoint_ns);
     }
 }
 

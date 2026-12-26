@@ -1,0 +1,99 @@
+mixed 10000x32x2 1/3 prior delta
+mixed 10000x32x2 1/3 candidate delta
+mixed 10000x32x2 1/3 prior consolidated
+mixed 10000x32x2 1/3 candidate consolidated
+mixed 10000x32x2 1/3 reference reference
+mixed 10000x32x2 2/3 candidate delta
+mixed 10000x32x2 2/3 prior consolidated
+mixed 10000x32x2 2/3 candidate consolidated
+mixed 10000x32x2 2/3 reference reference
+mixed 10000x32x2 2/3 prior delta
+mixed 10000x32x2 3/3 prior consolidated
+mixed 10000x32x2 3/3 candidate consolidated
+mixed 10000x32x2 3/3 reference reference
+mixed 10000x32x2 3/3 prior delta
+mixed 10000x32x2 3/3 candidate delta
+mixed 10000x32x4 1/3 prior delta
+mixed 10000x32x4 1/3 candidate delta
+mixed 10000x32x4 1/3 prior consolidated
+mixed 10000x32x4 1/3 candidate consolidated
+mixed 10000x32x4 1/3 reference reference
+mixed 10000x32x4 2/3 candidate delta
+mixed 10000x32x4 2/3 prior consolidated
+mixed 10000x32x4 2/3 candidate consolidated
+mixed 10000x32x4 2/3 reference reference
+mixed 10000x32x4 2/3 prior delta
+mixed 10000x32x4 3/3 prior consolidated
+mixed 10000x32x4 3/3 candidate consolidated
+mixed 10000x32x4 3/3 reference reference
+mixed 10000x32x4 3/3 prior delta
+mixed 10000x32x4 3/3 candidate delta
+mixed 10000x32x8 1/3 prior delta
+mixed 10000x32x8 1/3 candidate delta
+mixed 10000x32x8 1/3 prior consolidated
+mixed 10000x32x8 1/3 candidate consolidated
+mixed 10000x32x8 1/3 reference reference
+mixed 10000x32x8 2/3 candidate delta
+mixed 10000x32x8 2/3 prior consolidated
+mixed 10000x32x8 2/3 candidate consolidated
+mixed 10000x32x8 2/3 reference reference
+mixed 10000x32x8 2/3 prior delta
+mixed 10000x32x8 3/3 prior consolidated
+mixed 10000x32x8 3/3 candidate consolidated
+mixed 10000x32x8 3/3 reference reference
+mixed 10000x32x8 3/3 prior delta
+mixed 10000x32x8 3/3 candidate delta
+mixed 1000x128x2 1/3 prior delta
+mixed 1000x128x2 1/3 candidate delta
+mixed 1000x128x2 1/3 prior consolidated
+mixed 1000x128x2 1/3 candidate consolidated
+mixed 1000x128x2 1/3 reference reference
+mixed 1000x128x2 2/3 candidate delta
+mixed 1000x128x2 2/3 prior consolidated
+mixed 1000x128x2 2/3 candidate consolidated
+mixed 1000x128x2 2/3 reference reference
+mixed 1000x128x2 2/3 prior delta
+mixed 1000x128x2 3/3 prior consolidated
+mixed 1000x128x2 3/3 candidate consolidated
+mixed 1000x128x2 3/3 reference reference
+mixed 1000x128x2 3/3 prior delta
+mixed 1000x128x2 3/3 candidate delta
+{"accepted": 60, "matched_profiles": 4}
+accepted 1000 1/3 prior
+accepted 1000 1/3 candidate
+accepted 1000 1/3 reference
+accepted 1000 2/3 candidate
+accepted 1000 2/3 reference
+accepted 1000 2/3 prior
+accepted 1000 3/3 reference
+accepted 1000 3/3 prior
+accepted 1000 3/3 candidate
+accepted 10000 1/3 prior
+accepted 10000 1/3 candidate
+accepted 10000 1/3 reference
+accepted 10000 2/3 candidate
+accepted 10000 2/3 reference
+accepted 10000 2/3 prior
+accepted 10000 3/3 reference
+accepted 10000 3/3 prior
+accepted 10000 3/3 candidate
+accepted 100000 1/3 prior
+accepted 100000 1/3 candidate
+accepted 100000 1/3 reference
+accepted 100000 2/3 candidate
+accepted 100000 2/3 reference
+accepted 100000 2/3 prior
+accepted 100000 3/3 reference
+accepted 100000 3/3 prior
+accepted 100000 3/3 candidate
+accepted 1000000 1/3 prior
+accepted 1000000 1/3 candidate
+accepted 1000000 1/3 reference
+accepted 1000000 2/3 candidate
+accepted 1000000 2/3 reference
+accepted 1000000 2/3 prior
+accepted 1000000 3/3 reference
+accepted 1000000 3/3 prior
+accepted 1000000 3/3 candidate
+{"accepted": 60, "matched_profiles": 4, "offline_validation": "verified", "summary_rows_verified": 406}
+verified 36 accepted observations

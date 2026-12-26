@@ -1008,6 +1008,13 @@ A device-level post-sync loss qualification and background scheduling are
 further obligations.
 [Deferred home checkpoint model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-deferred-home-checkpoint.md).
 
+ADR 0103 selects the existing small bounded redo profiles automatically for
+admitted public SQL operations. The exact prefix, quota and recovery guards
+remain authoritative. Explicit retained-redo, sealed-tail and COW preferences
+take precedence. The broader deferred preference continues to control
+retirement of a fully installed fallback record. The public option
+`enable_small_deferred_commit` controls automatic small-profile selection.
+
 ### Deferred retirement of a synchronized home publication
 
 ADR 0097 extends the optional deferred checkpoint preference to the
@@ -1181,6 +1188,30 @@ capture is admitted for tables with RowId high water of at least 4,096.
 Reclamation and future reusable-space and
 retirement trees have different operational profiles. General
 automatic reclamation and extent compaction remain open.
+
+### Physical release after a checked checkpoint
+
+@ref glifistore::Database::release_unreachable_space is a separate explicit
+maintenance operation. The serialized owner first settles deferred publication.
+Under exclusive maintenance ownership, the owner verifies both durable
+anchors, revisits each retained catalog graph independently and protects
+root records, predecessor references and existing Reserve coordinates. Older
+reader epochs and raw pins block the operation. Only the complement of the
+protected union can be submitted as maximal contiguous intervals to the
+native sparse backend. A nonempty successful release includes a full main
+synchronization. An interruption can leave some dead ranges sparse while
+preserving the chosen generation and its recovery authority.
+
+[ADR 0108](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0108-v3-unreachable-space-release.md)
+and the [maintenance model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-unreachable-space-release.md)
+separate three results. Logical extent stays fixed. The return value counts
+submitted addresses, even if a range was already sparse. Actual allocation
+comes from the filesystem. The ordinary reclamation transaction continues
+to own Reserve certification. The release grants no permission to overwrite
+an old address. The [native record](https://github.com/gipidevdor/GlifiStore/blob/ba8b2b3008e06da142f4d29eda876a077d94acbc/engineering/evidence/native-v3-dense-leaves-fold-release-2026-12-26/README.md)
+and [paired results](https://github.com/gipidevdor/GlifiStore/blob/ba8b2b3008e06da142f4d29eda876a077d94acbc/engineering/evidence/native-v3-dense-leaves-fold-release-2026-12-26/results.md)
+keep allocation, checkpoint, residency and exact reopen boundaries distinct.
+Persistent retirement ordering and relocation for extent compaction remain open.
 
 ### Overlapping immutable reads and durable transport
 
@@ -1504,7 +1535,7 @@ retain separate obligations. For full relational results and the
 bounded native intermediate measurements, see @ref book_verification
 and @ref performance_results.
 
-### Latest deferred home, independent publication and mixed placement evidence
+### Earlier deferred home, independent publication and mixed placement evidence
 
 The later 23 December [qualification record](https://github.com/gipidevdor/GlifiStore/blob/88e0d233f87a8a6aced32d72fda8927cdc5b089a/engineering/evidence/native-v3-deferred-home-2026-12-23/README.md)
 contains 606 accepted observations, comprising the 355 system observations
@@ -1557,7 +1588,7 @@ qualification obligations.
 
 ### Assurance boundary
 
-The latest campaign records 129 passing final Release and 129 ASan/UBSan tests,
+The deferred-home campaign records 129 passing final Release and 129 ASan/UBSan tests,
 both installed consumers, 49/49 ThreadSanitizer cases, all enabled
 static-analysis targets, and 10,594
 bounded fuzz executions without error artifacts. Its finite deferred checkpoint
@@ -1597,7 +1628,7 @@ source owner. The new installed-record retirement profile requires the complete
 home barrier before acknowledging and settles the pending sidecar obligation
 before another arm.
 
-[Bounded predicate campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md).
+[Bounded predicate campaign](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md).
 
 ## Consuming publication and bounded structural rebasing
 
@@ -1629,4 +1660,97 @@ lazy reopened tree without a complete construction witness requires its
 ordinary checked absence confirmation. General typed sparse compound
 histories remain a separate refinement.
 
-The [current native measurements](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md) retain the bulk, single-table structural and compound publication boundaries. At one million rows by thirty columns the bulk control measures 693.712 to 555.306 ms durable latency, a paired ratio of 0.798. The 100k compound mutation extent falls from 17.063 to 8.750 MiB. Disjoint groups of eight mixed structural writers reach 451.02 steady mutations/s with checkpoint against 235.36 for the external reference. All these claims are confined to the admitted measured shapes.
+The [preceding native measurements](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md) retain the bulk, single-table structural and compound publication boundaries. At one million rows by thirty columns the bulk control measures 693.712 to 555.306 ms durable latency, a paired ratio of 0.798. The 100k compound mutation extent falls from 17.063 to 8.750 MiB. Disjoint groups of eight mixed structural writers reach 451.02 steady mutations/s with checkpoint against 235.36 for the external reference. All these claims are confined to the admitted measured shapes.
+
+
+## Automatic small redo and checked sparse compound preparation
+
+The default public storage owner admits the verified small fresh-home and
+installed-redo prefixes. A sparse mutation can choose its reserved fresh
+RootSet after the actual emitted path length is known. Each compatible prefix
+retains its eight-record and one-MiB limits, full logical frame accounting,
+ordered acknowledgement barriers and earlier epoch ownership. Ineligible
+plans retain their original admission and publication strategy.
+
+With a complete predecessor capability, a single exact BIGINT-pair mutation
+uses at most two bounded index and row paths. One original RowId and successor
+row remain in private staging. A subsequent general operation reconstructs its
+ordinary successor when needed. Freshly reopened and unproved owners retain
+their independent complete verification and table dependency obligations.
+
+At one million rows, retained-checkpoint UPDATE preparation falls from
+695.740 ms to 107.083 µs and DELETE from 705.544 ms to 107.250 µs. Cold first
+UPDATE preparation remains 478.467 ms. The 24-write 100k consolidated control
+reduces total time from 421.000 to 301.104 ms, with a higher acknowledgement
+P99 of 58.462 ms versus 48.770 ms previously and approximately 0.36 MiB
+additional main extent. [Preceding native measurements](https://github.com/gipidevdor/GlifiStore/blob/96df6ca639d4dd1dd84b3ba636d48eabe1f3564f/engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/README.md).
+
+## Adaptive group admission, checked census and dense reachability
+
+An automatic group preference now admits overlapping prospective bounded
+file-backed mutation owners to the existing independent group planner.
+A transaction owns at most one registration in a fixed sixteen-participant
+counter. At commit, at least two observed registrations can select the
+ordinary checked group queue, with at most eight waiting and eight captured
+requests. The observed count selects the strategy. Publication still requires
+the existing exact dependency, page ownership, key absence and durability
+checks. Collection is bounded by the existing 200 µs interval, and explicit
+group mode and an individual opt-out remain available.
+
+The checked catalog census can reuse the next entry of a verified immutable
+primary leaf after ordinary descent. The actual row key and RowId must match
+that immediate entry under the inherited path fences and exact owner. The
+same logical path work is charged before accepting the shortcut. A decline
+returns to the ordinary checked lookup. In the admitted nonnullable inline
+BIGINT pair profile, checking the complete typed record carrier and reading
+its two key coordinates avoids allocating every row value. Monotone key
+evidence still accounts for every authoritative row and exact index member;
+an unsupported carrier uses the ordinary checked decoder. A freshly opened
+owner independently validates the required row and index contents.
+
+Dense row-page reachability can likewise retain a checked owner-bound
+relation between complete record slots, consecutive RowIds and row versions.
+Each directory locator still requires its ordinary logical checks. A successful
+retained-page replay contributes all nested graph visits to a containing
+table witness. Four schema-bound table sets hold at most 8,192 row-page
+proofs. Physical address reuse invalidates affected proofs before adopting the
+successor owner. Poison, close and reopen end the resident proof lifetime;
+independent recovery retains the ordinary graph walk. This reduces repeated
+maintenance traversal while preserving exact reclaimed addresses and
+checkpoint bytes.
+
+The [native qualification](https://github.com/gipidevdor/GlifiStore/blob/0bc7d66e3e0ce38bf74ebaa8e69a25807858180d/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/README.md)
+and [complete 887-observation report](https://github.com/gipidevdor/GlifiStore/blob/0bc7d66e3e0ce38bf74ebaa8e69a25807858180d/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/results.md)
+retain 524 dedicated observations, 355 ordinary system observations and
+eight further 1-GiB diagnostic observations. At 100k rows and eight writers,
+steady mutation throughput including final checkpoint rises from 151.6 to
+603.5/s against 235.5/s for the external reference. All eligible automatic
+eight-writer waves publish four main mutation generations for 32 mutations
+without conflicts. The single-writer stale 100k P99 increases by 18.6% against
+the previous ordinary default. At one million rows, cold first compound
+UPDATE preparation falls from 475.179 to 72.782 ms, and the rolled-back
+checkpoint admission control from 474.388 to 70.922 ms. The cold missing-pair
+query continues its authoritative traversal at approximately 57.5 ms.
+
+At 999,999 rows by thirty BIGINT columns, cold reclaim including checkpoint
+falls from 399.392 to 101.761 ms and changed-table reclaim from 375.237 to
+44.783 ms. Each matched pair selects the same 255, 2 and 72 credits across
+the cold, changed-table and disjoint phases, with identical final main-file
+bytes. Peak RSS grows by approximately 1.4 MiB at that extent; the repeated
+128-row diagnostic records a median paired cold ratio of 1.124 and unchanged
+attributed writes. A durable retirement ledger, arbitrary group histories
+and physical power-loss qualification remain open.
+
+The ordinary million-row by thirty-column profile measures candidate
+commit plus checkpoint at 543.141/526.581 ms for the delta/consolidated
+layouts, against 114.117 ms in the external reference. Main-file extent
+remains 129.812/240.516 MiB against 89.723 MiB. Candidate process peak RSS
+measures 15.172/15.750 MiB versus 11.844 MiB, and reopen 0.325/0.380 ms
+versus 1.017 ms. The candidate ordinary mixed service completes
+195.84/183.55 writes/s with final checkpoint against 251.92/s in the
+reference. Its workload includes seven readers and one writer, whereas the
+dedicated group profile coordinates simultaneous bounded mutations. The
+ordinary consolidated partitioned 1-GiB load increases from 5.369 to 7.949 s.
+Four alternating diagnostic pairs give a paired median ratio of 0.9949
+(range 0.6378–1.0064) with identical median attributed writes. The ordinary
+result and its control population remain separate in the complete report.

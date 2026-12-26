@@ -19,13 +19,12 @@ constexpr std::array kRowMagic{std::byte{'G'}, std::byte{'V'}, std::byte{'R'}, s
 constexpr std::array kDirectoryMagic{std::byte{'G'}, std::byte{'V'}, std::byte{'D'}, std::byte{'3'}};
 constexpr std::uint8_t kCompactLeafMode = 1;
 constexpr std::uint8_t kCountedBranchMode = 2;
-constexpr unsigned kPackedSlotBits = 10;
-constexpr std::uint64_t kPackedSlotMask = (std::uint64_t{1} << kPackedSlotBits) - 1;
+using row_directory_detail::kPackedSlotBits;
+using row_directory_detail::kPackedSlotMask;
+using row_directory_detail::LocationTag;
 static_assert(kPagePayloadBytes <= std::numeric_limits<std::uint16_t>::max());
 static_assert(kMaxRowPageSlots <= kPackedSlotMask &&
               kMaxPageId <= (std::numeric_limits<std::uint64_t>::max() >> kPackedSlotBits));
-
-enum class LocationTag : std::uint8_t { tombstone, record, segment };
 
 using wire_fields::get;
 using wire_fields::get_ref;
@@ -119,8 +118,7 @@ std::optional<RowLocation> read_compact_location(std::span<const std::byte> entr
         }
         break;
     case LocationTag::record: {
-        const RowRecordLocation location{{first >> kPackedSlotBits, second},
-                                         static_cast<std::uint16_t>(first & kPackedSlotMask)};
+        const auto location = row_directory_detail::unpack_record(first, second);
         if (!Validate || valid_record_location(directory, version, location)) {
             return location;
         }
@@ -284,21 +282,6 @@ Result<RowPageView> RowPageView::open_body(std::span<const std::byte> body, Page
         return std::unexpected(Error{ErrorCode::corruption, "trailing bytes in paged row page"});
     }
     return RowPageView{body, count, packing, first_row, ref.birth};
-}
-
-/// Borrow the exact record body from an admitted slot.
-std::optional<RowRecordImage> RowPageView::record(std::uint16_t slot) const noexcept {
-    if (slot == 0 || slot > count_) {
-        return std::nullopt;
-    }
-    const auto slot_bytes = row_page_slot_bytes(packing_);
-    const auto offset = row_page_header_bytes(packing_) + (static_cast<std::size_t>(slot) - 1) * slot_bytes;
-    const auto bytes = body_.subspan(get<std::uint16_t>(body_, offset + slot_bytes - 4),
-                                     get<std::uint16_t>(body_, offset + slot_bytes - 2));
-    if (packing_ == RowPagePacking::relative_birth) {
-        return RowRecordImage{first_row_ + get<std::uint16_t>(body_, offset), birth_, bytes};
-    }
-    return RowRecordImage{get<std::uint64_t>(body_, offset), get<std::uint64_t>(body_, offset + 8), bytes};
 }
 
 /// Encode ordered row IDs and checked records or tombstones at height zero.
@@ -490,12 +473,8 @@ std::uint64_t RowDirectoryView::maximum_fence() const noexcept {
     return key(count_ - 1);
 }
 
-/// Decode a leaf slot only for an admitted leaf ordinal.
-std::optional<RowDirectoryEntry> RowDirectoryView::entry(std::size_t position) const noexcept {
-    if (height_ != 0 || position >= count_) {
-        return std::nullopt;
-    }
-    const auto bytes = body_.subspan(kRowDirectoryHeaderBytes + position * entry_bytes_, entry_bytes_);
+std::optional<RowDirectoryEntry>
+RowDirectoryView::ordinary_entry(std::span<const std::byte> bytes) const noexcept {
     const auto version = get<std::uint64_t>(bytes, 8);
     const auto location = entry_bytes_ == kRowDirectoryLeafEntryBytes
                               ? read_compact_location<false>(bytes, ref_, version)

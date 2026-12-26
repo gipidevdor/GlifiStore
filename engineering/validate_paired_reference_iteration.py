@@ -40,6 +40,9 @@ def validate_identity(output, env, profiles, prior_source, oracle, *, runner_pat
     binary_names = {campaign.binary_for(workload) for workload, _, _ in profiles}
     for arm, source in (("prior", prior_source), ("candidate", campaign.ROOT)):
         identity = arms[arm]
+        native_contract = identity.get("native_checkpoint_contract", campaign.NATIVE_IMMEDIATE_CHECKPOINT)
+        require(native_contract in (campaign.NATIVE_IMMEDIATE_CHECKPOINT, campaign.NATIVE_EXPLICIT_CHECKPOINT),
+                "invalid measured arm checkpoint contract")
         path = validation.regular(output / f"{arm}-source-sha256.txt")
         require(path.stat().st_size <= validation.MAX_LINE and
                 validation.HEX_DIGEST.fullmatch(identity["source_manifest_sha256"]) and
@@ -47,6 +50,8 @@ def validate_identity(output, env, profiles, prior_source, oracle, *, runner_pat
         if source is not None:
             require(path.read_text(encoding="utf-8") == paired.manifest(source.resolve(), oracle),
                     f"{arm} source manifest differs")
+            require(native_contract == campaign.native_checkpoint_contract(source.resolve()),
+                    f"{arm} checkpoint contract differs from its measured source")
             if arm == "prior":
                 require(oracle["command"](("git", "rev-parse", "HEAD"), source) == revision,
                         "prior source revision differs")

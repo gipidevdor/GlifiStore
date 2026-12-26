@@ -1,0 +1,2 @@
+reopen 1000000 exit 0 
+retained-checkpoint 1000 exit 0 

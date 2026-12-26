@@ -1,0 +1,46 @@
+{
+  "command": [
+    "/usr/bin/c++",
+    "-O3",
+    "-DNDEBUG",
+    "-std=c++23",
+    "-arch",
+    "arm64",
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror",
+    "-Wconversion",
+    "-Wshadow",
+    "-Wold-style-cast",
+    "-Wimplicit-fallthrough",
+    "-Werror=unused-result",
+    "-I/private/var/tmp/glifistore-next.wne1hy2y/candidate/include",
+    "-I/private/var/tmp/glifistore-next.wne1hy2y/candidate/src",
+    "-I/private/var/tmp/glifistore-next.wne1hy2y/candidate/benchmarks",
+    "/private/var/tmp/glifistore-next.wne1hy2y/dense-reclamation-probe.cpp",
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_engine.a",
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_storage.a",
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_grammar.a",
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_foundation.a",
+    "-framework",
+    "CoreFoundation",
+    "-o",
+    "/private/var/tmp/glifistore-next.wne1hy2y/dense-reclamation-candidate"
+  ],
+  "binary_sha256": "d9a0bac48e544622896fef7333951d491c5b857f1b7aa9554753026b5ff8f71c",
+  "archive_sha256": {
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_engine.a": "0e45ba9f9d11e0dd69bed425c30dff186a5a440665a150e29bed1a4cfc4d7f6a",
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_storage.a": "ea2559c495a2bc109d48eccbfe2a083321bb26fc15e161bd46de4baaa1390750",
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_grammar.a": "20d381cf75fa67ddf2fe05d90acbb84af23f2b50d3c971033c651550698db055",
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_foundation.a": "99ca6be381e0cecb81ef48c9badeaa70fe6e700f452f73484f0319774d690d78"
+  },
+  "production_source_manifest": {
+    "name": "candidate-source-sha256.txt",
+    "sha256": "f1f7b5b0ccaff973bc458acdda2ec828328689e54597be949cbe8123133c1f53"
+  },
+  "included_header_sha256": {
+    "benchmarks/reference_measurement.hpp": "913629d7167b3d322d036ce170bce8aee572a10927e4422d3f54163fb69802bc",
+    "include/glifistore/database.hpp": "e3765d777427204c640e40524b8f674d573f724a7fceea02a81f932d4ee008c7"
+  }
+}

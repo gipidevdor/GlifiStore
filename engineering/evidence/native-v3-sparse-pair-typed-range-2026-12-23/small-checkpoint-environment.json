@@ -1,0 +1,98 @@
+{
+  "profiles": [
+    [
+      "mixed",
+      "delta",
+      10000,
+      1
+    ],
+    [
+      "mixed",
+      "consolidated",
+      10000,
+      1
+    ],
+    [
+      "mixed",
+      "delta",
+      10000,
+      24
+    ],
+    [
+      "mixed",
+      "consolidated",
+      10000,
+      24
+    ],
+    [
+      "mixed",
+      "delta",
+      100000,
+      24
+    ],
+    [
+      "mixed",
+      "consolidated",
+      100000,
+      24
+    ],
+    [
+      "bulk",
+      "",
+      1000,
+      3
+    ],
+    [
+      "bulk",
+      "",
+      10000,
+      30
+    ]
+  ],
+  "arms": [
+    [
+      "prior-default",
+      "prior",
+      "default"
+    ],
+    [
+      "candidate-default",
+      "candidate",
+      "default"
+    ],
+    [
+      "candidate-immediate",
+      "candidate",
+      "immediate"
+    ],
+    [
+      "prior-explicit",
+      "prior",
+      "explicit"
+    ],
+    [
+      "candidate-explicit",
+      "candidate",
+      "explicit"
+    ],
+    [
+      "reference",
+      "candidate",
+      "reference"
+    ]
+  ],
+  "repeats": 3,
+  "prior_sha256": "38e41d4e6ebcf6d73846aea6e5455a2143f019e8dd507d73df8824d035c61628",
+  "candidate_sha256": "a94e6cdd6bbb552bbfaf2c1df7f930e83771c1475706b2715dda0273bf073a83",
+  "prior_path": "/private/var/tmp/glifistore-sparse.8OtT4A/prior-small-checkpoint-probe",
+  "candidate_path": "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-small-checkpoint-probe",
+  "source_sha256": "68e82bc88b3675bb35aeab45dcd590f97e152825636fc590dad23947061a28a4",
+  "runner_sha256": "c4b11a75185ffce842149900537dae472cc1cc7d8617d99f6f399143c5b7dadf",
+  "machine": "arm64",
+  "os_build": "26C91",
+  "os_version": "27.3.1",
+  "hardware": "Mac16,3",
+  "cpu": "Apple M4",
+  "reference": "3.54.1 2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76 (64-bit)",
+  "schedule": "cyclic permutation by profile and repetition; one process at a time"
+}

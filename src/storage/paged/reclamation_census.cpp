@@ -204,4 +204,53 @@ Result<std::size_t> ReclamationCensus::select(PageRef root, const RootSet& roots
     return page_error(ErrorCode::limit, "cannot allocate paged reclamation census bitmap");
 }
 
+/// Walk the gaps between occupied IDs, carrying the next eligible address across band boundaries.
+Result<std::size_t> ReclamationCensus::visit_absent_runs(const VisitAbsent& visit) const try {
+    if (!visit) {
+        return page_error(ErrorCode::invalid_argument, "paged census needs a range visitor");
+    }
+    std::uint64_t start = 1;
+    std::size_t submitted = 0;
+    const auto reached = [&](std::uint64_t id) -> Result<void> {
+        if (id > start) {
+            if (auto emitted = visit(start, id - start); !emitted) {
+                return emitted;
+            }
+            submitted += static_cast<std::size_t>(id - start);
+        }
+        start = id + 1;
+        return {};
+    };
+    std::vector<std::uint64_t> scratch;
+    const auto stride = band_size_ == 0 ? high_water_ : band_size_;
+    for (std::uint64_t first = 1; first <= high_water_; first += stride) {
+        auto bitmap = std::span<const std::uint64_t>{direct_};
+        if (band_size_ != 0) {
+            const auto last = std::min(first + stride - 1, high_water_);
+            scratch.assign((last - first) / kWordBits + 1, 0);
+            if (auto loaded = load((first - 1) / stride, first, last, scratch); !loaded) {
+                return std::unexpected(std::move(loaded.error()));
+            }
+            bitmap = scratch;
+        }
+        for (std::size_t index = 0; index < bitmap.size(); ++index) {
+            auto word = bitmap[index];
+            while (word != 0) {
+                const auto bit = static_cast<std::uint64_t>(std::countr_zero(word));
+                if (auto emitted = reached(first + index * kWordBits + bit); !emitted) {
+                    return std::unexpected(std::move(emitted.error()));
+                }
+                word &= word - 1;
+            }
+        }
+    }
+    if (auto emitted = reached(high_water_ + 1); !emitted) {
+        return std::unexpected(std::move(emitted.error()));
+    }
+    return submitted;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
 } // namespace glifistore::storage::paged

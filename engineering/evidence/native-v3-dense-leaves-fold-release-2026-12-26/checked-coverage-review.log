@@ -1,0 +1,19 @@
+49 native executable scopes; 14 changed production paths
+glifistore_engine_tests: 12 changed-source file maps, 52 function records, 132 changed mapped branch records with a zero direction
+glifistore_relational_integration_tests: 12 changed-source file maps, 52 function records, 149 changed mapped branch records with a zero direction
+glifistore_reference_workloads: 12 changed-source file maps, 52 function records, 146 changed mapped branch records with a zero direction
+glifistore_v3_public_database_tests: 12 changed-source file maps, 52 function records, 124 changed mapped branch records with a zero direction
+glifistore_catalog_tests: 12 changed-source file maps, 52 function records, 151 changed mapped branch records with a zero direction
+glifistore_paged_catalog_writer_tests: 12 changed-source file maps, 52 function records, 132 changed mapped branch records with a zero direction
+glifistore_paged_catalog_writer_values_tests: 12 changed-source file maps, 52 function records, 144 changed mapped branch records with a zero direction
+glifistore_paged_catalog_reader_tests: 12 changed-source file maps, 52 function records, 124 changed mapped branch records with a zero direction
+glifistore_paged_row_cursor_tests: 7 changed-source file maps, 12 function records, 65 changed mapped branch records with a zero direction
+glifistore_paged_row_update_tests: 6 changed-source file maps, 10 function records, 61 changed mapped branch records with a zero direction
+glifistore_paged_storage_tests: 8 changed-source file maps, 12 function records, 53 changed mapped branch records with a zero direction
+glifistore_paged_fault_tests: 13 changed-source file maps, 52 function records, 127 changed mapped branch records with a zero direction
+glifistore_concurrent_writer_fault_tests: 13 changed-source file maps, 52 function records, 148 changed mapped branch records with a zero direction
+glifistore_concurrent_writer_tests: 12 changed-source file maps, 52 function records, 146 changed mapped branch records with a zero direction
+glifistore_vfs_tests: 2 changed-source file maps, 3 function records, 0 changed mapped branch records with a zero direction
+glifistore_macos_sync_tests: 1 changed-source file maps, 2 function records, 0 changed mapped branch records with a zero direction
+10 changed implementations mapped; 4 declaration-only changes retained
+Exact production source diff and file digests stable; per-binary scopes remain separate

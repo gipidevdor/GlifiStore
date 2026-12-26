@@ -1,0 +1,6 @@
+Task-owned scratch allocated bytes before cleanup: 8803438592
+Free bytes before: 258761711616
+Free bytes after: 267568340992
+Measured filesystem free-byte increase: 8806629376
+Removed both detached worktrees, temporary native build and verification trees, transient probe binaries, temporary databases, profiling and test data and isolated staging index.
+Retained exact local baseline reference, published main, final native evidence and generated documentation. Two newest benchmark campaigns retained; retired fifteen historical raw and summary files, preserving archive links.

@@ -14,4 +14,4 @@ Quattro coppie alternate, stesso profilo nativo Release, sorgenti e confini dell
 
 Il rapporto appaiato del caricamento completo è 1,015. I tempi di sincronizzazione variano anche con scritture attribuite pressoché identiche nelle coppie (rapporto 0,999999). Il rallentamento della singola coppia ordinaria resta documentato e nelle quattro ripetizioni alternate non ricorre sistematicamente.
 
-[Osservazioni](large-diagnostic-raw.jsonl) · [Statistiche](large-diagnostic-summary.csv) · [Comandi](large-diagnostic-commands.jsonl) · [Ambiente](large-diagnostic-environment.json).
+[Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/large-diagnostic-raw.jsonl) · [Statistiche](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/large-diagnostic-summary.csv) · [Comandi](large-diagnostic-commands.jsonl) · [Ambiente](large-diagnostic-environment.json).

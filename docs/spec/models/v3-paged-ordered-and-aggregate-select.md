@@ -217,6 +217,43 @@ scan covers only the demanded lanes, including its nonnullable unary primary
 key. In particular a consolidated observation never proves an unrequested
 tile. Keep this extent separate from the retained exact-interval payload cache.
 
+A short bounded BIGINT range with direct projected cells can also bind its
+sorted original lane ordinals and key position once and use a typed selective
+scan of either row records or segment locators. The projected reader's
+complete row, cell and resource debit remains the original schema width.
+For inline row records the canonical compact decode checks the entire tagged
+record before copying requested lanes; the ordinary owning decoder handles
+alternative records and their exact errors. For an eligible segment the same
+raw range-tile operator verifies demanded blocks in schema order and their
+full coordinate domains. The locator's original RowId, version and segment
+witness are checked before any cell is read. Each reached row returns its
+checked key even upon exclusion; the other requested lanes become observable
+only on selection. A short typed range scans to completion before publishing
+its optional dense range extent. A failed or interrupted scan cannot publish
+an observation. No unrequested segment lane is validated or represented as
+covered. A typed projection does not become an ordinary materialized-row
+scan witness for another consumer.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Fresh admitted nonnullable BIGINT projection, original unary primary key present and bounded signed interval | Bind the complete sorted original ordinal sequence and primary position to the same cursor. | Typed range scan state with fixed-width destination and optional extent observation. |
+| Reached record or segment | Use the canonical checked projected representation. At each new segment tile admit demanded raw blocks in original schema order, then inspect the key and requested selected values. Settle the ordinary full-schema catalog debit before reporting selection. | Checked outside/selected step with original read and diagnostic order. |
+| End or failure | Settle terminal locator checks on clean completion; retain only the validated projected lane mask and exact actual resources. On failure discard the private observation. | Same range values, order and first error as ordinary projected scan. |
+| Later ascending unsliced ordered range | Admit row-record projection under the same narrow typed range guard as segment projection. Use the existing exact owner/lane-qualified extent before reading, or learn it from the ordinary checked typed range scan. | Native window seek for both placements, including the delta route and direct all-lane shapes below the earlier column threshold. |
+
+For N rows, W requested lanes and M bounded matching rows, the raw segment
+route verifies all reached demanded encoded blocks in their ordinary order
+and reads O(N+MW) native cells instead of decoding W owning values per row.
+The row-record route retains the checked canonical tag and extent validation
+for each reached record, O(NC) bytes for C physical columns, and copies O(NW)
+native cells with no per-row allocation on the admitted inline form. A
+selected row copies only its output projection. Both retain O(W+C) bounded
+scratch and the existing per-column tile frames. The optional checked extent
+retains constant space and reduces subsequent matching windows to their
+existing logarithmic directory seek plus output cost. Cold acquisition still
+reads the complete demanded source and checks all original reached data
+pages. No persistent skip authority is inferred from unvalidated metadata.
+
 | State and guard | Action | Outcome |
 | --- | --- | --- |
 | Fresh native, pure placement, eligible sorted projection including primary | Retain the checked original lane mask and primary position after projection admission. | Optional private extent; no extra data reads. |
@@ -257,6 +294,10 @@ column fault, tight row/page allowances, zero matches and exact SQL work. The
 actual damaged unrequested carrier and validate the ordinary SQL rejection
 when its lane is demanded, together with a real mixed-layout decline and an
 independently built pure segment retaining the original mixed row versions.
+They compare the ordinary and typed projection page debit and first bounded
+resource errors, cross a raw tile with an excluded corrupted carrier, reject
+widened coverage, exercise rewind, and verify cold and changed-interval
+ordered SQL and derived JOIN results on the checked owners.
 The [writer range tests](../../../tests/paged_catalog_writer_tests.cpp) check
 partial and complete observations, projected subsets, incumbent limits and
 pinned predecessor ownership.
@@ -662,4 +703,16 @@ membership spills in delta, consolidated and mixed layouts. Its separate
 CTest invocation keeps the ordinary paged execution suite and the spill
 fixture within independently bounded native race checks.
 
-The [projected dense range qualification](../../../engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/join-pipeline-results.md) records 180 exact observations and independent summary replay. At 100k, consolidated warm narrow JOIN has paired ratio 0.00608669, the two-lane variant 0.00733282 and direct ordered projection 0.00484231. Cold proof acquisition, broad materialization and delta direct ordering retain their measured cost.
+The [typed selective range qualification](https://github.com/gipidevdor/GlifiStore/blob/96df6ca639d4dd1dd84b3ba636d48eabe1f3564f/engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/join-pipeline-results.md)
+records 180 exact observations and independent replay of 84 summary rows.
+For a 100,000-row six-column source returning 32 directly projected ordered
+rows, the delta warm median changes from 6.218167 ms to 20.625 µs, a paired
+ratio of 0.00332787. The reference median is 16.292 µs. The consolidated
+warm median is 44.708 µs. At 1,000 and 10,000 rows, delta warm paired ratios
+are 0.253046 and 0.0301134 respectively. Cold acquisition still validates
+the complete demanded source. At 100,000 rows its medians are 7.311083 ms
+delta and 9.076792 ms consolidated against 51.542 µs reference, with a
+consolidated paired ratio of 0.844733. The 1,000-row delta cold paired
+ratio is 1.20956. The compact typed projection path requires the bounded
+128-key interval and original schema width of at most 32. Unsupported
+projections or wider intervals retain their existing ordinary path.

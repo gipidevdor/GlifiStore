@@ -1,0 +1,6 @@
+tree a1c780ea74c6254f167bcab3c5516ce2db095d10
+parent 0bc7d66e3e0ce38bf74ebaa8e69a25807858180d
+author Giacomo Picchiarelli <1062111+gipidevdor@users.noreply.github.com> 1798297154 +0100
+committer Giacomo Picchiarelli <1062111+gipidevdor@users.noreply.github.com> 1798297154 +0100
+
+Local native qualification input for V3 composite and mixed controls

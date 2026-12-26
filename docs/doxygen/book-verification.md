@@ -629,11 +629,11 @@ the specified cases. The general system campaign and the protected gate have
 independent admission criteria and outcomes. Qualification against the
 protected thresholds on an incompatible host is inconclusive.
 
-### Paired results retained in the checkout
+### Earlier paired results and the retained campaign registry
 
-The two current accepted system campaigns are registered in
+The current accepted campaigns are registered in
 [`engineering/benchmark-retention.json`](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/benchmark-retention.json).
-Both retained campaigns use native Release builds on an Apple M4 arm64
+The earlier two campaigns described here use native Release builds on an Apple M4 arm64
 system (Mac16,3), with ten logical processors, 16 GiB RAM and Apple Clang
 21.0.0, macOS build 26C91. Each ordinary system campaign accepted 355
 observations across 25 profiles, with 3,386 summary rows independently
@@ -1110,11 +1110,11 @@ The per-source and per-function collection retains changed mapped branch directi
 with zero counts. Shared source mappings remain separate across executable scopes.
 No global coverage percentage or MC/DC conclusion is inferred.
 
-[Bounded predicate campaign](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md).
+[Bounded predicate campaign](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/README.md).
 
 ## Erasure, consuming publication and projected-range verification
 
-The current campaign retains 765 accepted observations, including 355 ordinary system measurements and eight alternating diagnostic observations. The [exact source and measurement record](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md) binds both source inventories and each operation boundary.
+The preceding campaign retains 765 accepted observations, including 355 ordinary system measurements and eight alternating diagnostic observations. The [exact source and measurement record](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md) binds both source inventories and each operation boundary.
 
 | Profile | Native outcome |
 | --- | --- |
@@ -1129,4 +1129,110 @@ The current campaign retains 765 accepted observations, including 355 ordinary s
 
 Changed-source review records 328 binary/file summaries, 1,120 mapped changed-function records and 2,400 changed-region branch records with a zero-count direction. The detailed owner-specific tables retain these gaps. Their shared source mappings have separate coverage scopes. Two metadata-only placement regressions retain exact predecessor rejection, checked successor descriptors, pinned rows and reopen witnesses.
 
-[Current verification and full measurements](https://github.com/gipidevdor/GlifiStore/blob/main/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md).
+[Preceding verification and full measurements](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/README.md).
+
+
+## Automatic small redo, checked pair preparation and typed range verification
+
+The [preceding native campaign](https://github.com/gipidevdor/GlifiStore/blob/96df6ca639d4dd1dd84b3ba636d48eabe1f3564f/engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/README.md) binds the exact published
+predecessor and measured production, verification and benchmark support
+inventories. The 759 accepted local observations include the ordinary
+25-profile matrix, three dedicated campaigns and eight alternating large-data
+diagnostics on the same native host.
+
+| Profile | Native outcome |
+| --- | --- |
+| Release and installed consumer | 131/131, consumer passed |
+| ASan/UBSan and installed consumer | 131/131, consumer passed |
+| ThreadSanitizer | 51/51 integrated cases, final comparison and format subset 10/10 |
+| Static analysis | All enabled targets passed |
+| Instrumented coverage | 131/131, 148 profiles in 49 separate executable scopes |
+| Bounded fuzzing | 10,515 executions, zero failure artifacts |
+| Protected native performance admission | Inconclusive, host 26C91 differs from 26B131 |
+
+Changed-source review records 292 separate binary/file summaries, 448 mapped
+changed-function records and 1,655 changed-region branch records with a zero
+count direction. The owner-specific reports retain the exact mapped gaps.
+Physical power-loss qualification, independent assurance and broader operator
+coverage remain open.
+
+## Dense index leaves, checked absence, terminal JOIN and sparse maintenance
+
+The [native verification record](https://github.com/gipidevdor/GlifiStore/blob/ba8b2b3008e06da142f4d29eda876a077d94acbc/engineering/evidence/native-v3-dense-leaves-fold-release-2026-12-26/README.md)
+and [full paired report](https://github.com/gipidevdor/GlifiStore/blob/ba8b2b3008e06da142f4d29eda876a077d94acbc/engineering/evidence/native-v3-dense-leaves-fold-release-2026-12-26/results.md)
+keep the previous implementation, candidate and external reference boundaries
+individually visible. Admission requires the checked identity of each measured
+owner, evidence for the selected query or storage shape, and exact outputs.
+
+- Dense private index construction preserves signed endpoints, leaf splits,
+  fallback order and existing publication and checkpoint barriers.
+- An unproved cold compound absence retains the full authoritative walk.
+  Cursor-local bounds and record-page reuse preserve each reached error and
+  the original logical page and row debit.
+- A terminal grouped JOIN can discard member coordinates only when the
+  completed fold and representative rows supply every subsequent consumer.
+  Ordinary debit, overflow order and output identities remain independent checks.
+- Explicit sparse deallocation checks both durable anchor graphs. Its retained
+  snapshot control and every-cell oracles on separately reopened files are
+  independent from physical allocation and maintenance wall time. Checkpoint
+  alone serves as the unchanged-image storage control.
+
+The [native release model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-unreachable-space-release.md)
+keeps logical authority separate from filesystem hole accounting. Physical
+power-loss testing, exhaustive crash and writer schedules, general retirement
+ledgers and qualification on the prescribed native performance host remain
+separate obligations.
+
+## Adaptive group admission, checked census, projected JOIN and reclamation verification
+
+The [native qualification record](https://github.com/gipidevdor/GlifiStore/blob/0bc7d66e3e0ce38bf74ebaa8e69a25807858180d/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/README.md)
+and [complete 887-observation report](https://github.com/gipidevdor/GlifiStore/blob/0bc7d66e3e0ce38bf74ebaa8e69a25807858180d/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/results.md)
+bind both exact native source inventories and benchmark support sources.
+The candidate production manifest has SHA-256
+`f1f7b5b0ccaff973bc458acdda2ec828328689e54597be949cbe8123133c1f53`.
+All 524 dedicated observations replay against the retained populations,
+commands, binary link identities and summary statistics. The ordinary
+system matrix retains 355 accepted observations across 25 profiles and
+3,386 independently recalculated summary rows. Eight further observations
+retain the alternating 1-GiB diagnostic separately from the ordinary matrix.
+
+| Dedicated population | Accepted observations | Checked outcome |
+| --- | ---: | --- |
+| Adaptive bounded writers | 240 | Complete cells, exact membership, independent final checkpoint and reopened relations |
+| Projected JOIN | 180 | Independently calculated ordered cells, matched seeds and four query shapes |
+| Compound census | 72 | Cold reopen and retained-checkpoint admission, exact reopened relations and mutation results |
+| Dense reclamation | 32 | Exact canonical bytes, pinned-reader rejection and equal selected credits, including eight small diagnostic observations |
+
+Verification exercises the successful overlapping group schedule and
+participant lifetime, same-leaf successor with exact logical work, signed and
+tied keys, inverted traversal, wrong RowId and malformed inline carriers.
+The tests also cover pinned predecessors, reopened successors, broad
+projected-reader admission, queue and storage fault outcomes, and dense
+reachability capacity and address invalidation.
+
+| Final native verification profile | Outcome |
+| --- | --- |
+| Release and installed consumer | 131/131, consumer passed |
+| ASan/UBSan and installed consumer | 131/131, consumer passed |
+| ThreadSanitizer | Initial 50/51, one timeout. Final engine selection 16/16 and isolated selection 2/2, including the timed-out case at 46.88 s |
+| Static analysis | All enabled native targets passed |
+| Instrumented coverage | 131/131, 148 profiles in 49 separate executable scopes |
+| Bounded fuzzing | 10,481 executions, zero failure artifacts |
+| Protected native performance admission | Inconclusive, host 26C91 differs from 26B131 |
+
+Changed source branch directions with zero counts remain explicit in the
+[owner-specific coverage review](https://github.com/gipidevdor/GlifiStore/blob/0bc7d66e3e0ce38bf74ebaa8e69a25807858180d/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/checked-coverage-residual-review.md),
+including registration retry exhaustion, successor-path identity guards,
+projected-reader admission rejections and reachability set eviction.
+
+The native [measurement reproduction script](https://github.com/gipidevdor/GlifiStore/blob/0bc7d66e3e0ce38bf74ebaa8e69a25807858180d/engineering/evidence/native-v3-adaptive-group-census-join-2026-12-23/reproduction-measurements.sh)
+checks the exact prior and candidate source, verification and support manifests,
+then binds freshly linked probes before timing. The retained dedicated raw
+observations can be replayed independently of the temporary native binaries.
+The ordinary 1-GiB consolidated complete load measures 5.369→7.949 s.
+The four independent alternating diagnostic pairs give a median paired
+ratio of 0.9949 (range 0.6378–1.0064), with identical median attributed
+writes. The complete report retains both results.
+The local evidence does not establish exhaustive interleaving coverage,
+physical power-loss retention, independent assurance or the protected host
+qualification.

@@ -176,3 +176,12 @@ loss and an automatic background maintenance policy remain unqualified.
 Additionally exercise the memory window limit, band and word boundaries,
 duplicate and reverse-order visits, a partial private append, and the same
 lowest available addresses as a complete bitmap on a fragmented extent.
+
+## Separate physical release
+
+[Explicit sparse deallocation](v3-unreachable-space-release.md) applies a
+stronger union proof over the actual stable anchor pair after checkpoint. It
+can leave absent bytes physically sparse without conferring any new addresses.
+The ordinary Reserve transition can still publish an independently certified
+absent coordinate after its previous image has become a hole. Neither a hole
+nor any previous page bytes authorize that durable transition.

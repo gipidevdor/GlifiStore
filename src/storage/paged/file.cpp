@@ -432,11 +432,10 @@ template <typename Visit>
     if (!cache) {
         return walk_reachable_content(owner, roots, read);
     }
-    ReachableTableReplay replay;
+    ReachableContentReplay replay;
     try {
-        replay = [&](const TableReachabilityCache::Witness& witness) -> Result<bool> {
-            const auto occupied = witness.ids();
-            if (witness.read_count > kMaxMaintenancePageReads - reads ||
+        replay = [&](std::span<const std::uint32_t> occupied, std::size_t visits) -> Result<bool> {
+            if (visits > kMaxMaintenancePageReads - reads ||
                 std::ranges::binary_search(occupied, owner.root.id) ||
                 std::ranges::any_of(credits(roots), [&](const auto id) {
                     return std::ranges::binary_search(occupied, id);
@@ -444,7 +443,7 @@ template <typename Visit>
                 // Ordinary traversal owns the exact first reached coordinate or budget error.
                 return false;
             }
-            reads += witness.read_count;
+            reads += visits;
             for (const auto id : occupied) {
                 if (auto marked = visit(id); !marked) {
                     return std::unexpected(std::move(marked.error()));
@@ -989,6 +988,43 @@ write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLoca
     return vfs::detail::sync_parent(path);
 }
 
+/// Ordered owner-local evidence of completed, synchronized native releases. Never allocation authority.
+class ReleasedRanges {
+  public:
+    struct Run {
+        std::uint64_t first;
+        std::uint64_t end;
+    };
+
+    /// The census already emits sorted maximal gaps below its bounded high water.
+    void remember(std::uint64_t first, std::uint64_t end) noexcept {
+        if (count_ < runs_.size()) {
+            runs_[count_++] = {first, end};
+        }
+    }
+
+    [[nodiscard]] std::span<const Run> ranges() const noexcept {
+        return std::span{runs_}.first(count_);
+    }
+
+    /// Each old image, including a new Reserve, must be absent from the retained native receipts.
+    [[nodiscard]] bool rewritten(std::span<const std::uint64_t> ids) const noexcept {
+        const auto runs = ranges();
+        for (const auto id : ids) {
+            const auto next = std::ranges::upper_bound(runs, id, {}, &Run::end);
+            if (next != runs.end() && next->first <= id) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+  private:
+    // One fixed page of coordinates per enabled owner, independent of the file's fragmentation.
+    std::array<Run, kPageBytes / sizeof(Run)> runs_{};
+    std::size_t count_ = 0;
+};
+
 } // namespace
 
 struct StagedPageImages::Impl {
@@ -1235,6 +1271,10 @@ struct File::Impl {
     Anchor current;
     RootSet roots;
     Limits limits;
+    // Writer-owned hint only. Reopen starts at zero and every attempt proves both roots anew.
+    std::uint64_t last_release_generation = 0;
+    // Writer-only receipts start empty on every locked acquisition. No authority survives reopen.
+    std::unique_ptr<ReleasedRanges> released_ranges;
     bool poisoned = false;
     // A checked existing empty sidecar has no write authority until its locked file is synchronized.
     bool pending_empty_wal_sync = false;
@@ -1510,6 +1550,14 @@ struct File::Impl {
     void adopt(const Anchor& target, const RootSet& target_roots, const WalFrameLocations& locations,
                std::shared_ptr<const RootEpoch> target_epoch = {}) noexcept {
         // Unpublish the old addresses from the cache without changing issued pins.
+        // A fresh append cannot modify a synchronized historical hole. Every older destination,
+        // even a credit image, is in the checked reuse list before a successor can be published.
+        if (released_ranges &&
+            (target.identity != current.identity || target.generation <= current.generation ||
+             target.generation - current.generation != 1 || target.high_water < current.high_water ||
+             released_ranges->rewritten(locations.reused()))) {
+            released_ranges.reset();
+        }
         unpublish_reused(locations.reused());
         reachability_cache.invalidate(locations.reused());
         current = target;
@@ -2103,7 +2151,30 @@ Result<RootSet> File::root_set() const {
     return impl_->roots;
 }
 
-Result<void> File::checkpoint() try {
+Result<void> File::checkpoint() {
+    if (auto settled = settle_checkpoint(); !settled) {
+        return settled;
+    }
+    const auto& state = *impl_;
+    const auto interval = state.limits.checkpoint_release_interval;
+    const auto generation = state.current.generation;
+    if (interval == 0 || generation < state.last_release_generation ||
+        generation - state.last_release_generation < interval) {
+        return {};
+    }
+    // Only participant admission can defer the census. Preserve errors from every subsequent step.
+    if (!state.reclamation_participants_clear()) {
+        return {};
+    }
+    auto released = release_ranges(true);
+    if (!released) {
+        return std::unexpected(std::move(released.error()));
+    }
+    return {};
+}
+
+/// Perform only the mandatory redo work, independently of physical maintenance.
+Result<void> File::settle_checkpoint() try {
     auto& state = *impl_;
     if (state.poisoned) {
         return page_error(ErrorCode::indeterminate, "paged file must be reopened");
@@ -2122,6 +2193,182 @@ Result<void> File::checkpoint() try {
 
 std::optional<PageRef> File::reusable_root_destination() const noexcept {
     return impl_->reusable_root_destination();
+}
+
+/// Admit only the complement of both durable content graphs beneath an empty redo horizon.
+Result<std::size_t> File::release_unreachable_space() {
+    return release_ranges(false);
+}
+
+Result<std::size_t> File::release_ranges(bool checkpoint_settled) try {
+    auto& state = *impl_;
+    const auto owner = anchor();
+    if (!owner) {
+        return std::unexpected(owner.error());
+    }
+    if (owner->generation == 0) {
+        return std::size_t{0};
+    }
+    if (uses_allocation_ledgers(state.roots)) {
+        return page_error(ErrorCode::unsupported, "paged space release excludes allocation ledgers");
+    }
+    if (owner->high_water > kMaxMaintenancePageIds) {
+        return page_error(ErrorCode::limit, "paged space release exceeds the physical census limit");
+    }
+    if (!state.reclamation_participants_clear()) {
+        return page_error(ErrorCode::busy, "paged space release is blocked by an older reader");
+    }
+    if (!checkpoint_settled) {
+        if (auto settled = settle_checkpoint(); !settled) {
+            return std::unexpected(std::move(settled.error()));
+        }
+    }
+    const auto redo = state.wal.size();
+    if (!redo) {
+        return std::unexpected(redo.error());
+    }
+    const auto physical = state.main.size();
+    if (!physical) {
+        return std::unexpected(physical.error());
+    }
+    const auto expected = main_extent(owner->high_water);
+    if (*redo != 0 || !expected || *physical != *expected) {
+        return page_error(ErrorCode::corruption, "paged stable release extent changed");
+    }
+    const auto anchors = read_anchors(state.main);
+    if (!anchors) {
+        return std::unexpected(anchors.error());
+    }
+    const auto slot = static_cast<std::size_t>(owner->generation % 2);
+    const auto& peer = (*anchors)[1 - slot];
+    if ((*anchors)[slot] != *owner || !peer ||
+        (*peer != *owner &&
+         (!possible_previous_anchor(*owner, *peer) || *peer != previous_anchor(*owner, state.roots)))) {
+        return page_error(ErrorCode::corruption, "paged space release anchor pair differs");
+    }
+    const auto roots = read_main_boundary(state.main, *owner);
+    if (!roots) {
+        return std::unexpected(roots.error());
+    }
+    if (*roots != state.roots) {
+        return page_error(ErrorCode::corruption, "paged space release owner changed");
+    }
+    if (auto checked = verify_reserve_pages(state.main, *owner, credits(*roots)); !checked) {
+        return std::unexpected(std::move(checked.error()));
+    }
+    if (auto checked = verify_previous_root_page(state.main, *owner, *roots); !checked) {
+        return std::unexpected(std::move(checked.error()));
+    }
+    auto census = ReclamationCensus::create(owner->high_water);
+    if (!census) {
+        return std::unexpected(std::move(census.error()));
+    }
+    const auto protect = [&](const Anchor& active, const RootSet& boundary) -> Result<void> {
+        if (uses_allocation_ledgers(boundary)) {
+            return page_error(ErrorCode::unsupported, "paged space release excludes historical ledgers");
+        }
+        // Predecessor credits can now be checked successor images. Preserve the addresses
+        // without granting either reuse authority or a right to read their old preimages.
+        for (const auto ref : {active.root, boundary.previous_root}) {
+            if (!ref.is_null()) {
+                if (auto marked = census->mark(ref.id); !marked) {
+                    return marked;
+                }
+            }
+        }
+        for (const auto id : credits(boundary)) {
+            if (auto marked = census->mark(id); !marked) {
+                return marked;
+            }
+        }
+        if (boundary.catalog.is_null()) {
+            return {};
+        }
+        return inspect_content(state.main, active, boundary,
+                               [&](std::uint64_t id) { return census->mark(id); });
+    };
+    if (auto checked = protect(*owner, *roots); !checked) {
+        return std::unexpected(std::move(checked.error()));
+    }
+    if (*peer != *owner) {
+        const auto historical = read_main_boundary(state.main, *peer);
+        if (!historical) {
+            return std::unexpected(historical.error());
+        }
+        if (auto checked = protect(*peer, *historical); !checked) {
+            return std::unexpected(std::move(checked.error()));
+        }
+    }
+    // A caller asking for an explicit count always submits the entire checked complement.
+    auto known = checkpoint_settled && state.released_ranges ? state.released_ranges->ranges()
+                                                             : std::span<const ReleasedRanges::Run>{};
+    std::unique_ptr<ReleasedRanges> proposed;
+    if (state.limits.checkpoint_release_interval != 0) {
+        try {
+            proposed = std::make_unique<ReleasedRanges>();
+        } catch (const std::bad_alloc&) {
+            // Optional storage can only affect the number of repeated submissions at a later checkpoint.
+        }
+    }
+    std::size_t submitted = 0;
+    const auto release = [&](std::uint64_t first, std::uint64_t end) -> Result<void> {
+        const auto offset = page_offset(first);
+        if (!offset) {
+            return std::unexpected(offset.error());
+        }
+        const auto pages = end - first;
+        if (*offset > *physical || pages > (*physical - *offset) / kPageBytes) {
+            return page_error(ErrorCode::corruption, "paged absent range exceeds owned extent");
+        }
+        if (submitted == 0) {
+            state.cache_index.clear();
+            state.cache.clear();
+            state.reachability_cache = {};
+        }
+        if (auto issued = state.main.punch_hole(*offset, static_cast<std::size_t>(pages) * kPageBytes);
+            !issued) {
+            return issued;
+        }
+        submitted += static_cast<std::size_t>(pages);
+        return {};
+    };
+    const auto checked =
+        census->visit_absent_runs([&](std::uint64_t first, std::uint64_t pages) -> Result<void> {
+            // The entire admitted census is bounded by the maintenance page cap, including this sentinel.
+            const auto end = first + pages;
+            if (proposed) {
+                proposed->remember(first, end);
+            }
+            // The census and receipts are ordered. Carry a partially overlapping receipt to the next run.
+            while (!known.empty() && known.front().first < end) {
+                const auto previous = known.front();
+                if (first < previous.first) {
+                    if (auto issued = release(first, previous.first); !issued) {
+                        return issued;
+                    }
+                }
+                if (previous.end >= end) {
+                    return {};
+                }
+                first = std::max(first, previous.end);
+                known = known.subspan(1);
+            }
+            return release(first, end);
+        });
+    if (!checked) {
+        return std::unexpected(std::move(checked.error()));
+    }
+    if (submitted != 0) {
+        if (auto synced = state.main.sync(); !synced) {
+            return std::unexpected(std::move(synced.error()));
+        }
+    }
+    state.released_ranges = std::move(proposed);
+    state.last_release_generation = owner->generation;
+    return submitted;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
 }
 
 Result<std::size_t> File::reclaim_pages() try {
@@ -2747,7 +2994,7 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
     const auto stored_log_extent = *stored;
     const auto prefix_cap = std::min(state.limits.wal_bytes, kRetainedWalBytes);
     const auto retain_installed =
-        !metadata_intent && (state.limits.retain_small_redo || state.limits.enable_deferred_checkpoint) &&
+        !metadata_intent && (state.limits.retain_small_redo || state.limits.defer_small_checkpoint()) &&
         target.mode == AnchorMode::alternating && *log_extent <= prefix_cap &&
         retained_wal_extent(stored_log_extent) <= prefix_cap && consumed.empty() &&
         locations->reserved().empty() && locations->reclaimed().empty() &&

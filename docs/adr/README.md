@@ -95,6 +95,12 @@ work required to adopt the paged HTAP design in live SQL.
 - [0100 Consuming staged publication and automatic large fresh-tail admission](0100-v3-consuming-staged-publication.md)
 - [0101 Pair publication witness](0101-v3-pair-publication-witness.md)
 - [0102 Bounded primary erasure rebase](0102-v3-bounded-erasure-rebase.md)
+- [0103 Automatic small deferred commit](0103-v3-automatic-small-deferred-commit.md)
+- [0104 Bounded pair preparation](0104-v3-bounded-pair-preparation.md)
+- [0105 Automatic group admission](0105-v3-automatic-group-admission.md)
+- [0106 Checked dense row reachability](0106-v3-dense-row-reachability.md)
+- [0107 Dense unary index leaves from the checked row pass](0107-v3-checked-dense-index-leaves.md)
+- [0108 Explicit unreachable physical range release](0108-v3-unreachable-space-release.md)
 
 The [decision archive](https://github.com/gipidevdor/GlifiStore/tree/8a004c20f530151a4fdf59fbe01f997856e1c95d/docs/adr)
 preserves the original records for retired components.

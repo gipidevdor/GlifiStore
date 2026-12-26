@@ -1,0 +1,35 @@
+{
+  "scales": [
+    1000,
+    10000,
+    100000,
+    1000000
+  ],
+  "repeats": 3,
+  "boundary": "reopen",
+  "platform": "macOS-27.3.1-arm64-arm-64bit",
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91\n",
+  "prior_binary_sha256": "75a5805a5c0fa804981780a30d117fd6bd4f2b98f0361318a3f4bfc1d8ae8b26",
+  "candidate_binary_sha256": "99afaebb4f1aaf9d8b838bc8b0642beeb9a06ac7a72f70f58d17cd1dcc4e1e1c",
+  "probe_source_sha256": "de5c09175e5f835f044bb1ca15a43935057d21a3d8beb7cbef4bfac5730a0ce3",
+  "runner_source_sha256": "f30a7e544c3779ebd51b7a4a605fbcecd4abe135c74c8225bc3e18e443c2510a",
+  "build_identity_sha256": "67f8c6ba9138237f6e4615292106e0b59cd4a662174343930952b4eed5923d72",
+  "argv": [
+    "/private/var/tmp/glifistore-next-v3-W9WDmzLD/pair_campaign.py",
+    "run",
+    "--prior",
+    "/private/var/tmp/glifistore-next-v3-W9WDmzLD/pair-prior",
+    "--candidate",
+    "/private/var/tmp/glifistore-next-v3-W9WDmzLD/pair-candidate",
+    "--scratch",
+    "/private/var/tmp/glifistore-next-v3-W9WDmzLD",
+    "--output",
+    "/private/var/tmp/glifistore-next-v3-W9WDmzLD/accepted-pair",
+    "--boundary",
+    "reopen"
+  ],
+  "prior_linked_libraries": "/private/var/tmp/glifistore-next-v3-W9WDmzLD/pair-prior:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)\n",
+  "candidate_linked_libraries": "/private/var/tmp/glifistore-next-v3-W9WDmzLD/pair-candidate:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)\n",
+  "reference_library_sha256": "71fe46b392955c6149b0b35d8d5008989dc41457c8c7d0091201d11d9a2a0d6b",
+  "reference_header_sha256": "d6c84557261893439b341d2e6c35187ae3ea24fbfd843ad94616f72d89242b8c"
+}

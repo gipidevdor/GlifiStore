@@ -1,0 +1,3 @@
+{"operations": 3, "oracle": "process-loss-all-cells-verified", "publication": 4, "records": 3, "retained_bytes": 49152, "rows": 100}
+{"operations": 1, "oracle": "process-loss-all-cells-verified", "publication": 4, "records": 1, "retained_bytes": 81920, "rows": 1000}
+{"operations": 3, "oracle": "process-loss-all-cells-verified", "publication": 1, "records": 3, "retained_bytes": 49152, "rows": 100}

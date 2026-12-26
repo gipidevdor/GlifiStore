@@ -52,6 +52,10 @@ class Native {
         return database_.consolidate();
     }
 
+    [[nodiscard]] Result<void> checkpoint() {
+        return database_.checkpoint();
+    }
+
     [[nodiscard]] Result<void> execute(std::string_view sql, std::span<const Value> args = {}) {
         auto result = transaction_ ? transaction_->execute(sql, args) : database_.execute(sql, args);
         if (!result) {

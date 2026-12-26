@@ -1,0 +1,9 @@
+Temporary task scratch removed after all native and offline checks.
+Removed task directory: /private/var/tmp/glifistore-sparse.8OtT4A
+Measured allocated size before deletion: 8668442624 bytes (8.073 GiB).
+Available filesystem bytes before deletion: 259055718400
+Available filesystem bytes after deletion: 267729248256
+Observed available-space change: 8673529856 bytes (8.078 GiB).
+Retired registered historical raw and summary files: 13.
+Historical evidence allocated reduction: 1269760 bytes.
+Preserved final native evidence, two accepted benchmark populations, checked correctness records, active toolchains and generated Pages deliverable.

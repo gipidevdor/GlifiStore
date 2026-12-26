@@ -107,10 +107,12 @@ operations have no formal lock-free guarantee.
 
 ## Database publication and failures
 
-The commit mutex serializes dependency comparison, preparation and publication.
-Durable writers additionally retain a writer mutex throughout the operation,
-including an [admitted transport window](models/v3-durable-read-overlap.md)
-where the file gate can serve shared SELECTs. The owner prepares the successor before committing
+In memory, the commit mutex serializes dependency comparison, preparation
+and publication. Durable writers retain a writer mutex throughout the
+operation. The file gate can serve shared SELECTs during private planning
+of bounded individual commits on their exact current owner and during an
+[admitted transport window](models/v3-durable-read-overlap.md).
+The owner prepares the successor before committing
 persistence. In memory, a matching generation can use the private catalog
 with a metadata restoration guard. A stale disjoint writer builds a private
 merge. In file mode the writer prepares changed table roots against the

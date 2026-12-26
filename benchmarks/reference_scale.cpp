@@ -526,6 +526,12 @@ template <class Engine> Observation observe(const Options& scenario) {
         }
         started = Clock::now();
         take(commit(owner));
+        if constexpr (std::is_same_v<Engine, Native>) {
+            // Preserve the native commit-and-retirement boundary of the historical control.
+            if (durable) {
+                take(owner.checkpoint());
+            }
+        }
         stamp(observation.commit, started);
         observation.committed_rows += count;
         if constexpr (std::is_same_v<Engine, Reference>) {
@@ -541,6 +547,7 @@ template <class Engine> Observation observe(const Options& scenario) {
             for (auto& owner : owners) {
                 const auto started = Clock::now();
                 take(owner.consolidate());
+                take(owner.checkpoint());
                 stamp(observation.consolidate, started);
             }
         }

@@ -101,7 +101,8 @@ void row_pages() {
     require(view.size() == 2 && first && first->row_id == 5 && first->version == 2 &&
                 first->bytes.data() == page.data() + 128 && std::ranges::equal(first->bytes, kValueA) &&
                 second && second->row_id == 9 && second->version == 4 &&
-                std::ranges::equal(second->bytes, kValueB) && !view.record(0) && !view.record(3),
+                std::ranges::equal(second->bytes, kValueB) && !view.record(0) && !view.record(3) &&
+                !view.record(std::numeric_limits<std::uint16_t>::max()),
             "one-based slots return borrowed row witnesses");
     rejects(paged::RowPageView::open(page, {kRows.id, 3}, kIdentity, kTable, kSchema), ErrorCode::corruption,
             "wrong incarnation rejects");
@@ -165,7 +166,7 @@ void relative_row_pages() {
     require(first && last && first->row_id == first_id && last->row_id == maximum &&
                 first->version == kRows.birth && last->version == kRows.birth &&
                 std::ranges::equal(first->bytes, kValueA) && std::ranges::equal(last->bytes, kValueB) &&
-                !view.record(0) && !view.record(3),
+                !view.record(0) && !view.record(3) && !view.record(std::numeric_limits<std::uint16_t>::max()),
             "relative slots reconstruct exact row and birth witnesses without widening the slot domain");
 
     const auto rejects_body = [&](std::span<const std::byte> bytes, std::string_view message) {
@@ -351,6 +352,12 @@ void directory_pages() {
                 leaf.entry(0) == entries[0] && leaf.find(9) == entries[1] && leaf.find(20) == entries[2] &&
                 !leaf.find(19) && !leaf.route(5) && !leaf.entry(3),
             "numeric directory lookups preserve record, tombstone and segment bindings");
+    for (std::size_t slot = 0; slot < entries.size(); ++slot) {
+        require(leaf.entry(slot) == old_leaf.entry(slot),
+                "compact and legacy traversal preserve all checked locator variants");
+    }
+    require(!leaf.entry(std::numeric_limits<std::size_t>::max()),
+            "out-of-range access declines before forming a compact byte offset");
     const auto reject_compact = [&](const auto& malformed, std::string_view message) {
         const auto sealed =
             take(paged::encode_page(paged::PageKind::row_directory, kLeft, kIdentity, malformed));

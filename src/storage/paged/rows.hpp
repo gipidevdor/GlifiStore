@@ -4,6 +4,7 @@
 #pragma once
 
 #include "storage/paged/wire.hpp"
+#include "storage/paged/wire_fields.hpp"
 
 #include <concepts>
 #include <cstddef>
@@ -64,7 +65,22 @@ class RowPageView {
     }
 
     /// A slot is one-based and local to this physical incarnation.
-    [[nodiscard]] std::optional<RowRecordImage> record(std::uint16_t slot) const noexcept;
+    [[nodiscard]] std::optional<RowRecordImage> record(std::uint16_t slot) const noexcept {
+        using wire_fields::get;
+        if (slot == 0 || slot > count_) {
+            return std::nullopt;
+        }
+        const auto slot_bytes = row_page_slot_bytes(packing_);
+        const auto offset =
+            row_page_header_bytes(packing_) + (static_cast<std::size_t>(slot) - 1) * slot_bytes;
+        const auto bytes = body_.subspan(get<std::uint16_t>(body_, offset + slot_bytes - 4),
+                                         get<std::uint16_t>(body_, offset + slot_bytes - 2));
+        if (packing_ == RowPagePacking::relative_birth) {
+            return RowRecordImage{first_row_ + get<std::uint16_t>(body_, offset), birth_, bytes};
+        }
+        return RowRecordImage{get<std::uint64_t>(body_, offset), get<std::uint64_t>(body_, offset + 8),
+                              bytes};
+    }
 
   private:
     friend class File;
@@ -105,6 +121,19 @@ struct SegmentRowLocation {
     std::uint64_t ordinal;
     bool operator==(const SegmentRowLocation&) const = default;
 };
+
+namespace row_directory_detail {
+
+enum class LocationTag : std::uint8_t { tombstone, record, segment };
+inline constexpr unsigned kPackedSlotBits = 10;
+inline constexpr std::uint64_t kPackedSlotMask = (std::uint64_t{1} << kPackedSlotBits) - 1;
+
+/// Unpack the two fields shared by full validation and an already admitted record.
+[[nodiscard]] inline RowRecordLocation unpack_record(std::uint64_t address, std::uint64_t birth) noexcept {
+    return {{address >> kPackedSlotBits, birth}, static_cast<std::uint16_t>(address & kPackedSlotMask)};
+}
+
+} // namespace row_directory_detail
 
 using RowLocation = std::variant<RowTombstone, RowRecordLocation, SegmentRowLocation>;
 
@@ -162,7 +191,31 @@ class RowDirectoryView {
 
     [[nodiscard]] std::uint64_t minimum() const noexcept;
     [[nodiscard]] std::uint64_t maximum_fence() const noexcept;
-    [[nodiscard]] std::optional<RowDirectoryEntry> entry(std::size_t position) const noexcept;
+
+    /// A checked leaf orders every RowId and bounds every slot's version by its page birth.
+    [[nodiscard]] bool covers_table_bounds(std::uint64_t previous, std::uint64_t high_water,
+                                           std::uint64_t revision) const noexcept {
+        return height_ == 0 && ref_.birth <= revision && minimum() > previous &&
+               maximum_fence() <= high_water;
+    }
+
+    /// Read one admitted leaf slot. Keep the compact record in its concrete location type.
+    [[nodiscard]] std::optional<RowDirectoryEntry> entry(std::size_t position) const noexcept {
+        if (height_ != 0 || position >= count_) {
+            return std::nullopt;
+        }
+        const auto bytes = body_.subspan(kRowDirectoryHeaderBytes + position * entry_bytes_, entry_bytes_);
+        using wire_fields::get;
+        if (entry_bytes_ == kRowDirectoryLeafEntryBytes &&
+            get<std::uint8_t>(bytes, 16) ==
+                static_cast<std::uint8_t>(row_directory_detail::LocationTag::record)) {
+            const auto location = row_directory_detail::unpack_record(get<std::uint64_t>(bytes, 17),
+                                                                      get<std::uint64_t>(bytes, 25));
+            return RowDirectoryEntry{get<std::uint64_t>(bytes, 0), get<std::uint64_t>(bytes, 8), location};
+        }
+        return ordinary_entry(bytes);
+    }
+
     [[nodiscard]] std::optional<RowDirectoryEntry> find(std::uint64_t row_id) const noexcept;
     [[nodiscard]] std::optional<RowDirectoryChild> child(std::size_t position) const noexcept;
     [[nodiscard]] std::optional<RowDirectoryRoute> route(std::uint64_t row_id) const noexcept;
@@ -181,6 +234,10 @@ class RowDirectoryView {
                      std::size_t entry_bytes, std::optional<std::uint64_t> live_rows) noexcept
         : body_(body), ref_(ref), count_(count), entry_bytes_(entry_bytes), height_(height),
           live_rows_(live_rows) {}
+
+    /// Decode a legacy or non-record slot within a checked leaf.
+    [[nodiscard]] std::optional<RowDirectoryEntry>
+    ordinary_entry(std::span<const std::byte> bytes) const noexcept;
 
     [[nodiscard]] std::uint64_t key(std::size_t position) const noexcept;
 

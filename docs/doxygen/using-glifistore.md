@@ -206,6 +206,40 @@ pages certified by the V3 owner. An older pinned snapshot can make it
 return `busy`. Later writes consume credits through their ordinary commit
 path. See @ref storage_format for how they become durable.
 
+Use `Database::release_unreachable_space()` when a file has many obsolete
+row pages after consolidation. Close older snapshots first and let subsequent
+ordinary commits advance both retained anchor slots. The operation performs a
+checkpoint and verifies the two durable graphs under exclusive maintenance
+ownership. It can take time proportional to the live content and fragmentation.
+A supported filesystem can return physical blocks for the absent ranges.
+The successful result counts submitted page addresses, including prior holes.
+The file length, transaction generation and allocator credits stay the same.
+A native deallocation or sync failure can leave a subset of dead ranges sparse.
+A retry recomputes reachability. Unsupported filesystems and in-memory owners
+report `unsupported`.
+
+### Schedule sparse maintenance at checkpoint
+
+For an owner that already calls @ref glifistore::Database::checkpoint,
+set @ref glifistore::DatabaseOptions::checkpoint_release_interval to a
+positive generation count. Zero leaves maintenance manual. For example, an
+interval of 128 makes generation 128 eligible even when opening an existing
+file. A successful pass at generation 150 next admits generation 278. The
+first call after reopening starts the calculation from zero.
+
+Choose an interval that accommodates a full traversal of both durable roots
+under exclusive file access. Older snapshots defer the traversal while redo
+retirement completes. Other errors surface through checkpoint and can follow
+a successful redo sync. Retrying rebuilds the proof. A successful pass keeps
+the earlier durable root available, so another publication may be necessary
+before consolidated row pages can be released.
+
+After a successful file sync, scheduled maintenance remembers a bounded set
+of sparse ranges for this owner. An eligible retry still examines both roots,
+then submits only the portions lacking a valid receipt. Reopening or reusing
+addresses can require fresh requests. The explicit release method always
+submits all eligible pages so its return value keeps the original meaning.
+
 ## Diagnose failures and choose the next action
 
 Use the programmatic `ErrorCode` to decide how to respond. The diagnostic

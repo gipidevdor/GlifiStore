@@ -380,6 +380,7 @@ struct PagedReadLane {
 };
 
 inline constexpr std::size_t kMaxGroupCommitParticipants = 8;
+inline constexpr std::uint32_t kMaxGroupCommitRegistrations = 16;
 struct GroupCommitRequest;
 
 /// The queue borrows synchronous commit requests until the leader marks completion under mutex.
@@ -395,6 +396,8 @@ struct DatabaseState {
     // A durable writer retains this ownership even while a checked transfer opens the file gate.
     std::mutex writer_mutex;
     GroupCommitQueue group_commits;
+    // A bounded dispatch hint; it never conveys ownership of a queued request or a file epoch.
+    std::atomic<std::uint32_t> group_registrations{0};
     std::shared_mutex commit_mutex;
     concurrency::ImmutablePublication<CatalogState> current;
     concurrency::ImmutablePublication<PagedSqlGeneration> paged_current;
@@ -403,7 +406,8 @@ struct DatabaseState {
     // The writer uses the first lane's binding cache only under exclusive file access.
     std::unique_ptr<PagedReadLane[]> paged_reads;
     ResidentOperatorPool relational_rows;
-    // Admission evidence is scoped to the file and exact anchor under commit_mutex.
+    // Writers replace admission evidence only under both locks. Private planning
+    // borrows the exact extent under writer_mutex; private staging uses commit_mutex.
     std::optional<PagedCatalogExtent> paged_catalog_extent;
     // Shared private preparations serialize checkpoint-cache admission. Exclusive
     // file access excludes them and also authorizes commit-side cache access.
@@ -420,6 +424,7 @@ struct DatabaseState {
     bool enable_parallel_writes = false;
     bool enable_paged_consolidation = false;
     bool enable_group_commit = false;
+    bool enable_automatic_group_commit = false;
     ParallelThresholds parallel_thresholds{};
     std::mutex executor_mutex;
     std::unique_ptr<concurrency::ParallelExecutor> executor;
@@ -453,6 +458,43 @@ struct TransactionState {
 
     TransactionState(const TransactionState&) = delete;
     TransactionState& operator=(const TransactionState&) = delete;
+    TransactionState(TransactionState&&) = delete;
+    TransactionState& operator=(TransactionState&&) = delete;
+
+    ~TransactionState() noexcept {
+        release_group_registration();
+    }
+
+    // The prospective participant count is a dispatch hint. Failed contention admission
+    // may use the ordinary checked route and cannot change the statement outcome.
+    void register_group_candidate() noexcept {
+        if (group_registered || !database->enable_automatic_group_commit || database->enable_group_commit) {
+            return;
+        }
+        auto count = database->group_registrations.load(std::memory_order_relaxed);
+        for (std::size_t attempt = 0;
+             attempt < kMaxGroupCommitParticipants && count < kMaxGroupCommitRegistrations; ++attempt) {
+            if (database->group_registrations.compare_exchange_weak(count, count + 1,
+                                                                    std::memory_order_relaxed)) {
+                group_registered = true;
+                return;
+            }
+        }
+    }
+
+    void release_group_registration() noexcept {
+        if (group_registered) {
+            [[maybe_unused]] const auto previous =
+                database->group_registrations.fetch_sub(1, std::memory_order_relaxed);
+            assert(previous > 0 && previous <= kMaxGroupCommitRegistrations);
+            group_registered = false;
+        }
+    }
+
+    [[nodiscard]] bool requests_group_preparation() const noexcept {
+        return database->enable_group_commit ||
+               (group_registered && database->group_registrations.load(std::memory_order_relaxed) >= 2);
+    }
 
     const std::shared_ptr<DatabaseState> database;
     std::shared_ptr<const CatalogState> snapshot;
@@ -463,7 +505,10 @@ struct TransactionState {
     std::set<std::string, std::less<>> written_tables;
     // Narrow V3 row-version validation is admitted only by successful bounded primary-predicate UPDATEs and DELETEs.
     bool bounded_primary_writes_only = true;
+    bool group_registered = false;
 };
+
+static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 
 /// The caller owns this request and its context until the synchronized commit result returns.
 struct GroupCommitRequest {

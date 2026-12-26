@@ -1,0 +1,1 @@
+/opt/homebrew/opt/llvm/bin/clang-tidy --quiet --config-file=/private/var/tmp/glifistore-next.wne1hy2y/candidate/.clang-tidy -p /private/var/tmp/glifistore-next.wne1hy2y/join-pipeline-analysis /private/var/tmp/glifistore-next.wne1hy2y/join-pipeline-probe.cpp

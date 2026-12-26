@@ -62,8 +62,15 @@ template <std::size_t Height> class TreeScratch {
 class TableGraph {
   public:
     TableGraph(const Anchor& anchor, const TableDescriptor& table, const SchemaDefinition& schema,
-               const ReachablePageReader& reader) noexcept
-        : anchor_(anchor), table_(table), schema_(schema), read_(reader) {}
+               const ReachablePageReader& reader, TableReachabilityCache* cache,
+               const ReachableContentReplay& replay) noexcept
+        : anchor_(anchor), table_(table), schema_(schema), read_(reader), cache_(cache), replay_(replay),
+          bigint_columns_(std::ranges::all_of(schema.columns,
+                                              [](const Column& column) {
+                                                  return column.type == SqlType::bigint && !column.nullable;
+                                              })
+                              ? schema.columns.size()
+                              : 0) {}
 
     [[nodiscard]] Result<void> walk() {
         if (!table_.segment_manifest.is_null()) {
@@ -156,21 +163,28 @@ class TableGraph {
             return segment_->verify_locator(entry);
         }
         if (location->page != record_ref_) {
-            if (auto loaded = read_(location->page, PageKind::row, record_page_); !loaded) {
+            if (auto loaded = select_record_page(location->page); !loaded) {
                 return loaded;
             }
-            auto records = RowPageView::open(record_page_, location->page, anchor_.identity, table_.table_id,
-                                             table_.schema_version);
-            if (!records) {
-                return std::unexpected(records.error());
+        }
+        if (record_proof_) {
+            if (!record_proof_->matches(location->slot, entry.row_id, entry.version)) {
+                return page_error(ErrorCode::corruption, "paged row graph locator differs from its record");
             }
-            records_ = *records;
-            record_ref_ = location->page;
+            return {};
         }
         const auto record = records_->record(location->slot);
         if (!record || record->row_id != entry.row_id || record->version != entry.version) {
             return page_error(ErrorCode::corruption, "paged row graph locator differs from its record");
         }
+        // The freshly checked schema and locator already discharge the ordinary decoder's owner
+        // guards. An empty projection validates the complete admitted carrier without owning cells.
+        if (bigint_columns_ != 0 &&
+            decode_inline_bigint_projection(record->bytes, bigint_columns_, {}, {}, kMaxRecordBytes)) {
+            capture_dense_slot(entry, *location);
+            return {};
+        }
+        capture_.reset();
         if (auto decoded = decode_row_values(
                 record->bytes, schema_.columns, location->page, table_.table_id, entry.row_id,
                 kMaxRecordBytes,
@@ -184,6 +198,63 @@ class TableGraph {
             return std::unexpected(decoded.error());
         }
         return {};
+    }
+
+    /// Re-admit the actual read before consulting the already verified dense relation.
+    [[nodiscard]] Result<void> select_record_page(PageRef ref) {
+        record_proof_.reset();
+        capture_.reset();
+        records_.reset();
+        if (cache_ && replay_ && bigint_columns_ != 0) {
+            const auto* proof = cache_->find_row_page(anchor_, ref, table_.schema, table_.table_id,
+                                                      table_.schema_version, bigint_columns_);
+            if (proof) {
+                const std::array ids{static_cast<std::uint32_t>(ref.id)};
+                auto reused = replay_(ids, 1);
+                if (!reused) {
+                    return std::unexpected(std::move(reused.error()));
+                }
+                if (*reused) {
+                    record_proof_ = *proof;
+                    record_ref_ = ref;
+                    return {};
+                }
+            }
+        }
+        if (auto loaded = read_(ref, PageKind::row, record_page_); !loaded) {
+            return loaded;
+        }
+        const auto records =
+            RowPageView::open(record_page_, ref, anchor_.identity, table_.table_id, table_.schema_version);
+        if (!records) {
+            return std::unexpected(records.error());
+        }
+        records_ = *records;
+        record_ref_ = ref;
+        return {};
+    }
+
+    /// A page proof is complete only after every actual slot has passed in order.
+    void capture_dense_slot(const RowDirectoryEntry& entry, const RowRecordLocation& location) noexcept {
+        if (!cache_ || !replay_ || table_.row_id_high_water < kTableWitnessMinimumRows) {
+            return;
+        }
+        if (location.slot == 1) {
+            capture_ = TableReachabilityCache::RowPageWitness{
+                anchor_,      location.page, table_.schema,   table_.table_id, table_.schema_version,
+                entry.row_id, entry.version, bigint_columns_, records_->size()};
+            captured_slots_ = 0;
+        }
+        if (!capture_ || location.slot != captured_slots_ + 1 ||
+            !capture_->matches(location.slot, entry.row_id, entry.version)) {
+            capture_.reset();
+            return;
+        }
+        ++captured_slots_;
+        if (captured_slots_ == capture_->slots) {
+            cache_->remember_row_page(*capture_);
+            capture_.reset();
+        }
     }
 
     [[nodiscard]] Result<void> walk_index(PageRef ref, PrimaryIndexBinding binding,
@@ -221,11 +292,17 @@ class TableGraph {
     const TableDescriptor& table_;
     const SchemaDefinition& schema_;
     const ReachablePageReader& read_;
+    TableReachabilityCache* cache_;
+    const ReachableContentReplay& replay_;
+    std::size_t bigint_columns_;
     TreeScratch<kMaxRowDirectoryHeight> row_nodes_;
     TreeScratch<kMaxPrimaryIndexHeight> index_nodes_;
     PageImage record_page_;
     PageRef record_ref_;
     std::optional<RowPageView> records_;
+    std::optional<TableReachabilityCache::RowPageWitness> record_proof_;
+    std::optional<TableReachabilityCache::RowPageWitness> capture_;
+    std::size_t captured_slots_{};
     std::optional<ColumnSegmentReader> segment_;
     std::uint64_t previous_row_{};
     std::uint64_t live_rows_{};
@@ -234,7 +311,7 @@ class TableGraph {
 class CatalogGraph {
   public:
     CatalogGraph(const Anchor& anchor, const ReachablePageReader& reader, TableReachabilityCache* cache,
-                 const ReachableTableReplay& replay) noexcept
+                 const ReachableContentReplay& replay) noexcept
         : anchor_(anchor), read_(reader), cache_(cache), replay_(replay) {}
 
     [[nodiscard]] Result<void> walk(PageRef catalog) {
@@ -306,7 +383,7 @@ class CatalogGraph {
         }
         if (cache_ && replay_) {
             if (const auto* witness = cache_->find(anchor_, slot.descriptor, slot.table_id)) {
-                auto reused = replay_(*witness);
+                auto reused = replay_(witness->ids(), witness->read_count);
                 if (!reused) {
                     return std::unexpected(std::move(reused.error()));
                 }
@@ -318,43 +395,59 @@ class CatalogGraph {
                 return capture_table(slot.descriptor, *table);
             }
         }
-        return walk_table_content(*table, read_);
+        return walk_table_content(*table, read_, replay_);
     }
 
     [[nodiscard]] Result<void> walk_table_content(const TableDescriptor& table,
-                                                  const ReachablePageReader& reader) const {
+                                                  const ReachablePageReader& reader,
+                                                  const ReachableContentReplay& replay) const {
         const SchemaOwner owner{table.table_id, table.schema_version};
         const auto schema = read_schema(table.schema, anchor_.identity, owner, kMaxSchemaBytes, reader);
         if (!schema) {
             return std::unexpected(schema.error());
         }
-        return TableGraph(anchor_, table, *schema, reader).walk();
+        return TableGraph(anchor_, table, *schema, reader, cache_, replay).walk();
     }
 
     [[nodiscard]] Result<void> capture_table(PageRef descriptor, const TableDescriptor& table) {
         TableReachabilityCache::Witness witness{anchor_, descriptor, table.table_id, nullptr, 0, 0};
         ReachablePageReader capture;
+        ReachableContentReplay replay_capture;
+        const auto mark = [&](std::uint64_t id) noexcept {
+            if (witness.marks) {
+                if (witness.read_count == witness.marks->size() ||
+                    id > std::numeric_limits<std::uint32_t>::max()) {
+                    witness.marks.reset();
+                } else {
+                    (*witness.marks)[witness.read_count++] = static_cast<std::uint32_t>(id);
+                }
+            }
+        };
         try {
             witness.marks = std::make_unique_for_overwrite<TableReachabilityCache::Marks>();
             capture = [&](PageRef ref, PageKind kind, std::span<std::byte> bytes) -> Result<void> {
                 if (auto loaded = read_(ref, kind, bytes); !loaded) {
                     return loaded;
                 }
-                if (witness.marks) {
-                    if (witness.read_count == witness.marks->size() ||
-                        ref.id > std::numeric_limits<std::uint32_t>::max()) {
-                        witness.marks.reset();
-                    } else {
-                        (*witness.marks)[witness.read_count++] = static_cast<std::uint32_t>(ref.id);
-                    }
-                }
+                mark(ref.id);
                 return {};
+            };
+            replay_capture = [&](std::span<const std::uint32_t> ids, std::size_t reads) -> Result<bool> {
+                // This containing capture only admits complete one-page record proofs.
+                if (ids.size() != 1 || reads != 1) {
+                    return false;
+                }
+                auto reused = replay_(ids, reads);
+                if (reused && *reused) {
+                    mark(ids.front());
+                }
+                return reused;
             };
         } catch (const std::bad_alloc&) {
             // Optional witness allocation has no authority over the ordinary checked walk.
-            return walk_table_content(table, read_);
+            return walk_table_content(table, read_, replay_);
         }
-        if (auto checked = walk_table_content(table, capture); !checked) {
+        if (auto checked = walk_table_content(table, capture, replay_capture); !checked) {
             return checked;
         }
         if (witness.marks) {
@@ -369,7 +462,7 @@ class CatalogGraph {
     const Anchor& anchor_;
     const ReachablePageReader& read_;
     TableReachabilityCache* cache_;
-    const ReachableTableReplay& replay_;
+    const ReachableContentReplay& replay_;
     TreeScratch<kMaxCatalogNameHeight> names_;
     std::size_t table_count_{};
     std::uint64_t high_water_{};
@@ -397,6 +490,59 @@ void TableReachabilityCache::remember(Witness witness) noexcept {
     next_ = (next_ + 1) % witnesses_.size();
 }
 
+const TableReachabilityCache::RowPageWitness*
+TableReachabilityCache::find_row_page(const Anchor& owner, PageRef page, PageRef schema,
+                                      std::uint64_t table_id, std::uint64_t schema_version,
+                                      std::size_t columns) const noexcept {
+    const auto set = std::ranges::find(row_sets_, table_id, &RowPageWitnessSet::table_id);
+    if (set == row_sets_.end() || set->schema != schema || set->schema_version != schema_version) {
+        return nullptr;
+    }
+    const auto found = set->pages.find(page.id);
+    if (found == set->pages.end()) {
+        return nullptr;
+    }
+    const auto& witness = found->second;
+    return witness.page == page && witness.owner.identity == owner.identity &&
+                   witness.owner.generation <= owner.generation &&
+                   witness.owner.high_water <= owner.high_water && witness.columns == columns
+               ? &witness
+               : nullptr;
+}
+
+void TableReachabilityCache::remember_row_page(RowPageWitness witness) noexcept {
+    const auto id = witness.page.id;
+    if (id > std::numeric_limits<std::uint32_t>::max()) {
+        return;
+    }
+    auto set = std::ranges::find(row_sets_, witness.table_id, &RowPageWitnessSet::table_id);
+    if (set == row_sets_.end()) {
+        set = std::ranges::find(row_sets_, std::uint64_t{0}, &RowPageWitnessSet::table_id);
+        if (set == row_sets_.end()) {
+            set = row_sets_.begin() + static_cast<std::ptrdiff_t>(next_row_set_);
+            next_row_set_ = (next_row_set_ + 1) % row_sets_.size();
+        }
+    }
+    if (set->table_id != witness.table_id || set->schema != witness.schema ||
+        set->schema_version != witness.schema_version) {
+        row_page_count_ -= set->pages.size();
+        set->pages.clear();
+        set->table_id = witness.table_id;
+        set->schema = witness.schema;
+        set->schema_version = witness.schema_version;
+    }
+    if (row_page_count_ == kMaxRowPages && !set->pages.contains(id)) {
+        return;
+    }
+    try {
+        if (set->pages.insert_or_assign(id, std::move(witness)).second) {
+            ++row_page_count_;
+        }
+    } catch (const std::bad_alloc&) {
+        // Optional capture cannot alter an already checked graph outcome.
+    }
+}
+
 void TableReachabilityCache::invalidate(std::span<const std::uint64_t> reused) noexcept {
     for (auto& witness : witnesses_) {
         if (witness.marks && std::ranges::any_of(reused, [&](const auto id) {
@@ -405,11 +551,24 @@ void TableReachabilityCache::invalidate(std::span<const std::uint64_t> reused) n
             witness = {};
         }
     }
+    if (reused.empty() || row_page_count_ == 0) {
+        return;
+    }
+    for (auto& set : row_sets_) {
+        if (std::ranges::binary_search(reused, set.schema.id)) {
+            row_page_count_ -= set.pages.size();
+            set = {};
+            continue;
+        }
+        for (const auto id : reused) {
+            row_page_count_ -= set.pages.erase(id);
+        }
+    }
 }
 
 Result<void> walk_reachable_content(const Anchor& anchor, const RootSet& roots,
                                     const ReachablePageReader& read, TableReachabilityCache* cache,
-                                    const ReachableTableReplay& replay) try {
+                                    const ReachableContentReplay& replay) try {
     return CatalogGraph(anchor, read, cache, replay).walk(roots.catalog);
 } catch (const std::bad_alloc&) {
 

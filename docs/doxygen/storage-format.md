@@ -266,6 +266,15 @@ logical catalog. The returned count is the number of new Reserve credits.
 The main file can reuse those addresses in later commits. Reclamation
 preserves its extent. [Reclamation model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-page-reclamation.md)
 
+@ref glifistore::Database::release_unreachable_space performs a separate
+physical-space operation after full checkpoint. The current anchor and peer,
+predecessor witnesses, existing credits, and the complete union of both checked
+content graphs remain protected. Only absent physical page intervals can become
+sparse under the existing exclusive file authority. Each absent image can read
+as zero on subsequent open. A hole provides no content authority, durable
+credit or allocator permission. The logical file size, anchor generation and
+V3 encoding stay fixed. [Physical maintenance model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-unreachable-space-release.md)
+
 Private scratch for SQL row staging, sort and result delivery has its own
 owner and lifetime. A staged commit can read scratch for its prepared
 after-images while it writes the WAL. The admitted WAL and main file are the

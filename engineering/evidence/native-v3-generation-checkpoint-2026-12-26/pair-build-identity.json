@@ -1,0 +1,103 @@
+{
+  "prior": {
+    "command": [
+      "/usr/bin/c++",
+      "-O3",
+      "-DNDEBUG",
+      "-std=c++23",
+      "-arch",
+      "arm64",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-Wconversion",
+      "-Wshadow",
+      "-Wold-style-cast",
+      "-Wimplicit-fallthrough",
+      "-Werror=unused-result",
+      "-I/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior/include",
+      "-I/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior/src",
+      "-I/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior/benchmarks",
+      "-isystem",
+      "/opt/homebrew/opt/sqlite/include",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/pair_probe.cpp",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_engine.a",
+      "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_storage.a",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_grammar.a",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_foundation.a",
+      "-framework",
+      "CoreFoundation",
+      "-o",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/pair-prior"
+    ],
+    "binary_sha256": "3bc1a17b44c239bd746bc9fd8b48a94dc0e30d6bcb9aab2420bcb0968c626238",
+    "archive_sha256": {
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_engine.a": "91b36f1c2c42f2f7355f53b1a2e2ad1dafe23314fa118b53f9679d69e39120bb",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_storage.a": "9a45f06395aea4f884e29891fdd06e311ee61b5c0f0d01e2555b12394ec1a3a8",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_grammar.a": "37d251ebef7ab6cc4f44286fb737962cb476d86aa09a050ba88561873111a76e",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_foundation.a": "92cde4f67b263f1029039960fa740911c5a0cf405c01201eeed26e420126241a"
+    },
+    "production_source_manifest": {
+      "name": "prior-source-sha256.txt",
+      "sha256": "b2c47858800001c14113baaeab484471267455723078d84a5657310186d4fb89"
+    },
+    "included_header_sha256": {
+      "benchmarks/reference_measurement.hpp": "913629d7167b3d322d036ce170bce8aee572a10927e4422d3f54163fb69802bc",
+      "benchmarks/reference_scale_sql.hpp": "c6a6d54617661d03061b0c268d48b1315435e65714fa5f63d06d0a9d044d2fe5",
+      "include/glifistore/database.hpp": "bc3c9b7c327aff5879c23f911efb3aedae1ff41cc4fd8f38d4890f1b25668324"
+    }
+  },
+  "candidate": {
+    "command": [
+      "/usr/bin/c++",
+      "-O3",
+      "-DNDEBUG",
+      "-std=c++23",
+      "-arch",
+      "arm64",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-Wconversion",
+      "-Wshadow",
+      "-Wold-style-cast",
+      "-Wimplicit-fallthrough",
+      "-Werror=unused-result",
+      "-I/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/candidate/include",
+      "-I/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/candidate/src",
+      "-I/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/candidate/benchmarks",
+      "-isystem",
+      "/opt/homebrew/opt/sqlite/include",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/pair_probe.cpp",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/candidate-build/libglifistore_engine.a",
+      "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/candidate-build/libglifistore_storage.a",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/candidate-build/libglifistore_grammar.a",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/candidate-build/libglifistore_foundation.a",
+      "-framework",
+      "CoreFoundation",
+      "-o",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/pair-candidate"
+    ],
+    "binary_sha256": "c06d96efac8f4967db7cb396c92c0ed14e33b206681a7b13f2cecbebc9168e94",
+    "archive_sha256": {
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/candidate-build/libglifistore_engine.a": "2f2ff6520be350f07c136c78191799a369691e5621fe1717178091c7df06a96e",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/candidate-build/libglifistore_storage.a": "55890c11aeb6ba523128e3f7519cb46607b61fffbac5896648af38835bad185f",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/candidate-build/libglifistore_grammar.a": "bdb14ca441961ddf3fef4dfbc279971349ed4d6e8271b748896381a0960d5938",
+      "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/candidate-build/libglifistore_foundation.a": "2ac401cae301bd67e9f50a89770e203c26883c6b04691784127e4752520228cf"
+    },
+    "production_source_manifest": {
+      "name": "candidate-source-sha256.txt",
+      "sha256": "fc0d600945a45f2cfd6536e133caa8b4ecafa8e1bd25c4c246c87a89c6682e44"
+    },
+    "included_header_sha256": {
+      "benchmarks/reference_measurement.hpp": "913629d7167b3d322d036ce170bce8aee572a10927e4422d3f54163fb69802bc",
+      "benchmarks/reference_scale_sql.hpp": "c6a6d54617661d03061b0c268d48b1315435e65714fa5f63d06d0a9d044d2fe5",
+      "include/glifistore/database.hpp": "d09616b7bdbf69d8368f728c3b20aa86c4dbf5faa84885e2327be1433f968e3f"
+    }
+  },
+  "probe_source_sha256": "ba4f18c35eb619f12cccf37495f9fb42a948c36e3d94122378643e08bd5a9b04"
+}

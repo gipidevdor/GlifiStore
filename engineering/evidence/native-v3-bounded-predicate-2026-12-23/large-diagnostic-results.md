@@ -14,4 +14,4 @@ Quattro coppie aggiuntive, alternando precedente e candidato, sul medesimo ingre
 
 Il rapporto appaiato del caricamento totale è 0,997; le scritture attribuite sono identiche in tutte le coppie. La variazione del singolo risultato da 4,366 a 7,410 s non si è riprodotta sistematicamente nelle quattro coppie diagnostiche. La qualifica protetta e le cause della variabilità di sincronizzazione restano aperte.
 
-[Dati e statistiche](large-diagnostic-summary.csv) · [Osservazioni](large-diagnostic-raw.jsonl) · [Comandi](large-diagnostic-commands.jsonl).
+[Dati e statistiche](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/large-diagnostic-summary.csv) · [Osservazioni](https://github.com/gipidevdor/GlifiStore/blob/189874f1e7c71f7783b82c4f9c540b000d3f7851/engineering/evidence/native-v3-bounded-predicate-2026-12-23/large-diagnostic-raw.jsonl) · [Comandi](large-diagnostic-commands.jsonl).

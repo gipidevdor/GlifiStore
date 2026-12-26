@@ -1,0 +1,6 @@
+verified 240 observations, all cells, paired inventory and statistics replay
+{"accepted": 180, "summary_rows_verified": 84, "status": "verified"}
+verified 36 accepted observations
+verified 36 accepted observations
+{"accepted": 24, "summary_rows_verified": 64, "exact_main_bytes": true, "pinned_rejected": true, "offline_validation": "verified"}
+{"accepted": 8, "summary_rows_verified": 16, "exact_main_bytes": true, "pinned_rejected": true, "offline_validation": "verified"}

@@ -42,8 +42,9 @@ For a dense, non-nullable BIGINT schema within the inline record bound,
 the planner borrows the private table buffer as the sole row authority
 instead of receiving an arbitrary row callback. Bind its exact owner,
 width and admitted row extent at preparation.
-Each ordinal request still admits the spool frame and validates every tag,
-including when building only the unary primary key. The
+Each physical row request still admits the spool frame and validates every tag.
+The [dense unary leaf refinement](#checked-dense-unary-leaf-transfer)
+may discharge a second payload request using the complete checked sequence. The
 [checked stream borrow](v3-private-sql-rows.md#checked-bigint-row-borrow)
 supplies canonical cells for inline row packing and direct key decoding.
 Copy the row into bounded record scratch before requesting another row
@@ -108,3 +109,47 @@ consolidated successors, compound schema, ascending and descending
 source keys, oversized TEXT with its row overflow owner, malformed
 ordinal streams, multiple tables in one WAL, unchanged descriptor
 references, pinned readers and full redo after installation failure.
+
+## Checked dense unary leaf transfer
+
+Refinement of [ADR 0107](../../adr/0107-v3-checked-dense-index-leaves.md)
+for GFS-V3-PRIVATE-SQL-001 and GFS-OPT-001.
+The operator maps each admitted sorted ordinal to its exact signed BIGINT
+and RowId. Its identity is the empty mapping. Concatenation is ordered and
+strict at every adjacent boundary. NULL keys cannot enter this domain.
+The source is one immutable private buffer, borrowed synchronously for the
+whole preparation under the existing writer. A scratch read checks its actual
+bytes. A completed record pass retains only numbers, never borrowed cells.
+
+| State and guard | Action | Observable outcome |
+| --- | --- | --- |
+| Ordinary replacement with the exact admitted dense unary owner | Check every row in encounter order and stage its content. Require positive bounded consecutive RowIds, complete nonnullable BIGINT cells, and signed keys increasing by exactly one without wrap. | The existing complete construction proof or irreversible decline to ordinary index construction. |
+| Row directory settled, required segment settled, complete proof for the same source, width, count and primary column | Resolve every supplied sorted ordinal in order, even when the sequence appears to be the identity. Check the original ordinal bound, then strict increase against the preceding admitted ordinal. | The callback error, out-of-range ordinal or first duplicate/inversion retains the ordinary diagnostic. |
+| Admitted ordinal i | Derive the exact checked pair (first key + i, first RowId + i). Fill one bounded typed leaf. Validate the first item of a following group before emitting a full preceding leaf, as in ordinary packing. | The existing canonical leaf encoder emits the same keys, payload and page order. |
+| Completed leaf | Retain only its ordinary minimum fence in the existing bounded fence owner. Feed all higher levels through the shared branch packer. | The ordinary checked root or the first planning failure. Only acknowledged publication lends the construction to readers. |
+
+For a complete checked sequence the first coordinates plus every in-range
+ordinal lie between the actually observed endpoints. Its positive step and
+the row cap prove that the signed addition and unsigned RowId addition fit.
+Comparing ordinals is therefore equivalent to comparing corresponding signed
+keys, including a key interval crossing zero. Strict increase for N in-range
+ordinals proves a permutation of all N rows. The caller cannot invalidate the
+already checked relation by providing an out-of-order key callback. No new
+physical payload read is required after the row and optional segment passes.
+Ordinary sources, gaps, non-unary shapes and missing proof capacity retain
+the original checked payload read and overflow handling. A string callback,
+a prior generation and a reopen supply no construction authority.
+
+The ordinary leaf slot plus eight canonical key bytes fixes the capacity L.
+The ordinary memory budget admits L fixed entries; only wire space binds.
+Leaf work takes O(N) callbacks and O(N) typed encoding, O(L) temporary entries
+and the existing bounded fence staging. The output requires Ω(N) entries.
+This removes a complete O(NC) checked payload traversal and associated
+scratch I/O for C columns. Decline adds O(1) work beyond the already required
+row witness and ordinary route. There is no new file, format, sync, epoch,
+worker or recovery state. A failed private plan leaves the base root unchanged.
+
+Verify exact image equality against the ordinary callback source, leaf edges,
+signed extrema, both layouts, a failed callback at the lookahead, a repeated
+ordinal, out-of-range ordinals, reopen and fallback after a gap. Qualify load,
+commit including final checkpoint, process peak RSS and reopen separately.

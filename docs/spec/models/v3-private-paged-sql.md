@@ -26,6 +26,35 @@ epoch have the same schema and ordering as normal V3 cursor input.
 | Arm and install | Use existing V3 WAL, synchronization and recovery authorities. Transfer the prepared canonical prefixes using the current table identities and the writer's deterministic assignment for newly created names. Release the transaction after the terminal outcome. | One acknowledgement for all changes, with accounting owned by the successor anchor, or an indeterminate outcome for the existing poison contract. |
 | Roll back or close | Release the private owners and pinned root. | No database bytes or published state change. |
 
+## Exact-owner catalog admission in private commit planning
+
+The completed private checkpoint can supply the checked name, descriptor and
+table-id inventory to ordinary replacement planning. Only the working
+catalog can lend it synchronously. Its producing epoch must equal the
+current registered epoch by object address and shared ownership, under
+serialized writer access. The initial file-health, current root, write-count,
+credit profile and generation guards still run first. A stale base, independent
+raw planner or absent proof uses the existing complete metadata read.
+
+A successful checkpoint validated every catalog binding under the native
+schema byte budget, which fits the replacement planner's bound. The current
+owner keeps the same inventory immutable through plan completion. The
+borrow replaces only the redundant whole-catalog read. Existing touched
+schema validation, row witnesses, capacity checks, logical charges,
+first reached diagnostics, publication and physical image validation remain
+authoritative. A fault at an omitted repeat read is unreachable. I/O errors
+on a required read remain ordinary pre-arm errors. No callback or successor
+can extend the borrow beyond the serialized call. There is no new cache,
+snapshot, allocation or retained state.
+
+For T tables and S admitted catalog bytes, a hit avoids the second O(T+S)
+metadata traversal with constant auxiliary space. Accounting and changed
+table work keep their original bounds. Check two-table point commits under
+a native read observer. An unrelated descriptor must be read during initial
+admission, skipped during exact-owner planning, and consulted again on a
+changed-generation rebase. Verify exact post-commit values after reopen
+and preserve failed-input behavior on cold admission.
+
 ## Checked checkpoint reuse
 
 Each database may retain one immutable transaction checkpoint under the

@@ -182,6 +182,14 @@ unchanged. [Root epochs](models/v3-root-epochs.md) ·
 [RootSet retirement](models/v3-root-set-retirement.md) ·
 [Reclamation census](models/v3-page-reclamation.md)
 
+Checked physical release can deallocate unreachable page ranges on an admitted
+native sparse filesystem after checkpoint. The byte stream at a released dead
+address may be all zero. Neither an allocation permission nor a new page role
+can be inferred from its previous bytes or the sparse representation. Root
+addresses, both actual anchor graphs, predecessor witnesses, credits and live
+reader horizons remain protected. The logical extent is unchanged. See
+[explicit unreachable space release](models/v3-unreachable-space-release.md).
+
 ### Counted row-directory branches
 
 The role-6 `GVD3` prefix contains the table owner, admitted slot count,

@@ -198,6 +198,11 @@ requests retain their ordinary independent outcomes in the captured order.
 The optional common preparation result follows the [group model](models/v3-bounded-group-commit.md).
 The published generation still identifies a logical database version, with
 several disjoint acknowledged transactions potentially sharing it.
+The separate `enable_automatic_group_commit` preference selects the same
+bounded group authority when prospective file-backed mutations overlap.
+The ordinary individual path remains available without bounded collection
+for a single admitted writer. The explicit `enable_group_commit` option
+retains its fixed collection policy. See [adaptive group admission](models/v3-automatic-group-admission.md).
 
 Pure V3 placement advances the physical table revision while retaining
 the logical revision. A writing transaction's observed-only tables compare
@@ -215,16 +220,19 @@ with earlier snapshots retained, and reports a retryable retirement error for a
 healthy owner. Memory database checkpoint is a no-op. See
 [retained redo](models/v3-retained-redo-prefix.md).
 
-Durable owners can also opt into `enable_deferred_checkpoint`. An admitted
-strictly fresh small commit synchronizes its complete redo and transfers its
+The public SQL owner selects the bounded small redo profile by default when
+`enable_small_deferred_commit` is enabled. Explicit retained-redo, sealed-tail
+or COW preferences take precedence over this automatic choice.
+`enable_deferred_checkpoint` explicitly selects the broader deferred profile.
+An admitted strictly fresh small commit synchronizes its complete redo and transfers its
 home pages before acknowledging. The main anchors may lag the published SQL
 epoch until explicit checkpoint or the bounded prefix is drained. Checkpoint
 settles the latest home boundary and then retires the WAL; reopen replays the
 entire checked chain. A failed checkpoint is retryable without losing an
 acknowledged epoch. Earlier retained readers continue resolving their qualified
 main pages. [Deferred home checkpoint](models/v3-deferred-home-checkpoint.md).
-When a different transport completes its required main synchronization, this
-profile may acknowledge before retiring the already installed WAL record.
+When a different transport completes its required main synchronization, the
+explicit broader profile may acknowledge before retiring the already installed WAL record.
 Compatible installed mode-1 records may share a bounded prefix. A single
 fallback record retains a mandatory retirement obligation before the next arm.
 Explicit checkpoint settles that record without another main barrier.
@@ -285,6 +293,37 @@ checks that state before and after pinning, and an operation observing poison fa
 with the indeterminate outcome contract. Already running operations are not forcibly
 cancelled. Open rejects targets without lock-free native publication/health metadata;
 shared ownership, allocation and complete query operations have no lock-free promise.
+
+### Explicit V3 physical release [I]
+
+`Database::release_unreachable_space()` is an explicit serialized file operation.
+It returns `Result<std::size_t>` with the number of submitted 16-KiB absent page
+addresses, including already sparse coordinates. This measure is independent of
+allocated block counts. A memory owner returns `unsupported`. An older retained
+reader or active raw pin returns `busy`. A healthy empty owner can return zero.
+Physical maintenance checks the owner, settles pending checkpoints and checks
+both durable graphs before submitting any sparse ranges. A checkpoint failure
+retains its existing error and owner-health outcome. Unsupported native sparse
+operations report `unsupported` and the engine uses no zero-write fallback.
+An I/O error after a range submission may leave some absent bytes physically
+sparse. The committed generation, SQL contents, main extent and reuse authority
+remain intact. A healthy retry requires the complete proof again. Maintenance
+never publishes a SQL generation or grants allocation credits. Later
+`Database::reclaim_pages()` can independently certify those pages for reuse.
+See [physical release](models/v3-unreachable-space-release.md).
+
+### Optional generation-paced maintenance [I]
+
+A nonzero `DatabaseOptions::checkpoint_release_interval` requests sparse
+maintenance under the same exclusive writer gate on explicit checkpoints.
+Zero is the default. The first interval starts at generation zero on every
+open. After a successful automatic or manual release, even an empty one,
+the next attempt needs at least that many later generations. The scheduler
+runs after mandatory redo retirement. Earlier snapshots and outstanding pins
+defer the attempt to another checkpoint. Other checked failures propagate.
+A reported physical error can therefore follow successful redo retirement.
+Retried operations inspect both durable anchors from scratch. Memory
+checkpoints remain empty. Commit-side barriers do not run the optional pass.
 
 ## Parallel engine options
 

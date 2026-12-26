@@ -104,6 +104,24 @@ struct PagedPointDelete {
 prepare_paged_point_delete(const PagedDmlTable& table, const sql::Delete& statement,
                            std::span<const Value> parameters, const PagedDmlPrimaryProbe& probe);
 
+struct PagedPairPointMutation {
+    std::uint64_t row_id = 0;
+    std::array<std::int64_t, 2> original_key{};
+    std::optional<PagedWriteRow> replacement;
+};
+
+using PagedDmlPairProbe = std::function<Result<std::optional<PagedWriteRow>>(std::array<std::int64_t, 2>)>;
+
+/// Share the exact dense pair predicate admission with the direct DELETE planner.
+[[nodiscard]] bool admits_paged_pair_point(const storage::paged::SchemaDefinition& schema,
+                                           const sql::Expr& predicate, std::span<const Value> parameters);
+
+/// Condense one exact pair mutation over a verified immutable source into its selected row.
+/// The synchronous probe must prove both hits and absences against that complete source.
+[[nodiscard]] Result<std::optional<PagedPairPointMutation>>
+prepare_paged_pair_point_mutation(const PagedDmlTable& table, const sql::Statement& statement,
+                                  std::span<const Value> parameters, const PagedDmlPairProbe& probe);
+
 /// Own the original matches of an admitted bounded, fixed-work primary DELETE range.
 [[nodiscard]] Result<std::optional<std::vector<PagedWriteRow>>>
 prepare_paged_range_delete(const PagedDmlTable& table, const sql::Delete& statement,

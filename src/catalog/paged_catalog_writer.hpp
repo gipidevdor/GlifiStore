@@ -141,7 +141,7 @@ class PagedSparseWriteWitness {
     std::size_t rows_;
 };
 
-/// Capability minted after one complete private pair mutation with a verified predecessor relation.
+/// Capability minted after one checked private pair mutation with a verified predecessor relation.
 class PagedPairMutationWitness {
   public:
     [[nodiscard]] const std::shared_ptr<const storage::paged::RootEpoch>& epoch() const noexcept {
@@ -168,15 +168,26 @@ class PagedPairMutationWitness {
         return successor_;
     }
 
+    [[nodiscard]] bool bounded_source() const noexcept {
+        return bounded_source_;
+    }
+
+    /// The bounded UPDATE owns its exact replacement independently of the lazy source.
+    [[nodiscard]] const PagedWriteRow* prepared_row() const noexcept {
+        return prepared_row_ ? &*prepared_row_ : nullptr;
+    }
+
   private:
     friend class PagedWorkingCatalog;
 
     PagedPairMutationWitness(std::shared_ptr<const storage::paged::RootEpoch> epoch,
                              storage::paged::TableDescriptor predecessor, std::size_t rows,
                              std::uint64_t row_id, storage::paged::BigintPairKey key,
-                             std::optional<storage::paged::BigintPairKey> successor = {}) noexcept
+                             std::optional<storage::paged::BigintPairKey> successor = {},
+                             bool bounded_source = false,
+                             std::optional<PagedWriteRow> prepared_row = {}) noexcept
         : epoch_(std::move(epoch)), predecessor_(predecessor), rows_(rows), row_id_(row_id), key_(key),
-          successor_(successor) {}
+          successor_(successor), bounded_source_(bounded_source), prepared_row_(std::move(prepared_row)) {}
 
     std::shared_ptr<const storage::paged::RootEpoch> epoch_;
     storage::paged::TableDescriptor predecessor_;
@@ -184,6 +195,8 @@ class PagedPairMutationWitness {
     std::uint64_t row_id_;
     storage::paged::BigintPairKey key_;
     std::optional<storage::paged::BigintPairKey> successor_;
+    bool bounded_source_;
+    std::optional<PagedWriteRow> prepared_row_;
 };
 
 inline constexpr std::size_t kMaxSparseUpdateBatch = 64;
@@ -254,6 +267,28 @@ struct PagedDirectoryRankCandidate {
     bool complete_construction;
 };
 
+/// Synchronous proof borrowed only while the checked private transaction owns this exact catalog.
+class PagedReplacementInventory {
+  public:
+    PagedReplacementInventory(const PagedReplacementInventory&) = delete;
+    PagedReplacementInventory& operator=(const PagedReplacementInventory&) = delete;
+
+    [[nodiscard]] const PagedCatalogMetadata*
+    for_epoch(const storage::paged::RootEpoch& latest) const noexcept {
+        return epoch_ == std::addressof(latest) ? metadata_ : nullptr;
+    }
+
+  private:
+    friend class PagedWorkingCatalog;
+
+    PagedReplacementInventory(const storage::paged::RootEpoch& epoch,
+                              const PagedCatalogMetadata& metadata) noexcept
+        : epoch_(std::addressof(epoch)), metadata_(std::addressof(metadata)) {}
+
+    const storage::paged::RootEpoch* epoch_;
+    const PagedCatalogMetadata* metadata_;
+};
+
 class PagedCatalogCommitPlan {
   public:
     PagedCatalogCommitPlan(PagedCatalogCommitPlan&&) noexcept = default;
@@ -313,7 +348,8 @@ class PagedCatalogCommitPlan {
                                                                           concurrency::ParallelExecutor*);
     friend Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const storage::paged::File&,
                                                                         const storage::paged::RootEpoch&,
-                                                                        std::span<const PagedTableWrite>);
+                                                                        std::span<const PagedTableWrite>,
+                                                                        const PagedReplacementInventory*);
     friend Result<PagedCatalogCommitPlan>
     plan_catalog_paged_insert(const storage::paged::File&, std::shared_ptr<const storage::paged::RootEpoch>,
                               std::string_view, std::size_t, std::size_t, const PagedInsertRowReader&);
@@ -409,7 +445,8 @@ plan_catalog_publication(const storage::paged::File& file, const CatalogState& c
 /// The caller checks dependencies, logical capacity, key constraints and callback ownership before planning.
 [[nodiscard]] Result<PagedCatalogCommitPlan>
 plan_paged_table_replacements(const storage::paged::File& file, const storage::paged::RootEpoch& latest,
-                              std::span<const PagedTableWrite> writes);
+                              std::span<const PagedTableWrite> writes,
+                              const PagedReplacementInventory* inventory = nullptr);
 
 /// Prepare a checked keyless append. The caller has settled logical SQL errors and catalog limits.
 /// The synchronous reader supplies exactly the admitted rows under the current serialized epoch.

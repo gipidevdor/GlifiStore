@@ -236,9 +236,7 @@ void insert_range(Engine& owner, std::string_view table, std::int64_t first, std
 
 template <WorkloadEngine Engine> void durable_commit(Engine& owner) {
     take(commit(owner));
-    if constexpr (std::is_same_v<Engine, Reference>) {
-        take(owner.checkpoint());
-    }
+    take(owner.checkpoint());
 }
 
 template <WorkloadEngine Engine> Setup seed(Engine& owner, const Options& scenario, std::int64_t opened_ns) {
@@ -281,6 +279,7 @@ template <WorkloadEngine Engine> Setup seed(Engine& owner, const Options& scenar
         if (scenario.engine == "consolidated") {
             const auto consolidated = Clock::now();
             take(owner.consolidate());
+            take(owner.checkpoint());
             setup.consolidate_ns = elapsed(consolidated);
         }
     }

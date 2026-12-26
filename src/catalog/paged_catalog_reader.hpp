@@ -273,6 +273,8 @@ class PagedTableCursor {
         std::span<const std::int64_t> row(std::size_t) const&& = delete;
     };
 
+    static constexpr std::size_t kMaxDenseRangeColumns = 32;
+
     struct CountAdmission {
         std::shared_ptr<const storage::paged::RootEpoch> owner;
         std::uint64_t page_reads;
@@ -441,6 +443,12 @@ class PagedTableCursor {
     /// Resolve exactly one prepared nonnullable lane into native scratch.
     /// The value is usable only after a true result.
     [[nodiscard]] Result<bool> next_projected_bigint_into(std::int64_t& result);
+
+    /// Bind signed inclusive endpoints to a fresh sequential BIGINT projection.
+    [[nodiscard]] Result<void> prepare_projected_dense_range(const DenseBigintRange& range);
+
+    /// Check the next reached projected row. Only the key is usable upon exclusion.
+    [[nodiscard]] Result<DenseBigintStep> next_projected_dense_range(std::span<std::int64_t> output);
 
     /// Certify that a prefix replay of the completed native single-lane scan fits the remaining allowance.
     [[nodiscard]] bool completed_projected_replay_fits() const noexcept;

@@ -139,3 +139,16 @@ remain outside this finite campaign.
 The [local evidence](../../../engineering/evidence/native-io-admission-2026-11-29/README.md)
 records separate ordinary/instrumented sanitizer runs and synthetic macOS sync
 checks. It does not discharge the full integrated storage/fault obligation.
+
+## Explicit unreachable range release [I]
+
+The [V3 maintenance owner](v3-unreachable-space-release.md) separately admits
+absent in-extent page intervals. The native descriptor rechecks descriptor
+ownership, nonempty transfer and representable exclusive end before any fault
+observer or `F_PUNCHHOLE` operation. The Darwin backend borrows a zero-initialized
+native request for one exact extent and retries only an interrupted syscall.
+Unsupported sparse operations produce `unsupported`. Terminal errors preserve
+`io`. Neither physical success nor a partially effective failure supplies
+allocator authority or changes file length. There is no write-prefix injection
+for this native operation. Successful maintenance acknowledges a nonempty set
+only after the ordinary full file sync.

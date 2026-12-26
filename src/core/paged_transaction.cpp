@@ -368,7 +368,8 @@ Result<PagedWriteRow> PrivateTable::read(std::size_t ordinal) const {
     if (!sparse) {
         return rows.read(ordinal);
     }
-    if (ordinal >= size() || !retained_placement) {
+    const auto* pair = pair_witness && pair_witness->bounded_source() ? &*pair_witness : nullptr;
+    if (ordinal >= size() || (!retained_placement && !pair)) {
         return bad_geometry();
     }
     if (!reconstructed) {
@@ -377,11 +378,33 @@ Result<PagedWriteRow> PrivateTable::read(std::size_t ordinal) const {
             return std::unexpected(std::move(cursor.error()));
         }
         auto candidate = std::make_unique<PagedTableBuffer>(schema.columns.size());
+        bool matched = false;
         const auto append = [&](std::uint64_t id, const Row& row) -> Result<void> {
+            if (pair && id == pair->row_id()) {
+                const auto& ordinals = schema.primary_key_columns;
+                if (ordinals.size() != 2 || ordinals[0] >= row.values.size() ||
+                    ordinals[1] >= row.values.size()) {
+                    return bad_geometry();
+                }
+                const auto* first = std::get_if<std::int64_t>(&row.values[ordinals[0]]);
+                const auto* second = std::get_if<std::int64_t>(&row.values[ordinals[1]]);
+                if (matched || !first || !second || paged::BigintPairKey{*first, *second} != pair->key()) {
+                    return bad_geometry();
+                }
+                matched = true;
+                const auto* replacement = pair->prepared_row();
+                if (replacement && replacement->id != id) {
+                    return bad_geometry();
+                }
+                return replacement ? candidate->append(id, replacement->values) : Result<void>{};
+            }
             return candidate->append(id, row);
         };
-        if (auto copied = stage_cursor(*cursor, size(), append); !copied) {
+        if (auto copied = stage_cursor(*cursor, pair ? pair->rows() : size(), append); !copied) {
             return std::unexpected(std::move(copied.error()));
+        }
+        if ((pair && matched != (pair->row_id() != 0)) || candidate->size() != size()) {
+            return bad_geometry();
         }
         reconstructed = std::move(candidate);
     }
@@ -594,6 +617,76 @@ class AppendRollback {
         return failure_with_optional_text(ErrorCode::limit, "paged mutation extent exhausted");
     }
     return Footprint{*cells, *bytes};
+}
+
+struct PreparedPairWrite {
+    PagedPairPointMutation mutation;
+    std::size_t live_rows;
+    std::size_t row_bytes;
+    Footprint extent;
+};
+
+/// A checked full predecessor can settle one pair mutation without a materialized private table.
+[[nodiscard]] Result<std::optional<PreparedPairWrite>>
+prepare_verified_pair_write(const paged::File& file, const std::shared_ptr<const paged::RootEpoch>& epoch,
+                            const Checkpoint& base, std::size_t table, const PagedDmlTable& source,
+                            const paged::TableDescriptor& descriptor, const PagedTableCursor& cursor,
+                            const sql::Statement& statement, std::span<const Value> parameters) {
+    const auto* update = std::get_if<sql::Update>(&statement);
+    const auto* erase = std::get_if<sql::Delete>(&statement);
+    const auto width = source.schema.columns.size();
+    if ((!update && !erase) || source.base_rows != 0 || source.physical_segment || source.rows == 0 ||
+        source.rows > kMaxRows || width == 0 || width > kMaxPagedPrimaryPointColumns ||
+        source.rows > kMaxCells / width || source.schema.primary_key_columns.size() != 2 ||
+        descriptor.primary_index.is_null() || !file.owns_epoch_owner(epoch) ||
+        base.extent.anchor != epoch->anchor() ||
+        (!base.independently_measured && !cursor.has_checked_pair_construction(descriptor, source.rows))) {
+        return std::nullopt;
+    }
+    const auto footprint = base.footprint(table);
+    const auto header = measure_catalog_table_header(source.schema.table_name, source.schema.columns,
+                                                     source.schema.primary_key_columns);
+    const auto row_extent = width * kCatalogBigintCellBytes;
+    const auto row_bytes = source.rows * row_extent;
+    if (!header || footprint.cells != source.rows * width || footprint.bytes < *header ||
+        footprint.bytes - *header != row_bytes) {
+        return std::nullopt;
+    }
+    auto allowance = kSqlMutationPointReadLimits.max_page_reads;
+    const PagedCatalogPageReader read = [&](paged::PageRef ref, paged::PageKind kind,
+                                            std::span<std::byte> bytes) -> Result<void> {
+        if (allowance == 0) {
+            return paged::page_error(ErrorCode::limit, "paged pair mutation read budget exhausted");
+        }
+        --allowance;
+        return file.read_snapshot_page(*epoch, ref, kind, bytes);
+    };
+    const PagedDmlPairProbe probe = [&](paged::BigintPairKey key) -> Result<std::optional<PagedWriteRow>> {
+        PagedPrimaryLocation location;
+        auto found = read_bound_paged_pair_row(epoch->anchor(), descriptor, source.schema, key, read,
+                                               row_extent, &location);
+        if (!found) {
+            return std::unexpected(std::move(found.error()));
+        }
+        if (!*found) {
+            return std::nullopt;
+        }
+        if (location.row_id == 0 || location.row_version == 0 || location.segment) {
+            return bad_geometry();
+        }
+        return PagedWriteRow{location.row_id, std::move(**found)};
+    };
+    auto mutation = prepare_paged_pair_point_mutation(source, statement, parameters, probe);
+    if (!mutation) {
+        return std::unexpected(std::move(mutation.error()));
+    }
+    if (!*mutation) {
+        return std::nullopt;
+    }
+    const auto removed = erase && (**mutation).row_id != 0;
+    const auto count = source.rows - static_cast<std::size_t>(removed);
+    const auto bytes = row_bytes - (removed ? row_extent : 0);
+    return PreparedPairWrite{std::move(**mutation), count, bytes, {count * width, *header + bytes}};
 }
 
 /// Admit a completed candidate before changing the private table's published logical witnesses.
@@ -1362,6 +1455,52 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
         previous ? previous->row_id_high_water : descriptor->row_id_high_water,
         previous ? previous->physical_segment : !descriptor->segment_manifest.is_null(),
     };
+    if (original && !previous) {
+        auto pair = prepare_verified_pair_write(state_->file, state_->epoch, base, *original, source,
+                                                *descriptor, *cursor, statement, parameters);
+        if (!pair) {
+            return std::unexpected(std::move(pair.error()));
+        }
+        if (*pair) {
+            auto& prepared = **pair;
+            if (auto admitted =
+                    admit_catalog(base, state_->changes, std::pair{std::string_view{name}, prepared.extent});
+                !admitted) {
+                return std::unexpected(std::move(admitted.error()));
+            }
+            auto candidate = std::make_unique<PrivateTable>(source.schema, source.storage, false);
+            candidate->footprint = prepared.extent;
+            candidate->row_bytes = prepared.row_bytes;
+            candidate->row_id_high_water = source.row_id_high_water;
+            candidate->sparse.emplace(SparseRows{state_->file, state_->epoch, prepared.live_rows});
+            auto& mutation = prepared.mutation;
+            std::optional<paged::BigintPairKey> successor;
+            const auto affected = mutation.row_id != 0;
+            if (mutation.replacement) {
+                const auto& ordinals = source.schema.primary_key_columns;
+                const auto& values = mutation.replacement->values.values;
+                successor = paged::BigintPairKey{std::get<std::int64_t>(values[ordinals[0]]),
+                                                 std::get<std::int64_t>(values[ordinals[1]])};
+            }
+            const auto kind = !affected   ? PagedPointWrite::Kind::unchanged
+                              : successor ? PagedPointWrite::Kind::update
+                                          : PagedPointWrite::Kind::erase;
+            candidate->point.emplace(
+                PagedPointWrite{kind,
+                                {},
+                                mutation.row_id,
+                                0,
+                                affected ? std::optional{mutation.original_key} : std::nullopt,
+                                successor});
+            candidate->pair_witness.emplace(PagedPairMutationWitness{
+                state_->epoch, *descriptor, source.rows, mutation.row_id, mutation.original_key, successor,
+                true, std::move(mutation.replacement)});
+            state_->changes.emplace(name, std::move(candidate));
+            QueryResult result;
+            result.affected_rows = static_cast<std::uint64_t>(affected);
+            return result;
+        }
+    }
     if (original && (!previous || previous->edits)) {
         auto sparse = try_stage_sparse_write(state_->file, state_->epoch, base, *original, state_->changes,
                                              previous, source, *descriptor, cursor, bindings, statement,
@@ -1826,7 +1965,12 @@ Result<PreparedPagedWrite> PagedWorkingCatalog::plan_commit(
                           source->layout_revision ? &*source->layout_revision : nullptr,
                           source->pair_witness ? &*source->pair_witness : nullptr});
     }
-    auto plan = plan_paged_table_replacements(state_->file, latest, writes);
+    // The local checkpoint survives synchronous planning. Rebased writes keep the
+    // ordinary admission, including independent current-root metadata validation.
+    const PagedReplacementInventory inventory{*state_->epoch, state_->base->metadata};
+    const bool exact_owner = state_->epoch == owner && state_->file.owns_epoch_owner(state_->epoch);
+    auto plan =
+        plan_paged_table_replacements(state_->file, latest, writes, exact_owner ? &inventory : nullptr);
     if (!plan) {
         return std::unexpected(std::move(plan.error()));
     }

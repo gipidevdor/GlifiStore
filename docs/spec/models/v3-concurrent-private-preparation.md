@@ -22,7 +22,7 @@ latest root and publication remain serialized under the writer authority.
 | Explicit private consolidation | Use the same lane and read gate for checkpoint acquisition and private layout planning. | Complete private candidate or ordinary failure. |
 | Admitted keyless autocommit append, exact extent and cursor already bound under writer and exclusive file ownership | Retain writer ownership and release the exclusive file gate while evaluating input expressions and staging wholly private row bytes. Reacquire exclusive file access before applying the ordinary accounting and physical plan. | Independent shared readers or private transactions can proceed during row staging. The exact published base and accounting proof remain stable. |
 | Mutation completion | Release shared file access after all borrowed reads, then return the lane. | No mutable shared row state and no new publication. |
-| Commit or active-file mutation | Acquire writer ownership and exclusive file access in the existing order. Validate exact table dependencies, current extent, allocation and redo before publishing. | Existing conflict, rejection, durable acknowledgement or indeterminate outcome. |
+| Commit or active-file mutation | Acquire writer ownership before exclusive file access. A single bounded writer on its exact current owner may [plan privately](v3-durable-read-overlap.md) before acquiring exclusive file access. Validate exact table dependencies, current extent, allocation and redo before publishing. | Existing conflict, rejection, durable acknowledgement or indeterminate outcome. |
 
 Lane admission precedes file access. Checkpoint admission, when needed,
 follows file access. The checkpoint mutex protects its mutable weak epoch

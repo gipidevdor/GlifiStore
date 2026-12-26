@@ -24,14 +24,30 @@ reader cache entries during released gate ownership.
 
 | State and guard | Action | Outcome |
 | --- | --- | --- |
-| Writer enters private preparation | Acquire writer ownership and exclusive file gate. Validate health, observations, resource limits, target images and the ordinary checked file commit plan. Prepare the eventual SQL publication before arm. | One private successor or the ordinary checked pre-arm rejection. |
+| Single bounded primary writer, exact retained owner equals current published epoch | Keep writer ownership. Prepare the private catalog plan using its immutable source and ordinary checked positional reads. Pass no shared checkpoint cache. | Readers can finish with the currently published generation. A rejected plan returns the original error without opening a physical commit. |
+| Prepared private plan | Acquire exclusive gate while retaining writer ownership before publication preparation, file commit or access to the first reader lane. | The serialized writer retains the exact base and no intermediate state can escape. |
+| Other writer enters private preparation | Acquire writer ownership and exclusive file gate. Validate health, observations, resource limits, target images and the ordinary checked file commit plan. Prepare the eventual SQL publication before arm. | One private successor or the ordinary checked pre-arm rejection. |
 | File transport prepared | Complete ordinary frame checks, Reserve and RootSet transition checks, complete target-root verification, registry admission and all other pre-arm obligations. Retain the checked target owner privately. | No newly published root. |
 | Prepared transport, caller supplies its owned exclusive gate, new tail only or sole admitted predecessor RootSet reused; no other reused, reclaimed or Reserve-consuming coordinates | Prove nonintersection with readable retained roots at the existing allocation authority. For predecessor reuse, check its actual old envelope before publishing the temporary immutable retired-address claim; a declined optional check retains exclusive transport. Arm the writer's local transport phase and release only the exclusive file gate. Writer serialization, image ownership and database lifetime remain held. | A transport window in which readers can acquire shared file access while the writer performs the unchanged WAL/home transfer. |
 | Prepared transport, any other placement or no gate authority | Keep the exclusive gate throughout the ordinary installation. | The ordinary serialized transport, including general reclamation/credit reuse. |
 | Transport window, healthy published file | SELECTs use their exact already pinned or currently published root, private lane and the existing checked snapshot reads. The writer transfers WAL and after-images, installs and synchronizes the target according to its anchor mode, and retires the WAL. It touches no reader-visible file metadata or clean-cache state while the gate is open. | Old-root SQL results and ordinary transfer outcomes. No reader can acquire the private target. |
 | Successful transport | Reacquire exclusive gate and retire the optional retired-address claim before evicting reused cache addresses or adopting the prepared target anchor, RootSet and epoch. Publish construction evidence, SQL generation and accounting under writer ownership and exclusive gate. | The ordinary durable successor becomes visible only after its complete acknowledgement. |
 | Armed error or allocation failure | Reacquire the exclusive gate, mark terminal file poison and publish database poison before returning the existing indeterminate outcome. Keep old SQL publication unmodified. Unwind private image and target owners. | Later admitted readers and writers encounter the ordinary indeterminate rejection; already completed old-root reads retain their values. |
-| Before-arm rejection | Keep both durable files and the preceding publication unchanged. Release exclusive gate and writer ownership. | The original error and retry contract. |
+| Before-arm rejection | Keep both durable files and the preceding publication unchanged. Release any acquired gate and writer ownership. | The original error and retry contract. |
+
+The individual bounded planner needs only the writer mutex for read authority:
+every mutation of file state, file cache, current root, accounting and health
+requires that same mutex throughout. SQL readers and private DML use positional
+reads, per-lane scratch and separate checkpoint cache admission. A writer never
+touches those caches during overlapping preparation. The exact owner precludes
+rebasing. The current root remains registered throughout. A reader can only pin
+an already published generation and cannot lower the observed reuse floor.
+The later exclusive physical admission rechecks ordinary successor validity
+and page placement. There is one exclusive acquisition and no lock upgrade.
+The planner retains its original time, I/O and space bounds. Rebased,
+grouped and general writes retain exclusive planning. Pause the first physical
+catalog read during point commit and require both pinned and fresh SELECTs
+to finish before resuming the writer. Check successor visibility and reopen.
 
 A live database owner retains the native file, publication owner and gate
 through all accesses. The file's synchronous commit borrows the exclusively
@@ -112,7 +128,7 @@ classification and retirement witness; no new graph traversal or image copy
 is required. The optional checked predecessor envelope adds at most one
 fixed-size page read and scratch image. With F committed frames and B page bytes, the writer's
 ordinary O(FB) transfer work and all durability barriers remain unchanged.
-Readers blocked on preparation or final exclusive gate acquisition still
+Readers blocked on ordinary preparation or final exclusive gate acquisition still
 incur scheduling-dependent delay; eligible physical sync/transfer time no
 longer occupies the gate. Retained space and page I/O bounds remain the
 ordinary per-reader, writer and root-registry limits, apart from constant

@@ -51,7 +51,33 @@ counts before summarizing. Source identity covers the executed native code and
 the driver; compile mode and linked reference provenance remain part of the
 environment. Compare successful arms only within the same profile and measure
 preparation, durable checkpoint, consolidation and client dispatch boundaries
-separately. Tests cover malformed admission, complete JSON, representative small
+separately. The native adapters explicitly request checkpoint where the
+ordinary profile previously installed and retired all redo as part of commit.
+The native scale commit interval retains that complete boundary. The reference
+keeps its separate measured checkpoint phase. Each individually durable
+workload includes checkpoint in its existing commit interval. For mixed concurrent service, the report derives checkpoint-inclusive
+throughput from the measured client wall and final checkpoint intervals. The
+raw client wall interval and its process resource metrics cover client service,
+and acknowledgement latency and final checkpoint latency are reported
+separately. Fixture preparation and explicit consolidation settle
+their corresponding home boundaries before the measured query phases.
+
+Each concurrent native arm declares its checkpoint contract in its attested
+benchmark source and emits the same version in each observation. The preceding
+immediate-retirement contract retains its zero native checkpoint interval and
+empty process-loss WAL. The explicit-checkpoint contract records a positive
+final checkpoint interval for live read and mixed profiles. Its recovery
+fixture stops after one acknowledged admitted write and a private uncommitted
+change. The native WAL retains that bounded aligned redo record, at most one
+MiB. Reopening verifies the exact committed relation and retires the record
+within the reopen interval. The external reference keeps its existing
+recovery and checkpoint boundaries. The live and independent offline
+validators derive the expected version from the measured arm metadata; an
+earlier immediate-retirement arm cannot select the explicit policy through
+its result. Historical standalone comparison retains its original immediate
+native transport by disabling automatic small deferred commits.
+
+Tests cover malformed admission, complete JSON, representative small
 profiles and exact results; native Release campaigns retain raw evidence. The
 formal protected-performance gate, structural coverage, physical durability and
 official benchmark certification remain separate obligations.
@@ -82,7 +108,7 @@ extent allowance before starting; a failed check creates no database.
 | State | Guard and transition |
 | --- | --- |
 | Admitted | Target fresh private directory and bounded requested payload. Create the directory exclusively. |
-| Loading | One partition owner at a time, fixed bind batch, a single transaction per partition, followed by the reference checkpoint and optional explicit consolidation. Count committed rows and phase durations. |
+| Loading | One partition owner at a time, fixed bind batch, a single transaction per partition, followed by the durable checkpoint and optional explicit consolidation. Count committed rows and phase durations. |
 | Ready | All partitions exist, logical bytes are exactly the requested amount; close each owner before scanning. |
 | Scanning | Open each partition, perform a complete ordered read, close owner; verify every key and every TEXT byte against the deterministic oracle and sum logical payload. Record open, complete materialization and verification times separately. |
 | Accepted | The fixture and full scan have identical cardinality and logical byte totals. A complete raw record includes process-attributed metrics, file allocation and timings. Any failed Result aborts the trial and leaves cleanup to the private-directory owner. |

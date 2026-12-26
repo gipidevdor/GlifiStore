@@ -228,8 +228,13 @@ using PagedPublication = concurrency::ImmutablePublication<detail::PagedSqlGener
 /// Keep one durable writer across preparation, optional shared-read transport and publication.
 class PagedWriteAccess {
   public:
-    explicit PagedWriteAccess(detail::DatabaseState& database)
-        : writer_(database.writer_mutex), gate_(database.commit_mutex) {}
+    explicit PagedWriteAccess(detail::DatabaseState& database) : PagedWriteAccess(database, std::defer_lock) {
+        gate_.lock();
+    }
+
+    /// Retain the sole mutator while a checked private plan reads immutable pages.
+    PagedWriteAccess(detail::DatabaseState& database, std::defer_lock_t)
+        : writer_(database.writer_mutex), gate_(database.commit_mutex, std::defer_lock) {}
 
     /// The file may borrow this gate only through its synchronous checked transport.
     [[nodiscard]] std::unique_lock<std::shared_mutex>& gate() noexcept {
@@ -276,20 +281,30 @@ struct PreparedPagedGeneration {
     const auto owner = transaction.database;
     auto& database = *owner;
     if (transaction.paged_working && !transaction.paged_working->empty()) {
-        PagedWriteAccess access(database);
+        PagedWriteAccess access(database, std::defer_lock);
         if (auto healthy = require_healthy_database(&database); !healthy) {
             return healthy;
         }
         const auto& latest = database.file->published_epoch_for_writer();
+        // The writer mutex excludes every file mutation. Exact-owner bounded planning
+        // needs only positional reads and private images, never a shared checkpoint cache.
+        const bool private_plan =
+            transaction.bounded_primary_writes_only && latest == transaction.paged_snapshot;
+        if (!private_plan) {
+            access.gate().lock();
+        }
         const auto* extent = database.paged_catalog_extent ? &*database.paged_catalog_extent : nullptr;
-        auto plan = transaction.paged_working->plan_commit(*latest, transaction.observed_tables, extent,
-                                                           &database.paged_checkpoint,
-                                                           transaction.bounded_primary_writes_only);
+        auto plan = transaction.paged_working->plan_commit(
+            *latest, transaction.observed_tables, extent, private_plan ? nullptr : &database.paged_checkpoint,
+            transaction.bounded_primary_writes_only);
         if (!plan) {
             if (plan.error().code == ErrorCode::conflict) {
                 context.reset();
             }
             return std::unexpected(std::move(plan.error()));
+        }
+        if (private_plan) {
+            access.gate().lock();
         }
         if (auto committed = publish_paged_mutation(database, plan->plan, access); !committed) {
             if (committed.error().code == ErrorCode::indeterminate) {
@@ -397,7 +412,7 @@ struct PreparedPagedGeneration {
 
 /// Admit only histories for which the existing narrower row dependency proof is complete.
 [[nodiscard]] bool may_group_commit(const detail::TransactionState& transaction) noexcept {
-    return transaction.database->enable_group_commit && transaction.paged_working &&
+    return transaction.requests_group_preparation() && transaction.paged_working &&
            !transaction.paged_working->empty() && transaction.bounded_primary_writes_only &&
            !transaction.observed_tables.empty() &&
            transaction.observed_tables.size() <= detail::kMaxSparseUpdateBatch;
@@ -510,8 +525,13 @@ void settle_group(detail::DatabaseState& database, std::span<detail::GroupCommit
         detail::group_commit_testing::observe_collect();
         lock.lock();
 #endif
-        queue.changed.wait_for(lock, std::chrono::microseconds{200},
-                               [&] { return queue.count == queue.waiting.size(); });
+        queue.changed.wait_for(lock, std::chrono::microseconds{200}, [&] {
+            if (queue.count == queue.waiting.size()) {
+                return true;
+            }
+            return !database.enable_group_commit &&
+                   queue.count >= database.group_registrations.load(std::memory_order_relaxed);
+        });
         const auto batch = queue.waiting;
         const auto members = std::span{batch}.first(queue.count);
         queue.waiting.fill(nullptr);
@@ -529,6 +549,33 @@ void settle_group(detail::DatabaseState& database, std::span<detail::GroupCommit
 }
 
 using WorkingCatalog = detail::TransactionState::WorkingCatalog;
+
+/// Keeps the hint only for a successfully retained bounded predicate history.
+class GroupCandidateEvaluation {
+  public:
+    GroupCandidateEvaluation(detail::TransactionState& transaction, bool prospective) noexcept
+        : transaction_(transaction) {
+        if (prospective) {
+            transaction_.register_group_candidate();
+        } else {
+            transaction_.release_group_registration();
+        }
+    }
+
+    GroupCandidateEvaluation(const GroupCandidateEvaluation&) = delete;
+    GroupCandidateEvaluation& operator=(const GroupCandidateEvaluation&) = delete;
+    GroupCandidateEvaluation(GroupCandidateEvaluation&&) = delete;
+    GroupCandidateEvaluation& operator=(GroupCandidateEvaluation&&) = delete;
+
+    ~GroupCandidateEvaluation() noexcept {
+        if (!transaction_.bounded_primary_writes_only) {
+            transaction_.release_group_registration();
+        }
+    }
+
+  private:
+    detail::TransactionState& transaction_;
+};
 
 /// Owns a provisional written-table entry until the caller installs its candidate.
 class WriteRegistration {
@@ -1277,6 +1324,7 @@ template <typename Mutation>
     // Any database-dependent attempt closes the finer validation route until its bounded predicate is proven.
     transaction->bounded_primary_writes_only = false;
     if (const auto* select = std::get_if<sql::Select>(&parsed)) {
+        transaction->release_group_registration();
         if (auto observed = observe_select(transaction->observed_tables, *select); !observed) {
             return std::unexpected(std::move(observed.error()));
         }
@@ -1300,6 +1348,12 @@ template <typename Mutation>
         return read_catalog(*transaction->database, visible, *select, parameters, !transaction->working,
                             page_state);
     }
+    const auto* prospective_update = std::get_if<sql::Update>(&parsed);
+    const auto* prospective_erase = std::get_if<sql::Delete>(&parsed);
+    const GroupCandidateEvaluation group_candidate(
+        *transaction, transaction->paged_snapshot && bounded_primary_writes_only &&
+                          ((prospective_update && prospective_update->where) ||
+                           (prospective_erase && prospective_erase->where)));
     if (autocommit_published && transaction->paged_snapshot) {
         auto result = std::visit(
             [&](const auto& mutation) -> Result<std::optional<QueryResult>> {
@@ -1310,7 +1364,7 @@ template <typename Mutation>
                     return try_paged_insert(*transaction, mutation, parameters);
                 } else if constexpr (std::same_as<Mutation, sql::Update> ||
                                      std::same_as<Mutation, sql::Delete>) {
-                    if (transaction->database->enable_group_commit && mutation.where &&
+                    if (transaction->requests_group_preparation() && mutation.where &&
                         mutation.where->kind == sql::Expression::Kind::binary &&
                         mutation.where->name == "=") {
                         if constexpr (std::same_as<Mutation, sql::Update>) {
@@ -1554,6 +1608,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
     state->enable_parallel_writes = options.enable_parallel_writes;
     state->enable_paged_consolidation = options.enable_paged_consolidation;
     state->enable_group_commit = options.enable_group_commit;
+    state->enable_automatic_group_commit = options.enable_automatic_group_commit;
     state->parallel_thresholds = thresholds;
     if (path != ":memory:") {
         auto file = storage::paged::File::open_or_create_with_limits(
@@ -1561,7 +1616,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
                    .enable_tail_intent = options.enable_tail_intent,
                    .enable_cow_commit = options.enable_cow_commit,
                    .enable_deferred_checkpoint = options.enable_deferred_checkpoint,
-                   .enable_large_cow_commit = options.enable_large_cow_commit});
+                   .enable_large_cow_commit = options.enable_large_cow_commit,
+                   .enable_small_deferred_commit = options.enable_small_deferred_commit,
+                   .checkpoint_release_interval = options.checkpoint_release_interval});
         if (!file) {
             return std::unexpected(std::move(file.error()));
         }
@@ -2178,6 +2235,24 @@ Result<void> Database::checkpoint() const {
         state_->poisoned.store(true, std::memory_order_release);
     }
     return retired;
+}
+
+Result<std::size_t> Database::release_unreachable_space() const {
+    if (auto healthy = require_healthy_database(state_.get()); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    PagedWriteAccess access(*state_);
+    if (auto healthy = require_healthy_database(state_.get()); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    if (!state_->paged_sql) {
+        return detail::failure_with_optional_text(ErrorCode::unsupported, "space release needs a V3 file");
+    }
+    auto released = state_->file->release_unreachable_space();
+    if (!released && released.error().code == ErrorCode::indeterminate) {
+        state_->poisoned.store(true, std::memory_order_release);
+    }
+    return released;
 }
 
 Result<std::size_t> Database::reclaim_pages() const try {

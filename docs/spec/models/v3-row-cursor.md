@@ -65,3 +65,102 @@ consumes only the prefix through that locator. Tombstones, exact page and
 row budget boundaries and competing read and locator failures have the same
 positions as in the individual-step reader. A short read never visits a
 later slot or opens a later page before its caller requests another locator.
+
+## Checked leaf coordinate and record-reference reuse [I]
+
+A checked leaf has positive, strictly increasing RowIds and positive row
+versions no greater than its qualified page birth. After opening the leaf
+under its actual parent fences, if its minimum exceeds the preceding visited
+RowId, its maximum fits the table identity high water, and its birth fits the
+table revision, every slot already satisfies the table coordinate checks.
+The immutable local representation and the three bounds imply the original
+per-entry RowId and version predicate. This proof includes tombstones. It
+does not establish any correspondence with a row-record slot or index key.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Open a checked leaf and all three bounds hold | Mark its private frame as having admitted table coordinates. | Each subsequent visit still debits the original row allowance, decodes its locator and advances the previous RowId. The table-coordinate comparisons can be omitted. |
+| Any bound declines, including a newer physical directory than the logical revision | Use the original per-entry coordinate checks. | A later invalid slot cannot reject ahead of an earlier payload, visitor or row-visit failure. |
+| Live record locator on an active path | If its exact PageRef differs from the last successful record reference in this frame, check the existing content-range, credit and active-path predicates. Retain the reference only after success. | A repeated reference on the same active immutable path satisfies those same predicates. Every locator's slot, record identity, version and payload retain their original later admission. |
+| Descend or reuse a frame, rewind, end, reject or destroy | Discard the frame's previous local facts. | No reference or coordinate proof crosses a replaced path, table, generation or owner. |
+
+The full census shares the coordinate proof with the row cursor. Its
+directory edge, counted subtree, record, index and canonical footprint
+checks remain in their original encounter order. The proof consumes constant
+work and space per leaf; reference reuse adds one PageRef per active frame
+and at most one checked reference lookup per consecutively reached record
+page in a leaf. For `R` visited entries and `T` reached record-reference runs
+the additional active-path checks are `O(T H)`, with `T <= R` and `T = R`
+in the fragmented worst case (plus the original directory descent checks).
+No persisted trust, speculative I/O, work-budget reduction or new resource
+authority arises. The ordinary row and page allowances remain charged.
+
+Verify exact locator sequences on split leaves, changed table revision and
+older pinned roots, reused record references, tombstones, wrong later slot,
+competing first errors and row/page allowance boundaries against the
+individual callback reader. A native timing qualification must separate
+cold complete traversal from indexed and retained-control accesses.
+
+The proof is synchronous under the cursor's borrowed image and pinned
+descriptor. Exact seek installs a fresh private path and can start later
+inside the admitted leaf. The proof covers all suffix keys because checking
+the entire leaf is stronger. An invalid upper bound or a page newer than the
+logical revision invokes the ordinary ordered slot checks, including on an
+otherwise valid intervening locator. Reference equality includes both
+physical ID and birth. A new frame on descent starts with the null reference
+which cannot be a valid record page. No newly cached locator can grant page
+access or waive the record reader's page-role or identity checks.
+
+The [checked leaf contract](../../../src/storage/paged/rows.hpp) binds the
+original immutable bytes. The [directory cursor](../../../src/storage/paged/row_cursor.cpp)
+resets both local facts at every descent. The [catalog census](../../../src/catalog/paged_catalog_reader.cpp)
+uses the same coordinate predicate after ordinary edge admission.
+[Row-cursor tests](../../../tests/paged_row_cursor_tests.cpp) compare step
+and synchronous diagnostics for delayed RowId, version and address errors
+at an exact competing visit allowance. They also replace a path above a reused
+leaf frame so a formerly admitted record ID collides with a new ancestor.
+The callback must stop before that conflicting slot and before a competing
+later page read. The first reached payload check remains a separate obligation.
+
+## Compact record access in an admitted leaf [I]
+
+Once whole-node admission has succeeded, a checked compact leaf with an
+in-range ordinal and record tag has already passed the packed slot, page ID,
+birth and revision checks. Decode its two retained fields with the same
+little-endian unpacker as admission and construct the record locator directly.
+Invalid ordinals or branches still yield no entry before addressing wire
+bytes. Legacy leaves and other tags retain their ordinary checked decoder.
+The admitted node borrows immutable bytes under its original owner. No scratch
+or witness can outlive that owner.
+
+An ordinary complete traversal charges each visited slot independently.
+The direct accessor preserves the locator and table checks, tombstone and
+segment handling, competing visitor errors, page allowance and exact payload
+identity. It does constant work per admitted slot and retains constant private
+state, including on fallback. No new allocation, I/O, persisted claim or
+sublinear cold-absence proof follows. Compare compact and legacy records at
+packing boundaries, nonrecord tags, malformed late slots and partial leaf
+resumption. Time the unrelated mutation and later-miss controls separately.
+
+## Checked record borrowing across repeated references [I]
+
+A slot lookup starts with an admitted immutable RowPageView and a one-based
+ordinal. Reject zero and any ordinal above the checked count before computing
+the slot offset. Ordinary and relative packing use the same validated slot
+width, first identity, incarnation and byte range as the scalar accessor.
+A row locator still owes the independent exact identity and revision check
+before the caller may decode its body.
+
+The table reader has two states under one cursor and epoch. Empty borrows no
+view. Resident(P) borrows the image for precisely P. A same-page step reuses
+that immutable view. Switching pages first resets both reference and view.
+A failed transfer returns its original error and leaves Empty even if the
+scratch input was partly overwritten. Only checked success installs the
+view followed by its reference. No locator or epoch can retain a payload
+beyond the next transfer. Opening the page costs one admitted read and
+ordinary page validation; subsequent qualified slots cost constant time and
+constant private space. This refinement adds no cross-owner proof. A full
+cold negative still requires each live slot and every corresponding budget.
+Compare slot zero, UINT16_MAX, one past end, both encodings and late directory
+mismatch against owning decode. Reader lane demand, physical order and first
+failure must be identical.

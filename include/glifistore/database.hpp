@@ -235,7 +235,7 @@ struct DatabaseOptions {
     bool enable_tail_intent = false;
     /// Admit metadata-only COW intent for fresh-tail durable commits.
     bool enable_cow_commit = false;
-    /// Coalesce overlapping exact-hit point UPDATE commits with disjoint table/key pairs.
+    /// Coalesce compatible bounded primary-predicate UPDATE and DELETE commits.
     bool enable_group_commit = false;
     /// Defer home synchronization for bounded fresh redo, or retirement for fully synchronized fallback.
     bool enable_deferred_checkpoint = false;
@@ -243,6 +243,15 @@ struct DatabaseOptions {
     /// Disable to retain ordinary bulk redo unless explicit enable_cow_commit requests COW.
     /// An explicitly selected sealed intent excludes this automatic policy.
     bool enable_large_cow_commit = true;
+    /// Automatically select the bounded small deferred redo profile for admitted commits.
+    /// Explicit retained-redo, sealed-tail and COW preferences take precedence.
+    bool enable_small_deferred_commit = true;
+    /// Admit existing bounded group publication when prospective compatible writers overlap.
+    /// The explicit group preference retains its original admission policy.
+    bool enable_automatic_group_commit = true;
+    /// Minimum generation distance between sparse releases on explicit checkpoints.
+    /// Zero disables scheduling. The first interval counts from generation zero on each open.
+    std::uint64_t checkpoint_release_interval = 0;
 };
 
 /// @brief Move-only reader for a completed SQL statement result.
@@ -490,6 +499,8 @@ class Database {
     /// @brief Synchronize any deferred home boundary, retire durable redo and synchronize the WAL.
     /// @return Success or a checked I/O failure; retry is safe for a healthy owner.
     /// Memory databases have no durable redo. A checkpoint creates no SQL generation.
+    /// With checkpoint_release_interval enabled, a pinned reader defers maintenance.
+    /// A sparse maintenance error can follow successful durable redo retirement.
     [[nodiscard]] Result<void> checkpoint() const;
 
     /// @brief Certify unreachable V3 file pages for reuse by later commits.
@@ -498,6 +509,13 @@ class Database {
     ///
     /// Reclamation preserves the main file extent and the logical catalog.
     [[nodiscard]] Result<std::size_t> reclaim_pages() const;
+
+    /// @brief Request sparse deallocation of unreachable V3 file ranges after checkpoint.
+    /// @return Submitted page count, including existing holes, or a checked failure. Retained
+    /// older readers can return busy. Memory owners and unsupported filesystems return unsupported.
+    /// The logical extent, generation and reuse permissions are preserved. A native failure may
+    /// leave part of the unreachable storage deallocated. Retry performs a fresh proof.
+    [[nodiscard]] Result<std::size_t> release_unreachable_space() const;
 
   private:
     /// Share the database state created by the checked open factory.

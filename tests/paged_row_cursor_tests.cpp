@@ -289,6 +289,72 @@ void wide_leaf_budget() {
     require(pages.visited.size() == 3, "zero page budget causes no read");
 }
 
+/// A leaf proof never moves an invalid later table coordinate ahead of the checked prefix.
+void ordered_leaf_rejections() {
+    auto registry = take(paged::EpochRegistry::create(kAnchor.identity, 1));
+    const auto epoch = register_epoch(*registry);
+    auto table = kDescriptor;
+    table.row_id_high_water = 3;
+    auto newer = record(3);
+    newer.version = kDirectory.birth;
+    newer.location = paged::RowRecordLocation{{949, kDirectory.birth}, 1};
+    for (const auto& later : {record(4), newer, record(3, kAnchor.high_water + 1)}) {
+        Pages pages;
+        pages.leaf(kDirectory, {record(1), record(2), later});
+        auto step = take(paged::RowDirectoryCursor::open(epoch, table, pages.reader()));
+        require(take(step.next()) == record(1) && take(step.next()) == record(2),
+                "a declined leaf proof still exposes both prior live locators");
+        const auto failure = step.next();
+        rejects(failure, ErrorCode::corruption, "the unreached table or reference fault remains checked");
+        for (const auto visits : {2U, 3U}) {
+            auto visit = take(paged::RowDirectoryCursor::open(epoch, table, pages.reader(), {1, visits}));
+            std::size_t count = 0;
+            const auto checked = visit.visit_all([&](const paged::RowDirectoryEntry& entry) -> Result<void> {
+                ++count;
+                require(entry == record(count), "the shared checked page reference preserves the prefix");
+                return {};
+            });
+            rejects(checked, visits == 2 ? ErrorCode::limit : ErrorCode::corruption,
+                    "row-visit exhaustion still precedes the competing third locator");
+            require(count == 2 && (visits == 2 || checked.error().message == failure.error().message),
+                    "both locator routes reject at the exact same first diagnostic");
+            rejects(visit.next(), ErrorCode::closed, "the failed visit closes its local path");
+        }
+    }
+}
+
+/// A checked row address may be a directory ancestor on the next leaf's replacement path.
+void replaced_leaf_path() {
+    auto registry = take(paged::EpochRegistry::create(kAnchor.identity, 1));
+    const auto epoch = register_epoch(*registry);
+    Pages pages;
+    constexpr paged::PageRef left{27, 6};
+    constexpr paged::PageRef right{950, 6};
+    constexpr paged::PageRef first{34, 5};
+    constexpr paged::PageRef second{35, 5};
+    constexpr paged::PageRef third{36, 5};
+    constexpr paged::PageRef last{37, 5};
+    pages.branch(kDirectory, 2, {{1, left}, {5, right}});
+    pages.branch(left, 1, {{1, first}, {3, second}});
+    pages.branch(right, 1, {{5, third}, {7, last}});
+    pages.leaf(first, {record(1), record(2)});
+    pages.leaf(second, {record(3), record(4)});
+    pages.leaf(third, {record(5), record(6)});
+    pages.fail = last;
+    auto cursor = take(paged::RowDirectoryCursor::open(epoch, kDescriptor, pages.reader()));
+    std::size_t count = 0;
+    const auto result = cursor.visit_all([&](const paged::RowDirectoryEntry& entry) -> Result<void> {
+        ++count;
+        require(entry == record(count), "repeated record references retain ordered identities");
+        return {};
+    });
+    rejects(result, ErrorCode::corruption, "reused frame must reject a newly conflicting ancestor");
+    require(count == 4 &&
+                pages.visited == std::vector<paged::PageRef>{kDirectory, left, first, second, right, third},
+            "an address proof expires before the next subtree and its competing later read");
+    rejects(cursor.next(), ErrorCode::closed, "the invalid new path cannot emit additional rows");
+}
+
 /// Treat a canonical empty table separately from invalid checkpoint and descriptor bindings.
 void admission() {
     auto registry = take(paged::EpochRegistry::create(kAnchor.identity, 1));
@@ -423,6 +489,8 @@ int main() try {
     fragmented_tree();
     exact_seek();
     wide_leaf_budget();
+    ordered_leaf_rejections();
+    replaced_leaf_path();
     admission();
     invalid_edges();
     rejected_successor_and_locator();
