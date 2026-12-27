@@ -1,0 +1,68 @@
+[  4%] Built target glifistore_sql_grammar_audit
+[  4%] Built target glifistore_grammar_compiler
+[  9%] Built target glifistore_foundation
+[ 11%] Built target glifistore_assurance
+[ 13%] Built target glifistore_cpp23_policy
+[ 16%] Built target glifistore_macos_sync_tests
+[ 17%] Built target glifistore_sql_standard_baseline
+[ 21%] Built target glifistore_grammar
+[ 22%] Generating verification/cpp23-policy.stamp
+[ 27%] Built target glifistore_storage
+[ 45%] Built target glifistore_header_checks
+[ 47%] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[ 48%] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/core/database.cpp.o
+C++23 scoped policy passed: 45 owned source files
+[ 48%] Built target glifistore_cpp23_policy_check
+[ 49%] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+[ 50%] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/catalog_codec.cpp.o
+[ 51%] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[ 51%] Built target glifistore_quality_checks
+[ 52%] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/execution/executor.cpp.o
+[ 54%] Linking CXX static library libglifistore_engine.a
+[ 54%] Built target glifistore_engine
+[ 56%] Linking CXX executable glifistore
+[ 56%] Linking CXX executable glifistore_foundation_tests
+[ 57%] Built target glifistore_foundation_tests
+[ 58%] Built target glifistore
+[ 59%] Linking CXX executable glifistore_scalar_tests
+[ 60%] Linking CXX executable glifistore_sql_tests
+[ 62%] Built target glifistore_scalar_tests
+[ 63%] Built target glifistore_sql_tests
+[ 64%] Linking CXX executable glifistore_storage_tests
+[ 65%] Linking CXX executable glifistore_page_tests
+[ 67%] Built target glifistore_storage_tests
+[ 67%] Built target glifistore_page_tests
+[ 68%] Linking CXX static library libglifistore_fault_engine.a
+[ 71%] Building CXX object CMakeFiles/glifistore_catalog_tests.dir/tests/catalog_tests.cpp.o
+[ 71%] Linking CXX executable glifistore_engine_tests
+[ 72%] Built target glifistore_fault_engine
+[ 73%] Built target glifistore_engine_tests
+[ 74%] Linking CXX executable glifistore_concurrency_tests
+[ 75%] Linking CXX executable glifistore_publication_tests
+[ 77%] Built target glifistore_concurrency_tests
+[ 78%] Built target glifistore_publication_tests
+[ 79%] Linking CXX executable glifistore_parallel_tests
+[ 80%] Linking CXX executable glifistore_property_tests
+[ 81%] Built target glifistore_parallel_tests
+[ 82%] Built target glifistore_property_tests
+[ 83%] Linking CXX executable glifistore_vfs_tests
+[ 85%] Linking CXX executable glifistore_fault_tests
+[ 86%] Built target glifistore_vfs_tests
+[ 87%] Built target glifistore_fault_tests
+[ 88%] Building CXX object CMakeFiles/glifistore_capacity_tests.dir/tests/capacity_tests.cpp.o
+[ 89%] Building CXX object CMakeFiles/glifistore_sqllogictest.dir/tools/sqllogictest/main.cpp.o
+[ 90%] Linking CXX executable glifistore_capacity_tests
+[ 90%] Built target glifistore_capacity_tests
+[ 91%] Building CXX object CMakeFiles/glifistore_concurrent_writer_tests.dir/tests/concurrent_writer_tests.cpp.o
+[ 93%] Linking CXX executable glifistore_catalog_tests
+[ 93%] Built target glifistore_catalog_tests
+[ 94%] Building CXX object CMakeFiles/glifistore_concurrent_writer_fault_tests.dir/tests/concurrent_writer_fault_tests.cpp.o
+[ 95%] Linking CXX executable glifistore_sqllogictest
+[ 95%] Built target glifistore_sqllogictest
+[ 96%] Building CXX object CMakeFiles/glifistore_sqlite_comparison.dir/benchmarks/sqlite_comparison.cpp.o
+[ 97%] Linking CXX executable glifistore_concurrent_writer_tests
+[ 97%] Built target glifistore_concurrent_writer_tests
+[ 98%] Linking CXX executable glifistore_concurrent_writer_fault_tests
+[ 98%] Built target glifistore_concurrent_writer_fault_tests
+[100%] Linking CXX executable glifistore_sqlite_comparison
+[100%] Built target glifistore_sqlite_comparison

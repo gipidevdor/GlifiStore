@@ -1,0 +1,10 @@
+4343376	/private/var/tmp/glifistore-deferred.WPEkmf
+Filesystem   1024-blocks      Used Available Capacity iused      ifree %iused  Mounted on
+/dev/disk3s5   482797652 200007456 257939336    44% 2719721 2579393360    0%   /System/Volumes/Data
+68748	/private/var/tmp/glifistore-deferred.WPEkmf/source-reconstruction
+68752	/private/var/tmp/glifistore-deferred.WPEkmf/measured-reconstruction
+Task-owned scratch tree and clean detached prior worktree removed.
+Earlier retired benchmark files: 2109440 allocated bytes. Earlier removed fuzz corpus: 1363968 allocated bytes.
+Filesystem   1024-blocks      Used Available Capacity iused      ifree %iused  Mounted on
+/dev/disk3s5   482797652 195663920 262282872    43% 2710475 2622828720    0%   /System/Volumes/Data
+/Users/gpicchiarelli/Documents/GlifiStore 44b8853 [main]

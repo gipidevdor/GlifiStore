@@ -1,0 +1,19 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build/major-gap-iteration.pSQBczcv/candidate-release
+    Start 112: native_format
+1/4 Test #112: native_format ....................   Passed    3.59 sec
+    Start  16: paged_execution
+2/4 Test  #16: paged_execution ..................   Passed   55.07 sec
+    Start  19: paged_ranking_coordinates
+3/4 Test  #19: paged_ranking_coordinates ........   Passed   44.48 sec
+    Start  20: paged_group_coordinates
+4/4 Test  #20: paged_group_coordinates ..........   Passed   47.02 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+concurrency    = 146.57 sec*proc (3 tests)
+quick          = 150.16 sec*proc (4 tests)
+storage        = 146.57 sec*proc (3 tests)
+tooling        =   3.59 sec*proc (1 test)
+
+Total Test time (real) = 150.17 sec

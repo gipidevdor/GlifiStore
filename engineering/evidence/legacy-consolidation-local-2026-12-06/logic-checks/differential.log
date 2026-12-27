@@ -1,0 +1,2 @@
+Prior and candidate match byte-for-byte on status, stdout and stderr. 13 pinned scripts and 155 generated cases.
+Checked both reference build modes, the dual-engine order, upstream alias, and combined bound diagnostics.

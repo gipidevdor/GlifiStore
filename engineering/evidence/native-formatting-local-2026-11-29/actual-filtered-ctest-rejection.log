@@ -1,0 +1,54 @@
+$ ctest --test-dir /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build -R ^foundation$ -V --no-tests=error
+UpdateCTestConfiguration  from :/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build/DartConfiguration.tcl
+Parse Config file:/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build/DartConfiguration.tcl
+Test project /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added setup test native_format required by fixture native_formatting
+Added 1 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 39
+    Start 39: native_format
+
+39: Test command: /opt/homebrew/bin/cmake "-DROOT=/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source" "-DMODE=check" "-P" "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/scripts/format.cmake"
+39: Working Directory: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build
+39: Test timeout computed to be: 120
+39: /private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/src/format_gate_negative.hxx:1:20: error: code should be clang-formatted [-Wclang-format-violations]
+39: struct BrokenFormat{int value;};
+39:                    ^
+39: /private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/src/format_gate_negative.hxx:1:21: error: code should be clang-formatted [-Wclang-format-violations]
+39: struct BrokenFormat{int value;};
+39:                     ^
+39: /private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/src/format_gate_negative.hxx:1:31: error: code should be clang-formatted [-Wclang-format-violations]
+39: struct BrokenFormat{int value;};
+39:                               ^
+39: CMake Error at /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/scripts/format.cmake:82 (message):
+39:   Formatting check failed (1) for batch:
+39:   /private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/benchmarks/commit_cost.cpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/benchmarks/parallel_engine.cpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/benchmarks/select_rss.cpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/benchmarks/sqlite_comparison.cpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/cli/main.cpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/examples/quickstart/main.cpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/fuzzing/catalog_decoder.cpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/fuzzing/snapshot_file.cpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/fuzzing/sql_frontend.cpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/concurrency/immutable_publication.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/concurrency/parallel_executor.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/concurrency/spsc_queue.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/core/codec.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/database.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/error.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/memory/arena.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/scalars.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/sql/ast.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/sql/lexer.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/sql/parser.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/storage/buffer_pool.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/storage/page_file.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/storage/snapshot_file.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/types.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/include/glifistore/vector.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/src/catalog/catalog_codec.cpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/src/concurrency/parallel_executor.cpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/src/core/database.cpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/src/core/delta_rows.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/src/core/state.hpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/src/execution/executor.cpp;/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/src/format_gate_negative.hxx
+39: Call Stack (most recent call first):
+39:   /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/scripts/format.cmake:92 (format_batch)
+39:
+39:
+1/2 Test #39: native_format ....................***Failed    0.30 sec
+test 1
+    Start  1: foundation
+Failed test dependencies: native_format
+2/2 Test  #1: foundation .......................***Not Run   0.00 sec
+
+0% tests passed, 2 tests failed out of 2
+
+Label Time Summary:
+quick      =   0.30 sec*proc (2 tests)
+tooling    =   0.30 sec*proc (1 test)
+unit       =   0.00 sec*proc (1 test)
+
+Total Test time (real) =   0.32 sec
+
+The following tests FAILED:
+	  1 - foundation (Not Run)                              quick unit
+	 39 - native_format (Failed)                            quick tooling
+Errors while running CTest
+Output from these tests are in: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build/Testing/Temporary/LastTest.log
+Use "--rerun-failed --output-on-failure" to re-run the failed cases verbosely.

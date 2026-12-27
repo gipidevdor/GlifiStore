@@ -1,0 +1,89 @@
+Native Apple M4 arm64, macOS 27.2.1 (26B131), APFS, Apple Clang 21.
+Use a scratch parent on the measured volume. Set repo to this checkout and
+work to an empty task directory outside the checkout. The paths below are absolute.
+
+evidence="$repo/engineering/evidence/native-v3-paged-read-reuse-2026-12-13"
+fixtures="$repo/engineering/evidence/native-text-primary-local-2026-12-06"
+comparison="$repo/engineering/evidence/native-v3-paged-reference-2026-12-13"
+adapter="$repo/engineering/evidence/native-reference-complete-local-2026-12-01/build-adapter.py"
+export CLANG_FORMAT="$repo/.tools/venv/bin/clang-format"
+mkdir "$work/trials" "$work/test-scratch"
+export GLIFISTORE_TEST_DIRECTORY="$work/test-scratch"
+
+Starting revision is 911bf5a97cd1f82f45d8d5760e9c5120e424402c.
+Create clean checkouts at that revision in "$work/prior" and "$work/candidate".
+Apply the retained patch to the candidate index. Commit in the isolated
+checkout. The measured candidate tree was 3fc28c1452ac15677cfa41badaf7a03a1c7b7b4c.
+
+gzip -dc "$evidence/candidate.patch.gz" | git -C "$work/candidate" apply --index
+git -C "$work/candidate" write-tree
+(cd "$work/candidate" && shasum -c "$evidence/SOURCE_SHA256SUMS")
+
+Configure the two clean checkouts with the same native compiler, pinned
+formatter and comparison library. Run each configure command from its checkout.
+
+cmake --preset release -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build build --parallel 3 --target glifistore_reference_scale
+cmake --build build --parallel 3
+ctest --preset release
+
+Link the same read fixture separately against each engine. Keep its header
+under common/ and the source under reads/ so the fixture includes resolve.
+
+for arm in prior candidate; do
+  probe="$work/$arm-probe"
+  mkdir -p "$probe/common" "$probe/reads"
+  cp "$fixtures/common/text_keys.hpp" "$probe/common/"
+  cp "$fixtures/reads/text-reads.cpp" "$probe/reads/"
+  python3 -B "$adapter" "$work/$arm/build" "$probe/reads/text-reads.cpp" "$probe/reads/run"
+done
+
+python3 -B "$evidence/measure.py" \
+  --prior-text "$work/prior-probe/reads/run" --candidate-text "$work/candidate-probe/reads/run" \
+  --prior-scale "$work/prior/build/glifistore_reference_scale" \
+  --candidate-scale "$work/candidate/build/glifistore_reference_scale" \
+  --text-oracle "$fixtures/run-campaign.py" --scale-oracle "$comparison/run.py" \
+  --prior-source "$work/prior" --candidate-source "$work/candidate" \
+  --scratch "$work/trials" --output "$work/measured"
+
+Rebuild the range-only control using the same compile and link commands. The
+retained patch removes the point cases from the independent probe driver.
+
+for arm in prior candidate; do
+  control="$work/range-control/$arm"
+  mkdir -p "$control/common" "$control/reads"
+  cp "$fixtures/common/text_keys.hpp" "$control/common/"
+  cp "$fixtures/reads/text-reads.cpp" "$control/reads/"
+  (cd "$control" && patch -p1 < "$evidence/range-control.patch")
+done
+python3 -B "$evidence/run-range-control.py" "$work" "$fixtures/run-campaign.py"
+
+For the selected protected cases, use the fixed baseline source
+6b1420cd3731fa40292ab30163103155dc92fd9e in "$work/fixed". Configure like the
+candidate. Use the retained subset of the pinned contract from this evidence.
+The fixture inputs, host contract, seven pairs and limits remain the pinned values.
+
+python3 -B "$repo/engineering/qualify_native_performance.py" \
+  --prior-build "$work/fixed/build" --candidate-build "$work/candidate/build" \
+  --candidate-revision "$(git -C "$work/candidate" rev-parse HEAD)" \
+  --contract "$evidence/protected-text.json" --output "$work/protected"
+
+Run the formatter, integrated verification and documentation gates with the
+native toolchain. The comparison Release and the verification presets use
+independent build states. Run the timed campaigns serially before these profiles.
+The benchmark snapshot also reproduces the first complete Release, ASan/UBSan
+and TSan runs. Apply the test-only follow-up to reproduce the final source used
+by static analysis and the final focused cursor checks.
+
+gzip -dc "$evidence/verification-test.patch.gz" | git -C "$work/candidate" apply
+
+scripts/dev.sh format
+scripts/dev.sh format-check
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze
+cmake -P scripts/check-documentation.cmake
+cmake -P scripts/build-pages.cmake

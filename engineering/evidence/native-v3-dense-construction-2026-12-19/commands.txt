@@ -1,0 +1,106 @@
+Evidence id: GFS-EVID-NATIVE-V3-DENSE-CONSTRUCTION-20261219
+Measured published base: 66d028b801992ffdd960a44f2c1494009d8442ba
+Exact local paired baseline: 70a9d31de9a945d93e26648dca1698bfc77766c9
+Baseline production manifest SHA-256: 83a94da23c0b095b814b5f01aa8ccd7117d346c1910eebd8a35e53f7b977b1b6
+Candidate production manifest SHA-256: 64e956ca95f3d0c4d838cc637efa74902010a6c7486b332881d5d68f4c832c42
+
+The local immutable archive ref codex/benchmark-archive-v3-first-read-staging-20261219
+preserves the full baseline including the previous two accepted campaigns.
+Clone that exact revision into two distinct disposable source trees. Apply
+candidate-source.patch.gz to the candidate tree without changing its HEAD.
+Alternatively reconstruct the measured baseline production files by applying
+prior-worktree.patch.gz to 66d028b. The retained prior-snapshot-commit.txt
+records the full local baseline. Verify both production source manifests.
+
+Set source, prior_source, candidate_source, prior_release, candidate_release,
+evidence, scratch and the result paths to absolute paths. The scratch parent
+exists, and result directories must be new. Set formatter to the pinned
+native formatter. These upstream technical build identifiers belong to the
+existing native build interface.
+
+For each source and its corresponding release_build:
+
+CLANG_FORMAT="$formatter" cmake --preset release -G Ninja -S "$source" -B "$release_build" \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+CLANG_FORMAT="$formatter" cmake --build "$prior_release" --parallel 3 --target glifistore_reference_scale
+CLANG_FORMAT="$formatter" cmake --build "$candidate_release" --parallel 3 --target all glifistore_reference_scale
+
+Paired native Release measurements run sequentially with no concurrent
+build or test process. Stock scale fixture and oracle are unchanged:
+5 pairs at 1,000×3, 3 at 10,000×3 and ×30, 3 at 100,000×30 and
+3 at 1,000,000×30, both V3
+layouts and the reference. The isolated reopened JOIN control uses 5 pairs.
+
+python3 -B "$evidence/native-scale.py" \
+  --repo "$candidate_source" --prior-source "$prior_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$scale_results"
+python3 -B "$evidence/paired-join.py" \
+  --repo "$candidate_source" --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$join_results" \
+  --probe "$evidence/join-control.cpp" --pairs 5
+python3 -B "$evidence/private-planner-pairs.py" --repo "$candidate_source" \
+  --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$planner_results" --probe "$evidence/private-planner.cpp"
+python3 -B "$evidence/paired-preparation.py" --repo "$candidate_source" \
+  --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$staged_results" --probe "$evidence/staging-preparation.cpp" \
+  --baseline-manifest "$prior_source/engineering/evidence/native-v3-checked-streams-2026-12-19/candidate-source-sha256.txt"
+python3 -B "$evidence/paired-checkpoint.py" --repo "$candidate_source" \
+  --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$checkpoint_results" --probe "$evidence/checkpoint-control.cpp" --pairs 3
+
+Run the fixed protected performance contract without changing its host tuple:
+python3 -B "$candidate_source/engineering/qualify_native_performance.py" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --candidate-revision 70a9d31de9a945d93e26648dca1698bfc77766c9 \
+  --output "$scratch/protected"
+
+For each correctness profile, configure a distinct native build from the
+frozen candidate with the same formatter and library paths. Use preset
+sanitizers and target all, tsan and target glifistore_race_checks, analyze
+and target glifistore_static_checks. Pass GLIFISTORE_SQLITE_REFERENCE=ON
+and both library/include settings above.
+
+CLANG_FORMAT="$formatter" ctest --test-dir "$candidate_release" --output-on-failure --timeout 120 --no-tests=error --parallel 2
+CLANG_FORMAT="$formatter" ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  ctest --test-dir "$sanitizers_build" --output-on-failure --timeout 120 --no-tests=error --parallel 2
+CLANG_FORMAT="$formatter" TSAN_OPTIONS=halt_on_error=1 \
+  ctest --test-dir "$tsan_build" --output-on-failure --timeout 120 --no-tests=error --parallel 1 -L concurrency
+
+cmake -DBUILD_DIR="$candidate_release" -DCONFIG=Release -P "$candidate_source/scripts/verify-install.cmake"
+cmake -DBUILD_DIR="$sanitizers_build" -DCONFIG=Debug -P "$candidate_source/scripts/verify-install.cmake"
+python3 -B "$evidence/validate-native-results.py" --scale "$scale_results" --join "$join_results" \
+  --window "$window_results" --checkpoint "$checkpoint_results" \
+  --planner "$planner_results" --staged "$staged_results"
+(cd "$repo" && CLANG_FORMAT="$formatter" scripts/dev.sh format)
+(cd "$repo" && CLANG_FORMAT="$formatter" scripts/dev.sh format-check)
+(cd "$repo" && cmake -P scripts/check-documentation.cmake)
+(cd "$repo" && cmake -P scripts/check-workflows.cmake)
+(cd "$repo" && cmake -P scripts/build-pages.cmake)
+
+Dedicated first-window control immediately after acknowledged native
+publication and after reopen, without preceding SQL reads:
+python3 -B "$evidence/paired-window.py" --repo "$candidate_source" \
+  --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$window_results" --probe "$evidence/window-control.cpp" --pairs 5
+
+The original small-source admission series and two interrupted busy
+series retain their diagnostic commands, sources and environments. The
+initial 1,000-row observations use the original stock runner and the
+small-admission-rejection-candidate-source.patch.gz. The final window
+series was repeated with a fresh project scratch parent. Final staged
+and checkpoint observations use a dedicated parent in /private/var/tmp
+on the very same mounted APFS data volume (/dev/disk3s5). All accepted
+observations use the final source manifest. Initial Release incremental
+link failure was resolved by a clean-first Release rebuild. The static
+analysis test literal correction preserves identical SQL and the test
+was recompiled with the final cost admission and all profiles rerun.

@@ -1,0 +1,23 @@
+Use two checkouts with matching native macOS arm64 Release flags and the
+same stock benchmark dependency. The prior build supplies the canonical
+fixture through glifistore_reference_scale. Set repo to the checkout with
+the retained scale oracle and link adapter, evidence to this control's
+files, and prior and candidate to the two measured checkout paths.
+
+Use a new measured directory and an existing scratch parent named trials.
+
+python3 -B "$evidence/paired-reopen.py" \
+  --repo "$repo" --prior-build "$prior/build" --candidate-build "$candidate/build" \
+  --scratch "$trials" --output "$measured" --probe "$evidence/reopen.cpp"
+
+The stock prior process creates and exactly verifies one durable 100,000
+by 30 paged-consolidated table. Both source arms use that same file and
+empty WAL, with byte lengths and SHA-256 digests checked before and after
+the measured processes. Each of five alternating-order pairs starts a
+new process per arm, measuring 16 calls to public Database::open with the
+same options as the stock fixture. Closing each acquired owner and the
+post-run COUNT and point result checks are outside the open intervals.
+The operating system cache may already contain the file pages. The first
+sample is the first open in its process. Peak RSS is captured after the
+16 opens, before the count and payload verification. The temporary seed
+and executables belong to the runner and are removed after the trials.

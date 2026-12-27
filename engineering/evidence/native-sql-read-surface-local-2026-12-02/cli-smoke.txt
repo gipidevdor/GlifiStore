@@ -1,0 +1,5 @@
+CREATE TABLE sales (region TEXT, amount BIGINT) STORAGE HYBRID;
+INSERT INTO sales VALUES ('a', 5), ('a', 8), ('b', 11), ('b', 2), ('c', 5);
+.consolidate
+SELECT DISTINCT MAX(amount) AS peak FROM sales WHERE amount BETWEEN SYMMETRIC 12 AND 2 GROUP BY region HAVING (COUNT(*) >= 2) IS TRUE ORDER BY peak;
+.quit

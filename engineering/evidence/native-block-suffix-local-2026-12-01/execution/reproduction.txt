@@ -1,0 +1,39 @@
+Native target Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2 and Apple Clang 21.0.0.
+Both variants use the ordinary public Database API. The only A/B source difference
+is src/execution/executor.cpp. Both binaries borrow the same dependency build.
+
+Immutable source base: 86fe0f316a6b3726fe29f76c21ce71899ea038f6.
+Tested control executor SHA-256: ddd3a63bd86bb3f7021dc950b5acf2e5242443ec3db8f40b4630a484bc2.
+Tested candidate executor SHA-256: fb29e36ec21a77f72a36b9227c3203c156923d394403c12ec481b78921b484fd.
+The other checked source digests are in NATIVE_COUNT_SOURCE_SHA256SUMS.
+
+In a disposable checkout of 86fe0f3, apply prior-dependencies.patch with git apply
+to restore the exact dirty control modules at measurement time. Export
+CLANG_FORMAT as the absolute path to the project's pinned clang-format 21.1.8.
+From the root of the checkout, configure and build the native control.
+
+  cmake --preset release -G Ninja
+  cmake --build build --parallel 2 --target glifistore_engine
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Wall -Wextra -Wpedantic \
+    -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result \
+    PROBE build/libglifistore_engine.a build/libglifistore_grammar.a \
+    build/libglifistore_storage.a build/libglifistore_foundation.a \
+    -framework CoreFoundation -o OUTPUT
+
+Use native-count-probe.cpp for PROBE and SCRATCH/control/probe for OUTPUT.
+Apply native-count-control.patch in reverse with patch -R -p1 to switch to
+the measured candidate. Repeat the build and link to SCRATCH/candidate/probe.
+The engine test in release-engine.log additionally uses the measured regression
+test source, listed in the digest file. Every timed call checks the complete
+owning result and the exact cardinality with an independent fixture oracle.
+
+  python3 run-native-count.py SCRATCH
+
+The driver alternates across 11 process pairs, checking identical case
+definitions and result digests. The summary columns are case, median control
+nanoseconds, median candidate nanoseconds, median paired ratio and wins.
+Most fixtures use one execution participant. The explicitly parallel case
+uses four, with the ordinary default SELECT scan threshold and scan setting.
+The first-admitted fixture contains 64 rows. Controls use 63 rows, one
+nullable schema and a width of three BIGINT columns. The benchmark excludes
+setup and the warmup query from timing.

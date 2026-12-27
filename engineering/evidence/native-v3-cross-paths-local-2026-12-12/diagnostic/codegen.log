@@ -1,0 +1,3 @@
+parallel_verifier instructions=398 entry_mod_64=32,40 mnemonics_with_encoding_changes=bl
+scalar_replay instructions=70 entry_mod_64=24,32 mnemonics_with_encoding_changes=add,adrp,bl
+sum_helper instructions=319 entry_mod_64=36,44 mnemonics_with_encoding_changes=add,adrp,bl

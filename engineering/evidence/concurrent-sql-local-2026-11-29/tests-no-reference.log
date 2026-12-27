@@ -1,0 +1,26 @@
+Test project /private/tmp/glifistore-concurrent-tests.bksOIN/build
+    Start 28: sql_logic_runner
+1/8 Test #28: sql_logic_runner .........................   Passed    0.25 sec
+    Start 29: sql_logic_provenance
+2/8 Test #29: sql_logic_provenance .....................   Passed    0.03 sec
+    Start 30: sql_logic_common_glifistore_common_slt
+3/8 Test #30: sql_logic_common_glifistore_common_slt ...   Passed    0.04 sec
+    Start 31: sql_logic_common_sqlite_expr_slt
+4/8 Test #31: sql_logic_common_sqlite_expr_slt .........   Passed    0.04 sec
+    Start 32: sql_logic_common_sqlite_null_slt
+5/8 Test #32: sql_logic_common_sqlite_null_slt .........   Passed    0.03 sec
+    Start 33: sql_logic_common_sqlite_select_slt
+6/8 Test #33: sql_logic_common_sqlite_select_slt .......   Passed    0.03 sec
+    Start 34: sql_logic_common_sqlite_select2_slt
+7/8 Test #34: sql_logic_common_sqlite_select2_slt ......   Passed    0.03 sec
+    Start 35: sql_logic_glifistore_contracts_slt
+8/8 Test #35: sql_logic_glifistore_contracts_slt .......   Passed    0.03 sec
+
+100% tests passed out of 8
+
+Label Time Summary:
+quick        =   0.47 sec*proc (8 tests)
+sql_logic    =   0.47 sec*proc (8 tests)
+tooling      =   0.28 sec*proc (2 tests)
+
+Total Test time (real) =   0.48 sec

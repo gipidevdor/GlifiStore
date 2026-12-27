@@ -1,0 +1,11 @@
+[0/2] Re-checking globbed directories...
+-- GLOB mismatch!
+The following files were removed:
+  -/Users/gpicchiarelli/Documents/GlifiStore/src/core/verification_policy_probe.cpp
+[1/2] Re-running CMake...
+-- Configuring done (0.1s)
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/gpicchiarelli/Documents/GlifiStore/build
+[0/4] Re-checking globbed directories...
+[1/4] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 35 owned source files

@@ -1,0 +1,2841 @@
+{
+  "backtraceGraph" : 
+  {
+    "commands" : 
+    [
+      "add_test",
+      "include"
+    ],
+    "files" : 
+    [
+      "/private/var/tmp/glifistore-next.wne1hy2y/candidate/CMakeLists.txt",
+      "/private/var/tmp/glifistore-next.wne1hy2y/candidate/cmake/SqlLogicTests.cmake",
+      "/private/var/tmp/glifistore-next.wne1hy2y/candidate/cmake/SQLiteComparison.cmake",
+      "/private/var/tmp/glifistore-next.wne1hy2y/candidate/cmake/FormattingTests.cmake"
+    ],
+    "nodes" : 
+    [
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 169,
+        "parent" : 0
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 244,
+        "parent" : 2
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 244,
+        "parent" : 4
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 244,
+        "parent" : 6
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 244,
+        "parent" : 8
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 244,
+        "parent" : 10
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 244,
+        "parent" : 12
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 246,
+        "parent" : 14
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 247,
+        "parent" : 16
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 248,
+        "parent" : 18
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 249,
+        "parent" : 20
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 250,
+        "parent" : 22
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 252,
+        "parent" : 24
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 252,
+        "parent" : 26
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 252,
+        "parent" : 28
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 252,
+        "parent" : 30
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 252,
+        "parent" : 32
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 254,
+        "parent" : 34
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 256,
+        "parent" : 36
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 256,
+        "parent" : 38
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 256,
+        "parent" : 40
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 256,
+        "parent" : 42
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 262,
+        "parent" : 44
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 264,
+        "parent" : 46
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 286,
+        "parent" : 48
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 286,
+        "parent" : 50
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 286,
+        "parent" : 52
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 286,
+        "parent" : 54
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 286,
+        "parent" : 56
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 296,
+        "parent" : 58
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 296,
+        "parent" : 60
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 299,
+        "parent" : 62
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 302,
+        "parent" : 64
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 304,
+        "parent" : 66
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 306,
+        "parent" : 68
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 310,
+        "parent" : 70
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 0,
+        "file" : 0,
+        "line" : 313,
+        "parent" : 72
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 1,
+        "file" : 0,
+        "line" : 371,
+        "parent" : 74
+      },
+      {
+        "file" : 1,
+        "parent" : 75
+      },
+      {
+        "command" : 0,
+        "file" : 1,
+        "line" : 72,
+        "parent" : 76
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 1,
+        "file" : 0,
+        "line" : 371,
+        "parent" : 78
+      },
+      {
+        "file" : 1,
+        "parent" : 79
+      },
+      {
+        "command" : 0,
+        "file" : 1,
+        "line" : 82,
+        "parent" : 80
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 1,
+        "file" : 0,
+        "line" : 371,
+        "parent" : 82
+      },
+      {
+        "file" : 1,
+        "parent" : 83
+      },
+      {
+        "command" : 0,
+        "file" : 1,
+        "line" : 85,
+        "parent" : 84
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 1,
+        "file" : 0,
+        "line" : 371,
+        "parent" : 86
+      },
+      {
+        "file" : 1,
+        "parent" : 87
+      },
+      {
+        "command" : 0,
+        "file" : 1,
+        "line" : 87,
+        "parent" : 88
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 1,
+        "file" : 0,
+        "line" : 372,
+        "parent" : 90
+      },
+      {
+        "file" : 2,
+        "parent" : 91
+      },
+      {
+        "command" : 0,
+        "file" : 2,
+        "line" : 101,
+        "parent" : 92
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 1,
+        "file" : 0,
+        "line" : 372,
+        "parent" : 94
+      },
+      {
+        "file" : 2,
+        "parent" : 95
+      },
+      {
+        "command" : 0,
+        "file" : 2,
+        "line" : 101,
+        "parent" : 96
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 1,
+        "file" : 0,
+        "line" : 372,
+        "parent" : 98
+      },
+      {
+        "file" : 2,
+        "parent" : 99
+      },
+      {
+        "command" : 0,
+        "file" : 2,
+        "line" : 101,
+        "parent" : 100
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 1,
+        "file" : 0,
+        "line" : 372,
+        "parent" : 102
+      },
+      {
+        "file" : 2,
+        "parent" : 103
+      },
+      {
+        "command" : 0,
+        "file" : 2,
+        "line" : 101,
+        "parent" : 104
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 1,
+        "file" : 0,
+        "line" : 372,
+        "parent" : 106
+      },
+      {
+        "file" : 2,
+        "parent" : 107
+      },
+      {
+        "command" : 0,
+        "file" : 2,
+        "line" : 101,
+        "parent" : 108
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 1,
+        "file" : 0,
+        "line" : 372,
+        "parent" : 110
+      },
+      {
+        "file" : 2,
+        "parent" : 111
+      },
+      {
+        "command" : 0,
+        "file" : 2,
+        "line" : 101,
+        "parent" : 112
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 1,
+        "file" : 0,
+        "line" : 372,
+        "parent" : 114
+      },
+      {
+        "file" : 2,
+        "parent" : 115
+      },
+      {
+        "command" : 0,
+        "file" : 2,
+        "line" : 101,
+        "parent" : 116
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 1,
+        "file" : 0,
+        "line" : 372,
+        "parent" : 118
+      },
+      {
+        "file" : 2,
+        "parent" : 119
+      },
+      {
+        "command" : 0,
+        "file" : 2,
+        "line" : 101,
+        "parent" : 120
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 1,
+        "file" : 0,
+        "line" : 372,
+        "parent" : 122
+      },
+      {
+        "file" : 2,
+        "parent" : 123
+      },
+      {
+        "command" : 0,
+        "file" : 2,
+        "line" : 101,
+        "parent" : 124
+      },
+      {
+        "file" : 0
+      },
+      {
+        "command" : 1,
+        "file" : 0,
+        "line" : 439,
+        "parent" : 126
+      },
+      {
+        "file" : 3,
+        "parent" : 127
+      },
+      {
+        "command" : 0,
+        "file" : 3,
+        "line" : 5,
+        "parent" : 128
+      }
+    ]
+  },
+  "kind" : "ctestInfo",
+  "tests" : 
+  [
+    {
+      "backtrace" : 1,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_darwin_scheduling_benchmark",
+        "--self-test"
+      ],
+      "name" : "darwin_scheduling",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "tooling"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 3,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests"
+      ],
+      "name" : "engine",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 120.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 5,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_relational_integration_tests"
+      ],
+      "name" : "relational_integration",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "integration",
+            "quick"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 7,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_catalog_tests"
+      ],
+      "name" : "catalog",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "unit"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 9,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_concurrency_tests"
+      ],
+      "name" : "concurrency",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 11,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_publication_tests"
+      ],
+      "name" : "publication",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 13,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_parallel_tests"
+      ],
+      "name" : "parallel",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 15,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--adaptive-execution"
+      ],
+      "name" : "adaptive_execution",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 17,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--paged-execution"
+      ],
+      "name" : "paged_execution",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 19,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--paged-filtered-sum"
+      ],
+      "name" : "paged_filtered_sum",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 21,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--paged-join-parity"
+      ],
+      "name" : "paged_join_parity",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 23,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--paged-compound-keys"
+      ],
+      "name" : "paged_compound_keys",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 25,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--paged-resident-join-arrays",
+        "spill"
+      ],
+      "name" : "paged_resident_join_spill",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 27,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--paged-resident-join-arrays",
+        "partial"
+      ],
+      "name" : "paged_resident_join_partial",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 29,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--paged-resident-join-arrays",
+        "resident"
+      ],
+      "name" : "paged_resident_join_resident",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 31,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--paged-resident-join-arrays",
+        "spill_work"
+      ],
+      "name" : "paged_resident_join_spill_work",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 33,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--paged-resident-join-arrays",
+        "resident_work"
+      ],
+      "name" : "paged_resident_join_resident_work",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 35,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--paged-compound-on"
+      ],
+      "name" : "paged_compound_on",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 37,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--paged-join"
+      ],
+      "name" : "paged_join_coordinates",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 39,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--paged-ranking"
+      ],
+      "name" : "paged_ranking_coordinates",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 41,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--paged-group"
+      ],
+      "name" : "paged_group_coordinates",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 43,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests",
+        "--paged-membership"
+      ],
+      "name" : "paged_membership_coordinates",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 45,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_v3_public_database_tests"
+      ],
+      "name" : "v3_public_database",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "integration",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 47,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_v3_public_database_tests",
+        "--metadata-only-erasure"
+      ],
+      "name" : "v3_metadata_only_erasure",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "integration",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 49,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_paged_epoch_tests"
+      ],
+      "name" : "paged_epoch",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 51,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_paged_rows_tests"
+      ],
+      "name" : "paged_rows",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 53,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_paged_row_cursor_tests"
+      ],
+      "name" : "paged_row_cursor",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 55,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_paged_primary_index_tests"
+      ],
+      "name" : "paged_primary_index",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 57,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_paged_storage_tests"
+      ],
+      "name" : "paged_storage",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 59,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_paged_catalog_reader_tests"
+      ],
+      "name" : "paged_catalog_reader",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 61,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_paged_catalog_writer_tests"
+      ],
+      "name" : "paged_catalog_writer",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 63,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_paged_catalog_writer_tests",
+        "--incremental-column-groups"
+      ],
+      "name" : "paged_incremental_column_groups",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 65,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_paged_catalog_writer_tests",
+        "--incremental-mixed-groups"
+      ],
+      "name" : "paged_incremental_mixed_groups",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 67,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_paged_catalog_writer_tests",
+        "--incremental-geometry-fallback"
+      ],
+      "name" : "paged_incremental_geometry_fallback",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 69,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_paged_catalog_writer_tests",
+        "--incremental-nullable-groups"
+      ],
+      "name" : "paged_incremental_nullable_groups",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 71,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_paged_catalog_writer_tests",
+        "--counted-directory-rank"
+      ],
+      "name" : "paged_counted_directory_rank",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 73,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_paged_catalog_writer_tests",
+        "--pair-publication"
+      ],
+      "name" : "paged_pair_publication",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "quick",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 77,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_concurrent_writer_tests"
+      ],
+      "name" : "concurrent_writer",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "integration",
+            "quick"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 81,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_concurrent_writer_fault_tests",
+        "--consolidation-interleaving"
+      ],
+      "name" : "consolidation_interleaving",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "integration",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 85,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_concurrent_writer_fault_tests",
+        "--durable-read-overlap"
+      ],
+      "name" : "durable_read_overlap",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "fault",
+            "integration",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 89,
+      "command" : 
+      [
+        "/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_concurrent_writer_fault_tests",
+        "--group-commit"
+      ],
+      "name" : "group_commit",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "concurrency",
+            "fault",
+            "integration",
+            "storage"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 93,
+      "command" : 
+      [
+        "/opt/homebrew/bin/cmake",
+        "-DPROBE=/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_reference_concurrency",
+        "-DARGUMENTS=delta;read;64;2;2",
+        "-DSCRATCH=/private/var/tmp/glifistore-next.wne1hy2y/race-build",
+        "-P",
+        "/private/var/tmp/glifistore-next.wne1hy2y/candidate/cmake/ReferenceCampaignSmoke.cmake"
+      ],
+      "name" : "reference_delta_read",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "comparison",
+            "concurrency",
+            "tooling"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 97,
+      "command" : 
+      [
+        "/opt/homebrew/bin/cmake",
+        "-DPROBE=/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_reference_concurrency",
+        "-DARGUMENTS=delta;mixed;64;2;2",
+        "-DSCRATCH=/private/var/tmp/glifistore-next.wne1hy2y/race-build",
+        "-P",
+        "/private/var/tmp/glifistore-next.wne1hy2y/candidate/cmake/ReferenceCampaignSmoke.cmake"
+      ],
+      "name" : "reference_delta_mixed",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "comparison",
+            "concurrency",
+            "tooling"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 101,
+      "command" : 
+      [
+        "/opt/homebrew/bin/cmake",
+        "-DPROBE=/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_reference_concurrency",
+        "-DARGUMENTS=delta;recovery;64;1;1",
+        "-DSCRATCH=/private/var/tmp/glifistore-next.wne1hy2y/race-build",
+        "-P",
+        "/private/var/tmp/glifistore-next.wne1hy2y/candidate/cmake/ReferenceCampaignSmoke.cmake"
+      ],
+      "name" : "reference_delta_recovery",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "comparison",
+            "concurrency",
+            "tooling"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 105,
+      "command" : 
+      [
+        "/opt/homebrew/bin/cmake",
+        "-DPROBE=/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_reference_concurrency",
+        "-DARGUMENTS=consolidated;read;64;2;2",
+        "-DSCRATCH=/private/var/tmp/glifistore-next.wne1hy2y/race-build",
+        "-P",
+        "/private/var/tmp/glifistore-next.wne1hy2y/candidate/cmake/ReferenceCampaignSmoke.cmake"
+      ],
+      "name" : "reference_consolidated_read",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "comparison",
+            "concurrency",
+            "tooling"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 109,
+      "command" : 
+      [
+        "/opt/homebrew/bin/cmake",
+        "-DPROBE=/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_reference_concurrency",
+        "-DARGUMENTS=consolidated;mixed;64;2;2",
+        "-DSCRATCH=/private/var/tmp/glifistore-next.wne1hy2y/race-build",
+        "-P",
+        "/private/var/tmp/glifistore-next.wne1hy2y/candidate/cmake/ReferenceCampaignSmoke.cmake"
+      ],
+      "name" : "reference_consolidated_mixed",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "comparison",
+            "concurrency",
+            "tooling"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 113,
+      "command" : 
+      [
+        "/opt/homebrew/bin/cmake",
+        "-DPROBE=/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_reference_concurrency",
+        "-DARGUMENTS=consolidated;recovery;64;1;1",
+        "-DSCRATCH=/private/var/tmp/glifistore-next.wne1hy2y/race-build",
+        "-P",
+        "/private/var/tmp/glifistore-next.wne1hy2y/candidate/cmake/ReferenceCampaignSmoke.cmake"
+      ],
+      "name" : "reference_consolidated_recovery",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "comparison",
+            "concurrency",
+            "tooling"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 117,
+      "command" : 
+      [
+        "/opt/homebrew/bin/cmake",
+        "-DPROBE=/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_reference_concurrency",
+        "-DARGUMENTS=reference;read;64;2;2",
+        "-DSCRATCH=/private/var/tmp/glifistore-next.wne1hy2y/race-build",
+        "-P",
+        "/private/var/tmp/glifistore-next.wne1hy2y/candidate/cmake/ReferenceCampaignSmoke.cmake"
+      ],
+      "name" : "reference_reference_read",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "comparison",
+            "concurrency",
+            "tooling"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 121,
+      "command" : 
+      [
+        "/opt/homebrew/bin/cmake",
+        "-DPROBE=/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_reference_concurrency",
+        "-DARGUMENTS=reference;mixed;64;2;2",
+        "-DSCRATCH=/private/var/tmp/glifistore-next.wne1hy2y/race-build",
+        "-P",
+        "/private/var/tmp/glifistore-next.wne1hy2y/candidate/cmake/ReferenceCampaignSmoke.cmake"
+      ],
+      "name" : "reference_reference_mixed",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "comparison",
+            "concurrency",
+            "tooling"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 125,
+      "command" : 
+      [
+        "/opt/homebrew/bin/cmake",
+        "-DPROBE=/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_reference_concurrency",
+        "-DARGUMENTS=reference;recovery;64;1;1",
+        "-DSCRATCH=/private/var/tmp/glifistore-next.wne1hy2y/race-build",
+        "-P",
+        "/private/var/tmp/glifistore-next.wne1hy2y/candidate/cmake/ReferenceCampaignSmoke.cmake"
+      ],
+      "name" : "reference_reference_recovery",
+      "properties" : 
+      [
+        {
+          "name" : "DEPENDS",
+          "value" : 
+          [
+            "native_format"
+          ]
+        },
+        {
+          "name" : "FIXTURES_REQUIRED",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "comparison",
+            "concurrency",
+            "tooling"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 60.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    },
+    {
+      "backtrace" : 129,
+      "command" : 
+      [
+        "/opt/homebrew/bin/cmake",
+        "-DROOT=/private/var/tmp/glifistore-next.wne1hy2y/candidate",
+        "-DMODE=check",
+        "-P",
+        "/private/var/tmp/glifistore-next.wne1hy2y/candidate/scripts/format.cmake"
+      ],
+      "name" : "native_format",
+      "properties" : 
+      [
+        {
+          "name" : "FIXTURES_SETUP",
+          "value" : 
+          [
+            "native_formatting"
+          ]
+        },
+        {
+          "name" : "LABELS",
+          "value" : 
+          [
+            "quick",
+            "tooling"
+          ]
+        },
+        {
+          "name" : "TIMEOUT",
+          "value" : 120.0
+        },
+        {
+          "name" : "WORKING_DIRECTORY",
+          "value" : "/private/var/tmp/glifistore-next.wne1hy2y/race-build"
+        }
+      ]
+    }
+  ],
+  "version" : 
+  {
+    "major" : 1,
+    "minor" : 0
+  }
+}

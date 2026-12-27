@@ -1,0 +1,25 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build/durable-concurrent-iteration.M5zOtVe7/candidate-release
+    Start 111: native_format
+1/6 Test #111: native_format ....................   Passed    3.53 sec
+    Start  22: v3_public_database
+    Start  51: paged_fault
+    Start  35: paged_storage
+2/6 Test  #35: paged_storage ....................   Passed    1.95 sec
+    Start  36: paged_catalog_reader
+3/6 Test  #51: paged_fault ......................   Passed    4.08 sec
+    Start  23: paged_wire
+4/6 Test  #23: paged_wire .......................   Passed    0.01 sec
+5/6 Test  #36: paged_catalog_reader .............   Passed    2.20 sec
+6/6 Test  #22: v3_public_database ...............   Passed    5.78 sec
+
+100% tests passed out of 6
+
+Label Time Summary:
+concurrency    =   9.92 sec*proc (3 tests)
+fault          =   4.08 sec*proc (1 test)
+integration    =   5.78 sec*proc (1 test)
+quick          =  13.46 sec*proc (5 tests)
+storage        =  14.01 sec*proc (5 tests)
+tooling        =   3.53 sec*proc (1 test)
+
+Total Test time (real) =   9.31 sec

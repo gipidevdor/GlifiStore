@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+# ROOT is the shared source checkout, ITERATION is a new private scratch directory.
+# PRIOR_SOURCE, PRIOR_BUILD, CANDIDATE_BUILD and EVIDENCE are the checked source and artifact roots.
+/usr/bin/c++ -I"$PRIOR_SOURCE/benchmarks" -I"$PRIOR_SOURCE/src" -I"$PRIOR_SOURCE/include" -isystem /opt/homebrew/opt/sqlite/include -O3 -DNDEBUG -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result -c "$EVIDENCE/packed_join_probe.cpp" -o "$ITERATION/packed-join-probe.o"
+/usr/bin/c++ -O3 -DNDEBUG -arch arm64 -Wl,-search_paths_first -Wl,-headerpad_max_install_names "$ITERATION/packed-join-probe.o" "$PRIOR_BUILD/libglifistore_engine.a" /opt/homebrew/opt/sqlite/lib/libsqlite3.dylib "$PRIOR_BUILD/libglifistore_storage.a" "$PRIOR_BUILD/libglifistore_grammar.a" "$PRIOR_BUILD/libglifistore_foundation.a" -framework CoreFoundation -o "$ITERATION/prior-packed-join-probe"
+/usr/bin/c++ -O3 -DNDEBUG -arch arm64 -Wl,-search_paths_first -Wl,-headerpad_max_install_names "$ITERATION/packed-join-probe.o" "$CANDIDATE_BUILD/libglifistore_engine.a" /opt/homebrew/opt/sqlite/lib/libsqlite3.dylib "$CANDIDATE_BUILD/libglifistore_storage.a" "$CANDIDATE_BUILD/libglifistore_grammar.a" "$CANDIDATE_BUILD/libglifistore_foundation.a" -framework CoreFoundation -o "$ITERATION/candidate-packed-join-probe"
+python3 -B "$EVIDENCE/packed_join_campaign.py" run --prior "$ITERATION/prior-packed-join-probe" --candidate "$ITERATION/candidate-packed-join-probe" --scratch "$ITERATION" --output "$ITERATION/packed-join-results" --prior-source "$(git -C "$PRIOR_SOURCE" rev-parse HEAD)" --candidate-source "$CANDIDATE_MANIFEST_SHA" --probe-source "$EVIDENCE/packed_join_probe.cpp"
+python3 -B "$EVIDENCE/packed_join_campaign.py" verify "$ITERATION/packed-join-results"

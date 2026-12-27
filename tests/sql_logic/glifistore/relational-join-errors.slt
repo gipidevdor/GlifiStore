@@ -1,0 +1,139 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# join-errors-left
+statement ok
+CREATE TABLE jl(k BIGINT);
+
+# join-errors-right
+statement ok
+CREATE TABLE jr(k BIGINT);
+
+# join-errors-ambiguous-empty
+statement error
+SELECT k FROM jl JOIN jr ON jl.k=jr.k;
+
+# join-errors-qualifier-hidden
+statement error
+SELECT jl.k FROM jl a CROSS JOIN jr;
+
+# join-errors-duplicate-relation
+statement error
+SELECT a.k FROM jl a CROSS JOIN jr a;
+
+# join-errors-forward-on-reference
+statement error
+SELECT a.k FROM jl a JOIN jr b ON a.k=c.k CROSS JOIN jl c;
+
+# join-errors-typed-before-scan
+statement error
+SELECT jl.k FROM jl JOIN jr ON jl.k;
+
+# join-errors-ungrouped-same-name
+statement error
+SELECT a.k FROM jl a CROSS JOIN jr b GROUP BY b.k;
+
+# join-errors-unknown-star
+statement error
+SELECT c.* FROM jl a CROSS JOIN jr b;
+
+# join-errors-no-cross-condition
+statement error
+SELECT a.k FROM jl a CROSS JOIN jr b ON TRUE;
+
+# join-errors-no-qualified-condition
+statement error
+SELECT a.k FROM jl a JOIN jr b;
+
+# join-errors-ambiguous-order
+statement error
+SELECT a.k,b.k FROM jl a CROSS JOIN jr b ORDER BY k;
+
+# join-errors-left-data
+statement ok
+INSERT INTO jl VALUES(1);
+
+# join-errors-right-data
+statement ok
+INSERT INTO jr VALUES(0);
+
+# join-errors-runtime-condition
+statement error
+SELECT a.k FROM jl a JOIN jr b ON a.k/b.k=1;
+
+query I nosort join-errors-fetch-zero-skips-condition
+SELECT a.k FROM jl a JOIN jr b ON a.k/b.k=1 FETCH FIRST 0 ROWS ONLY;
+----
+
+query I nosort join-errors-no-write-effects
+SELECT COUNT(*) FROM jl CROSS JOIN jr;
+----
+1
+
+# join-errors-using-missing-column
+statement error
+SELECT k FROM jl JOIN jr USING(missing);
+
+# join-errors-using-duplicate-column
+statement error
+SELECT k FROM jl JOIN jr USING(k,k);
+
+# join-errors-using-empty-list
+statement error
+SELECT k FROM jl JOIN jr USING();
+
+# join-errors-using-ambiguous-operand
+statement error
+SELECT k FROM (jl a CROSS JOIN jr b) JOIN jl c USING(k);
+
+# join-errors-natural-ambiguous-operand
+statement error
+SELECT k FROM (jl a CROSS JOIN jr b) NATURAL JOIN jl c;
+
+# join-errors-natural-has-no-on
+statement error
+SELECT k FROM jl NATURAL LEFT JOIN jr ON TRUE;
+
+# join-errors-natural-has-no-using
+statement error
+SELECT k FROM jl NATURAL JOIN jr AS r USING(k);
+
+# join-errors-natural-cross
+statement error
+SELECT k FROM jl NATURAL CROSS JOIN jr;
+
+# join-errors-cross-has-no-using
+statement error
+SELECT k FROM jl CROSS JOIN jr AS r USING(k);
+
+# join-errors-using-alias-collision
+statement error
+SELECT a.k FROM jl a JOIN jr b USING(k) AS a;
+
+# join-errors-comma-operand-hidden-from-on
+statement error
+SELECT a.k FROM jl a, jr b JOIN jl c ON a.k=c.k;
+
+# join-errors-nested-on-cannot-see-parent-sibling
+statement error
+SELECT a.k FROM jl a JOIN (jr b JOIN jl c ON a.k=c.k) ON TRUE;
+
+# join-errors-derived-correlation-rejected
+statement error
+SELECT a.k FROM jl a CROSS JOIN (SELECT a.k FROM jr) AS d;
+
+# join-errors-derived-column-count
+statement error
+SELECT d.k FROM jl CROSS JOIN (SELECT k FROM jr) AS d(k,m);
+
+# join-errors-derived-column-duplicate
+statement error
+SELECT d.k FROM jl CROSS JOIN (SELECT k,k FROM jr) AS d(k,k);
+
+# join-errors-derived-hidden-qualifier
+statement error
+SELECT jr.k FROM jl CROSS JOIN (SELECT k FROM jr) AS d;
+
+# join-errors-incompatible-natural-inputs
+statement error
+SELECT k FROM jl NATURAL JOIN (SELECT 'text' AS k FROM jr WHERE FALSE) AS d;

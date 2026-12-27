@@ -1,0 +1,17 @@
+Pinned workflow-tool negative cases, 2026-11-29, native macOS arm64.
+
+Case: explicit wrong executable is rejected before workflow checking.
+Command: ACTIONLINT=/usr/bin/false cmake -P scripts/check-workflows.cmake
+Observed exit status: 1 (required rejection).
+CMake Error at scripts/check-workflows.cmake:27 (message):
+  ACTIONLINT must select actionlint 1.7.12
+
+
+Case: corrupt archive cache is rejected before extraction/execution; no network requested.
+Setup: custom scratch BUILD_DIR/tooling/actionlint-1.7.12-arm64/actionlint_1.7.12_darwin_arm64.tar.gz contains the text 'corrupt'.
+Command: env PATH=/usr/bin:/bin /opt/homebrew/bin/cmake -DCMAKE_IGNORE_PATH=/opt/homebrew/bin -DBUILD_DIR=/Users/gpicchiarelli/Library/Caches/glifistore-workflow-check-20261129 -P scripts/check-workflows.cmake
+Observed exit status: 1 (required rejection). Custom scratch was removed afterward.
+CMake Error at scripts/check-workflows.cmake:79 (message):
+  Cached actionlint archive checksum mismatch
+
+

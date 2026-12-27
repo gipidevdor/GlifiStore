@@ -1,0 +1,52 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph commit {
+    graph [bgcolor="#f8fafc", pad=0.18, nodesep=0.30, ranksep=0.33, newrank=true,
+           fontname="Helvetica", fontcolor="#0f172a"];
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12,
+          fontcolor="#0f172a", color="#a16207", fillcolor="#fffbeb",
+          penwidth=1.2, margin="0.14,0.10"];
+    edge [fontname="Helvetica", fontsize=10, fontcolor="#334155",
+          color="#64748b", arrowsize=0.65];
+
+    prepare [label="Validate dependencies and candidate\nPrepare the publication owner",
+             color="#1d4ed8", fillcolor="#eff6ff"];
+    reject [label="Definite rejection\nPrior committed catalog stays visible",
+            color="#64748b", fillcolor="#f1f5f9"];
+    memory [label="Memory mode\nSkip file I/O",
+            color="#0f766e", fillcolor="#f0fdfa"];
+    publish [label="Publish the immutable catalog\nAcknowledge commit",
+             color="#0f766e", fillcolor="#ccfbf1"];
+    recover [label="Indeterminate after WAL arm\nClose owners and reopen to reconcile",
+             color="#b91c1c", fillcolor="#fef2f2"];
+
+    subgraph cluster_file {
+        label="File mode";
+        labeljust=l;
+        style="rounded,filled";
+        fillcolor="#fefce8";
+        color="#a16207";
+        margin=15;
+        deferred [label="Settle deferred empty-WAL sync\nIf pending, before arm"];
+        wal [label="Arm WAL and write complete redo\nBorrow immutable images in bounded windows\nSync WAL"];
+        main [label="Install checked after-images\nGroup consecutive destinations\nWrite target anchor and sync main"];
+        peer [label="Mirrored mode only\nWrite second target anchor and sync main"];
+        retire [label="Truncate WAL to zero bytes\nSync WAL"];
+        deferred -> wal -> main [weight=8];
+        main -> peer -> retire [weight=8];
+        main -> retire [label=" alternating mode\n qualification candidate", style=dashed];
+    }
+
+    prepare -> reject [label=" pre-arm rejection"];
+    prepare -> memory [label=" memory mode"];
+    prepare -> deferred;
+    deferred -> reject [label=" sync rejects", style=dashed];
+    retire -> publish [label=" storage success"];
+    wal -> recover [label=" post-arm failure", style=dashed, color="#b91c1c"];
+    main -> recover [style=dashed, color="#b91c1c"];
+    peer -> recover [style=dashed, color="#b91c1c"];
+    retire -> recover [style=dashed, color="#b91c1c"];
+    memory -> publish [color="#0f766e", minlen=4];
+    { rank=same; reject; memory; deferred; }
+}

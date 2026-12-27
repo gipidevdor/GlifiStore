@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+// Bar widths are rounded to the nearest point at 1 point/MiB.
+// Source: engineering/evidence/native-v3-narrow-text-durability-2026-12-22/paired-summary.csv,
+// workload=scale, first_coordinate=1000000, second_coordinate=30, metric=main_bytes.
+// Each raw median is divided by 2^20 to obtain MiB.
+digraph extent_observations {
+    graph [bgcolor="#f8fafc", pad=0.22, fontname="Helvetica", fontcolor="#0f172a"];
+    node [shape=plain, fontname="Helvetica", fontsize=12, fontcolor="#0f172a"];
+    chart [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="6" CELLPADDING="0">
+        <TR><TD COLSPAN="3" ALIGN="LEFT"><B>1,000,000 rows × 30 columns</B></TD></TR>
+        <TR><TD COLSPAN="3" ALIGN="LEFT">Logical main-file extent medians (MiB)</TD></TR>
+        <TR><TD ALIGN="LEFT">Delta previous</TD><TD ALIGN="LEFT"><TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0"><TR><TD FIXEDSIZE="TRUE" WIDTH="193" HEIGHT="22" BGCOLOR="#94a3b8"></TD><TD FIXEDSIZE="TRUE" WIDTH="130" HEIGHT="22"></TD></TR></TABLE></TD><TD ALIGN="RIGHT">193.188</TD></TR>
+        <TR><TD ALIGN="LEFT">Delta candidate</TD><TD ALIGN="LEFT"><TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0"><TR><TD FIXEDSIZE="TRUE" WIDTH="143" HEIGHT="22" BGCOLOR="#0f766e"></TD><TD FIXEDSIZE="TRUE" WIDTH="180" HEIGHT="22"></TD></TR></TABLE></TD><TD ALIGN="RIGHT">143.344</TD></TR>
+        <TR><TD ALIGN="LEFT">Consolidated previous</TD><TD ALIGN="LEFT"><TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0"><TR><TD FIXEDSIZE="TRUE" WIDTH="323" HEIGHT="22" BGCOLOR="#94a3b8"></TD></TR></TABLE></TD><TD ALIGN="RIGHT">323.125</TD></TR>
+        <TR><TD ALIGN="LEFT">Consolidated candidate</TD><TD ALIGN="LEFT"><TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0"><TR><TD FIXEDSIZE="TRUE" WIDTH="273" HEIGHT="22" BGCOLOR="#0f766e"></TD><TD FIXEDSIZE="TRUE" WIDTH="50" HEIGHT="22"></TD></TR></TABLE></TD><TD ALIGN="RIGHT">273.281</TD></TR>
+        <TR><TD ALIGN="LEFT">External SQL reference</TD><TD ALIGN="LEFT"><TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0"><TR><TD FIXEDSIZE="TRUE" WIDTH="90" HEIGHT="22" BGCOLOR="#1d4ed8"></TD><TD FIXEDSIZE="TRUE" WIDTH="233" HEIGHT="22"></TD></TR></TABLE></TD><TD ALIGN="RIGHT">89.723</TD></TR>
+        <TR><TD COLSPAN="3" ALIGN="LEFT"><FONT POINT-SIZE="10">22 December 2026 · Matched native Release campaign · linear scale</FONT></TD></TR>
+        </TABLE>>];
+}

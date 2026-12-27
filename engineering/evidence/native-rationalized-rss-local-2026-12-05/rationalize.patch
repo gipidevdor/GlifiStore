@@ -1,0 +1,888 @@
+diff --git a/docs/adr/0043-deferred-sql-snapshot-cache.md b/docs/adr/0043-deferred-sql-snapshot-cache.md
+new file mode 100644
+--- /dev/null
++++ b/docs/adr/0043-deferred-sql-snapshot-cache.md
+@@ -0,0 +1,24 @@
++# ADR 0043 — Defer the ordinary SQL snapshot cache after open
++
++Accepted on 2026-12-05 for GFS-STORAGE-001 and GFS-PERF-RSS-001.
++
++After recovery and synchronous catalog decoding, an ordinary SQL owner
++retains two complete representations of the same generation. Catalog reads
++use the decoded catalog. Storage commits and page preparation use the
++encoded representation. This eager duplication costs memory across large
++files that have been reopened to serve reads.
++
++Release the opened encoded buffer after the SQL factory completes all checks
++for ordinary files with a payload of at least 4 MiB and paged access disabled.
++Retain the checked header and exclusive native file handles. On the first
++serialized operation that needs bytes, restore the cache from the locked
++checkpoint, verifying its extent, checksum and final padding before use.
++A restoration failure is a known pre-arm error. A successful restoration
++retains the cache for subsequent writes. Public storage opens, private
++imports and paged SQL owners retain eager cache ownership.
++
++The encoded format, commit generation rules, sync sequence and recovery
++continue under the same authorities. The first write on an admitted reopened
++file may pay one extra checked full read. Read-only SQL work retains just
++the decoded representation after admission. The [operational model](../spec/models/incremental-page-wal.md#deferred-cache-residency-after-ordinary-sql-open)
++defines the guarded transitions and local evidence obligations.
+diff --git a/docs/spec/models/delta-row-ownership.md b/docs/spec/models/delta-row-ownership.md
+--- a/docs/spec/models/delta-row-ownership.md
++++ b/docs/spec/models/delta-row-ownership.md
+@@ -35,6 +35,9 @@
+ reuse private nodes.
+ Untouched blocks retain their owners, even
+ when their rows hold TEXT or other owning values.
++Admitted boxed UPDATE replacements can skip the superseded cells when
++preparing a detached block. The [owning replacement refinement](memory-point-update-transactions.md#copy-on-write-for-owning-replacements)
++defines the omitted-cell lifetime and allocation guarantees.
+ 
+ | Transition | Guard, effect and outcome |
+ | --- | --- |
+diff --git a/docs/spec/models/incremental-page-wal.md b/docs/spec/models/incremental-page-wal.md
+--- a/docs/spec/models/incremental-page-wal.md
++++ b/docs/spec/models/incremental-page-wal.md
+@@ -191,6 +191,34 @@
+ intermediate payload allocation and its allocation-failure path. The decoded
+ catalog owns every value independently of the cached snapshot. The public
+ owning read remains available to raw storage callers.
++
++#### Deferred cache residency after ordinary SQL open
++
++The private SQL factory may release an opening payload of at least 4 MiB
++after the decoder and generation checks finish. This applies to ordinary
++SQL files with paged BIGINT access disabled. The checked header, both locked
++handles and the independently owned catalog remain live. Public storage
++factories, imports and paged SQL owners retain their original admission.
++See [ADR 0043](../../adr/0043-deferred-sql-snapshot-cache.md).
++
++| State and event | Guard, transition and outcome |
++| --- | --- |
++| `healthy/resident`, factory releases opening payload | End the decode borrow. In the admitted shape discard the independent byte allocation and enter `healthy/deferred`. No file effect or catalog change occurs. |
++| `healthy/deferred`, SQL catalog read or layout query | Use the published catalog or retained header. The caller does not borrow payload bytes. Stay deferred. |
++| `healthy/deferred`, serialized access first requires bytes | Check the physical extent, read one complete logical payload and check it against the retained header checksum and canonical tail padding. On success install the cache and enter `healthy/resident` before the existing operation can use these bytes or arm WAL. |
++| `healthy/deferred`, fill or verification fails | Return the checked read, resource or corruption error. Discard partial staging, leave the prior generation and files intact, and stay deferred. The catalog remains readable and a later write can retry. |
++
++No cache access outlives the serialized call. Only the unpublished SQL
++factory can discard an owner. The first successful restoration retains the
++cache until normal file-owner destruction or replacement by a commit. An
++owner that writes immediately after open incurs one additional pass over `B`
++payload bytes. Restoration takes `O(B)` time, temporary and retained space,
++and `O(B)` read bytes. Deferred retained payload space is constant. Across
++`D` separately opened files the decoded owners are still retained, while
++at most one encoded payload owned by this synchronous opener is resident
++at a time. The decode of that file still requires both representations.
++Verify cache-free SQL reads, pre-arm read or validation failure and retry,
++small and paged controls, retained snapshots and byte-exact persisted writes.
+ 
+ `Init` requires a fresh, unopened C++ owner and a supplied path. Only a newly
+ created main may be initialized. Existing main admission uses the v2 size and
+diff --git a/docs/spec/models/memory-point-update-transactions.md b/docs/spec/models/memory-point-update-transactions.md
+--- a/docs/spec/models/memory-point-update-transactions.md
++++ b/docs/spec/models/memory-point-update-transactions.md
+@@ -46,6 +46,30 @@
+ when the transaction releases its own references after an indeterminate
+ result. The guard restores the touched revisions and generation on failure.
+ 
++## Copy-on-write for owning replacements
++
++After every right-hand side passes admission, an edit of a shared boxed
++block can omit the assigned cells from the detached copy. Inspect only the
++bound targets to select this route when an old TEXT value is at least one
++string object wide. A bounded column mask names the complete replacement
++set for the selected row. Prepare the replacement block by copying the
++unchanged cells and leaving those destinations initialized to NULL. End
++the old-value borrows before installing the copied ownership path, then
++move the staged replacements into the destinations without allocation or
++another checked outcome. The intermediate NULLs are private to the
++serialized edit and cannot be observed. A failure during preparation
++preserves the original block and the staged replacements. A private block
++is edited directly. Packed integer blocks keep the existing detach path.
++
++This changes the cost of detaching a boxed block with B cells, A assignments
++and U bytes of unchanged owning payload to O(B + A + U) time and O(B + U)
++new retained storage, with one column bit per admitted schema ordinal as
++scratch. The ordinary copy also reads and allocates the overwritten TEXT
++payload before releasing it. Both routes use one participant and the same
++durable bytes. Evaluate and admit assignments in source order before either
++route. Test multiple unsorted target columns, retained cells in the same
++block, repeated writes, exceptions before installation and pinned readers.
++
+ ## Witnesses
+ 
+ Verify exact values and affected counts for hits and misses, repeated point
+diff --git a/docs/spec/models/parallel-consolidation-ranges.md b/docs/spec/models/parallel-consolidation-ranges.md
+--- a/docs/spec/models/parallel-consolidation-ranges.md
++++ b/docs/spec/models/parallel-consolidation-ranges.md
+@@ -75,6 +75,23 @@
+ destination owners. Installing and publishing retain the existing observable
+ success and failure transitions.
+ 
++## Packed block traversal
++
++For a packed BIGINT delta, a job starts at its first admitted logical
++ordinal. It borrows the occupied run ending at the next deletion gap or
++the physical block boundary. Clip that run to the job's remaining logical
++extent, then consume the column by its checked schema stride. Advance to
++the next logical run only after emitting every cell of this one. This
++keeps range starts, gaps, unsigned bounds folding and logical encounter
++order identical for whole-column and split jobs. Base and boxed sources
++continue through their existing visitors.
++
++For a job with R delta cells and S visited runs, work consists of R signed
++loads and at most S bounded gap searches and directory lookups. A range
++that starts or ends inside a run consumes only its assigned cells. Scratch
++space is constant per job. Source owners, disjoint destination ownership,
++participant limits and I/O remain governed by the preceding transitions.
++
+ ## Verification obligations
+ 
+ Compare serial, whole-column and range schedules at the range boundary and
+diff --git a/docs/spec/models/relational-joins.md b/docs/spec/models/relational-joins.md
+--- a/docs/spec/models/relational-joins.md
++++ b/docs/spec/models/relational-joins.md
+@@ -111,6 +111,38 @@
+ final filters and pagination, including when a small final result would fit on
+ its own.
+ 
++### Packed BIGINT intermediates
++
++After binding both operands and extending nullable slots for the join mode,
++choose packed row blocks when every physical output slot is `BIGINT NOT NULL`.
++This covers eligible ordinary INNER and CROSS stages. A slot synthesized for
++type widening or FULL key coalescing is nullable in the private schema. A
++derived SELECT currently describes its outputs conservatively as nullable.
++Such stages and any stage with nullable or other typed slots retain `Value`
++blocks. The selected empty layout survives clearing between invocations of
++the bound stage.
++
++Each accepted pair still checks the row/cell limit and charges one unit per
++output slot before acquiring its destination. In the packed mode both source
++ordinals are live, every output is an original BIGINT slot, and there is no
++null extension or synthesized slot. Chargeable result bytes are exactly nine
++per slot. The admitted cell limit proves that every prefix fits 64 MiB. Nine
++bytes contribute no additional full-64-byte units, so those per-cell checks
++and zero charges can be omitted. Other join checks and pair ordering still
++run at their original positions. Copy contiguous signed cells from a packed
++delta and use the admitted typed cells on the other layouts. All borrows end
++before their operand owner is released. The successor owns the copied cells,
++and downstream SELECTs and joins use their existing typed input view.
++
++With `M` accepted rows and `C` slots, emission still needs `O(MC)` cell
++work. Its occupied payload uses `8MC` bytes, plus block rounding and directory
++metadata. No extra traversal, alignment precondition, allocation on failed
++shape admission, or worker is needed. The layout does not alter predicate
++evaluation, input ownership, sorting, matching, or I/O. Check rejection at
++the original width and work bounds, duplicates, qualified and merged keys,
++chained stages, nullable fallback and a retained consolidated base. Measure
++with owning output kept small so the intermediate layout cost is visible.
++
+ For dimensions L and R input rows, K key pairs, M emitted rows, C physical
+ output slots and B emitted payload bytes, an arbitrary condition can require
+ L times R evaluations plus its expression and compared-text costs. A bound
+diff --git a/include/glifistore/storage/snapshot_file.hpp b/include/glifistore/storage/snapshot_file.hpp
+--- a/include/glifistore/storage/snapshot_file.hpp
++++ b/include/glifistore/storage/snapshot_file.hpp
+@@ -171,6 +171,8 @@
+ 
+     /// Borrow only during database admission or private legacy import before publication.
+     [[nodiscard]] OpenedSnapshot opened_snapshot() const noexcept;
++    /// Drop a large ordinary SQL decode buffer after its factory-only borrow has ended.
++    void release_opened_payload() noexcept;
+     /// The caller retains the file and executor owners until all preparation callbacks join.
+     [[nodiscard]] Result<void> commit_owned_with_executor(Snapshot&& next, ParallelPreparation preparation);
+ 
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -612,11 +612,11 @@
+                     cells[replacement.column] = std::get<std::int64_t>(replacement.value);
+                 }
+             } else {
+-                const auto cells = delta.mutable_at(*edit.row);
+-                static_assert(std::is_nothrow_move_assignable_v<Value>);
+-                for (auto& replacement : edit.edits()) {
+-                    cells[replacement.column] = std::move(replacement.value);
+-                }
++                const auto replacements = edit.edits();
++                delta.update_boxed_row(
++                    *edit.row, replacements.size(),
++                    [replacements](std::size_t i) noexcept { return replacements[i].column; },
++                    [replacements](std::size_t i) noexcept -> Value& { return replacements[i].value; });
+             }
+         }
+     } catch (...) {
+@@ -910,8 +910,14 @@
+     }
+     const auto delta_begin = std::max(range.begin, base_rows);
+     if (table.delta.stores_bigints()) {
+-        for (auto index = delta_begin; index < range.end; ++index) {
+-            visit(index, table.delta.bigints_at(index - base_rows)[column]);
++        const auto width = table.columns.size();
++        for (auto index = delta_begin; index < range.end;) {
++            // Resolve one visible run per block or gap, then consume only this job's slice.
++            const auto cells = table.delta.bigint_block_at(index - base_rows);
++            const auto end = index + std::min(cells.size() / width, range.end - index);
++            for (auto offset = column; index < end; offset += width) {
++                visit(index++, cells[offset]);
++            }
+         }
+     } else {
+         for (auto index = delta_begin; index < range.end; ++index) {
+@@ -1040,6 +1046,9 @@
+             return std::unexpected(Error{ErrorCode::corruption, "missing catalog payload"});
+         }
+         state->enable_paged_bigint_rows = options.enable_paged_bigint_rows || catalog->paged_root.has_value();
++        if (!state->enable_paged_bigint_rows) {
++            (*file)->release_opened_payload();
++        }
+         state->file = std::move(*file);
+     } else {
+         const auto extent = detail::validate_catalog(*catalog);
+diff --git a/src/core/delta_rows.hpp b/src/core/delta_rows.hpp
+--- a/src/core/delta_rows.hpp
++++ b/src/core/delta_rows.hpp
+@@ -3,12 +3,14 @@
+ 
+ #pragma once
+ 
++#include "core/table_columns.hpp"
+ #include "glifistore/types.hpp"
+ 
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
+ #include <bit>
++#include <bitset>
+ #include <cassert>
+ #include <concepts>
+ #include <cstddef>
+@@ -213,7 +215,9 @@
+         if (!stores_bigints() && std::ranges::any_of(target->row_at<Value>(physical), [](const Value& cell) {
+                 return std::holds_alternative<std::string>(cell);
+             })) {
+-            target = &detach_row(physical, true);
++            target = &detach_row(physical, [physical](const Block& block, Layout layout) {
++                return copy_boxed_block(block, layout, physical, [](std::size_t) noexcept { return true; });
++            });
+             static_assert(std::is_nothrow_assignable_v<Value&, std::monostate>);
+             for (auto& cell : target->writable_row<Value>(physical)) {
+                 cell = std::monostate{};
+@@ -238,10 +242,44 @@
+                 cells[columns[i]] = std::get<std::int64_t>(replacements[i]);
+             }
+         } else {
+-            const auto cells = mutable_at(index);
+-            for (std::size_t i = 0; i < columns.size(); ++i) {
+-                cells[columns[i]] = std::move(replacements[i]);
+-            }
++            update_boxed_row(
++                index, columns.size(), [columns](std::size_t i) noexcept { return columns[i]; },
++                [replacements](std::size_t i) noexcept -> Value& { return replacements[i]; });
++        }
++    }
++
++    /// Move admitted replacements after detachment, without copying overwritten owning cells.
++    template <typename ColumnAt, typename ReplacementAt>
++        requires(std::is_nothrow_invocable_r_v<std::size_t, const ColumnAt&, std::size_t> &&
++                 std::is_nothrow_invocable_r_v<Value&, const ReplacementAt&, std::size_t>)
++    void update_boxed_row(std::size_t index, std::size_t count, const ColumnAt& column_at,
++                          const ReplacementAt& replacement_at) {
++        assert(!stores_bigints() && index < size());
++        const auto physical = directory_->physical_row(index);
++        Directory& target = detach_row(physical, [&](const Block& block, Layout layout) {
++            const auto cells = std::span{std::get<std::vector<Value>>(block.cells)}.subspan(
++                layout.offset(physical), layout.width);
++            const auto edits = std::views::iota(std::size_t{0}, count);
++            // A plain block copy is cheaper for assignments that supersede only small cells.
++            if (layout.width > kMaxColumns || std::ranges::none_of(edits, [&](std::size_t edit) {
++                    const auto* text = std::get_if<std::string>(&cells[column_at(edit)]);
++                    return text && text->size() >= sizeof(std::string);
++                })) {
++                return std::make_shared<Block>(block);
++            }
++
++            std::bitset<kMaxColumns> excluded;
++            for (const auto edit : edits) {
++                excluded[column_at(edit)] = true;
++            }
++            return copy_boxed_block(block, layout, physical, [&excluded](std::size_t column) noexcept {
++                return std::as_const(excluded)[column];
++            });
++        });
++        const auto cells = target.writable_row<Value>(physical);
++        static_assert(std::is_nothrow_move_assignable_v<Value>);
++        for (std::size_t i = 0; i < count; ++i) {
++            cells[column_at(i)] = std::move(replacement_at(i));
+         }
+     }
+ 
+@@ -659,21 +697,34 @@
+         return detached;
+     }
+ 
+-    /// Clone a block's survivors without allocating copies of the deleted cells.
+-    [[nodiscard]] static std::shared_ptr<Block> copy_block_without_row(const Block& block, Layout layout,
+-                                                                       std::size_t index) {
++    /// Clone a boxed block, omitting selected destinations in the edited row.
++    template <typename Skip>
++        requires std::predicate<Skip, std::size_t>
++    [[nodiscard]] static std::shared_ptr<Block> copy_boxed_block(const Block& block, Layout layout,
++                                                                 std::size_t index, Skip skip) {
+         auto copied = std::make_shared<Block>(layout, Format::values);
+         const auto source = std::span{std::get<std::vector<Value>>(block.cells)};
+         const auto output = std::span{std::get<std::vector<Value>>(copied->cells)};
+         const auto begin = layout.offset(index);
+         const auto end = begin + layout.width;
+         std::ranges::copy(source.first(begin), output.begin());
++        for (std::size_t column = 0; column < layout.width; ++column) {
++            if (!skip(column)) {
++                output[begin + column] = source[begin + column];
++            }
++        }
+         std::ranges::copy(source.subspan(end), output.subspan(end).begin());
+         return copied;
+     }
+ 
++    /// Copy the complete block when the caller edits an unspecified cell.
++    [[nodiscard]] Directory& detach_row(std::size_t index) {
++        return detach_row(index, [](const Block& block, Layout) { return std::make_shared<Block>(block); });
++    }
++
+     /// Detach only the directory path to a physical row's writable block.
+-    [[nodiscard]] Directory& detach_row(std::size_t index, bool dropping_row = false) {
++    template <typename CopyBlock>
++    [[nodiscard]] Directory& detach_row(std::size_t index, const CopyBlock& copy_block) {
+         assert(index < directory_->physical_size());
+         const auto layout = directory_->layout;
+         auto detached = detach_directory(layout, directory_->sections.size());
+@@ -689,9 +740,7 @@
+         auto& block_parent = copied_group ? *copied_group : *group_parent.children[local_group];
+         if (!block_parent.editable(local_block)) {
+             const auto& original = *block_parent.children[local_block];
+-            auto copied = dropping_row ? copy_block_without_row(original, layout, index)
+-                                       : std::make_shared<Block>(original);
+-            block_parent.attach(local_block, std::move(copied));
++            block_parent.attach(local_block, copy_block(original, layout));
+         }
+         if (copied_group) {
+             group_parent.attach(local_group, std::move(copied_group));
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -6332,6 +6332,7 @@
+             plan.scope.visible.add(column.name, left_width + column.ordinal);
+         }
+     }
++    plan.local.delta = DeltaRows(DeltaRows::format_for_schema(columns));
+     plan.local.columns = std::move(columns);
+ }
+ 
+@@ -6464,6 +6465,29 @@
+     return value;
+ }
+ 
++/// Copy a live operand row admitted as entirely BIGINT without boxing packed cells.
++void copy_join_bigints(const InputRows& input, std::size_t row, std::span<std::int64_t> output) {
++    const auto base_rows = input.base_size();
++    if (row < base_rows) {
++        for (std::size_t column = 0; column < output.size(); ++column) {
++            output[column] = input.base->bigint_cell_at(row, column);
++        }
++        return;
++    }
++    const auto ordinal = row - base_rows;
++    if (input.delta && input.delta->stores_bigints()) {
++        const auto cells = input.delta->bigints_at(ordinal);
++        assert(cells.size() == output.size());
++        std::ranges::copy(cells, output.begin());
++    } else {
++        const auto cells =
++            input.delta ? (*input.delta)[ordinal] : std::span{input.materialized[ordinal].values};
++        assert(cells.size() == output.size());
++        std::ranges::transform(cells, output.begin(),
++                               [](const Value& cell) { return std::get<std::int64_t>(cell); });
++    }
++}
++
+ /// Own the per-stage row, cell and payload admission used by both join schedules.
+ struct JoinOutput {
+     RelationPlan& stage;
+@@ -6478,6 +6502,16 @@
+         }
+         const auto width = stage.local.columns.size();
+         consume_work(work, width);
++        if (stage.local.delta.stores_bigints()) {
++            // Admitted BIGINT cells fit the byte cap and add no per-cell work units.
++            static_assert(kMaxQueryCells <= kMaxQueryBytes / kCatalogBigintCellBytes);
++            static_assert(kCatalogBigintCellBytes < kTextBytesPerWorkUnit);
++            assert(width == ordinary_width && pair.left_row != kNoRow && pair.right_row != kNoRow);
++            const auto cells = stage.local.delta.append_bigints_row(width);
++            copy_join_bigints(pair.left, pair.left_row, cells.first(pair.left_width));
++            copy_join_bigints(pair.right, pair.right_row, cells.subspan(pair.left_width));
++            return;
++        }
+         auto cells = stage.local.delta.append_empty_row(width);
+         Value scratch;
+         for (std::size_t column = 0; column < width; ++column) {
+diff --git a/src/storage/snapshot_file.cpp b/src/storage/snapshot_file.cpp
+--- a/src/storage/snapshot_file.cpp
++++ b/src/storage/snapshot_file.cpp
+@@ -233,12 +233,16 @@
+     return bytes;
+ }
+ 
++/// Bound the length of an already admitted page ID, including a partial tail.
++std::size_t logical_page_size(std::size_t payload_bytes, std::uint64_t page) noexcept {
++    return std::min(static_cast<std::size_t>(kPageBytes),
++                    payload_bytes - static_cast<std::size_t>(page * kPageBytes));
++}
++
+ /// Borrow at most one page within the admitted logical extent.
+ std::span<const std::byte> logical_page(std::span<const std::byte> payload, std::uint64_t page) noexcept {
+-    // Page IDs are admitted against the page count of this bounded payload.
+-    const auto offset = static_cast<std::size_t>(page * kPageBytes);
+-    const auto length = std::min(static_cast<std::size_t>(kPageBytes), payload.size() - offset);
+-    return payload.subspan(offset, length);
++    return payload.subspan(static_cast<std::size_t>(page * kPageBytes),
++                           logical_page_size(payload.size(), page));
+ }
+ 
+ /// Compare logical bytes and treat each missing suffix as canonical zero padding.
+@@ -377,13 +381,13 @@
+ 
+ struct SnapshotFile::Impl {
+     static_assert(std::is_nothrow_assignable_v<CachedPayload&, std::vector<std::byte>&&>);
+-    static_assert(std::is_nothrow_assignable_v<CachedPayload&, RecoveredPayload&&>);
++    static_assert(std::is_nothrow_constructible_v<CachedPayload, RecoveredPayload&&>);
+ 
+     NativeFile main;
+     NativeFile wal;
+     Header header;
+     std::optional<std::uint64_t> sole_matching_root;
+-    CachedPayload cache;
++    std::optional<CachedPayload> cache;
+     bool poisoned = false;
+ 
+     [[nodiscard]] Result<void> admit_commit(std::size_t size, std::uint64_t next_generation) const;
+@@ -428,7 +432,15 @@
+             !padding) {
+             return padding;
+         }
+-        cache = std::move(candidate);
++        cache.emplace(std::move(candidate));
++        return {};
++    }
++
++    /// Restore a deferred SQL cache with the checked checkpoint before any borrowed use.
++    [[nodiscard]] Result<void> ensure_checkpoint_cache() {
++        if (!cache) {
++            return load_checkpoint();
++        }
+         return {};
+     }
+ 
+@@ -625,7 +637,7 @@
+         if (auto cleared = clear_wal(); !cleared) {
+             return cleared;
+         }
+-        cache = std::move(candidate);
++        cache.emplace(std::move(candidate));
+         return {};
+     }
+ };
+@@ -738,8 +750,17 @@
+ 
+ /// Borrow the verified cached generation while the private owner remains healthy.
+ [[nodiscard]] SnapshotFile::OpenedSnapshot SnapshotFile::opened_snapshot() const noexcept {
+-    assert(!impl_->poisoned);
+-    return {impl_->header.generation, borrow_payload(std::as_const(impl_->cache))};
++    assert(!impl_->poisoned && impl_->cache);
++    return {impl_->header.generation, borrow_payload(std::as_const(*impl_->cache))};
++}
++
++/// Retain the checked checkpoint header while an ordinary SQL catalog serves reads.
++void SnapshotFile::release_opened_payload() noexcept {
++    constexpr std::size_t kMinimumDeferredPayloadBytes = 4U * 1024U * 1024U;
++    assert(!impl_->poisoned && impl_->cache);
++    if (impl_->header.length >= kMinimumDeferredPayloadBytes) {
++        impl_->cache.reset();
++    }
+ }
+ 
+ /// Return an independent copy after checking the indeterminate-state guard.
+@@ -748,7 +769,10 @@
+         return poisoned_snapshot();
+     }
+     try {
+-        const auto payload = borrow_payload(std::as_const(impl_->cache));
++        if (auto loaded = impl_->ensure_checkpoint_cache(); !loaded) {
++            return std::unexpected(std::move(loaded.error()));
++        }
++        const auto payload = borrow_payload(std::as_const(*impl_->cache));
+         auto copy = !payload.empty() ? std::vector<std::byte>{payload.begin(), payload.end()}
+                                      : std::vector<std::byte>{};
+         return Snapshot{impl_->header.generation, std::move(copy)};
+@@ -779,7 +803,10 @@
+         return std::unexpected(error(ErrorCode::invalid_argument, "invalid snapshot page read"));
+     }
+ 
+-    const auto source = logical_page(borrow_payload(std::as_const(impl_->cache)), index);
++    if (auto loaded = impl_->ensure_checkpoint_cache(); !loaded) {
++        return loaded;
++    }
++    const auto source = logical_page(borrow_payload(std::as_const(*impl_->cache)), index);
+     std::ranges::copy(source, destination.begin());
+     std::ranges::fill(destination.subspan(source.size()), std::byte{});
+     return {};
+@@ -876,7 +903,10 @@
+                                                                std::vector<std::byte>* successor,
+                                                                ParallelPreparation preparation) {
+     try {
+-        const auto previous = borrow_payload(std::as_const(cache));
++        if (auto loaded = ensure_checkpoint_cache(); !loaded) {
++            return loaded;
++        }
++        const auto previous = borrow_payload(std::as_const(*cache));
+         assert(successor ? payload.data() == successor->data() && payload.size() == successor->size()
+                          : payload.size() == previous.size());
+         std::vector<std::uint64_t> pages;
+@@ -970,10 +1000,10 @@
+             return committed;
+         }
+         if (successor) {
+-            cache = std::move(*successor);
++            *cache = std::move(*successor);
+         } else {
+             // Equal extent proves that unlisted pages already hold the successor bytes.
+-            const auto destination = borrow_payload(cache);
++            const auto destination = borrow_payload(*cache);
+             for (const auto page : pages) {
+                 const auto offset = static_cast<std::size_t>(page * kPageBytes);
+                 std::ranges::copy(logical_page(payload, page), destination.subspan(offset).begin());
+@@ -992,17 +1022,21 @@
+     if (patches.empty() || patches.size() > kMaxFixedPatches) {
+         return std::unexpected(error(ErrorCode::invalid_argument, "invalid snapshot patch count"));
+     }
+-    const auto bytes = borrow_payload(cache);
+-    const std::span<const std::byte> payload = bytes;
++    const auto payload_bytes = static_cast<std::size_t>(header.length);
+     std::size_t previous_end = 0;
+     for (const auto& patch : patches) {
+-        if (patch.offset < previous_end || patch.offset > payload.size() ||
+-            patch.before.size() > payload.size() - patch.offset) {
++        if (patch.offset < previous_end || patch.offset > payload_bytes ||
++            patch.before.size() > payload_bytes - patch.offset) {
+             return std::unexpected(error(ErrorCode::invalid_argument, "invalid snapshot patch range"));
+         }
+         previous_end = patch.offset + patch.before.size();
+     }
+ 
++    if (auto loaded = ensure_checkpoint_cache(); !loaded) {
++        return loaded;
++    }
++    const auto bytes = borrow_payload(*cache);
++    const std::span<const std::byte> payload = bytes;
+     auto checksum = header.payload_crc;
+     for (const auto& patch : patches) {
+         if (!std::ranges::equal(payload.subspan(patch.offset, patch.before.size()), patch.before)) {
+@@ -1063,8 +1097,6 @@
+     if (updates.empty() || updates.size() > logical_pages) {
+         return std::unexpected(error(ErrorCode::invalid_argument, "invalid snapshot page update count"));
+     }
+-    const auto bytes = borrow_payload(cache);
+-    const std::span<const std::byte> payload = bytes;
+     std::optional<std::uint64_t> previous;
+     for (const auto& update : updates) {
+         if (update.index >= logical_pages || (previous && update.index <= *previous) ||
+@@ -1072,7 +1104,7 @@
+             return std::unexpected(
+                 error(ErrorCode::invalid_argument, "invalid or unordered snapshot page image"));
+         }
+-        const auto logical_bytes = logical_page(payload, update.index).size();
++        const auto logical_bytes = logical_page_size(static_cast<std::size_t>(header.length), update.index);
+         if (!padding_is_zero(update.bytes.subspan(logical_bytes))) {
+             return std::unexpected(
+                 error(ErrorCode::invalid_argument, "snapshot page image has nonzero padding"));
+@@ -1080,6 +1112,11 @@
+         previous = update.index;
+     }
+ 
++    if (auto loaded = ensure_checkpoint_cache(); !loaded) {
++        return loaded;
++    }
++    const auto bytes = borrow_payload(*cache);
++    const std::span<const std::byte> payload = bytes;
+     std::vector<std::uint64_t> pages;
+     std::vector<std::span<const std::byte>> views;
+     pages.reserve(updates.size());
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -1379,6 +1379,42 @@
+             "failing prepared UPDATE was accepted");
+     const auto after_failure = detail::encode_catalog(state);
+     require(after_failure && *after_failure == *before, "failed prepared UPDATE published assignments");
++}
++
++/// Verify that rewriting large TEXT cells does not allocate copies of the old payloads.
++void shared_text_replacements_skip_old_payloads() {
++    using namespace glifistore;
++    constexpr auto schema =
++        "CREATE TABLE updates (id BIGINT PRIMARY KEY, a TEXT NOT NULL, b TEXT NOT NULL, flag BIGINT)";
++    constexpr auto read = "SELECT a, b, flag FROM updates WHERE id = 1";
++    const std::string left(96 * 1024, 'a');
++    const std::string right(128 * 1024, 'b');
++    const auto database = take(Database::open(":memory:"));
++    take(database.execute(schema));
++    take(database.execute("INSERT INTO updates VALUES (1, ?, ?, 10), (2, 'left', 'right', 20)", left, right));
++    auto pinned = take(database.begin_transaction());
++    auto writer = take(database.begin_transaction());
++
++    const auto bounded = [&](std::string_view sql) {
++        const test::AllocationFailure cut{test::AllocationLimits{.maximum_bytes = 64 * 1024}};
++        return writer.execute(sql);
++    };
++    const auto failed = bounded("UPDATE updates SET a = 'new a' WHERE id = 1");
++    require(!failed && failed.error().code == ErrorCode::limit &&
++                take(writer.query(read)).rows.front().values ==
++                    std::vector<Value>{left, right, std::int64_t{10}},
++            "copy failure for a retained cell leaves the private row intact");
++    const auto hit = bounded("UPDATE updates SET b = 'new b', flag = flag + 1, a = 'new a' WHERE id = 1");
++    require(hit && hit->affected_rows == 1, "no replaced TEXT is copied under the allocation cap");
++    require(writer.commit().has_value(), "commit admitted ordered replacements");
++
++    require(take(database.query(read)).rows.front().values ==
++                    std::vector<Value>{std::string{"new a"}, std::string{"new b"}, std::int64_t{11}} &&
++                take(database.query("SELECT a, b, flag FROM updates WHERE id = 2")).rows.front().values ==
++                    std::vector<Value>{std::string{"left"}, std::string{"right"}, std::int64_t{20}} &&
++                take(pinned.query(read)).rows.front().values ==
++                    std::vector<Value>{left, right, std::int64_t{10}},
++            "new, adjacent and pinned cells all keep their exact values");
+ }
+ 
+ /// Checks that a later-row UPDATE failure preserves every row in the prior working catalog.
+@@ -2523,6 +2559,7 @@
+         const_snapshot_execution();
+         select_worker_admission();
+         narrow_updates();
++        shared_text_replacements_skip_old_payloads();
+         working_extent_publication();
+         packed_keyed_appends();
+         direct_indexed_catalog_extent();
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -5306,6 +5306,49 @@
+     verify_identity(reopened);
+ }
+ 
++/// Packed JOIN stages read consolidated and delta cells and retain the joined row order.
++void packed_join_intermediates() {
++    using namespace glifistore;
++    auto database = take(Database::open(":memory:"));
++    take(database.execute("CREATE TABLE join_left (id BIGINT PRIMARY KEY, score BIGINT NOT NULL)"));
++    take(database.execute("CREATE TABLE join_right (id BIGINT PRIMARY KEY, points BIGINT NOT NULL)"));
++    constexpr auto low = std::numeric_limits<std::int64_t>::min();
++    constexpr auto high = std::numeric_limits<std::int64_t>::max();
++    take(database.execute("INSERT INTO join_left VALUES (3, ?), (1, 21), (2, 22)", low));
++    take(database.execute("INSERT INTO join_right VALUES (1, ?), (3, 43), (4, 44)", high));
++    success(database.consolidate());
++    auto prior = take(database.begin_transaction());
++    take(database.execute("INSERT INTO join_left VALUES (4, 24), (5, 25)"));
++    take(database.execute("INSERT INTO join_right VALUES (2, 42)"));
++
++    constexpr auto joined = "SELECT id, a.id AS left_id, b.id AS right_id, a.score, b.points "
++                            "FROM join_left a JOIN join_right b USING (id)";
++    const auto result = take(database.query(joined));
++    const std::array expected{
++        Row{{std::int64_t{3}, std::int64_t{3}, std::int64_t{3}, low, std::int64_t{43}}},
++        Row{{std::int64_t{1}, std::int64_t{1}, std::int64_t{1}, std::int64_t{21}, high}},
++        Row{{std::int64_t{2}, std::int64_t{2}, std::int64_t{2}, std::int64_t{22}, std::int64_t{42}}},
++        Row{{std::int64_t{4}, std::int64_t{4}, std::int64_t{4}, std::int64_t{24}, std::int64_t{44}}},
++    };
++    require(std::ranges::equal(result.rows, expected, {}, &Row::values, &Row::values),
++            "packed joins preserve original values, merged keys and encounter order");
++    require(std::ranges::equal(take(prior.query(joined)).rows, std::span{expected}.first(2), {}, &Row::values,
++                               &Row::values),
++            "packed joins borrow both operands from the retained snapshot");
++
++    const auto chained = take(database.query("SELECT COUNT(*), MIN(a.score), MAX(b.points) "
++                                             "FROM join_left a JOIN join_right b ON a.id=b.id "
++                                             "JOIN join_left c ON b.id=c.id"));
++    require(chained.rows.size() == 1 &&
++                chained.rows.front().values == std::vector<Value>{std::int64_t{4}, low, high},
++            "chained joins and aggregates consume packed intermediates");
++    const auto extended = take(database.query("SELECT a.id, b.points FROM join_left a "
++                                              "LEFT JOIN join_right b ON a.id=b.id WHERE a.id=5"));
++    require(extended.rows.size() == 1 &&
++                extended.rows.front().values == std::vector<Value>{std::int64_t{5}, std::monostate{}},
++            "outer JOIN retains the generic representation for null extension");
++}
++
+ /// Check exact intermediate admission and observable state after joined-source rejection.
+ void select_join_limits() {
+     using namespace glifistore;
+@@ -5406,6 +5449,7 @@
+         sql_constant_escape_scan_contract();
+         select_distinct_quantifier();
+         select_relation_scope(scratch);
++        packed_join_intermediates();
+         select_join_limits();
+         select_ranking_functions();
+         select_result_windows();
+diff --git a/tests/fault_tests.cpp b/tests/fault_tests.cpp
+--- a/tests/fault_tests.cpp
++++ b/tests/fault_tests.cpp
+@@ -2139,6 +2139,92 @@
+               << "; native process interruption only, not physical power loss\n";
+ }
+ 
++/// A reopened SQL owner serves reads before restoring its verified write cache.
++void deferred_sql_cache_fault(const Scratch& scratch) {
++    using glifistore::Column;
++    using glifistore::Database;
++    using glifistore::SqlType;
++    using glifistore::detail::CatalogState;
++    using glifistore::detail::DeltaRows;
++    current_case = "deferred SQL cache verification and retry";
++    const auto path = scratch.path("deferred-sql-cache");
++    constexpr std::size_t width = 20;
++    constexpr std::size_t count = 25'001;
++    constexpr auto last_amount = static_cast<std::int64_t>(count);
++    Snapshot old{1, {}};
++    {
++        CatalogState catalog;
++        catalog.generation = old.generation;
++        auto& table = catalog.tables["samples"];
++        std::vector<Column> columns{{"id", SqlType::bigint, true, false},
++                                    {"amount", SqlType::bigint, false, false}};
++        for (std::size_t column = columns.size(); column < width; ++column) {
++            columns.push_back({"v" + std::to_string(column), SqlType::bigint, false, false});
++        }
++        table.columns = std::move(columns);
++        table.delta = DeltaRows(DeltaRows::Format::bigints);
++        for (std::size_t index = 0; index < count; ++index) {
++            auto row = table.delta.append_bigints_row(width);
++            std::ranges::fill(row, static_cast<std::int64_t>(index + 1));
++        }
++        old.payload = take(glifistore::detail::encode_catalog(catalog));
++    }
++    {
++        auto file = take(SnapshotFile::open(path));
++        success(file->commit(old.payload, old.generation));
++    }
++    require(old.payload.size() > 4U * 1024U * 1024U, "fixture admits deferred residency");
++
++    constexpr auto successor = -123;
++    auto expected = old;
++    ++expected.generation;
++    const auto catalog_offset = glifistore::detail::kCatalogGenerationOffset;
++    constexpr auto cell_bytes = glifistore::detail::kCatalogBigintCellBytes;
++    const auto amount_offset = expected.payload.size() - (width - 1) * cell_bytes + 1;
++    success(glifistore::core::write_le(expected.payload, catalog_offset, expected.generation));
++    success(
++        glifistore::core::write_le(expected.payload, amount_offset, static_cast<std::uint64_t>(successor)));
++    const auto read_amount = [](auto& owner) {
++        const auto result = take(owner.query("SELECT amount FROM samples WHERE id = 25001"));
++        require(result.rows.size() == 1, "the point row is visible exactly once");
++        return take(result.rows.front().template get<std::int64_t>(0)).get();
++    };
++    {
++        auto database = take(Database::open(path, glifistore::DatabaseOptions{1}));
++        auto pinned = take(database.begin_transaction());
++        auto writer = take(database.begin_transaction());
++        take(writer.execute("UPDATE samples SET amount = -123 WHERE id = 25001"));
++
++        // Simulate a bad checkpoint byte after the SQL factory has verified and decoded it.
++        glifistore::vfs::detail::NativeFile fixture;
++        require(take(fixture.open_existing(path)), "open the private fault fixture");
++        const auto offset = kDataOffset + old.payload.size() - 1;
++        const auto tail = std::span(old.payload).last<1>();
++        const std::array broken{tail.front() ^ std::byte{1}};
++        success(fixture.write(offset, broken));
++        require(read_amount(database) == last_amount, "the published SQL reader owns decoded cells");
++
++        Trace trace;
++        fault::Observer observer{&trace, Trace::observe};
++        {
++            const fault::ObserverScope scope(observer);
++            const auto rejected = writer.commit();
++            require(!rejected && rejected.error().code == ErrorCode::corruption &&
++                        rejected.error().message == "checkpoint payload checksum mismatch",
++                    "restoration verifies the original checkpoint bytes");
++        }
++        require(trace.count == 0 && std::filesystem::file_size(wal_path(path)) == 0 &&
++                    read_amount(database) == last_amount,
++                "failed restoration arms no WAL and preserves the published generation");
++        success(fixture.write(offset, tail));
++        success(writer.commit());
++        require(read_amount(database) == successor && read_amount(pinned) == last_amount,
++                "a verified retry publishes only the new generation");
++    }
++    require(same(raw_snapshot(path), expected), "retry writes the exact successor payload");
++    remove_pair(path);
++}
++
+ /// Runs the selected durability, malformed-input and work-bound fault cases.
+ void run_fault_witnesses(const std::filesystem::path& executable, const Scratch& scratch) {
+     fixed_width_point_recovery(scratch);
+@@ -2149,6 +2235,7 @@
+     pager_allocation_publication_cuts(scratch);
+     pager_mutation_diagnostic_failure(scratch);
+     snapshot_commit_diagnostic_failure(scratch);
++    deferred_sql_cache_fault(scratch);
+     degraded_root_cuts(scratch);
+     raw_write_budgets(scratch);
+     same_extent_page_images_faults(executable, scratch);
+diff --git a/tests/parallel_tests.cpp b/tests/parallel_tests.cpp
+--- a/tests/parallel_tests.cpp
++++ b/tests/parallel_tests.cpp
+@@ -717,6 +717,38 @@
+     }
+ }
+ 
++/// Verify that split jobs respect packed run boundaries, including adjacent deleted slots.
++void fragmented_packed_range_consolidation() {
++    using namespace glifistore;
++    DatabaseOptions options{.max_workers = 4};
++    options.parallel_thresholds.consolidation_min_rows = 64;
++    options.parallel_thresholds.consolidation_range_min_rows = 64;
++    auto database = take(Database::open(":memory:", options));
++    take(database.execute("CREATE TABLE fragmented (id BIGINT PRIMARY KEY, score BIGINT NOT NULL)"));
++    std::string insert = "INSERT INTO fragmented VALUES ";
++    for (std::size_t row = 0; row < 271; ++row) {
++        if (row != 0) {
++            insert += ',';
++        }
++        insert += '(' + std::to_string(row) + ',' + std::to_string(row * 71) + ')';
++    }
++    take(database.execute(insert));
++    auto original = take(database.begin_transaction());
++    for (const std::int64_t key : {61, 62, 63, 64, 127, 128, 255}) {
++        const std::array<Value, 1> parameters{key};
++        require(take(database.execute("DELETE FROM fragmented WHERE id = ?", parameters)).affected_rows == 1,
++                "the selected physical slot becomes a gap in the current delta");
++    }
++    constexpr std::string_view query = "SELECT id, score FROM fragmented ORDER BY id";
++    auto packed = take(database.begin_transaction());
++    const auto expected = take(packed.query(query));
++    success(database.consolidate());
++    require(expected.rows.size() == 264 && take(original.query(query)).rows.size() == 271,
++            "consolidation retains both admitted row sequences");
++    require_same_rows(expected, take(database.query(query)));
++    require_same_rows(expected, take(packed.query(query)));
++}
++
+ /// Checks that default range consolidation and count scans preserve the exact integer results.
+ void default_range_consolidation() {
+     using glifistore::Database;
+@@ -838,6 +870,7 @@
+         durable_consolidation_exact_extent();
+         catalog_wide_consolidation();
+         row_range_consolidation();
++        fragmented_packed_range_consolidation();
+         default_range_consolidation();
+         consolidated_filtered_bigints();
+         std::cout << "parallel executor tests passed\n";

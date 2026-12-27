@@ -1,0 +1,30 @@
+[
+  {
+    "directory": "/Users/gpicchiarelli/Documents/GlifiStore",
+    "file": "/private/var/tmp/glifistore-sparse.8OtT4A/pair_probe.cpp",
+    "arguments": [
+      "/usr/bin/c++",
+      "-O3",
+      "-DNDEBUG",
+      "-std=c++23",
+      "-arch",
+      "arm64",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-Wconversion",
+      "-Wshadow",
+      "-Wold-style-cast",
+      "-Wimplicit-fallthrough",
+      "-Werror=unused-result",
+      "-I/private/var/tmp/glifistore-sparse.8OtT4A/prior/include",
+      "-I/private/var/tmp/glifistore-sparse.8OtT4A/prior/src",
+      "-I/private/var/tmp/glifistore-sparse.8OtT4A/prior/benchmarks",
+      "-isystem",
+      "/opt/homebrew/opt/sqlite/include",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/pair_probe.cpp",
+      "-c"
+    ]
+  }
+]

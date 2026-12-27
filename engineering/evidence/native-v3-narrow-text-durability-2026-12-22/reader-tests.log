@@ -1,0 +1,15 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-release
+    Start 112: native_format
+1/2 Test #112: native_format ....................   Passed    3.55 sec
+    Start  36: paged_catalog_reader
+2/2 Test  #36: paged_catalog_reader .............   Passed    1.36 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+concurrency    =   1.36 sec*proc (1 test)
+quick          =   4.91 sec*proc (2 tests)
+storage        =   1.36 sec*proc (1 test)
+tooling        =   3.55 sec*proc (1 test)
+
+Total Test time (real) =   4.92 sec

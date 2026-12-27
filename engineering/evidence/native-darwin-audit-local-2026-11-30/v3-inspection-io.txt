@@ -1,0 +1,9 @@
+variant,frames,inspection_preads,inspection_bytes,total_preads,later_wal_preads,mutation_order
+baseline,1,3,16568,10,2,WDPAMAMTW
+baseline,5,7,82200,18,6,WDPPPPPAMAMTW
+baseline,9,11,147832,26,10,WDPPPPPPPPPAMAMTW
+candidate,1,3,16568,10,2,WDPAMAMTW
+candidate,5,4,82200,15,6,WDPPPPPAMAMTW
+candidate,9,5,147832,20,10,WDPPPPPPPPPAMAMTW
+candidate four bounded read failures preserve the exact main/WAL pair
+candidate EINTR and positive partial transfer resume with the same exact target

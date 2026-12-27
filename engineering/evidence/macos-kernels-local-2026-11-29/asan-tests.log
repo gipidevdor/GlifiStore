@@ -1,0 +1,112 @@
+Test project [scratch]/native
+      Start 45: native_format
+ 1/46 Test #45: native_format ......................................   Passed    0.83 sec
+      Start 26: fault
+      Start 30: concurrent_writer_fault
+      Start 46: native_format_gate
+ 2/46 Test #46: native_format_gate .................................   Passed    4.20 sec
+      Start 28: capacity
+ 3/46 Test #30: concurrent_writer_fault ............................   Passed    7.09 sec
+      Start  6: page
+ 4/46 Test #28: capacity ...........................................   Passed    3.27 sec
+      Start  8: engine
+ 5/46 Test  #6: page ...............................................   Passed    3.44 sec
+      Start 29: concurrent_writer
+ 6/46 Test  #8: engine .............................................   Passed    3.18 sec
+      Start  5: storage
+ 7/46 Test #29: concurrent_writer ..................................   Passed    2.50 sec
+      Start 20: iso_grammar_reproducibility
+ 8/46 Test  #5: storage ............................................   Passed    2.80 sec
+      Start 24: cpp23_policy_repository
+ 9/46 Test #24: cpp23_policy_repository ............................   Passed    1.20 sec
+      Start 44: cli_session
+10/46 Test #20: iso_grammar_reproducibility ........................   Passed    1.81 sec
+      Start 13: property
+11/46 Test #13: property ...........................................   Passed    0.92 sec
+      Start 18: iso_grammar_auditor
+12/46 Test #44: cli_session ........................................   Passed    1.11 sec
+      Start  3: scalar
+13/46 Test  #3: scalar .............................................   Passed    0.57 sec
+      Start  4: sql
+14/46 Test #18: iso_grammar_auditor ................................   Passed    0.59 sec
+      Start  7: index_branch
+15/46 Test  #7: index_branch .......................................   Passed    0.42 sec
+      Start  9: catalog
+16/46 Test  #4: sql ................................................   Passed    0.50 sec
+      Start 12: parallel
+17/46 Test  #9: catalog ............................................   Passed    0.38 sec
+      Start 11: publication
+18/46 Test #12: parallel ...........................................   Passed    0.42 sec
+      Start  1: metal_bigint_filter
+19/46 Test #11: publication ........................................   Passed    0.21 sec
+      Start 31: sql_logic_runner
+20/46 Test  #1: metal_bigint_filter ................................   Passed    0.33 sec
+      Start  2: foundation
+21/46 Test #31: sql_logic_runner ...................................   Passed    0.27 sec
+      Start 10: concurrency
+22/46 Test #10: concurrency ........................................   Passed    0.12 sec
+      Start 21: assurance_parser
+23/46 Test #21: assurance_parser ...................................   Passed    0.02 sec
+      Start 14: vfs
+24/46 Test  #2: foundation .........................................   Passed    0.25 sec
+      Start 27: macos_sync
+25/46 Test #14: vfs ................................................   Passed    0.08 sec
+      Start 22: assurance_metadata
+26/46 Test #27: macos_sync .........................................   Passed    0.02 sec
+      Start 17: grammar_generation_reproducibility
+27/46 Test #22: assurance_metadata .................................   Passed    0.05 sec
+      Start 40: sql_logic_reference_common_sqlite_expr_slt
+28/46 Test #40: sql_logic_reference_common_sqlite_expr_slt .........   Passed    0.04 sec
+      Start 39: sql_logic_reference_common_glifistore_common_slt
+29/46 Test #17: grammar_generation_reproducibility .................   Passed    0.10 sec
+      Start 34: sql_logic_common_sqlite_expr_slt
+30/46 Test #39: sql_logic_reference_common_glifistore_common_slt ...   Passed    0.04 sec
+      Start 33: sql_logic_common_glifistore_common_slt
+31/46 Test #34: sql_logic_common_sqlite_expr_slt ...................   Passed    0.04 sec
+      Start 16: grammar_check
+32/46 Test #33: sql_logic_common_glifistore_common_slt .............   Passed    0.04 sec
+      Start 42: sql_logic_reference_common_sqlite_select_slt
+33/46 Test #16: grammar_check ......................................   Passed    0.03 sec
+      Start 41: sql_logic_reference_common_sqlite_null_slt
+34/46 Test #42: sql_logic_reference_common_sqlite_select_slt .......   Passed    0.03 sec
+      Start 38: sql_logic_glifistore_contracts_slt
+35/46 Test #41: sql_logic_reference_common_sqlite_null_slt .........   Passed    0.03 sec
+      Start 36: sql_logic_common_sqlite_select_slt
+36/46 Test #38: sql_logic_glifistore_contracts_slt .................   Passed    0.03 sec
+      Start 43: sql_logic_reference_common_sqlite_select2_slt
+37/46 Test #36: sql_logic_common_sqlite_select_slt .................   Passed    0.03 sec
+      Start 32: sql_logic_provenance
+38/46 Test #43: sql_logic_reference_common_sqlite_select2_slt ......   Passed    0.03 sec
+      Start 35: sql_logic_common_sqlite_null_slt
+39/46 Test #32: sql_logic_provenance ...............................   Passed    0.03 sec
+      Start 25: platform_configuration
+40/46 Test #35: sql_logic_common_sqlite_null_slt ...................   Passed    0.03 sec
+      Start 37: sql_logic_common_sqlite_select2_slt
+41/46 Test #25: platform_configuration .............................   Passed    0.03 sec
+      Start 15: grammar_analysis
+42/46 Test #15: grammar_analysis ...................................   Passed    0.02 sec
+      Start 23: cpp23_policy_self_test
+43/46 Test #37: sql_logic_common_sqlite_select2_slt ................   Passed    0.03 sec
+      Start 19: iso_grammar_provenance
+44/46 Test #19: iso_grammar_provenance .............................   Passed    0.01 sec
+45/46 Test #23: cpp23_policy_self_test .............................   Passed    0.02 sec
+46/46 Test #26: fault ..............................................   Passed   29.81 sec
+
+100% tests passed out of 46
+
+Label Time Summary:
+capacity        =   3.27 sec*proc (1 test)
+concurrency     =   6.80 sec*proc (6 tests)
+differential    =   0.17 sec*proc (5 tests)
+experimental    =   0.33 sec*proc (1 test)
+fault           =  36.91 sec*proc (2 tests)
+integration     =  10.70 sec*proc (3 tests)
+metal           =   0.33 sec*proc (1 test)
+property        =   0.92 sec*proc (1 test)
+quick           =  27.71 sec*proc (41 tests)
+sql_logic       =   0.65 sec*proc (13 tests)
+storage         =  43.67 sec*proc (7 tests)
+tooling         =   9.21 sec*proc (15 tests)
+unit            =   1.70 sec*proc (4 tests)
+
+Total Test time (real) =  30.65 sec

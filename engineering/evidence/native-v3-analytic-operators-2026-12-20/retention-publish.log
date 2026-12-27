@@ -1,0 +1,5 @@
+Verified all 103 current checksums and 14 immutable archived result blobs at 42b34392ded75e1e10c3a2fac1613ef4fefd003d
+Prune 202537 logical bytes, 237568 allocated bytes; 89 retained checksums
+Rewrite historical links in campaign README and reference comparison; keep historical reports
+Registry after retirement: GFS-EVID-NATIVE-V3-ANALYTIC-20261220, GFS-EVID-NATIVE-V3-COMPREHENSIVE-20261220
+Verified the 89 retained checksums after archive retirement

@@ -1,0 +1,27 @@
+Start with a native Release build at
+2a9c8fac94ba20a0662a2275d5cdcc452989b3ec and the flags declared in
+the parent reproduction. Set BUILD, EVIDENCE, PRIOR and SCRATCH to
+absolute paths. EVIDENCE points to this cache evidence directory.
+PRIOR points to the native-reference-complete-local-2026-12-01 record.
+Make a disposable build area for the probe sources and executables.
+
+  cp "$EVIDENCE/syntax-probe.cpp" "$PRIOR/prepared/prepared-insert.cpp" "$SCRATCH/"
+  for probe in syntax-probe prepared-insert; do
+      python3 "$PRIOR/build-adapter.py" "$BUILD" "$SCRATCH/$probe.cpp" "$SCRATCH/control-$probe"
+  done
+
+In the same disposable worktree, apply syntax.patch with patch -p1 and
+rebuild glifistore_sqlite_comparison. The patch isolates the cache change
+to the database and transaction syntax boundary. Reuse the same flags
+and retained dependencies; other production sources stay at the control.
+
+  for probe in syntax-probe prepared-insert; do
+      python3 "$PRIOR/build-adapter.py" "$BUILD" "$SCRATCH/$probe.cpp" "$SCRATCH/candidate-$probe"
+  done
+  python3 "$EVIDENCE/run-cache-paired.py" "$SCRATCH"
+
+Each read checks labels, integer values and bounds. Each INSERT transaction
+checks all persisted-in-memory rows and the exact aggregate oracle.
+The repeated, fresh and oversized read controls use the same logical
+predicate with varied bound BIGINT keys. Setup and verification are
+outside the intervals for both backends.

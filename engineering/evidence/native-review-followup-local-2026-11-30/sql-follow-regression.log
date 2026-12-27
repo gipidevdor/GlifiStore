@@ -1,0 +1,7 @@
+Apple M4, macOS 27.2.1, strict native Apple Clang C++23, fatal ASan and UBSan.
+The reference binaries fail the new assertions.
+invalid SQL was accepted
+TEXT predicates charge the potential prefix to the statement budget
+Selected parser and executor objects pass the same test sources and dependency archives.
+SQL lexer, Pratt AST and generated grammar tests passed
+engine tests passed

@@ -1,0 +1,6 @@
+tree 2ee85eefdd18faa03d6f9758be007c6c2da32c85
+parent 189874f1e7c71f7783b82c4f9c540b000d3f7851
+author Giacomo Picchiarelli <1062111+gipidevdor@users.noreply.github.com> 1798006429 +0100
+committer Giacomo Picchiarelli <1062111+gipidevdor@users.noreply.github.com> 1798006429 +0100
+
+Local verification baseline for qualified V3 sparse pair and typed range

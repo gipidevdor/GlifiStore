@@ -1,0 +1,8 @@
+  PID  PPID STARTED                      ARGS
+13920 13733 Tue Dec 22 18:38:12 2026     cmake -DPROFILE=analyze -P scripts/verify.cmake
+14114 13920 Tue Dec 22 18:38:13 2026     /opt/homebrew/bin/cmake --build --preset analyze
+14115 14114 Tue Dec 22 18:38:13 2026     /opt/homebrew/bin/ninja -j 3 glifistore_static_checks
+15483 14115 Tue Dec 22 18:42:12 2026     /opt/homebrew/bin/cmake -E __run_co_compile --tidy=/opt/homebrew/opt/llvm/bin/clang-tidy;--quiet;--config-file=/private/var/tmp/glifistore-book.XjvABiCb/.clang-tidy;--extra-arg-before=--driver-mode=g++ --source=/private/var/tmp/glifistore-book.XjvABiCb/src/ex
+15485 15483 Tue Dec 22 18:42:12 2026     /opt/homebrew/opt/llvm/bin/clang-tidy --quiet --config-file=/private/var/tmp/glifistore-book.XjvABiCb/.clang-tidy --extra-arg-before=--driver-mode=g++ /private/var/tmp/glifistore-book.XjvABiCb/src/execution/executor.cpp -- /usr/bin/c++ -DGLIFISTORE_VFS_FAULT_
+2026-12-22 18:36:58 /Users/gpicchiarelli/Documents/GlifiStore/build/commit-gap-iteration.vF5f6aLr/paired-results/environment.json
+2026-12-22 18:43:45 /Users/gpicchiarelli/Documents/GlifiStore/build/commit-gap-iteration.vF5f6aLr/paired-results/outcome.json

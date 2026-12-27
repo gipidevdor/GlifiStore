@@ -1,0 +1,6 @@
+exception escaped variadic binding: std::bad_alloc
+exception escaped variadic binding: client conversion failed
+allocation -> limit
+conversion -> execution
+Scalar type regressions passed
+concurrent table writer tests passed

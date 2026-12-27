@@ -1,0 +1,6 @@
+-- GlifiStore target: macos; architecture(s): arm64; VFS: posix; current optimization and verification priority
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES - Success
+-- Configuring done (0.4s)
+-- Generating done (0.0s)
+-- Build files have been written to: /tmp/glifistore-parallel.MmmGJ50w

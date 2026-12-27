@@ -1,0 +1,21 @@
+reads memory single 1000: 7 verified pairs
+reads file single 1000: 7 verified pairs
+reads memory composite 1000: 7 verified pairs
+reads file composite 1000: 7 verified pairs
+reads memory single 100000: 7 verified pairs
+reads file single 100000: 7 verified pairs
+reads memory composite 100000: 7 verified pairs
+reads file composite 100000: 7 verified pairs
+writes memory single 1000: 7 verified pairs
+writes file single 1000: 7 verified pairs
+writes memory composite 1000: 7 verified pairs
+writes file composite 1000: 7 verified pairs
+writes memory single 100000: 7 verified pairs
+writes file single 100000: 7 verified pairs
+writes memory composite 100000: 7 verified pairs
+writes file composite 100000: 7 verified pairs
+lifecycle file single 1000: 7 verified pairs
+lifecycle file composite 1000: 7 verified pairs
+lifecycle file single 100000: 7 verified pairs
+lifecycle file composite 100000: 7 verified pairs
+All verified paired populations completed

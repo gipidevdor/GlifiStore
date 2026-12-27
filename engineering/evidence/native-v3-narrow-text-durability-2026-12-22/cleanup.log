@@ -1,0 +1,23 @@
+57768	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-source
+55008	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/prior-source
+129296	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-release
+27780	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/prior-release
+216	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/narrow-pilot
+1020	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/preintegration-results
+204	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/preintegration-smoke-results
+Removed the exact superseded native worktrees, builds and raw pilot observations. Diagnostic and verification logs retained.
+
+Final disposable build and verification workspace before cleanup:
+6580	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx
+2840736	/private/var/tmp/glifistore-next-gap-build.jIa3EqLh
+Filesystem   1024-blocks      Used Available Capacity iused      ifree %iused  Mounted on
+/dev/disk3s5   482797652 181988808 275971884    40% 2686313 2759718840    0%   /System/Volumes/Data
+Removed exact temporary checkouts, native builds, smoke results and disposable verification scripts. Retained accepted evidence, the local baseline archive branch and Doxygen preview.
+Removed empty synchronized duplicate page preview directories: pages 2, pages 3
+
+After cleanup:
+Filesystem   1024-blocks      Used Available Capacity iused      ifree %iused  Mounted on
+/dev/disk3s5   482797652 179144904 278815788    40% 2674634 2788157880    0%   /System/Volumes/Data
+1492	engineering/evidence/native-v3-narrow-text-durability-2026-12-22
+9716	build/pages
+/Users/gpicchiarelli/Documents/GlifiStore 30ca77d [main]

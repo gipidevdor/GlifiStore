@@ -1,0 +1,34 @@
+Native target Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2 and Apple Clang 21.0.0.
+Both variants use the ordinary public Database API with one participant.
+
+Immutable base revision: 86fe0f316a6b3726fe29f76c21ce71899ea038f6.
+Tested control executor SHA-256: 3609745b0e4330bc7f39dd4123e3e0fd8d0a7adff28b23b89599f7db80f91dcb.
+Tested candidate executor SHA-256: ddd3a63bd86bb3f7021dc950b5acf2e5242443ec3db8f40b4630a484bc24bac2.
+Engine regression source SHA-256: f31503fd4337f7edc6ab61306b2595753ad45d69d521d3463913cd1f961dd280.
+
+In a disposable checkout of 86fe0f3, apply filtered-count-prior-dependencies.patch
+with patch -p1 to reproduce the shared dirty baseline modules. Copy the
+measured candidate src/execution/executor.cpp from the accepted source
+and check its digest. Applying filtered-count-control.patch with patch -p1
+changes only that translation unit. The reverse patch and dependency patch
+were replayed to byte-identical copies of the benchmark sources.
+
+  cmake --preset release -G Ninja
+  cmake --build build --parallel 3 --target glifistore_engine
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Wall -Wextra -Wpedantic \
+    -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result \
+    PROBE build/libglifistore_engine.a build/libglifistore_grammar.a \
+    build/libglifistore_storage.a build/libglifistore_foundation.a \
+    -framework CoreFoundation -o OUTPUT
+
+Use filtered-count-probe.cpp for PROBE, with the original and candidate binaries
+at SCRATCH/controls/probe and SCRATCH/candidate/probe. Run:
+  python3 run-filtered-count.py SCRATCH
+
+The driver alternates order over nine process pairs and requires matching
+fixture dimensions and digests. Both processes verify every result against
+the same direct cardinality oracle. Samples contain full query calls,
+including parser, binding and checks on the returned labels and values.
+The summary uses median nanoseconds per query, the median paired ratio
+and the number of faster paired observations. Local Release engine and
+native-format CTest also passed with the candidate engine regression source.

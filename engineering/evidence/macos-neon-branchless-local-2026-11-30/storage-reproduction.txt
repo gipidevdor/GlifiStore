@@ -1,0 +1,33 @@
+Native Apple M4 arm64, macOS 27.2.1 (26B131), Apple Clang 21.0.0, C++23.
+The reference files are from 0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6.
+The candidate uses the current source. Both use the same storage checksum adapter.
+
+From the repository root, set evidence to the absolute directory containing this probe and run:
+
+scratch=$(mktemp -d /tmp/glifistore-storage-routing.XXXXXXXX)
+base=0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6
+for file in src/storage/index/page_keys.hpp src/storage/index/leaf_page.hpp             src/storage/index/leaf_page.cpp src/storage/index/branch_page.hpp             src/storage/index/branch_page.cpp src/storage/record/row_record_page.hpp             src/storage/record/row_record_page.cpp; do
+    mkdir -p "$scratch/reference/$(dirname "$file")"
+    git show "$base:$file" > "$scratch/reference/$file"
+done
+for route in reference candidate; do
+    source_root=src
+    if [ "$route" = reference ]; then
+        source_root="$scratch/reference/src"
+    fi
+    c++ -O3 -DNDEBUG -std=c++23 -Wall -Wextra -Wpedantic -Werror -Wconversion         -Wsign-conversion -Wshadow -Wold-style-cast -Werror=unused-result         -I "$source_root" -I src -I include "$evidence/storage-probe.cpp"         "$source_root/storage/index/leaf_page.cpp"         "$source_root/storage/index/branch_page.cpp"         "$source_root/storage/record/row_record_page.cpp"         src/platform/snapshot_checksum.cpp -o "$scratch/$route"
+done
+Run eight fresh process pairs. Odd pairs run reference then candidate.
+Even pairs reverse that order. Each process prints 43 deterministic fixtures
+and verifies every probe before timing independently of the variant's comparator.
+The checked page remains borrowed and resident for each index loop. Random and
+sequential probes include exact matches and gaps. The le encoding matches
+the eight-byte little-endian representation of the BIGINT point index.
+Record slots use one 24-byte payload. The timed record operation opens one
+checked row-record view and returns its slot count. Neither timed operation
+performs I/O.
+Each elapsed_ns value covers all operations in that row. Divide by operations
+for the per-operation value. For a paired ratio divide the reference
+per-operation value by the candidate per-operation value from the same pair.
+The assembly excerpt is from `otool -tvV "$scratch/candidate"`.
+Use `cmake -E remove_directory "$scratch"` once useful output is retained.

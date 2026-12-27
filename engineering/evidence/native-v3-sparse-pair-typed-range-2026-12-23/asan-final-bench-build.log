@@ -1,0 +1,11 @@
+[0/2] Re-checking globbed directories...
+[1/9] Checking mandatory pinned native formatting
+-- Checked 230 native source files with clang-format 21.1.8 (check)
+[2/9] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 230 owned source files
+[3/9] Building CXX object CMakeFiles/glifistore_reference_concurrency.dir/benchmarks/reference_concurrency.cpp.o
+[4/9] Linking CXX executable glifistore_reference_concurrency
+[5/9] Building CXX object CMakeFiles/glifistore_sqlite_comparison.dir/benchmarks/sqlite_comparison.cpp.o
+[6/9] Building CXX object CMakeFiles/glifistore_reference_scale.dir/benchmarks/reference_scale.cpp.o
+[7/9] Linking CXX executable glifistore_sqlite_comparison
+[8/9] Linking CXX executable glifistore_reference_scale

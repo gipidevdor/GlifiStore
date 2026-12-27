@@ -1,0 +1,101 @@
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 475344
+INFO: Loaded 1 modules   (17454 inline 8-bit counters): 17454 [0x102510810, 0x102514c3e), 
+INFO: Loaded 1 PC tables (17454 PCs): 17454 [0x102514c40,0x102558f20), 
+INFO:        0 files found in /tmp/glifistore-iterate.LRfE7mKv/base/build/verification/fuzz/corpus/snapshot_file
+INFO: A corpus is not provided, starting from an empty corpus
+#2	INITED cov: 932 ft: 932 corp: 1/1b exec/s: 0 rss: 44Mb
+	NEW_FUNC[1/307]: 0x0001023226f0 in std::__1::__fs::filesystem::path::path[abi:nqe230106](std::__1::__fs::filesystem::path const&) path.h:399
+	NEW_FUNC[2/307]: 0x000102322850 in std::__1::__fs::filesystem::path::operator+=[abi:nqe230106](char const*) path.h:567
+#3	NEW    cov: 1996 ft: 2714 corp: 2/2b lim: 4 exec/s: 0 rss: 46Mb L: 1/1 MS: 1 ChangeByte-
+	NEW_FUNC[1/310]: 0x000102323320 in (anonymous namespace)::success(std::__1::expected<void, glifistore::Error>) snapshot_file.cpp:52
+	NEW_FUNC[2/310]: 0x00010234a1c4 in std::__1::vector<std::byte, std::__1::allocator<std::byte>>::__make_iter[abi:nqe230106](std::byte*) vector.h:682
+#5	NEW    cov: 3113 ft: 4044 corp: 3/3b lim: 4 exec/s: 0 rss: 47Mb L: 1/1 MS: 2 ChangeBit-ChangeByte-
+#11	NEW    cov: 3117 ft: 4244 corp: 4/4b lim: 4 exec/s: 0 rss: 48Mb L: 1/1 MS: 1 ChangeByte-
+#12	NEW    cov: 3117 ft: 4250 corp: 5/6b lim: 4 exec/s: 0 rss: 48Mb L: 2/2 MS: 1 CrossOver-
+#13	NEW    cov: 3117 ft: 4255 corp: 6/8b lim: 4 exec/s: 0 rss: 48Mb L: 2/2 MS: 1 CopyPart-
+#19	NEW    cov: 3117 ft: 4260 corp: 7/11b lim: 4 exec/s: 0 rss: 49Mb L: 3/3 MS: 1 InsertByte-
+#23	NEW    cov: 3117 ft: 4269 corp: 8/15b lim: 4 exec/s: 0 rss: 49Mb L: 4/4 MS: 4 InsertByte-ChangeByte-ChangeByte-InsertByte-
+#27	NEW    cov: 3120 ft: 4309 corp: 9/17b lim: 4 exec/s: 0 rss: 50Mb L: 2/4 MS: 4 ShuffleBytes-ChangeByte-InsertByte-ChangeByte-
+#45	NEW    cov: 3120 ft: 4352 corp: 10/20b lim: 4 exec/s: 0 rss: 52Mb L: 3/4 MS: 3 CrossOver-CMP-ChangeBit- DE: "\000\000"-
+#49	NEW    cov: 3120 ft: 4376 corp: 11/23b lim: 4 exec/s: 0 rss: 52Mb L: 3/4 MS: 4 InsertByte-ShuffleBytes-CopyPart-ShuffleBytes-
+#61	NEW    cov: 3120 ft: 4525 corp: 12/24b lim: 4 exec/s: 0 rss: 54Mb L: 1/4 MS: 2 ChangeBit-ChangeByte-
+#63	REDUCE cov: 3120 ft: 4525 corp: 12/23b lim: 4 exec/s: 0 rss: 54Mb L: 1/4 MS: 2 PersAutoDict-EraseBytes- DE: "\000\000"-
+#95	NEW    cov: 3126 ft: 4552 corp: 13/27b lim: 4 exec/s: 0 rss: 58Mb L: 4/4 MS: 2 ChangeBinInt-ChangeBit-
+#122	REDUCE cov: 3126 ft: 4552 corp: 13/26b lim: 4 exec/s: 0 rss: 62Mb L: 2/4 MS: 2 CopyPart-EraseBytes-
+#201	REDUCE cov: 3126 ft: 4555 corp: 14/27b lim: 4 exec/s: 201 rss: 73Mb L: 1/4 MS: 4 ChangeByte-ChangeBit-ChangeByte-ChangeByte-
+#247	REDUCE cov: 3126 ft: 4555 corp: 14/26b lim: 4 exec/s: 247 rss: 79Mb L: 1/4 MS: 1 EraseBytes-
+#257	REDUCE cov: 3126 ft: 4713 corp: 15/30b lim: 4 exec/s: 257 rss: 80Mb L: 4/4 MS: 5 ChangeBit-ShuffleBytes-InsertByte-InsertByte-CopyPart-
+#468	NEW    cov: 3133 ft: 4726 corp: 16/36b lim: 6 exec/s: 234 rss: 104Mb L: 6/6 MS: 1 CopyPart-
+#497	NEW    cov: 3133 ft: 4727 corp: 17/41b lim: 6 exec/s: 248 rss: 108Mb L: 5/6 MS: 4 ChangeByte-ShuffleBytes-ChangeByte-CrossOver-
+#512	pulse  cov: 3133 ft: 4727 corp: 17/41b lim: 6 exec/s: 256 rss: 110Mb
+	NEW_FUNC[1/2]: 0x0001023644f8 in void std::__1::vector<std::byte, std::__1::allocator<std::byte>>::__construct_at_end[abi:nqe230106]<std::__1::__wrap_iter<std::byte const*>, std::__1::__wrap_iter<std::byte const*>>(std::__1::__wrap_iter<std::byte const*>, std::__1::__wrap_iter<std::byte const*>, unsigned long) vector.h:906
+	NEW_FUNC[2/2]: 0x00010236506c in std::byte* std::__1::__uninitialized_allocator_copy[abi:nqe230106]<std::__1::allocator<std::byte>, std::__1::__wrap_iter<std::byte const*>, std::__1::__wrap_iter<std::byte const*>, std::byte*>(std::__1::allocator<std::byte>&, std::__1::__wrap_iter<std::byte const*>, std::__1::__wrap_iter<std::byte const*>, std::byte*) uninitialized_algorithms.h:370
+#534	NEW    cov: 3144 ft: 4782 corp: 18/47b lim: 6 exec/s: 267 rss: 115Mb L: 6/6 MS: 2 PersAutoDict-ChangeBinInt- DE: "\000\000"-
+#596	NEW    cov: 3144 ft: 4786 corp: 19/52b lim: 6 exec/s: 198 rss: 121Mb L: 5/6 MS: 2 CopyPart-ChangeBit-
+	NEW_FUNC[1/17]: 0x00010232681c in std::__1::expected<void, glifistore::Error>::error[abi:nqe230106]() & expected.h:1631
+	NEW_FUNC[2/17]: 0x00010234c60c in std::__1::__expected_void_base<glifistore::Error>::__unex[abi:nqe230106]() expected.h:1375
+#815	NEW    cov: 3209 ft: 5713 corp: 20/60b lim: 8 exec/s: 203 rss: 149Mb L: 8/8 MS: 4 PersAutoDict-ChangeByte-InsertByte-ChangeBit- DE: "\000\000"-
+#816	REDUCE cov: 3209 ft: 5713 corp: 20/59b lim: 8 exec/s: 204 rss: 149Mb L: 2/8 MS: 1 EraseBytes-
+#820	REDUCE cov: 3209 ft: 5713 corp: 20/58b lim: 8 exec/s: 205 rss: 150Mb L: 4/8 MS: 4 ChangeBit-InsertByte-ShuffleBytes-EraseBytes-
+#907	NEW    cov: 3209 ft: 5719 corp: 21/66b lim: 8 exec/s: 226 rss: 161Mb L: 8/8 MS: 2 InsertRepeatedBytes-CrossOver-
+#908	NEW    cov: 3209 ft: 5747 corp: 22/73b lim: 8 exec/s: 227 rss: 161Mb L: 7/8 MS: 1 InsertRepeatedBytes-
+#1024	pulse  cov: 3209 ft: 5747 corp: 22/73b lim: 8 exec/s: 204 rss: 176Mb
+#1037	NEW    cov: 3209 ft: 5748 corp: 23/77b lim: 8 exec/s: 207 rss: 178Mb L: 4/8 MS: 4 ChangeBit-CopyPart-InsertByte-CrossOver-
+#1233	NEW    cov: 3210 ft: 5749 corp: 24/82b lim: 8 exec/s: 205 rss: 201Mb L: 5/8 MS: 1 InsertRepeatedBytes-
+#1234	REDUCE cov: 3210 ft: 5749 corp: 24/81b lim: 8 exec/s: 205 rss: 201Mb L: 7/8 MS: 1 CrossOver-
+#1280	NEW    cov: 3213 ft: 5831 corp: 25/86b lim: 8 exec/s: 213 rss: 207Mb L: 5/8 MS: 1 ChangeByte-
+#1369	NEW    cov: 3213 ft: 5839 corp: 26/89b lim: 8 exec/s: 195 rss: 218Mb L: 3/8 MS: 4 ChangeByte-EraseBytes-PersAutoDict-ChangeByte- DE: "\000\000"-
+#1684	NEW    cov: 3219 ft: 5845 corp: 27/99b lim: 11 exec/s: 210 rss: 257Mb L: 10/10 MS: 5 CopyPart-InsertRepeatedBytes-PersAutoDict-CrossOver-InsertRepeatedBytes- DE: "\000\000"-
+#1710	NEW    cov: 3219 ft: 5851 corp: 28/108b lim: 11 exec/s: 213 rss: 260Mb L: 9/10 MS: 1 CMP- DE: "\002\000\000\000\000\000\000\000"-
+#1711	NEW    cov: 3219 ft: 5855 corp: 29/118b lim: 11 exec/s: 213 rss: 260Mb L: 10/10 MS: 1 InsertRepeatedBytes-
+#1715	REDUCE cov: 3219 ft: 5855 corp: 29/117b lim: 11 exec/s: 214 rss: 260Mb L: 1/10 MS: 4 ChangeByte-ChangeBit-ChangeASCIIInt-EraseBytes-
+	NEW_FUNC[1/14]: 0x000102322ba4 in std::__1::vector<std::byte, std::__1::allocator<std::byte>>::operator[][abi:nqe230106](unsigned long) vector.h:413
+	NEW_FUNC[2/14]: 0x00010237fab8 in _ZNSt3__18optionalIyEaSB9nqe230106IjTnNS_9enable_ifIXsr4_AndINS_17integral_constantIbXntu9__is_sameu14__remove_cvrefIT_ES1_EEEENS_7_OrImplIXaantcvbsr10_IsNotSameIS6_yEE5valuenesZT1_Li0EEE7_ResultINS4_IbXntu9__is_sameS6_yEEEENS_4_NotINS_9is_scalarIyEEEEEENS_16is_constructibleIyJS5_EEENS_13is_assignableIRyS5_EEEE5valueEiE4typeELi0EEERS1_OS5_ optional:1028
+#1727	NEW    cov: 3283 ft: 5930 corp: 30/127b lim: 11 exec/s: 215 rss: 262Mb L: 10/10 MS: 2 CopyPart-InsertRepeatedBytes-
+	NEW_FUNC[1/2]: 0x00010239e508 in std::__1::__optional_storage_base<unsigned long long, false>::operator*[abi:nqe230106]() & optional:512
+	NEW_FUNC[2/2]: 0x0001023c3c28 in std::__1::__optional_storage_base<unsigned long long, false>::__get[abi:nqe230106]() & optional:448
+#1729	REDUCE cov: 3294 ft: 6089 corp: 31/136b lim: 11 exec/s: 216 rss: 262Mb L: 9/10 MS: 2 ShuffleBytes-InsertRepeatedBytes-
+#1736	REDUCE cov: 3299 ft: 6210 corp: 32/145b lim: 11 exec/s: 217 rss: 263Mb L: 9/10 MS: 2 ChangeBit-CopyPart-
+#1805	NEW    cov: 3304 ft: 6450 corp: 33/155b lim: 11 exec/s: 200 rss: 270Mb L: 10/10 MS: 4 CrossOver-ChangeByte-InsertRepeatedBytes-CopyPart-
+#1812	NEW    cov: 3305 ft: 6474 corp: 34/164b lim: 11 exec/s: 201 rss: 270Mb L: 9/10 MS: 2 ChangeBit-CMP- DE: "\001\000b\360\004\350\204\003"-
+#1818	REDUCE cov: 3306 ft: 6475 corp: 35/173b lim: 11 exec/s: 202 rss: 270Mb L: 9/10 MS: 1 PersAutoDict- DE: "\001\000b\360\004\350\204\003"-
+	NEW_FUNC[1/9]: 0x0001023cf584 in std::__1::optional<glifistore::storage::(anonymous namespace)::WalDescriptor>::optional[abi:nqe230106](std::__1::nullopt_t) optional:960
+	NEW_FUNC[2/9]: 0x0001023d19d0 in std::__1::optional<glifistore::storage::(anonymous namespace)::WalDescriptor>::optional[abi:nqe230106](std::__1::nullopt_t) optional:960
+#1928	REDUCE cov: 3338 ft: 6515 corp: 36/184b lim: 11 exec/s: 214 rss: 270Mb L: 11/11 MS: 5 InsertByte-InsertRepeatedBytes-InsertRepeatedBytes-InsertByte-ChangeBinInt-
+#1964	NEW    cov: 3338 ft: 6537 corp: 37/193b lim: 11 exec/s: 196 rss: 270Mb L: 9/11 MS: 1 ShuffleBytes-
+#1986	REDUCE cov: 3338 ft: 6537 corp: 37/191b lim: 11 exec/s: 198 rss: 270Mb L: 4/11 MS: 2 EraseBytes-CopyPart-
+#2048	pulse  cov: 3338 ft: 6537 corp: 37/191b lim: 11 exec/s: 204 rss: 270Mb
+#2103	NEW    cov: 3338 ft: 6539 corp: 38/200b lim: 11 exec/s: 191 rss: 270Mb L: 9/11 MS: 2 CopyPart-ShuffleBytes-
+#2131	NEW    cov: 3338 ft: 6554 corp: 39/209b lim: 11 exec/s: 193 rss: 270Mb L: 9/11 MS: 3 PersAutoDict-CrossOver-ChangeBinInt- DE: "\000\000"-
+#2140	NEW    cov: 3338 ft: 6557 corp: 40/219b lim: 11 exec/s: 194 rss: 270Mb L: 10/11 MS: 4 ChangeByte-ChangeBit-ShuffleBytes-InsertRepeatedBytes-
+#2196	NEW    cov: 3339 ft: 6632 corp: 41/228b lim: 11 exec/s: 199 rss: 270Mb L: 9/11 MS: 1 ChangeBinInt-
+#2292	NEW    cov: 3339 ft: 6635 corp: 42/238b lim: 11 exec/s: 208 rss: 270Mb L: 10/11 MS: 1 InsertByte-
+#2363	REDUCE cov: 3339 ft: 6635 corp: 42/237b lim: 11 exec/s: 196 rss: 270Mb L: 9/11 MS: 1 CrossOver-
+#2528	REDUCE cov: 3339 ft: 6640 corp: 43/246b lim: 11 exec/s: 194 rss: 270Mb L: 9/11 MS: 5 ChangeBit-CrossOver-ChangeByte-CopyPart-InsertByte-
+#2538	REDUCE cov: 3339 ft: 6640 corp: 43/245b lim: 11 exec/s: 195 rss: 270Mb L: 4/11 MS: 5 ShuffleBytes-CopyPart-ShuffleBytes-EraseBytes-EraseBytes-
+#2616	NEW    cov: 3339 ft: 6644 corp: 44/256b lim: 11 exec/s: 201 rss: 270Mb L: 11/11 MS: 3 CopyPart-CopyPart-CopyPart-
+#2648	NEW    cov: 3340 ft: 6653 corp: 45/265b lim: 11 exec/s: 189 rss: 270Mb L: 9/11 MS: 2 EraseBytes-InsertByte-
+#2689	NEW    cov: 3340 ft: 6657 corp: 46/274b lim: 11 exec/s: 192 rss: 270Mb L: 9/11 MS: 1 ShuffleBytes-
+#2701	NEW    cov: 3340 ft: 6658 corp: 47/283b lim: 11 exec/s: 192 rss: 270Mb L: 9/11 MS: 2 ChangeByte-CopyPart-
+#2724	REDUCE cov: 3340 ft: 6658 corp: 47/282b lim: 11 exec/s: 194 rss: 270Mb L: 9/11 MS: 3 EraseBytes-ChangeByte-CopyPart-
+#2758	NEW    cov: 3340 ft: 6682 corp: 48/292b lim: 11 exec/s: 197 rss: 270Mb L: 10/11 MS: 4 PersAutoDict-InsertByte-ChangeBinInt-ChangeBit- DE: "\002\000\000\000\000\000\000\000"-
+#2820	NEW    cov: 3340 ft: 6684 corp: 49/303b lim: 11 exec/s: 201 rss: 270Mb L: 11/11 MS: 2 CopyPart-CrossOver-
+#2830	REDUCE cov: 3340 ft: 6685 corp: 50/312b lim: 11 exec/s: 188 rss: 270Mb L: 9/11 MS: 5 InsertByte-InsertRepeatedBytes-EraseBytes-ChangeASCIIInt-ChangeBit-
+#2867	REDUCE cov: 3340 ft: 6685 corp: 50/311b lim: 11 exec/s: 191 rss: 270Mb L: 6/11 MS: 2 CrossOver-EraseBytes-
+#2892	NEW    cov: 3340 ft: 6690 corp: 51/321b lim: 11 exec/s: 192 rss: 270Mb L: 10/11 MS: 5 EraseBytes-ChangeByte-InsertByte-CopyPart-InsertByte-
+#3041	NEW    cov: 3340 ft: 6692 corp: 52/330b lim: 11 exec/s: 190 rss: 270Mb L: 9/11 MS: 4 CrossOver-CrossOver-InsertByte-PersAutoDict- DE: "\000\000"-
+#3112	REDUCE cov: 3340 ft: 6692 corp: 52/329b lim: 11 exec/s: 183 rss: 270Mb L: 9/11 MS: 1 CrossOver-
+#3324	NEW    cov: 3340 ft: 6695 corp: 53/338b lim: 11 exec/s: 184 rss: 270Mb L: 9/11 MS: 2 ChangeBinInt-PersAutoDict- DE: "\000\000"-
+#3475	NEW    cov: 3343 ft: 6698 corp: 54/347b lim: 11 exec/s: 182 rss: 270Mb L: 9/11 MS: 1 CrossOver-
+#3531	NEW    cov: 3343 ft: 6701 corp: 55/356b lim: 11 exec/s: 185 rss: 270Mb L: 9/11 MS: 1 CopyPart-
+#3537	NEW    cov: 3346 ft: 6705 corp: 56/365b lim: 11 exec/s: 186 rss: 270Mb L: 9/11 MS: 1 ChangeBinInt-
+#3591	REDUCE cov: 3346 ft: 6706 corp: 57/376b lim: 11 exec/s: 189 rss: 270Mb L: 11/11 MS: 4 CopyPart-EraseBytes-EraseBytes-CrossOver-
+#3639	NEW    cov: 3346 ft: 6707 corp: 58/387b lim: 11 exec/s: 181 rss: 270Mb L: 11/11 MS: 3 ChangeBit-ShuffleBytes-InsertByte-
+#3779	DONE   cov: 3346 ft: 6707 corp: 58/387b lim: 11 exec/s: 179 rss: 270Mb
+###### Recommended dictionary. ######
+"\000\000" # Uses: 226
+"\002\000\000\000\000\000\000\000" # Uses: 41
+"\001\000b\360\004\350\204\003" # Uses: 22
+###### End of recommended dictionary. ######
+Done 3779 runs in 21 second(s)

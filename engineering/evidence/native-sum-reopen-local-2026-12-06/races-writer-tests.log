@@ -1,0 +1,16 @@
+Test project /tmp/glifistore-native-followup.jC8sr3/races
+    Start 76: native_format
+1/2 Test #76: native_format ....................   Passed    2.73 sec
+    Start 54: concurrent_writer_fault
+2/2 Test #54: concurrent_writer_fault ..........   Passed    7.99 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+fault          =   7.99 sec*proc (1 test)
+integration    =   7.99 sec*proc (1 test)
+quick          =   2.73 sec*proc (1 test)
+storage        =   7.99 sec*proc (1 test)
+tooling        =   2.73 sec*proc (1 test)
+
+Total Test time (real) =  10.72 sec

@@ -1,0 +1,1596 @@
+diff --git a/docs/spec/models/engine-concurrency.md b/docs/spec/models/engine-concurrency.md
+index a0a545d..567316e 100644
+--- a/docs/spec/models/engine-concurrency.md
++++ b/docs/spec/models/engine-concurrency.md
+@@ -129,6 +129,16 @@ throws during admission or evaluation. Query workers must acknowledge completion
+ before their borrowed objects can unwind. Memory exhaustion at these boundaries
+ uses an empty message so the error path does not need another allocation.
+ 
++An admitted rejection selects its outcome before constructing optional text.
++Invalid open options, unavailable native metadata, a malformed recovered
++catalog publication, a moved-from database, an inactive transaction and a
++valid non-SELECT passed to `query` keep their selected code if that text
++cannot allocate. The open path transfers failures from storage and decoding
++as owning values to keep the existing code, message and offset. These paths
++use constant additional state and perform no additional lookup, publication
++or I/O. Verify moved-from and inactive handles, competing invalid options,
++and a non-SELECT admitted from a retained parser entry under exhaustion.
++
+ ## 3. Transaction and commit protocol [I]
+ 
+ ### State abstraction
+diff --git a/docs/spec/models/frontend-tooling.md b/docs/spec/models/frontend-tooling.md
+index fa0f922..d520708 100644
+--- a/docs/spec/models/frontend-tooling.md
++++ b/docs/spec/models/frontend-tooling.md
+@@ -597,6 +597,15 @@ explicit selector include; direct backend leakage and nonliteral core include
+ operands reject. This is a bounded lexical dependency guard, not transitive
+ include analysis, macro expansion or a cross-platform equivalence proof.
+ 
++After normalization, the leaf still uses the exact native-header inventory
++and suffix rule. A path with directories walks the slash-terminated directory
++components once and compares each complete component with the fixed native
++directory inventory. Empty or partial components cannot create a native
++match. With `B` path bytes, `D` directory components and `P` inventory entries,
++the directory pass performs `O(B + D P)` work for bounded inventory names,
++borrows the normalized path and allocates no new storage. Check native
++directories at the root and after normalization, and admit similar names.
++
+ **TL-POLICY-4.** Repository checks use one participant by default. `--jobs N`
+ selects one through four participants including the caller. The sorted path
+ inventory and contract table remain immutable until the check finishes. The
+diff --git a/docs/spec/models/native-io-admission.md b/docs/spec/models/native-io-admission.md
+index f0fd5e2..09b4ae0 100644
+--- a/docs/spec/models/native-io-admission.md
++++ b/docs/spec/models/native-io-admission.md
+@@ -32,7 +32,8 @@ this guard is not validation of arbitrary native addresses.
+ | positional write vector, owned | Admit one through 17 nonempty borrowed slices. Sum within the positive native transfer count and admit the complete range before observation. The transfer borrows only the selected logical prefix, preserves strictly positive progress and retains no addresses on return. |
+ | resize, owned | Check length <= `M` before native truncation. Failure gives `limit` with unchanged extent. |
+ | admitted transfer | Darwin requests at most `SSIZE_MAX`. Retry admitted EINTR as before. Advance completed only by a positive count at most the request. EOF gives `corruption`; zero write or an impossible transferred count gives `io`. A failure may expose or persist a transferred prefix. |
+-| native failure | Capture the native error before formatting or another native operation. Return its existing checked error class plus operation/numeric code. Do not infer rollback from the error. |
++| native failure | Capture the native error before formatting or another native operation. Return its existing checked error class plus operation/numeric code. If diagnostic allocation fails, return the selected class with empty text. Do not infer rollback from the error. |
++| known rejection, EOF or impossible progress | Keep the selected `invalid_argument`, `closed`, `limit`, `busy`, `conflict`, `corruption` or `io` outcome if diagnostic allocation fails. Formatting cannot change transferred bytes, source ownership or the prescribed successor. |
+ | successful instrumented open | Prepare observer-path ownership before native effects, then move it into place only after successful backend acquisition. Failed or repeated open preserves the old observed path. |
+ | instrumented write/resize/sync | Admit original state and complete request before dispatching any observer. Known invalid requests produce no events. A partial-write injection can shorten only an already admitted original span. Preserve the existing before/partial/after order for admitted requests. |
+ | parent-directory sync | Reject empty/NUL paths before deriving/opening the parent. Preserve the existing directory sync/retry/close effects and captured error. |
+@@ -42,10 +43,13 @@ this guard is not validation of arbitrary native addresses.
+ cannot exceed the original size. Bounds precede memory access and native effects.
+ **NIO-2:** repeated open does not orphan the original resource or its exclusive
+ lock. Destruction releases that original resource exactly once.
+-**NIO-3:** diagnostic construction uses the captured code and stack numeric
+-formatting. The existing owning `std::string` diagnostic can still allocate and
+-raise an uncovered resource exception; this is separate from the checked normal
+-return outcomes. A stale success errno is never interpreted as failure.
++**NIO-3:** diagnostic construction uses bounded operation labels and stack
++numeric formatting. The owning diagnostic allocates only on failure. Exhaustion
++at this point keeps the selected checked error and discards any partial text.
++One bounded label and one machine-width number give constant formatting work
++and storage independently of the requested bytes and slices.
++Path and observer preparation have separate allocation contracts before native
++effects. A stale success errno is never interpreted as failure.
+ The vector adapter uses a bounded array of native descriptors. A positive
+ short result advances the first descriptor and its partial base pointer
+ without re-listing the earlier slices. The availability fallback keeps the
+@@ -75,6 +79,9 @@ Exercise both existing acquisition modes with a FIFO in a disposable private
+ directory, confirm the owner remains closed, and open a regular file using the
+ same owner after rejection. Check checked absence, final-component symlink
+ policy and regular byte transfer separately.
++Test diagnostic allocation failure after a simulated terminal full sync error
++and at rejected admission and EOF. Check the returned categories, exact native
++call sequence and the usability of the existing owner after failure.
+ 
+ Review notes preceding implementation: state/path guards must run before the
+ instrumented observer-path copy; parent-directory failures capture errno before
+diff --git a/docs/spec/models/page-file-free-map.md b/docs/spec/models/page-file-free-map.md
+index f2b2ccf..ea1406b 100644
+--- a/docs/spec/models/page-file-free-map.md
++++ b/docs/spec/models/page-file-free-map.md
+@@ -35,6 +35,13 @@ bytes. Allocation additionally writes and checksums one admitted payload.
+ A shared immutable zero payload of the maximum admitted page size supplies
+ the exact prefix of each required size.
+ 
++Both metadata and record-header codecs use fixed-extent spans. The field type
++determines its little-endian width. The field offset and extent are checked
++at compile time. The admitted page size, maximum page ID and maximum bitmap
++extent bound all values narrowed to 32-bit wire fields. Decode borrows the
++bitmap only after checking those geometry witnesses. Both codecs retain the
++same diagnostic order, checksum boundaries, time bounds and scratch bounds.
++
+ Refinement checks must cross byte, group and summary-word boundaries, verify
+ full and partially used final groups, reopen with a high allocated page and
+ sparse holes, and compare the selected identifiers, initialized payloads and
+diff --git a/docs/spec/models/page-read-staging.md b/docs/spec/models/page-read-staging.md
+index 85cb762..8183d5b 100644
+--- a/docs/spec/models/page-read-staging.md
++++ b/docs/spec/models/page-read-staging.md
+@@ -27,17 +27,19 @@ page data unless the caller can satisfy the pool's ordinary mutation discipline.
+ | `ReadingHeader` | Header is valid. Reserve a page for the owned result or use the caller span. | `ReadingPayload`; owned allocation failure is `limit` in `Ready`. |
+ | `ReadingPayload` | Transfer the record payload into the destination and validate its checksum. | `Ready`, success with exactly one checked page. |
+ | `ReadingPayload` | Native read or checksum validation fails. | `Poisoned`, first `io` or `corruption` error. Borrowed bytes may contain an incomplete or unverified transfer and may be used only after replacement or a successful read. An owned result is not returned. |
+-| `Admitting` or owned preparation | Argument diagnostic or private payload cannot allocate. | `Ready`, `limit` with an empty message. No payload transfer has begun. |
+-| `ReadingHeader` or `ReadingPayload` | The native transfer or record validation cannot construct its failure diagnostic. | `Poisoned`, `indeterminate` with an empty message. The same destination rules apply as for the ordinary failure at this stage. |
++| `Admitting` or owned preparation | Argument diagnostic or private payload cannot allocate. | A known argument rejection retains `invalid_argument` with an empty message. Private payload allocation reports `limit`. No payload transfer has begun. |
++| `ReadingHeader` or `ReadingPayload` | Record validation cannot construct its diagnostic after detecting malformed bytes. | `Poisoned`, first `corruption` with an empty message. The destination follows the same rules as for corruption with a diagnostic. |
++| `ReadingHeader` or `ReadingPayload` | The native transfer fails before returning its diagnostic. | `Poisoned`, `indeterminate` with an empty message. The same destination rules apply as for an ordinary failure at this stage. |
+ 
+ **READ-01:** both modes use the same header, record identity, extent and checksum
+ validation. Successful borrowed reads allocate no page payload. The result reflects
+ the existing externally serialized file state at the read boundary.
+ A native transfer allocates only when constructing a failure diagnostic.
+-Record validation sets poison before constructing its diagnostic. In either
+-mode, the allocation-free result preserves poison even if the native transfer
+-throws before it can return an error. The two guards add constant work and
+-auxiliary space, with no additional transfer or buffer.
++Record validation sets poison before constructing its diagnostic and preserves
++the already selected corruption code when the optional text cannot allocate.
++In either mode, the allocation-free result preserves poison even if the native
++transfer throws before it can return an error. The guards add constant work
++and auxiliary space, with no additional transfer or buffer.
+ 
+ ## Buffer-pool miss [I]
+ 
+diff --git a/docs/spec/models/storage-foundation.md b/docs/spec/models/storage-foundation.md
+index 6620755..4186965 100644
+--- a/docs/spec/models/storage-foundation.md
++++ b/docs/spec/models/storage-foundation.md
+@@ -190,12 +190,22 @@ The upper check adds constant work and space and issues no additional I/O.
+ Reject before directory synchronization; reopen performs neither a truncation
+ nor a record write. See [ADR 0040](../../adr/0040-pager-file-extent.md).
+ 
++Each superblock is checked in its own local image, including count, canonical
++bitmap suffix and checksum. The checked descriptor borrows the bitmap from
++that image. Both images remain live and immutable through selection and extent
++admission. Only the selected, admitted bitmap is copied into the owner. An
++invalid encoding, wrong geometry or truncated allocation therefore needs no
++bitmap allocation; exhaustion when copying a selected map returns `limit`
++without exposing the owner. For bitmap extents `B1`, `B2`, checking still
++visits both bounded images and their respective bitmaps. Retained bitmap
++storage is exactly the selected extent and open creates only one owning map.
++
+ | Event | Guard / actions | Outcome and stable state |
+ | --- | --- | --- |
+ | `open(path,p,max)` | Validate arguments, open and lock the native file. A new file gets two zero-allocation metadata copies and synchronization; an existing file validates the format-wide length and both metadata copies, chooses the higher valid generation, requires matching geometry and checks the selected extent bounds. Request directory synchronization on either admitted path. | `ok(owner) -> Ready`; invalid settings: `invalid_argument`; invalid encoding/extents: `corruption`; native errors propagate; caught allocation failure: `limit`. Records are not all checksum-validated at open. |
+ | `allocate()` | Require healthy state, free capacity and nonexhausted generation. Select the lowest free identifier and prepare the next bitmap. Write a zeroed record, synchronize data, then write and synchronize both next-generation metadata copies. Adopt metadata after both copies succeed. | `ok(id) -> Ready`; preflight exhaustion: `limit`; failure during the armed sequence: `indeterminate -> Poisoned`. |
+ | `deallocate(id)` | Require allocated id and nonexhausted generation. Caller must first invalidate every cached copy. Clear its bitmap bit, update count/generation, publish/synchronize both metadata copies. | `ok -> Ready`; invalid id: `invalid_argument`; generation exhaustion: `limit`; I/O publication failure: `indeterminate -> Poisoned`. Record bytes are not erased and file length is not reduced. |
+-| `read(id)` | Require allocated id. Read and validate record header/id/length/checksum/reserved fields, then payload and its CRC. | `ok(owned_bytes) -> Ready`; private payload allocation failure: `limit`; invalid id: `invalid_argument`. Native read failure or corruption sets poison and returns that first `io`/`corruption` error, or `indeterminate` if its diagnostic cannot allocate. |
++| `read(id)` | Require allocated id. Read and validate record header/id/length/checksum/reserved fields, then payload and its CRC. | `ok(owned_bytes) -> Ready`; private payload allocation failure: `limit`; invalid id: `invalid_argument`. Detected corruption sets poison and returns `corruption` even if optional diagnostic text cannot allocate. A native transfer failure poisons the owner and returns the first native error, or `indeterminate` if the transfer cannot return its diagnostic. |
+ | `read_into(id, destination)` | Require allocated id and a writable span of exactly `page_bytes`. Check the same header before transferring and validating the payload. | `ok -> Ready`; rejected arguments: `invalid_argument`; header failures leave the destination untouched. Payload failure can leave unverified bytes and poisons the file. See the [page-read model](page-read-staging.md). |
+ | `write(id, bytes)` | Require allocated id and exactly `page_bytes` bytes. Write record header, then payload. | `ok -> Ready`, without an implicit sync; invalid input: `invalid_argument`. Native write failure is mapped to `indeterminate -> Poisoned`, including a partially written record. |
+ | `sync()` | Require healthy state; call native synchronization. | `ok -> Ready`; failure: `indeterminate -> Poisoned`. |
+@@ -342,7 +352,7 @@ client lifetime obligations, not a runtime ownership registry.
+ 
+ | Event | Guard and transition |
+ | --- | --- |
+-| Construct with capacity `C` | Allocate the backing byte vector; on success enter `Ready` with `used=high_water=0`. Standard allocation exceptions can escape construction. |
++| Construct with capacity `C` | Acquire one owning array of `C` uninitialized bytes, or no allocation for zero capacity. On success enter `Ready` with `used=high_water=0`. Standard allocation exceptions can escape construction. |
+ | Allocate `(n,a)` | Require power-of-two nonzero alignment and available aligned space. Reserve `max(n,1)` bytes plus alignment padding; advance `used`, update `high_water=max(high_water,used)`, return the aligned borrow and reenter `Ready`. |
+ | Allocation rejection | Invalid alignment, full budget or no fitting aligned extent throws `std::bad_alloc`; counters remain unchanged. This is the required PMR allocation exception channel, not `Result`. |
+ | Deallocate | No operation on counters or backing storage; individual space is not reclaimed. |
+@@ -357,6 +367,17 @@ client lifetime obligations, not a runtime ownership registry.
+ - **MOD-ARENA-03 [P]:** verify client object destruction/borrow discipline and
+   resource exhaustion boundaries; a reset cannot establish those properties itself.
+ 
++The arena lends storage for callers to initialize through their PMR
++allocations. Construction performs one allocation for positive capacity with
++no byte traversal or eager first touch. It retains `C` bytes of capacity and
++constant owner and counter state. Bump allocation admits the remaining extent
++before forming its pointer. The alignment routine subtracts only the padding
++from the initial available count. After it succeeds, the remaining count
++also covers the effective request. Subtracting the residual space from
++`C` produces the next cursor without pointer subtraction or unchecked
++growth. Verify zero-byte requests, aligned and exact-fit allocation,
++overflow-size rejection, reset, and PMR value initialization.
++
+ ## Checked codecs and CRC32C
+ 
+ **[I] Source:** [codec helpers](../../../include/glifistore/core/codec.hpp).
+diff --git a/docs/spec/models/structured-predicates.md b/docs/spec/models/structured-predicates.md
+index 6c9329b..0a388d1 100644
+--- a/docs/spec/models/structured-predicates.md
++++ b/docs/spec/models/structured-predicates.md
+@@ -15,7 +15,8 @@ No structured value crosses the scalar result or persistence boundary.
+ | Binding, `IS [NOT] JSON [VALUE/OBJECT/ARRAY/SCALAR]` | Require TEXT or SQL NULL. The syntax assessor accepts duplicate keys. |
+ | Binding, `JSON_EXISTS(document, path)` | Require TEXT or SQL NULL document and a literal path. Admit the strict path subset with root `$`, ASCII identifier member names, quoted JSON member names and nonnegative decimal array subscripts. Decode path names and check syntax and overflow before scanning. |
+ | Evaluation, JSON | SQL NULL yields UNKNOWN. Admit the input byte count against the statement budget before scanning. Validate exactly one JSON value with JSON whitespace, exact number syntax, escapes, scalar UTF-8 and paired surrogate escapes. The 65th nested container yields a limit failure. Never convert numbers to floating point. |
+-| Scanning, path mode | Walk the complete document including unselected descendants. Match case-sensitive decoded member names and zero-based element indices. A complete matching path to any JSON value, including JSON null, establishes existence. A missing member, wrong container or malformed document returns FALSE (default FALSE ON ERROR). Duplicate member names select the matching occurrences. |
++| Scanning, active path | Walk the complete document including unselected descendants. On a selected object compare decoded member names case-sensitively. On a selected array count down to the requested zero-based element. Retire that array selection when its element is reached. A matching object member can have another matching occurrence later, so a failed descendant keeps the object's selection active. |
++| Scanning, resolved path | A complete matching path to any JSON value, including JSON null, establishes tentative existence. Continue validating the whole document without comparing keys or selecting array elements. A missing member, wrong container or malformed document returns FALSE (default FALSE ON ERROR). A depth limit after a match remains a limit failure. |
+ | Scanning, type mode | Return TRUE for valid text satisfying the selected outer shape. Invalid syntax or malformed Unicode returns FALSE. Negate determined outcomes for IS NOT JSON. |
+ | Failure | Return the first binding, depth, resource or expression error using the statement's ordinary rejection and private mutation rollback path. No catalog publication, I/O, worker, retry or shared mutable parser state. |
+ 
+@@ -25,9 +26,10 @@ Streaming the array requires O(D) private fields plus their bounded retained TEX
+ The input order and SQL error contract require visiting all operands, including
+ those after a decisive result. Empty arrays still evaluate their tested operand.
+ For N text bytes and P path bytes, validate one monotone byte cursor in O(N+P)
+-time. Match each member name as it is decoded, bounding total comparisons by
+-the bytes read. Use O(depth) bounded traversal stack, O(P) bound path storage,
+-no decoded document tree or allocation per member, and no recursion past 64
++time. Compare decoded keys only while their object carries a live path step,
++and retire the comparison after the first mismatching scalar. Use O(depth)
++bounded traversal stack and O(P) bound path storage. The reader decodes no
++document tree, allocates no per-member state, and never recurses past 64
+ container levels. Limit paths to 64 steps and 4096 bytes before decoding.
+ Charge N execution units per document even on malformed text. Statement binding
+ visits each literal path in O(P) CPU time under the path and SQL byte caps.
+@@ -36,7 +38,8 @@ comparisons during each evaluation. The statement owns O(sum P) decoded paths.
+ 
+ Review obligations cover empty/mixed/null arrays, composite equality and
+ ordering with NULLs, a late failed element, Unicode escapes and byte identity,
+-JSON null versus SQL NULL, mixed and malformed suffixes, escaped keys, exact
++JSON null versus SQL NULL, duplicate object keys with a late path match, array
++selection of one exact index, mixed and malformed suffixes, escaped keys, exact
+ nesting and path limits and rollback after partial progress. The parser, binder,
+ JSON reader and native scalar test exercise this admitted subset. General JSON
+ path filters, array-valued columns and recursively nested row types remain open.
+diff --git a/include/glifistore/memory/arena.hpp b/include/glifistore/memory/arena.hpp
+index b7b9bf5..9640150 100644
+--- a/include/glifistore/memory/arena.hpp
++++ b/include/glifistore/memory/arena.hpp
+@@ -9,8 +9,8 @@
+ #pragma once
+ 
+ #include <cstddef>
++#include <memory>
+ #include <memory_resource>
+-#include <vector>
+ 
+ namespace glifistore::memory {
+ 
+@@ -18,9 +18,9 @@ namespace glifistore::memory {
+  *  @ingroup api_primitives
+  *
+  *  Allocations consume space until reset(), including alignment padding. An allocation that
+- *  cannot fit throws `std::bad_alloc`. All PMR clients borrow this resource and must release
+- *  their storage while the arena is still alive. The caller destroys arena-backed objects
+- *  before resetting or destroying the resource.
++ *  cannot fit throws `std::bad_alloc`. Clients initialize the storage they receive. All PMR
++ *  clients borrow this resource and must release their storage while the arena is still alive.
++ *  The caller destroys arena-backed objects before resetting or destroying the resource.
+  */
+ class Arena final : public std::pmr::memory_resource {
+   public:
+@@ -49,7 +49,8 @@ class Arena final : public std::pmr::memory_resource {
+     void do_deallocate(void*, std::size_t, std::size_t) override;
+     /// Treat only the identical memory resource as interchangeable.
+     bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override;
+-    std::vector<std::byte> buffer_;
++    std::unique_ptr<std::byte[]> buffer_;
++    std::size_t capacity_bytes_;
+     std::size_t used_bytes_ = 0;
+     std::size_t high_water_bytes_ = 0;
+ };
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index 69bf106..c85f114 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -53,7 +53,7 @@ namespace {
+ /// Acquires a catalog snapshot and rechecks poison after pinning its owner.
+ [[nodiscard]] Result<std::shared_ptr<const detail::CatalogState>> pin_catalog(detail::DatabaseState* state) {
+     if (!state) {
+-        return std::unexpected(Error{ErrorCode::closed, "database was moved"});
++        return std::unexpected(error_with_optional_text(ErrorCode::closed, "database was moved"));
+     }
+     if (state->poisoned.load(std::memory_order_acquire)) {
+         return std::unexpected(
+@@ -295,9 +295,9 @@ constexpr std::size_t kMaximumPointEdits = 16;
+         }
+         // These point mutations preserve the schema and cannot grow row or cell counts.
+         const auto shared = std::min(*base, *target);
+-        const auto rebased = replace_catalog_bytes(*latest, *base - shared, *target - shared);
++        auto rebased = replace_catalog_bytes(*latest, *base - shared, *target - shared);
+         if (!rebased) {
+-            return std::unexpected(rebased.error());
++            return std::unexpected(std::move(rebased.error()));
+         }
+         validated_extent = *rebased;
+     }
+@@ -765,7 +765,8 @@ struct StatementCache {
+         cache = &local;
+         if (cache->entry && cache->entry->text == input) {
+             if (read_only && !std::holds_alternative<sql::Select>(cache->entry->statement)) {
+-                return std::unexpected(Error{ErrorCode::invalid_argument, "query requires SELECT"});
++                return std::unexpected(
++                    error_with_optional_text(ErrorCode::invalid_argument, "query requires SELECT"));
+             }
+             return PreparedStatement{cache->entry->statement, cache->entry};
+         }
+@@ -775,7 +776,8 @@ struct StatementCache {
+         return std::unexpected(std::move(statement.error()));
+     }
+     if (read_only && !std::holds_alternative<sql::Select>(*statement)) {
+-        return std::unexpected(Error{ErrorCode::invalid_argument, "query requires SELECT"});
++        return std::unexpected(
++            error_with_optional_text(ErrorCode::invalid_argument, "query requires SELECT"));
+     }
+     if (cache) {
+         const auto fingerprint = std::hash<std::string_view>{}(input);
+@@ -813,7 +815,7 @@ struct StatementCache {
+ [[nodiscard]] Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_view input,
+                                            std::span<const Value> parameters, bool read_only) try {
+     if (!transaction) {
+-        return std::unexpected(Error{ErrorCode::closed, "transaction is inactive"});
++        return std::unexpected(error_with_optional_text(ErrorCode::closed, "transaction is inactive"));
+     }
+     std::optional<sql::Statement> local_owner;
+     auto statement = prepare_statement(*transaction->database, input, read_only, local_owner);
+@@ -1013,10 +1015,12 @@ static concurrency::ParallelExecutor* try_database_executor(detail::DatabaseStat
+ [[nodiscard]] Result<Database> Database::open(const std::filesystem::path& path,
+                                               DatabaseOptions options) try {
+     if (path.empty()) {
+-        return std::unexpected(Error{ErrorCode::invalid_argument, "database path is empty"});
++        return std::unexpected(
++            error_with_optional_text(ErrorCode::invalid_argument, "database path is empty"));
+     }
+     if (options.max_workers > 16) {
+-        return std::unexpected(Error{ErrorCode::invalid_argument, "max_workers must be between 0 and 16"});
++        return std::unexpected(
++            error_with_optional_text(ErrorCode::invalid_argument, "max_workers must be between 0 and 16"));
+     }
+     const auto& thresholds = options.parallel_thresholds;
+     if (thresholds.select_materialization_min_rows == 0 || thresholds.select_materialization_min_cells == 0 ||
+@@ -1026,12 +1030,13 @@ static concurrency::ParallelExecutor* try_database_executor(detail::DatabaseStat
+         thresholds.select_projection_min_cells == 0 || thresholds.snapshot_wal_min_frames == 0 ||
+         thresholds.write_preparation_min_rows == 0 || thresholds.append_preparation_min_key_cells == 0 ||
+         thresholds.catalog_codec_min_cells == 0) {
+-        return std::unexpected(Error{ErrorCode::invalid_argument, "parallel thresholds must be positive"});
++        return std::unexpected(
++            error_with_optional_text(ErrorCode::invalid_argument, "parallel thresholds must be positive"));
+     }
+     auto state = std::make_shared<detail::DatabaseState>();
+     if (!state->current.metadata_is_lock_free() || !state->poisoned.is_lock_free()) {
+-        return std::unexpected(
+-            Error{ErrorCode::unsupported, "native lock-free snapshot metadata is required"});
++        return std::unexpected(error_with_optional_text(ErrorCode::unsupported,
++                                                        "native lock-free snapshot metadata is required"));
+     }
+     state->max_workers = options.max_workers == 0
+                              ? std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8)
+@@ -1054,7 +1059,7 @@ static concurrency::ParallelExecutor* try_database_executor(detail::DatabaseStat
+         }
+         auto file = storage::SnapshotFile::open_with_checksum(path, checksum);
+         if (!file) {
+-            return std::unexpected(file.error());
++            return std::unexpected(std::move(file.error()));
+         }
+         if (const auto snapshot = (*file)->opened_snapshot(); !snapshot.payload.empty()) {
+             const bool paged = detail::is_paged_catalog(snapshot.payload);
+@@ -1062,17 +1067,19 @@ static concurrency::ParallelExecutor* try_database_executor(detail::DatabaseStat
+             auto decoded = paged ? detail::decode_paged_catalog(snapshot.payload)
+                                  : detail::decode_catalog(snapshot.payload, codec_workers);
+             if (!decoded) {
+-                return std::unexpected(decoded.error());
++                return std::unexpected(std::move(decoded.error()));
+             }
+             if (decoded->generation != snapshot.generation) {
+-                return std::unexpected(Error{ErrorCode::corruption, "catalog generation mismatch"});
++                return std::unexpected(
++                    error_with_optional_text(ErrorCode::corruption, "catalog generation mismatch"));
+             }
+             if (!paged) {
+                 decoded->canonical_catalog_extent = snapshot.payload.size();
+             }
+             *catalog = std::move(*decoded);
+         } else if (snapshot.generation != 0) {
+-            return std::unexpected(Error{ErrorCode::corruption, "missing catalog payload"});
++            return std::unexpected(
++                error_with_optional_text(ErrorCode::corruption, "missing catalog payload"));
+         }
+         state->enable_paged_bigint_rows = options.enable_paged_bigint_rows || catalog->paged_root.has_value();
+         if (!state->enable_paged_bigint_rows) {
+@@ -1080,15 +1087,15 @@ static concurrency::ParallelExecutor* try_database_executor(detail::DatabaseStat
+         }
+         state->file = std::move(*file);
+     } else {
+-        const auto extent = detail::validate_catalog(*catalog);
++        auto extent = detail::validate_catalog(*catalog);
+         if (!extent) {
+-            return std::unexpected(extent.error());
++            return std::unexpected(std::move(extent.error()));
+         }
+         catalog->canonical_catalog_extent = *extent;
+     }
+     auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(std::move(catalog));
+     if (!prepared) {
+-        return std::unexpected(prepared.error());
++        return std::unexpected(std::move(prepared.error()));
+     }
+     state->current.publish(std::move(*prepared));
+     return Database(std::move(state));
+@@ -1500,7 +1507,7 @@ Transaction::~Transaction() = default;
+ /// Rejects an inactive transaction and publishes its admitted working state.
+ [[nodiscard]] Result<void> Transaction::commit() {
+     if (!state_) {
+-        return std::unexpected(Error{ErrorCode::closed, "transaction is inactive"});
++        return std::unexpected(error_with_optional_text(ErrorCode::closed, "transaction is inactive"));
+     }
+     return publish(state_);
+ }
+diff --git a/src/execution/json_predicate.cpp b/src/execution/json_predicate.cpp
+index da47958..f30139f 100644
+--- a/src/execution/json_predicate.cpp
++++ b/src/execution/json_predicate.cpp
+@@ -59,7 +59,9 @@ class Cursor {
+     }
+ 
+     /// The callback receives decoded Unicode scalars, including escaped controls.
+-    template <std::invocable<char32_t> Emit> bool string(const Emit& emit) {
++    template <typename Emit>
++        requires std::invocable<const Emit&, char32_t>
++    bool string(const Emit& emit) {
+         if (!take('"')) {
+             return false;
+         }
+@@ -76,6 +78,11 @@ class Cursor {
+         return false;
+     }
+ 
++    /// Validate a complete string without tracking decoded scalars.
++    bool string() {
++        return string([](char32_t) {});
++    }
++
+     std::string_view remaining;
+ 
+   private:
+@@ -213,7 +220,7 @@ class Reader {
+     }
+ 
+     bool value(std::size_t depth, std::optional<std::size_t> step) {
+-        if (step == path_.size()) {
++        if (exists_ || step == path_.size()) {
+             exists_ = true;
+             step.reset();
+         }
+@@ -227,7 +234,7 @@ class Reader {
+             return container(first == '{', depth + 1, step);
+         }
+         if (first == '"') {
+-            return cursor_.string([](char32_t) {});
++            return cursor_.string();
+         }
+         if (first == 'n') {
+             return cursor_.take_word("null");
+@@ -241,6 +248,25 @@ class Reader {
+         return number();
+     }
+ 
++    /// Decode one object key and compare it only while path selection is active.
++    std::optional<bool> match_key(const std::u32string* key) {
++        if (!key || exists_) {
++            return cursor_.string() ? std::optional{false} : std::nullopt;
++        }
++        std::u32string_view suffix(*key);
++        bool matches = true;
++        if (!cursor_.string([&](char32_t scalar) {
++                if (matches && suffix.starts_with(scalar)) {
++                    suffix.remove_prefix(1);
++                } else {
++                    matches = false;
++                }
++            })) {
++            return std::nullopt;
++        }
++        return matches && suffix.empty();
++    }
++
+     bool container(bool object, std::size_t depth, std::optional<std::size_t> step) {
+         const auto closing = object ? '}' : ']';
+         cursor_.spaces();
+@@ -249,31 +275,32 @@ class Reader {
+         }
+         const auto* key = step ? std::get_if<std::u32string>(&path_[*step]) : nullptr;
+         const auto* index = step ? std::get_if<std::size_t>(&path_[*step]) : nullptr;
+-        std::size_t element = 0;
++        auto remaining = index ? std::optional{*index} : std::nullopt;
+         do {
+             cursor_.spaces();
+-            bool matches = index && *index == element;
++            bool matches = false;
+             if (object) {
+-                matches = key != nullptr;
+-                std::size_t length = 0;
+-                if (!cursor_.string([&](char32_t c) {
+-                        matches = matches && length < key->size() && (*key)[length] == c;
+-                        ++length;
+-                    })) {
++                const auto matched = match_key(key);
++                if (!matched) {
+                     return false;
+                 }
+-                matches = matches && key->size() == length;
++                matches = *matched;
+                 cursor_.spaces();
+                 if (!cursor_.take(':')) {
+                     return false;
+                 }
+                 cursor_.spaces();
++            } else if (remaining && !exists_) {
++                matches = *remaining == 0;
++                if (matches) {
++                    remaining.reset();
++                } else {
++                    --*remaining;
++                }
+             }
+             if (!value(depth, matches ? std::optional{*step + 1} : std::nullopt)) {
+                 return false;
+             }
+-            // Every element consumes at least one of the input's admitted bytes.
+-            ++element;
+             cursor_.spaces();
+         } while (cursor_.take(','));
+         return cursor_.take(closing);
+diff --git a/src/memory/arena.cpp b/src/memory/arena.cpp
+index c07bb63..78ad083 100644
+--- a/src/memory/arena.cpp
++++ b/src/memory/arena.cpp
+@@ -4,13 +4,16 @@
+ #include "glifistore/memory/arena.hpp"
+ 
+ #include <algorithm>
++#include <bit>
+ #include <memory>
+ #include <new>
+ 
+ namespace glifistore::memory {
+ 
+ /// Allocates the fixed backing buffer for all arena requests.
+-Arena::Arena(std::size_t capacity_bytes) : buffer_(capacity_bytes) {}
++Arena::Arena(std::size_t capacity_bytes)
++    : buffer_(capacity_bytes == 0 ? nullptr : std::make_unique_for_overwrite<std::byte[]>(capacity_bytes)),
++      capacity_bytes_(capacity_bytes) {}
+ 
+ /// Reports occupied bytes, including alignment padding.
+ std::size_t Arena::used_bytes() const noexcept {
+@@ -19,7 +22,7 @@ std::size_t Arena::used_bytes() const noexcept {
+ 
+ /// Reports the size of the fixed backing buffer.
+ std::size_t Arena::capacity_bytes() const noexcept {
+-    return buffer_.size();
++    return capacity_bytes_;
+ }
+ 
+ /// Reports the largest cursor position reached across resets.
+@@ -34,19 +37,18 @@ void Arena::reset() noexcept {
+ 
+ /// Aligns the remaining buffer, then advances the cursor after the request fits.
+ void* Arena::do_allocate(std::size_t bytes, std::size_t alignment) {
+-    if (alignment == 0 || (alignment & (alignment - 1)) != 0 || used_bytes_ == buffer_.size()) {
++    bytes = std::max(bytes, std::size_t{1});
++    auto available = capacity_bytes_ - used_bytes_;
++    if (!std::has_single_bit(alignment) || bytes > available) {
+         throw std::bad_alloc{};
+     }
+-    bytes = std::max(bytes, std::size_t{1});
+-    void* address = buffer_.data() + used_bytes_;
+-    std::size_t available_bytes = buffer_.size() - used_bytes_;
+-    void* aligned = std::align(alignment, bytes, address, available_bytes);
++    void* address = buffer_.get() + used_bytes_;
++    void* const aligned = std::align(alignment, bytes, address, available);
+     if (!aligned) {
+         throw std::bad_alloc{};
+     }
+-    const auto padding_bytes =
+-        static_cast<std::size_t>(static_cast<std::byte*>(aligned) - (buffer_.data() + used_bytes_));
+-    used_bytes_ += padding_bytes + bytes;
++    // align removes padding from available. The request fits in the remainder.
++    used_bytes_ = capacity_bytes_ - (available - bytes);
+     high_water_bytes_ = std::max(high_water_bytes_, used_bytes_);
+     return aligned;
+ }
+diff --git a/src/platform/darwin_file.hpp b/src/platform/darwin_file.hpp
+index 70d1f6a..8983c62 100644
+--- a/src/platform/darwin_file.hpp
++++ b/src/platform/darwin_file.hpp
+@@ -17,7 +17,6 @@
+ #include <filesystem>
+ #include <limits>
+ #include <span>
+-#include <string_view>
+ #include <sys/file.h>
+ #include <sys/stat.h>
+ #include <sys/uio.h>
+@@ -26,11 +25,6 @@
+ 
+ namespace glifistore::platform::detail {
+ 
+-/// Retain the captured errno with the failed operation in one diagnostic.
+-inline Error io_error(std::string_view operation, int native_code) {
+-    return native_io_error(operation, "errno ", native_code);
+-}
+-
+ class DarwinFile {
+   public:
+     static constexpr std::size_t kMaxWriteSlices = 17;
+@@ -65,7 +59,7 @@ class DarwinFile {
+     /// Reject operations whose descriptor has never been acquired.
+     [[nodiscard]] Result<void> admit_owned() const {
+         if (!is_open()) {
+-            return std::unexpected(Error{ErrorCode::closed, "native file is not open"});
++            return native_failure(ErrorCode::closed, "native file is not open");
+         }
+         return {};
+     }
+@@ -85,18 +79,16 @@ class DarwinFile {
+             return std::unexpected(std::move(owned.error()));
+         }
+         if (slices.empty() || slices.size() > kMaxWriteSlices) {
+-            return std::unexpected(
+-                Error{ErrorCode::invalid_argument, "invalid positional write slice count"});
++            return native_failure(ErrorCode::invalid_argument, "invalid positional write slice count");
+         }
+         constexpr auto kMaxTransfer = static_cast<std::size_t>(std::numeric_limits<ssize_t>::max());
+         std::size_t total = 0;
+         for (const auto slice : slices) {
+             if (slice.empty()) {
+-                return std::unexpected(Error{ErrorCode::invalid_argument, "empty positional write slice"});
++                return native_failure(ErrorCode::invalid_argument, "empty positional write slice");
+             }
+             if (slice.size() > kMaxTransfer - total) {
+-                return std::unexpected(
+-                    Error{ErrorCode::limit, "positional write exceeds native transfer limit"});
++                return native_failure(ErrorCode::limit, "positional write exceeds native transfer limit");
+             }
+             total += slice.size();
+         }
+@@ -112,7 +104,7 @@ class DarwinFile {
+             return admitted;
+         }
+         if (bytes > maximum_offset()) {
+-            return std::unexpected(Error{ErrorCode::limit, "native file size exceeds representable extent"});
++            return native_failure(ErrorCode::limit, "native file size exceeds representable extent");
+         }
+         return {};
+     }
+@@ -128,7 +120,7 @@ class DarwinFile {
+         }
+         const int create_error = errno;
+         if (create_error != EEXIST) {
+-            return std::unexpected(io_error("create database file", create_error));
++            return native_io_failure("create database file", create_error);
+         }
+         if (auto opened = acquire_existing(path, ExistingMode::follow); !opened) {
+             return std::unexpected(std::move(opened.error()));
+@@ -152,9 +144,9 @@ class DarwinFile {
+         if (::flock(descriptor_, LOCK_EX | LOCK_NB) != 0) {
+             const int native_code = errno;
+             if (native_code == EWOULDBLOCK) {
+-                return std::unexpected(Error{ErrorCode::busy, "database is already open"});
++                return native_failure(ErrorCode::busy, "database is already open");
+             }
+-            return std::unexpected(io_error("lock database", native_code));
++            return native_io_failure("lock database", native_code);
+         }
+         return {};
+     }
+@@ -167,10 +159,10 @@ class DarwinFile {
+         struct stat status{};
+         if (::fstat(descriptor_, &status) != 0) {
+             const int native_code = errno;
+-            return std::unexpected(io_error("size database file", native_code));
++            return native_io_failure("size database file", native_code);
+         }
+         if (status.st_size < 0) {
+-            return std::unexpected(Error{ErrorCode::corruption, "negative database file size"});
++            return native_failure(ErrorCode::corruption, "negative database file size");
+         }
+         return static_cast<std::uint64_t>(status.st_size);
+     }
+@@ -191,13 +183,13 @@ class DarwinFile {
+                 if (native_code == EINTR) {
+                     continue;
+                 }
+-                return std::unexpected(io_error("read database file", native_code));
++                return native_io_failure("read database file", native_code);
+             }
+             if (transferred == 0) {
+-                return std::unexpected(Error{ErrorCode::corruption, "truncated database file"});
++                return native_failure(ErrorCode::corruption, "truncated database file");
+             }
+             if (static_cast<std::size_t>(transferred) > requested) {
+-                return std::unexpected(Error{ErrorCode::io, "native read exceeded its requested count"});
++                return native_failure(ErrorCode::io, "native read exceeded its requested count");
+             }
+             completed += static_cast<std::size_t>(transferred);
+         }
+@@ -220,13 +212,13 @@ class DarwinFile {
+                 if (native_code == EINTR) {
+                     continue;
+                 }
+-                return std::unexpected(io_error("write database file", native_code));
++                return native_io_failure("write database file", native_code);
+             }
+             if (transferred == 0) {
+-                return std::unexpected(Error{ErrorCode::io, "zero-length database write"});
++                return native_failure(ErrorCode::io, "zero-length database write");
+             }
+             if (static_cast<std::size_t>(transferred) > requested) {
+-                return std::unexpected(Error{ErrorCode::io, "native write exceeded its requested count"});
++                return native_failure(ErrorCode::io, "native write exceeded its requested count");
+             }
+             completed += static_cast<std::size_t>(transferred);
+         }
+@@ -266,11 +258,11 @@ class DarwinFile {
+                     if (native_code == EINTR) {
+                         continue;
+                     }
+-                    return std::unexpected(io_error("write database file", native_code));
++                    return native_io_failure("write database file", native_code);
+                 }
+                 auto progress = static_cast<std::size_t>(transferred);
+                 if (progress == 0 || progress > bytes - completed) {
+-                    return std::unexpected(Error{ErrorCode::io, "invalid native vector write count"});
++                    return native_failure(ErrorCode::io, "invalid native vector write count");
+                 }
+                 completed += progress;
+                 while (first < count && progress >= vectors[first].iov_len) {
+@@ -305,7 +297,7 @@ class DarwinFile {
+         }
+         if (::ftruncate(descriptor_, static_cast<off_t>(bytes)) != 0) {
+             const int native_code = errno;
+-            return std::unexpected(io_error("truncate database file", native_code));
++            return native_io_failure("truncate database file", native_code);
+         }
+         return {};
+     }
+@@ -320,7 +312,7 @@ class DarwinFile {
+         while (::fcntl(descriptor_, F_FULLFSYNC) == -1) {
+             const int native_code = errno;
+             if (native_code != EINTR) {
+-                return std::unexpected(io_error("fully synchronize database file", native_code));
++                return native_io_failure("fully synchronize database file", native_code);
+             }
+         }
+         return {};
+@@ -340,25 +332,24 @@ class DarwinFile {
+             if (no_follow && native_code == ENOENT) {
+                 return false;
+             }
+-            return std::unexpected(
+-                io_error(no_follow ? "open existing database file" : "open database file", native_code));
++            return native_io_failure(no_follow ? "open existing database file" : "open database file",
++                                     native_code);
+         }
+         struct stat status{};
+         if (::fstat(candidate.descriptor_, &status) != 0) {
+             const int native_code = errno;
+             candidate.close_owned();
+-            return std::unexpected(io_error("inspect existing database file", native_code));
++            return native_io_failure("inspect existing database file", native_code);
+         }
+         if (!S_ISREG(status.st_mode)) {
+             candidate.close_owned();
+-            return std::unexpected(
+-                Error{ErrorCode::invalid_argument, "database path must name a regular file"});
++            return native_failure(ErrorCode::invalid_argument, "database path must name a regular file");
+         }
+         // The acquisition-only flags must not change subsequent positional transfers.
+         if (::fcntl(candidate.descriptor_, F_SETFL, 0) == -1) {
+             const int native_code = errno;
+             candidate.close_owned();
+-            return std::unexpected(io_error("restore blocking database file status", native_code));
++            return native_io_failure("restore blocking database file status", native_code);
+         }
+         descriptor_ = std::exchange(candidate.descriptor_, -1);
+         return true;
+@@ -386,9 +377,9 @@ class DarwinFile {
+     if (::link(staged.c_str(), target.c_str()) != 0) {
+         const int native_code = errno;
+         if (native_code == EEXIST) {
+-            return std::unexpected(Error{ErrorCode::conflict, "database destination already exists"});
++            return native_failure(ErrorCode::conflict, "database destination already exists");
+         }
+-        return std::unexpected(io_error("install new database file", native_code));
++        return native_io_failure("install new database file", native_code);
+     }
+     return {};
+ }
+@@ -402,7 +393,7 @@ class DarwinFile {
+     const int descriptor = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+     if (descriptor < 0) {
+         const int native_code = errno;
+-        return std::unexpected(io_error("open database directory", native_code));
++        return native_io_failure("open database directory", native_code);
+     }
+     int result = 0;
+     int saved_errno = 0;
+@@ -413,7 +404,7 @@ class DarwinFile {
+     ::close(descriptor);
+     errno = saved_errno;
+     if (result != 0) {
+-        return std::unexpected(io_error("synchronize database directory", saved_errno));
++        return native_io_failure("synchronize database directory", saved_errno);
+     }
+     return {};
+ }
+diff --git a/src/platform/io_admission.hpp b/src/platform/io_admission.hpp
+index 7555b7c..a773794 100644
+--- a/src/platform/io_admission.hpp
++++ b/src/platform/io_admission.hpp
+@@ -12,10 +12,23 @@
+ #include <cstdint>
+ #include <filesystem>
+ #include <limits>
++#include <new>
++#include <string>
+ #include <string_view>
++#include <utility>
+ 
+ namespace glifistore::platform::detail {
+ 
++/// Keep the selected failure if its bounded diagnostic cannot allocate.
++[[nodiscard]] inline std::unexpected<Error> native_failure(ErrorCode code,
++                                                           std::string_view message) noexcept {
++    try {
++        return std::unexpected(Error{code, std::string{message}});
++    } catch (const std::bad_alloc&) {
++        return std::unexpected(Error{code, {}});
++    }
++}
++
+ /// Bound a portable unsigned coordinate by the target's signed offset width.
+ template <std::signed_integral Offset> [[nodiscard]] constexpr std::uint64_t native_offset_limit() noexcept {
+     if constexpr (std::numeric_limits<Offset>::digits >= std::numeric_limits<std::uint64_t>::digits) {
+@@ -30,7 +43,7 @@ template <std::signed_integral Offset>
+ [[nodiscard]] Result<void> admit_native_range(std::uint64_t offset, std::size_t bytes) {
+     constexpr auto maximum = native_offset_limit<Offset>();
+     if (offset > maximum || bytes > maximum - offset) {
+-        return std::unexpected(Error{ErrorCode::limit, "native file range exceeds representable extent"});
++        return native_failure(ErrorCode::limit, "native file range exceeds representable extent");
+     }
+     return {};
+ }
+@@ -39,8 +52,7 @@ template <std::signed_integral Offset>
+ [[nodiscard]] inline Result<void> admit_native_path(const std::filesystem::path& path) {
+     const auto& native = path.native();
+     if (native.empty() || native.find(std::filesystem::path::value_type{}) != native.npos) {
+-        return std::unexpected(
+-            Error{ErrorCode::invalid_argument, "native file path is empty or contains NUL"});
++        return native_failure(ErrorCode::invalid_argument, "native file path is empty or contains NUL");
+     }
+     return {};
+ }
+@@ -48,33 +60,31 @@ template <std::signed_integral Offset>
+ /// Refuse to replace an owned descriptor before validating the path.
+ [[nodiscard]] inline Result<void> admit_native_open(bool owned, const std::filesystem::path& path) {
+     if (owned) {
+-        return std::unexpected(Error{ErrorCode::invalid_argument, "native file already owns an open handle"});
++        return native_failure(ErrorCode::invalid_argument, "native file already owns an open handle");
+     }
+     return admit_native_path(path);
+ }
+ 
+-/// Format the captured native number deterministically beside its error domain.
+-template <std::integral NativeCode>
+-    requires(!std::same_as<NativeCode, bool>)
+-[[nodiscard]] Error native_io_error(std::string_view operation, std::string_view domain,
+-                                    NativeCode native_code) {
+-    // Keep numeric formatting local and deterministic. Error::message may still
+-    // allocate until the separately specified bounded diagnostic type is adopted.
+-    std::array<char, std::numeric_limits<NativeCode>::digits10 + 3> digits{};
++/// Format the captured errno with a bounded operation label and preserve I/O classification.
++[[nodiscard]] inline std::unexpected<Error> native_io_failure(std::string_view operation,
++                                                              int native_code) noexcept {
++    std::array<char, std::numeric_limits<int>::digits10 + 3> digits{};
+     const auto converted = std::to_chars(digits.data(), digits.data() + digits.size(), native_code);
+-    Error result{ErrorCode::io, {}};
+-    result.message.append(operation);
+-    result.message.append(": ");
+-    result.message.append(domain);
+-    if (converted.ec == std::errc{}) {
+-        result.message.append(
+-            std::string_view{digits.data(), static_cast<std::size_t>(converted.ptr - digits.data())});
+-    } else {
+-        // The buffer bound covers every value of NativeCode; retain a diagnostic
+-        // if a nonconforming conversion implementation nevertheless fails.
+-        result.message.append("unavailable");
++    const auto number =
++        converted.ec == std::errc{}
++            ? std::string_view{digits.data(), static_cast<std::size_t>(converted.ptr - digits.data())}
++            : std::string_view{"unavailable"};
++    try {
++        Error result{ErrorCode::io, {}};
++        constexpr std::string_view domain = ": errno ";
++        result.message.reserve(operation.size() + domain.size() + number.size());
++        result.message.append(operation);
++        result.message.append(domain);
++        result.message.append(number);
++        return std::unexpected(std::move(result));
++    } catch (const std::bad_alloc&) {
++        return std::unexpected(Error{ErrorCode::io, {}});
+     }
+-    return result;
+ }
+ 
+ } // namespace glifistore::platform::detail
+diff --git a/src/platform/private_scratch.hpp b/src/platform/private_scratch.hpp
+index d68ba1d..88cf858 100644
+--- a/src/platform/private_scratch.hpp
++++ b/src/platform/private_scratch.hpp
+@@ -21,7 +21,8 @@ create_private_scratch(const std::filesystem::path& parent) {
+     }
+     auto pattern = (parent / "glifistore-import-XXXXXX").native();
+     if (::mkdtemp(pattern.data()) == nullptr) {
+-        return std::unexpected(detail::io_error("create private import directory", errno));
++        const int native_code = errno;
++        return detail::native_io_failure("create private import directory", native_code);
+     }
+     try {
+         return std::filesystem::path{pattern};
+diff --git a/src/storage/pager/page_file.cpp b/src/storage/pager/page_file.cpp
+index a305ead..ac03400 100644
+--- a/src/storage/pager/page_file.cpp
++++ b/src/storage/pager/page_file.cpp
+@@ -23,6 +23,7 @@ namespace glifistore::storage {
+ namespace {
+ 
+ constexpr std::size_t kMetadataBytes = 16384;
++constexpr std::size_t kBitmapOffset = 64;
+ constexpr std::uint64_t kDataOffset = 2 * kMetadataBytes;
+ constexpr std::size_t kRecordHeaderBytes = 32;
+ constexpr std::uint64_t kMaxPages = 65536;
+@@ -33,6 +34,9 @@ constexpr std::size_t kMaxBitmapBytes = (kMaxPages + 7) / 8;
+ constexpr std::size_t kBitmapBytesPerWord = kBitmapGroupBytes * kGroupsPerWord;
+ constexpr std::size_t kGroupWords = (kMaxBitmapBytes + kBitmapBytesPerWord - 1) / kBitmapBytesPerWord;
+ static_assert(kGroupWords == 2);
++static_assert(kMetadataBytes <= std::numeric_limits<std::uint32_t>::max());
++static_assert(kMaxPages <= std::numeric_limits<std::uint32_t>::max());
++static_assert(kMaxBitmapBytes <= kMetadataBytes - kBitmapOffset);
+ static_assert(kMaxPages <= (std::numeric_limits<std::int64_t>::max() - kDataOffset) /
+                                (kRecordHeaderBytes + kMaxPageBytes));
+ 
+@@ -42,7 +46,7 @@ constexpr std::uint64_t page_file_extent(std::uint32_t page_bytes, std::uint64_t
+ }
+ 
+ /// Preserve the chosen guard outcome if optional diagnostic text cannot allocate.
+-Error failure(ErrorCode code, std::string_view message) noexcept {
++[[nodiscard]] Error failure(ErrorCode code, std::string_view message) noexcept {
+     try {
+         return Error{code, std::string{message}};
+     } catch (const std::bad_alloc&) {
+@@ -50,20 +54,16 @@ Error failure(ErrorCode code, std::string_view message) noexcept {
+     }
+ }
+ 
+-/// Write a bounded little-endian field one byte at a time.
+-void store(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value, std::size_t width = 8) {
+-    for (std::size_t index = 0; index != width; ++index) {
+-        bytes[offset + index] = static_cast<std::byte>((value >> (index * 8)) & 255U);
+-    }
++/// Write a little-endian field within the fixed metadata or record header extent.
++template <std::size_t Offset, core::UnsignedInteger T, std::size_t Extent>
++void store(std::span<std::byte, Extent> bytes, T value) noexcept {
++    core::write_le(bytes.template subspan<Offset, sizeof(T)>(), value);
+ }
+ 
+-/// Assemble a bounded little-endian field without an unaligned typed load.
+-std::uint64_t load(std::span<const std::byte> bytes, std::size_t offset, std::size_t width = 8) {
+-    std::uint64_t value = 0;
+-    for (std::size_t index = 0; index != width; ++index) {
+-        value |= std::uint64_t{std::to_integer<std::uint8_t>(bytes[offset + index])} << (index * 8);
+-    }
+-    return value;
++/// Decode the field's fixed extent without an unaligned typed load.
++template <std::size_t Offset, core::UnsignedInteger T, std::size_t Extent>
++[[nodiscard]] T load(std::span<const std::byte, Extent> bytes) noexcept {
++    return core::read_le<T>(bytes.template subspan<Offset, sizeof(T)>());
+ }
+ 
+ /// Write the exact format signature before encoding its fixed fields.
+@@ -176,8 +176,17 @@ struct Metadata {
+         const auto bit = static_cast<unsigned>(std::countr_zero(free_groups[word]));
+         return first_free_in_group(word * kGroupsPerWord + bit);
+     }
++};
++
++/// A checked metadata copy with a bitmap borrowed from its immutable wire image.
++struct MetadataView {
++    std::uint32_t page_bytes;
++    std::uint32_t max_pages;
++    std::uint64_t generation;
++    std::uint64_t allocated;
++    std::span<const std::byte> bitmap;
+ 
+-    /// Scan the bitmap backward and locate the highest set allocation bit.
++    /// Scan the admitted bitmap backward to locate the highest allocated page.
+     [[nodiscard]] PageId last_allocated() const noexcept {
+         for (std::size_t remaining = bitmap.size(); remaining != 0; --remaining) {
+             const auto byte = std::to_integer<std::uint8_t>(bitmap[remaining - 1]);
+@@ -194,39 +203,43 @@ struct Metadata {
+ std::array<std::byte, kMetadataBytes> encode(const Metadata& metadata,
+                                              const AllocationChange* change = nullptr) {
+     std::array<std::byte, kMetadataBytes> bytes{};
+-    magic(bytes, "GLIFP001");
+-    store(bytes, 8, 1, 4);
+-    store(bytes, 12, kMetadataBytes, 4);
+-    store(bytes, 16, metadata.page_bytes, 4);
+-    store(bytes, 20, metadata.max_pages, 4);
+-    store(bytes, 24, change ? change->generation : metadata.generation);
+-    store(bytes, 32, change ? change->allocated : metadata.allocated);
+-    store(bytes, 40, metadata.bitmap.size(), 4);
+-    std::copy(metadata.bitmap.begin(), metadata.bitmap.end(), bytes.begin() + 64);
++    const auto out = std::span{bytes};
++    magic(out, "GLIFP001");
++    store<8>(out, std::uint32_t{1});
++    store<12>(out, static_cast<std::uint32_t>(kMetadataBytes));
++    store<16>(out, metadata.page_bytes);
++    store<20>(out, static_cast<std::uint32_t>(metadata.max_pages));
++    store<24>(out, change ? change->generation : metadata.generation);
++    store<32>(out, change ? change->allocated : metadata.allocated);
++    store<40>(out, static_cast<std::uint32_t>(metadata.bitmap.size()));
++    std::ranges::copy(metadata.bitmap, out.subspan<kBitmapOffset>().begin());
+     if (change) {
+-        bytes[64 + change->byte] = change->value;
++        out.subspan<kBitmapOffset>()[change->byte] = change->value;
+     }
+-    store(bytes, 44, detail::storage_crc32c(bytes), 4);
++    store<44>(out, detail::storage_crc32c(out));
+     return bytes;
+ }
+ 
+-/// Validate header geometry, allocation count, padding and checksum before adopting metadata.
+-std::optional<Metadata> decode(std::span<const std::byte> bytes) {
+-    if (!has_magic(bytes, "GLIFP001") || load(bytes, 8, 4) != 1 || load(bytes, 12, 4) != kMetadataBytes ||
+-        !valid_checksum(bytes, 44) || load(bytes, 48) != 0 || load(bytes, 56) != 0) {
++/// Validate the metadata copy before lending its bitmap to the selection step.
++[[nodiscard]] std::optional<MetadataView> decode(std::span<const std::byte, kMetadataBytes> bytes) {
++    if (!has_magic(bytes, "GLIFP001") || load<8, std::uint32_t>(bytes) != 1 ||
++        load<12, std::uint32_t>(bytes) != kMetadataBytes || !valid_checksum(bytes, 44) ||
++        load<48, std::uint64_t>(bytes) != 0 || load<56, std::uint64_t>(bytes) != 0) {
+         return {};
+     }
+-    const auto page_bytes = static_cast<std::uint32_t>(load(bytes, 16, 4));
+-    const auto max_pages = load(bytes, 20, 4);
+-    const auto bitmap_bytes = load(bytes, 40, 4);
++    const auto page_bytes = load<16, std::uint32_t>(bytes);
++    const auto max_pages = load<20, std::uint32_t>(bytes);
++    const auto bitmap_bytes = load<40, std::uint32_t>(bytes);
+     if (!valid_page_bytes(page_bytes) || max_pages == 0 || max_pages > kMaxPages ||
+-        bitmap_bytes != (max_pages + 7) / 8 ||
+-        !detail::padding_is_zero(bytes.subspan(64 + static_cast<std::size_t>(bitmap_bytes)))) {
++        bitmap_bytes != (max_pages + 7) / 8) {
++        return {};
++    }
++    const auto body = bytes.subspan<kBitmapOffset>();
++    if (!detail::padding_is_zero(body.subspan(bitmap_bytes))) {
+         return {};
+     }
+-    Metadata metadata{page_bytes, max_pages, load(bytes, 24), load(bytes, 32), {}};
+-    metadata.bitmap.assign(bytes.begin() + 64,
+-                           bytes.begin() + static_cast<std::ptrdiff_t>(64 + bitmap_bytes));
++    const MetadataView metadata{page_bytes, max_pages, load<24, std::uint64_t>(bytes),
++                                load<32, std::uint64_t>(bytes), body.first(bitmap_bytes)};
+     std::uint64_t allocated = 0;
+     for (const auto byte : metadata.bitmap) {
+         allocated += static_cast<unsigned>(std::popcount(std::to_integer<std::uint8_t>(byte)));
+@@ -250,11 +263,12 @@ std::uint64_t record_offset(const Metadata& metadata, PageId id) {
+ std::array<std::byte, kRecordHeaderBytes> encode_record_header(PageId id,
+                                                                std::span<const std::byte> payload) {
+     std::array<std::byte, kRecordHeaderBytes> header{};
+-    magic(header, "GLIFD001");
+-    store(header, 8, id);
+-    store(header, 16, payload.size(), 4);
+-    store(header, 20, detail::storage_crc32c(payload), 4);
+-    store(header, 24, detail::storage_crc32c(header), 4);
++    const auto out = std::span{header};
++    magic(out, "GLIFD001");
++    store<8>(out, id);
++    store<16>(out, static_cast<std::uint32_t>(payload.size()));
++    store<20>(out, detail::storage_crc32c(payload));
++    store<24>(out, detail::storage_crc32c(out));
+     return header;
+ }
+ 
+@@ -338,13 +352,14 @@ struct PageFile::Impl {
+         if (auto read = read_record_bytes(record_offset(metadata, id), header); !read) {
+             return std::unexpected(std::move(read.error()));
+         }
+-        if (!has_magic(header, "GLIFD001") || load(header, 8) != id ||
+-            load(header, 16, 4) != metadata.page_bytes || load(header, 28, 4) != 0 ||
+-            !valid_checksum(header, 24)) {
++        const auto bytes = std::span<const std::byte, kRecordHeaderBytes>{header};
++        if (!has_magic(bytes, "GLIFD001") || load<8, std::uint64_t>(bytes) != id ||
++            load<16, std::uint32_t>(bytes) != metadata.page_bytes || load<28, std::uint32_t>(bytes) != 0 ||
++            !valid_checksum(bytes, 24)) {
+             poisoned = true;
+-            return std::unexpected(Error{ErrorCode::corruption, "invalid allocated page header"});
++            return std::unexpected(failure(ErrorCode::corruption, "invalid allocated page header"));
+         }
+-        return static_cast<std::uint32_t>(load(header, 20, 4));
++        return load<20, std::uint32_t>(bytes);
+     }
+ 
+     /// Read exactly one admitted payload and poison the pager on I/O or CRC failure.
+@@ -356,7 +371,7 @@ struct PageFile::Impl {
+         }
+         if (detail::storage_crc32c(destination) != expected_crc) {
+             poisoned = true;
+-            return std::unexpected(Error{ErrorCode::corruption, "page payload checksum mismatch"});
++            return std::unexpected(failure(ErrorCode::corruption, "page payload checksum mismatch"));
+         }
+         return {};
+     }
+@@ -424,8 +439,8 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+             if (auto read = impl->file.read(kMetadataBytes, second); !read) {
+                 return std::unexpected(std::move(read.error()));
+             }
+-            auto left = decode(first);
+-            auto right = decode(second);
++            const auto left = decode(first);
++            const auto right = decode(second);
+             if (!left && !right) {
+                 return std::unexpected(failure(ErrorCode::corruption, "no valid page allocation superblock"));
+             }
+@@ -435,9 +450,8 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+                 return std::unexpected(
+                     failure(ErrorCode::corruption, "page allocation superblocks disagree"));
+             }
+-            impl->metadata = left && (!right || left->generation >= right->generation) ? std::move(*left)
+-                                                                                       : std::move(*right);
+-            if (impl->metadata.page_bytes != page_bytes || impl->metadata.max_pages != max_pages) {
++            const auto& selected = left && (!right || left->generation >= right->generation) ? *left : *right;
++            if (selected.page_bytes != page_bytes || selected.max_pages != max_pages) {
+                 return std::unexpected(
+                     failure(ErrorCode::invalid_argument, "requested page settings differ from file"));
+             }
+@@ -445,9 +459,14 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+                 return std::unexpected(
+                     failure(ErrorCode::corruption, "page file size exceeds configured page extent"));
+             }
+-            if (*size < page_file_extent(page_bytes, impl->metadata.last_allocated())) {
++            if (*size < page_file_extent(page_bytes, selected.last_allocated())) {
+                 return std::unexpected(failure(ErrorCode::corruption, "allocated page extent is truncated"));
+             }
++            impl->metadata = Metadata{selected.page_bytes,
++                                      selected.max_pages,
++                                      selected.generation,
++                                      selected.allocated,
++                                      {selected.bitmap.begin(), selected.bitmap.end()}};
+             impl->metadata.initialize_free_groups();
+         }
+         if (auto synced = vfs::detail::sync_parent(path); !synced) {
+@@ -526,11 +545,11 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+     return payload;
+ } catch (const std::bad_alloc&) {
+ 
+-    return std::unexpected(Error{impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ }
+ 
+ /// Require exact destination geometry and verify the header before writing caller storage.
+-[[nodiscard]] Result<void> PageFile::read_into(PageId id, std::span<std::byte> destination) try {
++[[nodiscard]] Result<void> PageFile::read_into(PageId id, std::span<std::byte> destination) {
+     if (auto valid = impl_->validate(id); !valid) {
+         return valid;
+     }
+@@ -543,9 +562,6 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+         return std::unexpected(std::move(expected_crc.error()));
+     }
+     return impl_->read_record_payload(id, destination, *expected_crc);
+-} catch (const std::bad_alloc&) {
+-
+-    return std::unexpected(Error{impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
+ }
+ 
+ /// Check page allocation and exact payload size before updating the record.
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index 6f9994d..4ca820f 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -169,6 +169,52 @@ void checked_allocation_failures() {
+             "a conflict retains the published value");
+ }
+ 
++/// Preserves admitted public error codes when diagnostic allocation is exhausted.
++void checked_admission_under_exhaustion() {
++    using namespace glifistore;
++    const auto under_exhaustion = [](auto&& run) {
++        const test::AllocationFailure exhausted;
++        return run();
++    };
++    const auto rejected_as = [](const auto& result, ErrorCode code) {
++        return !result && result.error().code == code;
++    };
++    const std::filesystem::path memory_path{":memory:"};
++    const std::filesystem::path empty_path;
++    const auto invalid = Database::open(empty_path, {.max_workers = 17});
++    require(!invalid && invalid.error().message == "database path is empty",
++            "open validates the path before competing options");
++    require(
++        rejected_as(under_exhaustion([&] { return Database::open(empty_path, {.max_workers = 17}); }),
++                    ErrorCode::invalid_argument) &&
++            rejected_as(under_exhaustion([&] { return Database::open(memory_path, {.max_workers = 17}); }),
++                        ErrorCode::invalid_argument),
++        "invalid path and options survive diagnostic exhaustion");
++
++    auto database = take(Database::open(memory_path, {.max_workers = 1}));
++    take(database.execute("CREATE TABLE admission_items (id BIGINT PRIMARY KEY)"));
++    constexpr std::string_view update = "DELETE FROM admission_items WHERE id = 0";
++    take(database.execute(update));
++    take(database.execute(update));
++    require(
++        rejected_as(under_exhaustion([&] { return database.query(update); }), ErrorCode::invalid_argument),
++        "read-only rejection of cached syntax survives diagnostic exhaustion");
++
++    auto transaction = take(database.begin_transaction());
++    transaction.rollback();
++    constexpr std::string_view read = "SELECT id FROM admission_items";
++    require(rejected_as(under_exhaustion([&] { return transaction.execute(update); }), ErrorCode::closed) &&
++                rejected_as(under_exhaustion([&] { return transaction.query(read); }), ErrorCode::closed) &&
++                rejected_as(under_exhaustion([&] { return transaction.commit(); }), ErrorCode::closed),
++            "inactive transaction operations keep the closed result");
++
++    const auto owner = std::move(database);
++    require(rejected_as(under_exhaustion([&] { return database.begin_transaction(); }), ErrorCode::closed) &&
++                rejected_as(under_exhaustion([&] { return database.query(read); }), ErrorCode::closed),
++            "moved-from database keeps the closed result");
++    require(take(owner.query(read)).rows.empty(), "rejected operations preserve the live owner's catalog");
++}
++
+ /// Checks that a single boxed TEXT lvalue can be used without copying its payload up front.
+ void borrowed_value_parameter() {
+     using namespace glifistore;
+@@ -6771,6 +6817,7 @@ int main(int argc, char** argv) {
+         require(argc == 1, "unknown engine test option");
+         Scratch scratch;
+         checked_allocation_failures();
++        checked_admission_under_exhaustion();
+         borrowed_value_parameter();
+         relational_and_transactions();
+         persistence(scratch);
+diff --git a/tests/foundation_tests.cpp b/tests/foundation_tests.cpp
+index f5845dc..1719bad 100644
+--- a/tests/foundation_tests.cpp
++++ b/tests/foundation_tests.cpp
+@@ -595,6 +595,7 @@ int main() {
+         } catch (const std::bad_alloc&) {
+             require(arena.used_bytes() == used, "failed allocation preserves position");
+         }
++        arena.deallocate(aligned, 64, 64);
+         arena.reset();
+         {
+             std::pmr::vector<std::uint64_t> values(&arena);
+@@ -610,6 +611,23 @@ int main() {
+         } catch (const std::bad_alloc&) {
+         }
+ 
++        memory::Arena exact_fit(7);
++        auto* const zero = exact_fit.allocate(0, 1);
++        try {
++            static_cast<void>(exact_fit.allocate(std::numeric_limits<std::size_t>::max(), 1));
++            require(false, "unrepresentable arena request must exhaust");
++        } catch (const std::bad_alloc&) {
++            require(exact_fit.used_bytes() == 1 && exact_fit.high_water_bytes() == 1,
++                    "zero-byte request occupies a byte and failed growth keeps both counters");
++        }
++        auto* const final_extent = exact_fit.allocate(6, 1);
++        require(exact_fit.used_bytes() == exact_fit.capacity_bytes(), "arena accepts exact remaining space");
++        exact_fit.deallocate(final_extent, 6, 1);
++        exact_fit.deallocate(zero, 0, 1);
++        exact_fit.reset();
++        require(exact_fit.used_bytes() == 0 && exact_fit.high_water_bytes() == 7,
++                "arena reset retains the exact-fit high water");
++
+         std::array<int, 65> values{};
+         const std::array<std::uint64_t, 2> validity{1, 1};
+         ColumnVector<int> vector{values, validity};
+diff --git a/tests/macos_sync_tests.cpp b/tests/macos_sync_tests.cpp
+index 0dfb6cd..ac7e7b7 100644
+--- a/tests/macos_sync_tests.cpp
++++ b/tests/macos_sync_tests.cpp
+@@ -4,6 +4,7 @@
+ // This target is one translation unit and links no ordinary Storage/Engine
+ // definitions. Preinclude every backend dependency before substituting only the
+ // two native sync calls; production binaries receive no hook or altered class.
++#include "allocation_failure.hpp"
+ #include "glifistore/error.hpp"
+ #include "platform/io_admission.hpp"
+ #include "platform/target.hpp"
+@@ -141,6 +142,21 @@ void full_request_contract(const std::filesystem::path& path) {
+     require(!failed && failed.error().code == glifistore::ErrorCode::io,
+             "a terminal error after interruption cannot become success or fallback");
+     verify_script(2, 0);
++
++    script = Script{interrupted_error};
++    const auto exhausted = [&] {
++        const glifistore::test::AllocationFailure failure;
++        return file.sync();
++    }();
++    require(!exhausted && exhausted.error().code == glifistore::ErrorCode::io &&
++                exhausted.error().message.empty(),
++            "terminal full sync retains its checked class without diagnostic storage");
++    verify_script(2, 0);
++
++    const std::array completed{Outcome{Request::full_sync, 0, EIO}};
++    script = Script{completed};
++    require(file.sync().has_value(), "diagnostic exhaustion preserves the live descriptor");
++    verify_script(1, 0);
+ }
+ 
+ /// Checks that directory sync failure remains a checked contextual I/O error.
+diff --git a/tests/page_tests.cpp b/tests/page_tests.cpp
+index 54cd4a0..9de6d90 100644
+--- a/tests/page_tests.cpp
++++ b/tests/page_tests.cpp
+@@ -158,6 +158,33 @@ void pager_admission_allocation_failure(const Scratch& scratch) {
+             "pager admission failures preserve the healthy map and stored contents");
+ }
+ 
++/// Keeps invalid geometry ahead of allocation of the selected bitmap.
++void pager_reopen_allocates_only_admitted_map(const Scratch& scratch) {
++    constexpr std::uint32_t page_bytes = 4096;
++    constexpr std::uint64_t pages = 65536;
++    constexpr std::size_t bitmap_bytes = pages / 8;
++    const auto path = scratch.path("pager-reopen-map-exhaustion");
++    {
++        const auto created = take(PageFile::open(path, page_bytes, pages));
++        require(created->page_count() == 0, "new bitmap is empty before reopen");
++    }
++    const auto reopen = [&](std::uint64_t expected_pages) {
++        const glifistore::test::AllocationFailure exhausted{
++            glifistore::test::AllocationLimits{.maximum_bytes = bitmap_bytes - 1}};
++        return PageFile::open(path, page_bytes, expected_pages);
++    };
++    const auto mismatch = reopen(pages - 1);
++    const auto exhausted = reopen(pages);
++    require(!mismatch && mismatch.error().code == ErrorCode::invalid_argument &&
++                mismatch.error().message == "requested page settings differ from file",
++            "reopen checks selected geometry before allocating its bitmap");
++    require(!exhausted && exhausted.error().code == ErrorCode::limit && exhausted.error().message.empty(),
++            "admitted ownership reports exhaustion if the selected bitmap cannot allocate");
++    const auto retried = take(PageFile::open(path, page_bytes, pages));
++    require(retried->max_pages() == pages && retried->page_count() == 0,
++            "both rejected reopens preserve the original allocation map");
++}
++
+ /// Checks that the selected geometry bounds the retained record area on reopen.
+ void pager_file_geometry_bounds(const Scratch& scratch) {
+     constexpr std::size_t data_offset = 32768;
+@@ -614,8 +641,8 @@ void corrupt_header_preserves_borrowed_buffer(const Scratch& scratch) {
+             "invalid header and poisoned rejection leave caller bytes untouched");
+ }
+ 
+-/// Confirms transfer failure poisons either read mode when its diagnostic cannot allocate.
+-void truncated_page_diagnostic_failure(const Scratch& scratch) {
++/// Keeps the first read error and later poison when neither diagnostic can allocate.
++void malformed_page_diagnostic_failure(const Scratch& scratch) {
+     using glifistore::test::AllocationFailure;
+ 
+     constexpr std::uint32_t page_bytes = 4096;
+@@ -624,36 +651,52 @@ void truncated_page_diagnostic_failure(const Scratch& scratch) {
+     constexpr std::size_t prefix_bytes = 13;
+     constexpr auto marker = std::byte{0x42};
+ 
+-    const auto reported_poison = [](const auto& result) {
+-        return !result && result.error().code == ErrorCode::indeterminate && result.error().message.empty();
++    const auto reported = [](const auto& result, ErrorCode code) {
++        return !result && result.error().code == code && result.error().message.empty();
+     };
+-    for (const bool owned : {false, true}) {
+-        for (const bool in_header : {false, true}) {
+-            const auto path = scratch.path(std::string("pager-failed-") + (owned ? "owned-" : "borrowed-") +
+-                                           (in_header ? "header" : "payload"));
+-            auto file = take(PageFile::open(path, page_bytes, 1));
+-            const auto id = take(file->allocate());
+-            std::filesystem::resize_file(path, record_start + (in_header ? 0 : header_bytes) + prefix_bytes);
+-            std::array<std::byte, page_bytes> destination;
+-            destination.fill(marker);
+-            const bool poisoned = [&] {
+-                const AllocationFailure exhausted{owned && !in_header ? std::size_t{1} : std::size_t{0}};
+-                const auto first = owned ? reported_poison(file->read(id))
+-                                         : reported_poison(file->read_into(id, destination));
+-                const auto next = file->read_into(0, destination);
+-                return first && reported_poison(next);
+-            }();
+-            require(poisoned, "a partial record read poisons both modes despite diagnostic exhaustion");
+-            const auto copied = !owned && !in_header ? prefix_bytes : 0;
+-            const auto output = std::span{destination};
+-            require(
+-                std::ranges::all_of(output.first(copied), [](auto byte) { return byte == std::byte{}; }) &&
+-                    std::ranges::all_of(output.subspan(copied), [](auto byte) { return byte == marker; }),
+-                "only the borrowed payload transfer can expose its partial prefix");
+-            file.reset();
+-            const auto reopened = PageFile::open(path, page_bytes, 1);
+-            require(!reopened && reopened.error().code == ErrorCode::corruption,
+-                    "reopen still checks the allocated record extent");
++    for (const bool truncated : {false, true}) {
++        for (const bool owned : {false, true}) {
++            for (const bool in_header : {false, true}) {
++                const auto path =
++                    scratch.path(std::string(truncated ? "pager-truncated-" : "pager-corrupt-") +
++                                 (owned ? "owned-" : "borrowed-") + (in_header ? "header" : "payload"));
++                auto file = take(PageFile::open(path, page_bytes, 1));
++                const auto id = take(file->allocate());
++                const auto fault_offset = record_start + (in_header ? 0 : header_bytes);
++                if (truncated) {
++                    std::filesystem::resize_file(path, fault_offset + prefix_bytes);
++                } else {
++                    std::fstream stream{path, std::ios::binary | std::ios::in | std::ios::out};
++                    stream.seekp(static_cast<std::streamoff>(fault_offset));
++                    stream.put('x');
++                    require(stream.good(), "write malformed bytes before the exhausted read");
++                }
++                std::array<std::byte, page_bytes> destination;
++                destination.fill(marker);
++                const bool preserved = [&] {
++                    const AllocationFailure exhausted{owned && !in_header ? std::size_t{1} : std::size_t{0}};
++                    const bool first =
++                        owned ? reported(file->read(id), ErrorCode::corruption)
++                              : reported(file->read_into(id, destination), ErrorCode::corruption);
++                    const auto next = file->read_into(0, destination);
++                    return first && reported(next, ErrorCode::indeterminate);
++                }();
++                require(preserved,
++                        "an exhausted corruption diagnostic preserves its code and poisons later reads");
++                auto expected = std::array<std::byte, page_bytes>{};
++                const auto copied = !owned && !in_header ? (truncated ? prefix_bytes : page_bytes) : 0;
++                if (copied != 0 && !truncated) {
++                    expected.front() = std::byte{'x'};
++                }
++                std::ranges::fill(std::span{expected}.subspan(copied), marker);
++                require(destination == expected, "only the borrowed payload read exposes unverified bytes");
++                file.reset();
++                if (truncated) {
++                    const auto reopened = PageFile::open(path, page_bytes, 1);
++                    require(!reopened && reopened.error().code == ErrorCode::corruption,
++                            "reopen still checks the allocated record extent");
++                }
++            }
+         }
+     }
+ 
+@@ -959,6 +1002,7 @@ int main() {
+         const Scratch scratch;
+         pager_sizes_allocation_and_reopen(scratch);
+         pager_admission_allocation_failure(scratch);
++        pager_reopen_allocates_only_admitted_map(scratch);
+         pager_file_geometry_bounds(scratch);
+         pager_bitmap_selection_and_wire(scratch);
+         pager_fragmented_free_groups(scratch);
+@@ -968,7 +1012,7 @@ int main() {
+         pool_diagnostic_allocation_failure(scratch);
+         corrupt_staged_read_preserves_disk_victim(scratch);
+         corrupt_header_preserves_borrowed_buffer(scratch);
+-        truncated_page_diagnostic_failure(scratch);
++        malformed_page_diagnostic_failure(scratch);
+         corrupt_page_and_metadata_fail_closed(scratch);
+         index_leaf_golden_and_corruption();
+         index_leaf_ordered_mutations();
+diff --git a/tests/scalar_tests.cpp b/tests/scalar_tests.cpp
+index eb22955..0cdb84d 100644
+--- a/tests/scalar_tests.cpp
++++ b/tests/scalar_tests.cpp
+@@ -371,12 +371,27 @@ void structured_predicates() {
+                 exists(R"({"a.b":{"😀":[3,4]},"late":tru})") == Value{false} &&
+                 exists(R"({"A.b":{"😀":[1,null]}})") == Value{false},
+             "decoded member identity is case-sensitive and late malformed input invalidates a match");
++    require(exists(R"({"a.b":{"😀":[1]},"a\u002eb":{"😀":[3,null]}})") == Value{true} &&
++                exists(R"({"a.b":{"😀":[3,4]},"\uDC00":1})") == Value{false},
++            "duplicate keys retain pending selection and a resolved path still validates later keys");
++    const auto indexed = [&](std::string_view document) {
++        return take(database.execute("SELECT JSON_EXISTS(?, 'strict $[0].hit') FROM sample", document))
++            .rows.at(0)
++            .values.at(0);
++    };
++    require(indexed(R"([{}, {"hit":0}])") == Value{false} && indexed(R"([{"hit":0}, {}])") == Value{true} &&
++                indexed(R"([{"hit":0}, {"k":tru}])") == Value{false},
++            "the exact selected index and suffix validation remain independent");
+     constexpr std::string_view nested_sql = "SELECT ? IS JSON FROM sample";
+     const auto nested = [](std::size_t depth) { return std::string(depth, '[') + std::string(depth, ']'); };
+     require(valid(nested(64)) == Value{true}, "maximum JSON nesting is admitted");
+     const auto depth_limit = database.execute(nested_sql, nested(65));
+     require(!depth_limit && depth_limit.error().code == ErrorCode::limit,
+             "JSON nesting overflow returns limit");
++    const auto late_limit = database.execute(R"(SELECT JSON_EXISTS(?, 'strict $.hit') FROM sample)",
++                                             std::string(R"({"hit":true,"late":)") + nested(64) + '}');
++    require(!late_limit && late_limit.error().code == ErrorCode::limit,
++            "JSON nesting overflow still returns limit after selecting a value");
+     require(!database.query(
+                 "SELECT JSON_EXISTS(doc,'strict $[9999999999999999999999]') FROM sample WHERE FALSE") &&
+                 !database.query("SELECT JSON_EXISTS(doc,'strict $.') FROM sample WHERE FALSE") &&
+diff --git a/tests/vfs_tests.cpp b/tests/vfs_tests.cpp
+index 7135657..48bbb7b 100644
+--- a/tests/vfs_tests.cpp
++++ b/tests/vfs_tests.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: 2026 GlifiStore contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
++#include "allocation_failure.hpp"
+ #include "platform/target.hpp"
+ #include "scratch_directory.hpp"
+ #include "vfs/native_file.hpp"
+@@ -195,6 +196,36 @@ void failed_open(const std::filesystem::path& root) {
+     require(!synced && synced.error().code == ErrorCode::io, "missing directory cannot report sync success");
+ }
+ 
++/// Keeps admission and incomplete-read outcomes when diagnostic storage is exhausted.
++void exhausted_native_diagnostics(const std::filesystem::path& path) {
++    const auto under_exhaustion = [](const auto& operation) {
++        const glifistore::test::AllocationFailure exhausted;
++        return operation();
++    };
++    NativeFile file;
++    constexpr std::array bytes{std::byte{0x2a}};
++    constexpr std::array canary{std::byte{0x19}, std::byte{0x19}};
++    auto output = canary;
++    const auto closed = under_exhaustion([&] { return file.read(0, output); });
++    require(!closed && closed.error().code == ErrorCode::closed && closed.error().message.empty() &&
++                output == canary,
++            "exhausted closed diagnostic preserves the destination and checked class");
++
++    require(take(file.open(path)), "create diagnostic exhaustion fixture");
++    success(file.write(0, bytes));
++    constexpr auto maximum = platform::NativeFileBackend::maximum_offset();
++    const auto limited = under_exhaustion([&] { return file.read(maximum, output); });
++    require(!limited && limited.error().code == ErrorCode::limit && limited.error().message.empty() &&
++                output == canary,
++            "exhausted range diagnostic preserves the destination and checked class");
++
++    const auto truncated = under_exhaustion([&] { return file.read(0, output); });
++    require(!truncated && truncated.error().code == ErrorCode::corruption &&
++                truncated.error().message.empty() && output[0] == bytes[0] && output[1] == canary[1],
++            "exhausted EOF diagnostic preserves the transferred prefix and checked class");
++    require(take(file.size()) == bytes.size(), "diagnostic exhaustion preserves the open file owner");
++}
++
+ /// Checks that repeated open preserves the original owner instead of replacing its handle.
+ void admission_and_owner_preservation(const std::filesystem::path& root) {
+     std::array<std::byte, 2> canary{std::byte{0xa1}, std::byte{0xb2}};
+@@ -390,6 +421,7 @@ int main() {
+         transfers_and_resize(scratch.path() / "transfers.dat");
+         positional_write_slices(scratch.path() / "vector.dat");
+         failed_open(scratch.path());
++        exhausted_native_diagnostics(scratch.path() / "diagnostic-exhaustion.dat");
+         admission_and_owner_preservation(scratch.path());
+         existing_regular_file_admission(scratch.path());
+ #ifdef GLIFISTORE_VFS_FAULT_TESTING
+diff --git a/tools/cpp23_policy/main.cpp b/tools/cpp23_policy/main.cpp
+index 084b1b7..8eb31f5 100644
+--- a/tools/cpp23_policy/main.cpp
++++ b/tools/cpp23_policy/main.cpp
+@@ -562,6 +562,9 @@ bool native_header(std::string_view header) {
+     if (std::ranges::find(names, name) != names.end() || name.ends_with("intrin.h")) {
+         return true;
+     }
++    if (slash == std::string_view::npos) {
++        return false;
++    }
+     constexpr std::array prefixes{std::string_view{"sys/"},        std::string_view{"mach/"},
+                                   std::string_view{"mach-o/"},     std::string_view{"linux/"},
+                                   std::string_view{"asm/"},        std::string_view{"asm-generic/"},
+@@ -569,10 +572,14 @@ bool native_header(std::string_view header) {
+                                   std::string_view{"os/"},         std::string_view{"corefoundation/"},
+                                   std::string_view{"foundation/"}, std::string_view{"security/"},
+                                   std::string_view{"metal/"}};
+-    for (const auto prefix : prefixes) {
+-        if (header.starts_with(prefix) || header.find('/' + std::string(prefix)) != std::string_view::npos) {
++    auto directories = header.substr(0, slash + 1);
++    while (!directories.empty()) {
++        // Every remaining directory suffix ends in a slash.
++        const auto width = directories.find('/') + 1;
++        if (std::ranges::find(prefixes, directories.substr(0, width)) != prefixes.end()) {
+             return true;
+         }
++        directories.remove_prefix(width);
+     }
+     return false;
+ }
+@@ -1068,6 +1075,8 @@ void self_test() {
+         #include <new>
+         #include <span>
+         #include "core/portable.hpp"
++        #include "core/subsys/foundation_types.hpp"
++        #include "core/sys"
+         // #include <windows.h>; _WIN32; pread(fd, bytes, count, offset);
+         /* __APPLE__ mmap(ptr); */
+         constexpr auto text = "#include <sys/mman.h> __AVX2__ WriteFile(handle)";
+@@ -1106,6 +1115,8 @@ void self_test() {
+         std::string_view{"#include <pmmintrin.h>"},
+         std::string_view{"#include <xmmintrin.h>"},
+         std::string_view{"#include <../include/sys/mman.h>"},
++        std::string_view{"#include <dir/../include/./sys/types.h>"},
++        std::string_view{"#include <subsys/include/sys/types.h>"},
+         std::string_view{"# /**/ include /**/ <unistd.h> /* trailing comment */"},
+         std::string_view{"#include \"platform/native_file.hpp\""},
+         std::string_view{"#include \"platform/detail/../darwin_file.hpp\""},

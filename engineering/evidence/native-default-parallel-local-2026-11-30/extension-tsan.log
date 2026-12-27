@@ -1,0 +1,32 @@
+Test project /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-parallel-extension.n392y3DD/build
+    Start 50: native_format
+1/9 Test #50: native_format ....................   Passed    1.39 sec
+    Start  1: darwin_scheduling
+2/9 Test  #1: darwin_scheduling ................   Passed    2.41 sec
+    Start 12: engine
+3/9 Test #12: engine ...........................   Passed   11.95 sec
+    Start 13: catalog
+4/9 Test #13: catalog ..........................   Passed    1.63 sec
+    Start 14: concurrency
+5/9 Test #14: concurrency ......................   Passed    0.42 sec
+    Start 15: publication
+6/9 Test #15: publication ......................   Passed    0.47 sec
+    Start 16: parallel
+7/9 Test #16: parallel .........................   Passed    3.31 sec
+    Start 35: parallel_snapshot_pages
+8/9 Test #35: parallel_snapshot_pages ..........   Passed    4.77 sec
+    Start 39: concurrent_writer
+9/9 Test #39: concurrent_writer ................   Passed    2.51 sec
+
+100% tests passed out of 9
+
+Label Time Summary:
+concurrency    =  27.48 sec*proc (8 tests)
+fault          =   4.77 sec*proc (1 test)
+integration    =   2.51 sec*proc (1 test)
+quick          =  24.09 sec*proc (8 tests)
+storage        =   4.77 sec*proc (1 test)
+tooling        =   3.80 sec*proc (2 tests)
+unit           =   1.63 sec*proc (1 test)
+
+Total Test time (real) =  28.87 sec

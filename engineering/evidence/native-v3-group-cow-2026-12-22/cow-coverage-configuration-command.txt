@@ -1,0 +1,8 @@
+cd /Users/gpicchiarelli/Documents/GlifiStore
+scratch=/private/var/tmp/glifistore-cow-next.YoW7c0
+export CLANG_FORMAT="$PWD/.tools/venv/bin/clang-format"
+cmake --fresh --preset coverage -G Ninja -B "$scratch/prior-build" -DCMAKE_CXX_COMPILER=/usr/bin/c++ -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$scratch/prior-build" --parallel 2 --target all glifistore_reference_scale
+# After final test-only routing freeze:
+cmake --build "$scratch/prior-build" --parallel 2 --target all glifistore_reference_scale
+cmake -DBUILD_DIR="$scratch/prior-build" -P scripts/coverage.cmake

@@ -1,0 +1,5 @@
+{"accepted": 355, "matched_profiles": 25, "offline_validation": "verified", "summary_rows_verified": 3386}
+{"accepted": {"cow-bulk": 75, "group": 240}, "offline_validation": "verified"}
+60 incremental column-group observations independently validated
+200 compound observations and complete independently recomputed summary verified
+6 actual requested-write and synchronization profiles independently validated

@@ -1,0 +1,27 @@
+Integrated tools and profiles
+
+CMake with Ninja, native Apple Clang 21.0.0, macOS SDK 27.2, Apple M4 arm64.
+Pinned native layout check uses clang-format 21.1.8. Fatal sanitizer runs use
+ASAN_OPTIONS=halt_on_error=1 and UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1.
+The integration Debug build uses GLIFISTORE_SANITIZERS=ON,
+GLIFISTORE_SQLITE_REFERENCE=ON, GLIFISTORE_SQLITE_COMPARISON=ON,
+GLIFISTORE_EXPERIMENTAL_METAL=ON, MTL_DEBUG_LAYER=1 and BUILD_TESTING=ON.
+Run all tests through CTest and scripts/verify-install.cmake against that build.
+The TSan build uses GLIFISTORE_THREAD_SANITIZER=ON in a separate configuration,
+with the other sanitizer and optional backends off. Build glifistore_race_checks
+and run ctest -L '^concurrency$' with TSAN_OPTIONS=halt_on_error=1.
+
+Extended verification uses the frozen source archive and patch in this record.
+Set CLANG_FORMAT to the pinned binary and set GLIFISTORE_TEST_DIRECTORY to an
+existing private scratch directory. Reuse an isolated Ninja build across
+profiles. For analysis set GLIFISTORE_STATIC_ANALYSIS=ON and build
+`glifistore_static_checks` with Homebrew clang-tidy 23.1.5. For coverage set
+GLIFISTORE_COVERAGE=ON, disable other instrumentation, build all targets,
+then run scripts/coverage.cmake with the build directory. Use matching Apple
+llvm-cov and the executable-specific profiles for the transition review.
+
+For bounded fuzzing use Homebrew clang++ 23.1.5 and GLIFISTORE_FUZZING=ON,
+GLIFISTORE_SANITIZERS=ON, BUILD_TESTING=ON. Build glifistore_fuzz_checks.
+Run sql_frontend, catalog_decoder and snapshot_file harnesses with private
+copies of the committed corpora and separate artifact directories. Each uses
+-seed=475344 -runs=10000 -max_len=4096 -max_total_time=20 -timeout=2 -rss_limit_mb=512.

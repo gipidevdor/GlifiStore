@@ -1,0 +1,806 @@
+diff --git a/src/catalog/catalog_validation.cpp b/src/catalog/catalog_validation.cpp
+index 98008b7..956344a 100644
+--- a/src/catalog/catalog_validation.cpp
++++ b/src/catalog/catalog_validation.cpp
+@@ -321,8 +321,8 @@ struct MemoryKeyValidation {
+             if (base_rows > kMaxRows || table.delta.size() > kMaxRows - base_rows ||
+                 (table.base &&
+                  (table.base->columns.size() != table.columns.size() || table.storage == StorageMode::row ||
+-                  (!table.base->dense_bigints.empty() &&
+-                   table.base->dense_bigints.size() != table.columns.size())))) {
++                  (table.base->bigint_column_slots() != 0 &&
++                   table.base->bigint_column_slots() != table.columns.size())))) {
+                 fail("invalid column segment dimensions");
+             }
+             account_cells(base_rows + table.delta.size(), table.columns.size(), total_cells,
+@@ -351,7 +351,7 @@ struct MemoryKeyValidation {
+                     const auto& column = table.base->columns[column_index];
+                     const auto& descriptor = table.columns[column_index];
+                     const bool key_column = primary == column_index;
+-                    if (!table.base->dense_bigints.empty()) {
++                    if (table.base->bigint_column_slots() != 0) {
+                         const auto dense = table.base->bigint_cells(column_index);
+                         // Keep the checked boxed key route for boxed in-memory keys.
+                         if (ColumnSegment::stores_dense_bigints(descriptor) &&
+diff --git a/src/catalog/paged_catalog_reader.cpp b/src/catalog/paged_catalog_reader.cpp
+index 0158767..8813c87 100644
+--- a/src/catalog/paged_catalog_reader.cpp
++++ b/src/catalog/paged_catalog_reader.cpp
+@@ -6,6 +6,7 @@
+ #include "catalog/catalog_validation.hpp"
+ #include "catalog/paged_catalog_identity.hpp"
+ #include "core/state.hpp"
++#include "glifistore/core/codec.hpp"
+ #include "storage/paged/catalog_tree.hpp"
+ #include "storage/paged/file.hpp"
+ #include "storage/paged/overflow.hpp"
+@@ -15,6 +16,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <bit>
+ #include <compare>
+ #include <memory>
+ #include <new>
+@@ -139,10 +141,10 @@ class CatalogRecovery {
+                 const auto rows = std::min({kMaxTileRows, kMaxTileCells / width, segment_->row_count});
+                 native_tile_.resize(rows * width);
+             }
+-            if (!segment_->dense_bigints.empty()) {
++            if (segment_->bigint_column_slots() != 0) {
+                 for (std::size_t column = 0; column < schema.columns.size(); ++column) {
+                     if (ColumnSegment::stores_dense_bigints(schema.columns[column])) {
+-                        segment_->dense_bigints[column].reserve(segment_->row_count);
++                        segment_->build_bigint_column(column).reserve(segment_->row_count);
+                     }
+                 }
+             }
+@@ -234,21 +236,42 @@ class CatalogRecovery {
+         if (*order != 0) {
+             return corrupt("paged primary key does not resolve to its live row");
+         }
++        observe_key_rank(*ordinal);
++        return {};
++    }
++
++    /// Compare a checked signed key without boxing either side of the row witness.
++    [[nodiscard]] Result<void> add_bigint_key(std::size_t column, std::uint64_t id, std::int64_t key) {
++        const auto ordinal = table_->row_ids.ordinal_of(id);
++        if (!ordinal) {
++            return corrupt("paged primary key does not name a live row");
++        }
++        const auto base_count = table_->base ? table_->base->row_count : 0;
++        const auto cell = *ordinal < base_count ? table_->base->bigint_cell_at(*ordinal, column)
++                                                : table_->delta.bigint_cell_at(*ordinal - base_count, column);
++        if (cell != key) {
++            return corrupt("paged primary key does not resolve to its live row");
++        }
++        observe_key_rank(*ordinal);
++        return {};
++    }
++
++    /// Retain the proven key order, allocating a permutation only after an inversion.
++    void observe_key_rank(std::size_t ordinal) {
+         if (!table_->base) {
+-            if (!order_ && *ordinal != key_count_) {
++            if (!order_ && ordinal != key_count_) {
+                 order_ = std::make_shared<std::vector<std::uint32_t>>();
+                 order_->reserve(row_count_);
+                 order_->resize(key_count_);
+                 std::iota(order_->begin(), order_->end(), std::uint32_t{0});
+             }
+             if (order_) {
+-                order_->push_back(static_cast<std::uint32_t>(*ordinal));
++                order_->push_back(static_cast<std::uint32_t>(ordinal));
+             }
+         } else if (table_->delta.empty()) {
+-            ordered_base_key_ &= *ordinal == key_count_;
++            ordered_base_key_ &= ordinal == key_count_;
+         }
+         ++key_count_;
+-        return {};
+     }
+ 
+     void finish_index(std::size_t column) {
+@@ -309,7 +332,7 @@ class CatalogRecovery {
+     /// Write one checked encounter-order tile per column and fold the newly written cells.
+     void flush_native_tile(std::size_t width) {
+         for (std::size_t column = 0; column < width; ++column) {
+-            auto& target = segment_->dense_bigints[column];
++            auto& target = segment_->build_bigint_column(column);
+             const auto offset = target.size();
+             target.resize(offset + pending_rows_);
+             const auto output = std::span{target}.subspan(offset);
+@@ -333,7 +356,7 @@ class CatalogRecovery {
+         for (std::size_t column = 0; column < cells.size(); ++column) {
+             const auto& descriptor = table_->columns[column];
+             if (ColumnSegment::stores_dense_bigints(descriptor)) {
+-                segment_->dense_bigints[column].push_back(std::get<std::int64_t>(cells[column]));
++                segment_->build_bigint_column(column).push_back(std::get<std::int64_t>(cells[column]));
+             } else {
+                 if (auto* bounds = segment_->build_bounds(column, descriptor.type)) {
+                     bounds->include(cells[column]);
+@@ -602,6 +625,10 @@ TableScan::check_index_node(const paged::PrimaryIndexView& node,
+             return corrupt("paged primary index crosses its upper fence");
+         }
+     }
++    // The checked node admits external slots only for TEXT.
++    if (index_binding_.key_type != SqlType::text) {
++        return {};
++    }
+     for (std::size_t position = 0; position < node.size(); ++position) {
+         const auto key = node.key(position);
+         if (key.external) {
+@@ -639,7 +666,17 @@ TableScan::check_index_node(const paged::PrimaryIndexView& node,
+         if (node->size() > counts_.live_rows - counts_.primary_keys) {
+             return corrupt("paged primary index has extra entries");
+         }
+-        if (recovery_) {
++        if (recovery_ && index_binding_.key_type == SqlType::bigint) {
++            for (std::size_t slot = 0; slot < node->size(); ++slot) {
++                // The node opener has checked exactly eight inline bytes for every BIGINT key.
++                const auto bytes = node->key(slot).inline_bytes.first<sizeof(std::uint64_t)>();
++                const auto key = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(bytes));
++                if (auto admitted = recovery_->add_bigint_key(*key_column_, *node->row_id(slot), key);
++                    !admitted) {
++                    return admitted;
++                }
++            }
++        } else if (recovery_) {
+             for (std::size_t slot = 0; slot < node->size(); ++slot) {
+                 const auto key =
+                     paged::read_primary_index_key(node->key(slot), identity_, index_binding_, read_);
+diff --git a/src/catalog/paged_catalog_writer.cpp b/src/catalog/paged_catalog_writer.cpp
+index 1cf81e5..0f4cc51 100644
+--- a/src/catalog/paged_catalog_writer.cpp
++++ b/src/catalog/paged_catalog_writer.cpp
+@@ -17,6 +17,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <concepts>
+ #include <cstddef>
+ #include <cstdint>
+ #include <functional>
+@@ -150,31 +151,15 @@ template <typename Item, typename Measure>
+     return count;
+ }
+ 
+-/// Packs bounded leaf groups and promotes their separators bottom-up.
+-template <typename Entry, typename Child, typename MeasureLeaf, typename MeasureBranch, typename EncodeLeaf,
+-          typename EncodeBranch, typename First, typename Promote>
+-[[nodiscard]] Result<paged::PageRef>
+-write_tree(CatalogWriter& writer, std::span<const Entry> leaves, std::size_t header, std::uint8_t max_height,
+-           MeasureLeaf&& measure_leaf, MeasureBranch&& measure_branch, EncodeLeaf&& encode_leaf,
+-           EncodeBranch&& encode_branch, First&& first, Promote&& promote) {
+-    if (leaves.empty()) {
+-        return paged::PageRef{};
+-    }
+-    const auto available = paged::kPagePayloadBytes - header;
+-    std::vector<Child> level;
+-    while (!leaves.empty()) {
+-        const auto count = group_size(leaves, available, 1, measure_leaf);
+-        if (!count) {
+-            return std::unexpected(count.error());
+-        }
+-        const auto page =
+-            writer.append([&](paged::PageRef ref) { return encode_leaf(ref, leaves.first(*count)); });
+-        if (!page) {
+-            return page;
+-        }
+-        level.push_back(first(leaves.front(), *page));
+-        leaves = leaves.subspan(*count);
+-    }
++/// Promote the same ordered leaf minima through successive bounded parent levels.
++template <typename Child, typename MeasureBranch, typename EncodeBranch, typename Promote>
++    requires std::invocable<MeasureBranch&, const Child&> &&
++             std::invocable<EncodeBranch&, paged::PageRef, std::uint8_t, std::span<const Child>> &&
++             std::invocable<Promote&, const Child&, paged::PageRef>
++[[nodiscard]] Result<paged::PageRef> write_branches(CatalogWriter& writer, std::vector<Child> level,
++                                                    std::size_t available, std::uint8_t max_height,
++                                                    MeasureBranch&& measure_branch,
++                                                    EncodeBranch&& encode_branch, Promote&& promote) {
+     std::vector<Child> upper;
+     for (std::uint8_t height = 1; level.size() > 1; ++height) {
+         if (height > max_height) {
+@@ -197,7 +182,33 @@ write_tree(CatalogWriter& writer, std::span<const Entry> leaves, std::size_t hea
+         }
+         level.swap(upper);
+     }
+-    return level.front().page;
++    return level.empty() ? paged::PageRef{} : level.front().page;
++}
++
++/// Pack bounded leaf groups and pass their separators to the shared branch builder.
++template <typename Entry, typename Child, typename MeasureLeaf, typename MeasureBranch, typename EncodeLeaf,
++          typename EncodeBranch, typename First, typename Promote>
++[[nodiscard]] Result<paged::PageRef>
++write_tree(CatalogWriter& writer, std::span<const Entry> leaves, std::size_t header, std::uint8_t max_height,
++           MeasureLeaf&& measure_leaf, MeasureBranch&& measure_branch, EncodeLeaf&& encode_leaf,
++           EncodeBranch&& encode_branch, First&& first, Promote&& promote) {
++    const auto available = paged::kPagePayloadBytes - header;
++    std::vector<Child> level;
++    while (!leaves.empty()) {
++        const auto count = group_size(leaves, available, 1, measure_leaf);
++        if (!count) {
++            return std::unexpected(count.error());
++        }
++        const auto page =
++            writer.append([&](paged::PageRef ref) { return encode_leaf(ref, leaves.first(*count)); });
++        if (!page) {
++            return page;
++        }
++        level.push_back(first(leaves.front(), *page));
++        leaves = leaves.subspan(*count);
++    }
++    return write_branches(writer, std::move(level), available, max_height, measure_branch, encode_branch,
++                          promote);
+ }
+ 
+ /// Writes schema chunks backward so each page can name its successor.
+@@ -319,20 +330,80 @@ class SourceRows {
+     std::vector<Value> native_keys_;
+ };
+ 
+-/// Builds the staged row-directory tree from ordered row locations.
++/// A checked interval of consecutive record pages, each with the same slot count.
++struct RowPageRun {
++    std::uint64_t first_page;
++    std::uint32_t pages;
++    std::uint16_t slots;
++};
++
++static_assert(sizeof(RowPageRun) <= 16);
++static_assert(kMaxRows <= std::numeric_limits<std::uint32_t>::max());
++
++class TableRowIds {
++  public:
++    explicit TableRowIds(const SqlRowIds& owner) noexcept : owner_(owner) {}
++
++    /// The caller traverses the same admitted immutable table from ordinal zero.
++    [[nodiscard]] std::uint64_t next() noexcept {
++        const auto row = ordinal_++;
++        return owner_.active() ? owner_.id_at_increasing(row, run_) : row + 1;
++    }
++
++  private:
++    const SqlRowIds& owner_;
++    std::size_t ordinal_{};
++    std::size_t run_{};
++};
++
++/// Reconstruct only one directory leaf at a time from the emitted record pages.
+ [[nodiscard]] Result<paged::PageRef> write_row_directory(CatalogWriter& writer, std::uint64_t table,
+-                                                         std::span<const paged::RowDirectoryEntry> entries) {
+-    return write_tree<paged::RowDirectoryEntry, paged::RowDirectoryChild>(
+-        writer, entries, paged::kRowDirectoryHeaderBytes, paged::kMaxRowDirectoryHeight,
+-        [](const auto&) -> Result<std::size_t> { return paged::kRowDirectoryLeafEntryBytes; },
++                                                         std::span<const RowPageRun> runs,
++                                                         const SqlRowIds& identities) {
++    if (runs.empty()) {
++        return paged::PageRef{};
++    }
++    std::array<paged::RowDirectoryEntry, paged::kMaxRowDirectoryLeafEntries> entries;
++    std::vector<paged::RowDirectoryChild> level;
++    std::size_t count = 0;
++    const auto flush = [&]() -> Result<void> {
++        const auto page = writer.append([&](paged::PageRef ref) {
++            return paged::encode_row_directory_leaf(ref, writer.identity, table,
++                                                    std::span(entries).first(count));
++        });
++        if (!page) {
++            return std::unexpected(page.error());
++        }
++        level.push_back({entries.front().row_id, *page});
++        count = 0;
++        return {};
++    };
++    TableRowIds rows(identities);
++    for (const auto& run : runs) {
++        for (std::uint32_t offset = 0; offset < run.pages; ++offset) {
++            const paged::PageRef page{run.first_page + offset, writer.generation};
++            for (std::uint16_t slot = 1; slot <= run.slots; ++slot) {
++                entries[count++] = {rows.next(), writer.generation, paged::RowRecordLocation{page, slot}};
++                if (count == entries.size()) {
++                    if (auto leaf = flush(); !leaf) {
++                        return std::unexpected(std::move(leaf.error()));
++                    }
++                }
++            }
++        }
++    }
++    if (count != 0) {
++        if (auto leaf = flush(); !leaf) {
++            return std::unexpected(std::move(leaf.error()));
++        }
++    }
++    return write_branches(
++        writer, std::move(level), paged::kPagePayloadBytes - paged::kRowDirectoryHeaderBytes,
++        paged::kMaxRowDirectoryHeight,
+         [](const auto&) -> Result<std::size_t> { return paged::kRowDirectoryBranchEntryBytes; },
+-        [&](auto ref, auto group) {
+-            return paged::encode_row_directory_leaf(ref, writer.identity, table, group);
+-        },
+         [&](auto ref, auto height, auto group) {
+             return paged::encode_row_directory_branch(ref, writer.identity, table, height, group);
+         },
+-        [](const auto& entry, auto page) { return paged::RowDirectoryChild{entry.row_id, page}; },
+         [](const auto& child, auto page) { return paged::RowDirectoryChild{child.minimum, page}; });
+ }
+ 
+@@ -402,11 +473,8 @@ class SourceRows {
+ 
+ class PackedRows {
+   public:
+-    /// Binds the page writer and reserves one locator per expected row.
+-    PackedRows(CatalogWriter& writer, paged::SchemaOwner owner, std::size_t count)
+-        : writer_(writer), owner_(owner) {
+-        placements.reserve(count);
+-    }
++    /// Bind one bounded table to its private page writer.
++    PackedRows(CatalogWriter& writer, paged::SchemaOwner owner) noexcept : writer_(writer), owner_(owner) {}
+ 
+     /// Flushes the current page when the next encoded row cannot fit.
+     [[nodiscard]] Result<void> add(std::uint64_t row, std::vector<std::byte> bytes) {
+@@ -421,7 +489,7 @@ class PackedRows {
+         return {};
+     }
+ 
+-    /// Writes pending records and assigns their row directory slots.
++    /// Write pending records, then record the checked physical page and slot count.
+     [[nodiscard]] Result<void> flush() {
+         if (pending_.empty()) {
+             return {};
+@@ -438,9 +506,13 @@ class PackedRows {
+         if (!page) {
+             return std::unexpected(page.error());
+         }
+-        std::uint16_t slot = 0;
+-        for (const auto& record : records_) {
+-            placements.push_back({record.row_id, record.version, paged::RowRecordLocation{*page, ++slot}});
++        const auto slots = static_cast<std::uint16_t>(records_.size());
++        if (!runs_.empty() && runs_.back().slots == slots &&
++            page->id - runs_.back().first_page == runs_.back().pages) {
++            // A run cannot contain more pages than the admitted number of records.
++            ++runs_.back().pages;
++        } else {
++            runs_.push_back({page->id, 1, slots});
+         }
+         records_.clear();
+         pending_.clear();
+@@ -448,12 +520,15 @@ class PackedRows {
+         return {};
+     }
+ 
+-    std::vector<paged::RowDirectoryEntry> placements;
++    [[nodiscard]] std::span<const RowPageRun> runs() const noexcept {
++        return runs_;
++    }
+ 
+   private:
+     CatalogWriter& writer_;
+     paged::SchemaOwner owner_;
+     std::size_t used_ = paged::kRowPageHeaderBytes;
++    std::vector<RowPageRun> runs_;
+     std::vector<std::pair<std::uint64_t, std::vector<std::byte>>> pending_;
+     std::vector<paged::RowRecordImage> records_;
+ };
+@@ -553,17 +628,17 @@ class PackedRows {
+         (previous && high_water < previous->row_id_high_water)) {
+         return paged::page_error(ErrorCode::invalid_argument, "paged row identity owner differs");
+     }
+-    PackedRows packed(writer, owner, rows.size());
++    PackedRows packed(writer, owner);
+     std::vector<paged::PrimaryIndexEntry> keys;
+     if (primary != table.columns.end()) {
+         keys.reserve(rows.size());
+         rows.reserve_keys(primary_column);
+     }
+     std::vector<paged::RowValueOverflow> refs;
+-    std::size_t next_run = 0;
++    TableRowIds identities(table.row_ids);
+     std::uint64_t previous_row = 0;
+     for (std::size_t position = 0; position < rows.size(); ++position) {
+-        const auto row_id = durable_ids ? table.row_ids.id_at_increasing(position, next_run) : position + 1;
++        const auto row_id = identities.next();
+         if (row_id <= previous_row || row_id > high_water) {
+             return paged::page_error(ErrorCode::invalid_argument, "paged row identities are not ordered");
+         }
+@@ -596,7 +671,7 @@ class PackedRows {
+     if (auto flushed = packed.flush(); !flushed) {
+         return std::unexpected(std::move(flushed.error()));
+     }
+-    const auto directory = write_row_directory(writer, table_id, packed.placements);
++    const auto directory = write_row_directory(writer, table_id, packed.runs(), table.row_ids);
+     if (!directory) {
+         return std::unexpected(directory.error());
+     }
+@@ -997,10 +1072,20 @@ reserve_sparse_tail(std::span<paged::PageRef> destinations, const paged::Anchor&
+ /// Inline records carry no page references and can be compared byte for byte.
+ [[nodiscard]] Result<std::optional<std::vector<std::byte>>> encode_inline_point_row(const Table& table,
+                                                                                     std::size_t ordinal) {
++    const auto encode_integers = [](std::span<const std::int64_t> cells) {
++        return paged::encode_inline_bigint_row(cells).transform(
++            [](auto&& bytes) { return std::optional{std::move(bytes)}; });
++    };
++    if (table.base) {
++        std::array<std::int64_t, kMaxPagedPrimaryPointColumns> integers;
++        const auto cells = std::span(integers).first(table.columns.size());
++        for (std::size_t column = 0; column < cells.size(); ++column) {
++            cells[column] = table.base->bigint_cell_at(ordinal, column);
++        }
++        return encode_integers(cells);
++    }
+     if (table.delta.stores_bigints()) {
+-        return paged::encode_inline_bigint_row(table.delta.bigints_at(ordinal)).transform([](auto&& bytes) {
+-            return std::optional{std::move(bytes)};
+-        });
++        return encode_integers(table.delta.bigints_at(ordinal));
+     }
+     const auto row = table.delta[ordinal];
+     if (std::ranges::any_of(row, [](const Value& value) {
+@@ -1043,7 +1128,7 @@ plan_catalog_primary_erase(paged::File& file, std::string_view table, std::int64
+     }
+     PagedPrimaryReadWitness existing{};
+     {
+-        auto row = read_paged_primary_row(file, table, Value{key}, {}, &existing);
++        auto row = read_paged_primary_row(file, table, Value{key}, kSqlMutationPointReadLimits, &existing);
+         if (!row) {
+             return std::unexpected(std::move(row.error()));
+         }
+@@ -1119,25 +1204,57 @@ plan_catalog_primary_erase(paged::File& file, std::string_view table, std::int64
+ Result<std::optional<PagedCatalogCommitPlan>>
+ plan_catalog_primary_update(paged::File& file, std::string_view table, const Table& before,
+                             const Table& after, std::size_t ordinal) try {
+-    if (before.base || after.base || !before.memory_primary_key ||
++    const bool consolidated = static_cast<bool>(before.base);
++    if (consolidated != static_cast<bool>(after.base) ||
+         before.columns.size() > kMaxPagedPrimaryPointColumns) {
+         return std::nullopt;
+     }
+-    const auto column = before.memory_primary_key->column;
+-    if (column >= before.columns.size() || before.columns[column].type != SqlType::bigint ||
+-        !before.columns[column].primary_key) {
++    if (consolidated && (!before.delta.empty() || !after.delta.empty() ||
++                         !std::ranges::all_of(before.columns, ColumnSegment::stores_dense_bigints))) {
++        return std::nullopt;
++    }
++    std::optional<std::size_t> key_column;
++    if (consolidated) {
++        key_column = before.base->ordered_bigint_primary;
++    } else if (before.memory_primary_key) {
++        key_column = before.memory_primary_key->column;
++    }
++    if (!key_column || *key_column >= before.columns.size() ||
++        before.columns[*key_column].type != SqlType::bigint || !before.columns[*key_column].primary_key) {
+         return std::nullopt;
+     }
+-    if (!before.row_ids.active() || !after.row_ids.active() || ordinal >= before.delta.size() ||
+-        before.delta.size() != after.delta.size() || before.row_ids.size() != before.delta.size() ||
+-        after.row_ids.size() != after.delta.size() ||
++    const auto rows = consolidated ? before.base->row_count : before.delta.size();
++    const auto after_rows = consolidated ? after.base->row_count : after.delta.size();
++    if (!before.row_ids.active() || !after.row_ids.active() || ordinal >= rows || rows != after_rows ||
++        before.row_ids.size() != rows || after.row_ids.size() != rows ||
+         before.row_ids.high_water() != after.row_ids.high_water() ||
+-        before.columns.size() != after.columns.size() || &before.columns[0] != &after.columns[0]) {
++        before.columns.size() != after.columns.size() || &before.columns[0] != &after.columns[0] ||
++        before.storage != after.storage) {
+         return paged::page_error(ErrorCode::invalid_argument, "invalid staged paged point update");
+     }
++    if (consolidated) {
++        const auto width = before.columns.size();
++        if (before.base->bigint_column_slots() != width || after.base->bigint_column_slots() != width ||
++            after.base->ordered_bigint_primary != key_column) {
++            return paged::page_error(ErrorCode::invalid_argument, "invalid staged paged column owner");
++        }
++        for (std::size_t column = 0; column < width; ++column) {
++            if (before.base->bigint_cells(column).size() != rows ||
++                after.base->bigint_cells(column).size() != rows) {
++                return paged::page_error(ErrorCode::invalid_argument, "invalid staged paged column extent");
++            }
++        }
++        if (before.base->bigint_cells(*key_column).data() != after.base->bigint_cells(*key_column).data()) {
++            return paged::page_error(ErrorCode::invalid_argument, "paged point update changed its key owner");
++        }
++    }
+     const auto row_id = before.row_ids.id_at(ordinal);
+-    const auto key = before.delta.bigint_cell_at(ordinal, column);
+-    if (after.row_ids.id_at(ordinal) != row_id || after.delta.bigint_cell_at(ordinal, column) != key) {
++    const auto key_at = [ordinal, column = *key_column](const Table& owner) {
++        return owner.base ? owner.base->bigint_cell_at(ordinal, column)
++                          : owner.delta.bigint_cell_at(ordinal, column);
++    };
++    const auto key = key_at(before);
++    if (after.row_ids.id_at(ordinal) != row_id || key_at(after) != key) {
+         return paged::page_error(ErrorCode::invalid_argument, "paged point update changed its key or RowId");
+     }
+     const auto prior = encode_inline_point_row(before, ordinal);
+@@ -1167,16 +1284,17 @@ plan_catalog_primary_update(paged::File& file, std::string_view table, const Tab
+         return paged::page_error(ErrorCode::unsupported, "paged point update needs an append-only owner");
+     }
+     PagedPrimaryReadWitness existing{};
+-    // The full bounded name tree can compare long schema-backed names on the routed path.
+-    constexpr PagedPrimaryReadLimits read_limits{.max_page_reads = 65'536};
+-    const auto found = read_paged_primary_row(file, table, Value{key}, read_limits, &existing, **prior);
++    const auto found =
++        read_paged_primary_row(file, table, Value{key}, kSqlMutationPointReadLimits, &existing, **prior);
+     if (!found) {
+         return std::unexpected(found.error());
+     }
+     if (!*found || existing.row_id != row_id || existing.table.revision != before.revision ||
+         existing.table.row_id_high_water != before.row_ids.high_water() ||
+-        existing.table.requested_layout != before.storage || existing.table.consolidated_rows != 0 ||
+-        existing.index.key_column != column || existing.name_pages == 0 || existing.directory_pages == 0) {
++        existing.table.requested_layout != before.storage ||
++        existing.table.consolidated_rows != (consolidated ? rows : 0) ||
++        existing.index.key_column != *key_column || existing.name_pages == 0 ||
++        existing.directory_pages == 0) {
+         return paged::page_error(ErrorCode::corruption, "paged point update binding differs from SQL");
+     }
+ 
+diff --git a/src/catalog/paged_primary_read.hpp b/src/catalog/paged_primary_read.hpp
+index 34e1c38..b2e135f 100644
+--- a/src/catalog/paged_primary_read.hpp
++++ b/src/catalog/paged_primary_read.hpp
+@@ -21,6 +21,9 @@ struct PagedPrimaryReadLimits {
+     std::size_t row_bytes = 64 * 1024 * 1024;
+ };
+ 
++/// Covers the whole checked SQL name path plus the admitted 32-column mutation witness.
++inline constexpr PagedPrimaryReadLimits kSqlMutationPointReadLimits{.max_page_reads = 65'536};
++
+ /// Exact observation of an indexed record at the caller's retained checkpoint.
+ struct PagedPrimaryReadWitness {
+     PagedCatalogIdentityRoot catalog;
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index 1ccd104..467a074 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -519,8 +519,9 @@ static_assert(std::is_nothrow_move_constructible_v<WorkingCatalog>);
+ 
+     const auto& source = found->second;
+     const bool point_only = !transaction.working || transaction.working->memory_point_only;
+-    const auto native_ordinal = !transaction.working && source.row_ids.active() &&
+-                                        source.memory_primary_key &&
++    const bool native_key =
++        source.base ? source.base->ordered_bigint_primary.has_value() : source.memory_primary_key.has_value();
++    const auto native_ordinal = !transaction.working && source.row_ids.active() && native_key &&
+                                         source.columns.size() <= detail::kMaxPagedPrimaryPointColumns
+                                     ? edit.row
+                                     : std::nullopt;
+@@ -528,15 +529,22 @@ static_assert(std::is_nothrow_move_constructible_v<WorkingCatalog>);
+         transaction.working ? transaction.working->catalog : std::make_shared<detail::CatalogState>(visible);
+     WriteRegistration write{transaction, found->first};
+     if (edit.row) {
+-        auto& delta = candidate->tables.find(found->first)->second.delta;
+-        if (delta.stores_bigints()) {
+-            const auto cells = delta.mutable_bigints_at(*edit.row);
++        auto& target = candidate->tables.find(found->first)->second;
++        if (target.base) {
++            auto next = std::make_shared<detail::ColumnSegment>(*target.base);
++            for (const auto& replacement : edit.edits()) {
++                next->replace_bigint_cell(*edit.row, replacement.column,
++                                          std::get<std::int64_t>(replacement.value));
++            }
++            target.base = std::move(next);
++        } else if (target.delta.stores_bigints()) {
++            const auto cells = target.delta.mutable_bigints_at(*edit.row);
+             for (const auto& replacement : edit.edits()) {
+                 cells[replacement.column] = std::get<std::int64_t>(replacement.value);
+             }
+         } else {
+             const auto replacements = edit.edits();
+-            delta.update_boxed_row(
++            target.delta.update_boxed_row(
+                 *edit.row, replacements.size(),
+                 [replacements](std::size_t i) noexcept { return replacements[i].column; },
+                 [replacements](std::size_t i) noexcept -> Value& { return replacements[i].value; });
+@@ -1068,7 +1076,7 @@ namespace {
+             auto* bounds = segment->build_bounds(column, descriptor.type);
+             detail::WorkRange rows{0, segment->row_count};
+             if (detail::ColumnSegment::stores_dense_bigints(descriptor)) {
+-                auto& output = segment->dense_bigints[column];
++                auto& output = segment->build_bigint_column(column);
+                 output.reserve(segment->row_count);
+                 const auto base = reusable_dense_base(column, bounds != nullptr);
+                 if (!base.empty()) {
+@@ -1099,7 +1107,7 @@ namespace {
+         /// Size the selected representation before dispatching disjoint writes.
+         void resize_column(std::size_t column, std::size_t size) const {
+             if (detail::ColumnSegment::stores_dense_bigints(table.columns[column])) {
+-                segment->dense_bigints[column].resize(size);
++                segment->build_bigint_column(column).resize(size);
+             } else {
+                 segment->columns[column].resize(size);
+             }
+@@ -1111,7 +1119,7 @@ namespace {
+             const auto& descriptor = table.columns[column];
+             const auto collect_bounds = segment->build_bounds(column, descriptor.type) != nullptr;
+             if (detail::ColumnSegment::stores_dense_bigints(descriptor)) {
+-                auto& output = segment->dense_bigints[column];
++                auto& output = segment->build_bigint_column(column);
+                 const auto base = reusable_dense_base(column, collect_bounds);
+                 const auto end = std::min(base.size(), range.end);
+                 if (range.begin < end) {
+diff --git a/src/core/state.hpp b/src/core/state.hpp
+index 2a4be08..00f4570 100644
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -104,8 +104,6 @@ struct BigintColumnBounds {
+ 
+ struct ColumnSegment {
+     std::vector<std::vector<Value>> columns;
+-    // Dense ordinals leave their ordinary column empty.
+-    std::vector<DenseBigintColumn> dense_bigints;
+     std::size_t row_count = 0;
+     std::vector<BigintColumnBounds> bigint_bounds;
+     // Strict signed order of the validated BIGINT primary column in this segment.
+@@ -120,14 +118,44 @@ struct ColumnSegment {
+     void prepare_columns(std::span<const Column> schema) {
+         columns.resize(schema.size());
+         if (std::ranges::any_of(schema, stores_dense_bigints)) {
+-            dense_bigints.resize(schema.size());
++            dense_bigints_.resize(schema.size());
++            for (std::size_t column = 0; column < schema.size(); ++column) {
++                if (stores_dense_bigints(schema[column])) {
++                    dense_bigints_[column] = std::make_shared<DenseBigintColumn>();
++                }
++            }
+         }
+         prepare_bounds(schema);
+     }
+ 
++    /// Return the admitted schema-indexed size of the dense owner directory.
++    [[nodiscard]] std::size_t bigint_column_slots() const noexcept {
++        return dense_bigints_.size();
++    }
++
++    /// Access an exclusive array while building a private segment.
++    [[nodiscard]] DenseBigintColumn& build_bigint_column(std::size_t column) noexcept {
++        auto& owner = dense_bigints_[column];
++        assert(owner.use_count() == 1);
++        return *owner;
++    }
++
+     /// Borrow the typed cells of one dense column, or return an empty span for an ordinary column.
+     [[nodiscard]] std::span<const std::int64_t> bigint_cells(std::size_t column) const noexcept {
+-        return dense_bigints.empty() ? std::span<const std::int64_t>{} : dense_bigints[column];
++        if (dense_bigints_.empty() || !dense_bigints_[column]) {
++            return {};
++        }
++        return *dense_bigints_[column];
++    }
++
++    /// Detach one assigned column and settle its summary before replacing its shared owner.
++    void replace_bigint_cell(std::size_t row, std::size_t column, std::int64_t value) {
++        auto next = std::make_shared<DenseBigintColumn>(*dense_bigints_[column]);
++        (*next)[row] = value;
++        if (!bigint_bounds.empty()) {
++            bigint_bounds[column] = BigintColumnBounds::from_dense(*next);
++        }
++        dense_bigints_[column] = std::move(next);
+     }
+ 
+     /// Borrow an admitted non-null BIGINT without using temporary boxed scratch.
+@@ -160,6 +188,10 @@ struct ColumnSegment {
+     [[nodiscard]] BigintColumnBounds* build_bounds(std::size_t column, SqlType type) noexcept {
+         return !bigint_bounds.empty() && type == SqlType::bigint ? &bigint_bounds[column] : nullptr;
+     }
++
++  private:
++    // Unmodified arrays stay shared across checked immutable segment owners.
++    std::vector<std::shared_ptr<DenseBigintColumn>> dense_bigints_;
+ };
+ 
+ struct Table {
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index c533353..8c8ac44 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -4960,13 +4960,11 @@ bool admits_fixed_key_argument(const Column& column, const Value& value) {
+ }
+ 
+ /// Admit equality on the primary-key column in either operand order.
+-const Value* memory_point_key(const Table& table, const sql::Expr& predicate,
+-                              std::span<const Value> parameters, const ExpressionBindings* bindings = nullptr,
+-                              Value* capture_scratch = nullptr) {
++const Value* primary_point_argument(const Table& table, std::size_t key_column, const sql::Expr& predicate,
++                                    std::span<const Value> parameters, const ExpressionBindings* bindings,
++                                    Value* capture_scratch) {
+     using Kind = sql::Expression::Kind;
+-    const auto& witness = table.memory_primary_key;
+-    if (!witness || table.base || witness->column >= table.columns.size() ||
+-        witness->row_count != table.delta.size() || !predicate || predicate->kind != Kind::binary ||
++    if (key_column >= table.columns.size() || !predicate || predicate->kind != Kind::binary ||
+         predicate->name != "=" || predicate->children.size() != 2 || !predicate->children[0] ||
+         !predicate->children[1]) {
+         return nullptr;
+@@ -4976,7 +4974,7 @@ const Value* memory_point_key(const Table& table, const sql::Expr& predicate,
+     const bool reversed = left.kind != Kind::column;
+     const auto& column = reversed ? right : left;
+     const auto& constant = reversed ? left : right;
+-    const auto& primary = table.columns[witness->column];
++    const auto& primary = table.columns[key_column];
+     if (!primary.primary_key || primary.nullable || column.kind != Kind::column ||
+         column.name != primary.name) {
+         return nullptr;
+@@ -4996,6 +4994,17 @@ const Value* memory_point_key(const Table& table, const sql::Expr& predicate,
+     return key;
+ }
+ 
++/// Borrow an equality argument only from a witness owned by the current delta.
++const Value* memory_point_key(const Table& table, const sql::Expr& predicate,
++                              std::span<const Value> parameters, const ExpressionBindings* bindings = nullptr,
++                              Value* capture_scratch = nullptr) {
++    const auto& witness = table.memory_primary_key;
++    if (!witness || table.base || witness->row_count != table.delta.size()) {
++        return nullptr;
++    }
++    return primary_point_argument(table, witness->column, predicate, parameters, bindings, capture_scratch);
++}
++
+ /// Resolve a NULL argument as an admitted miss without probing the index.
+ MemoryPrimaryKeyProbe probe_nullable_memory_primary_key(const Table& table, const Value& key) noexcept {
+     return std::holds_alternative<std::monostate>(key) ? MemoryPrimaryKeyProbe{true, {}}
+@@ -8572,7 +8581,12 @@ std::vector<Row> materialize(const Table& table) {
+ [[nodiscard]] Result<std::optional<MemoryPointUpdate>>
+ prepare_memory_point(const Table& table, const sql::Update& statement,
+                      std::span<const Value> parameters) try {
+-    const auto* key = memory_point_key(table, statement.where, parameters);
++    const auto ordered_base = table.base && table.delta.empty() && table.delta.stores_bigints()
++                                  ? ordered_bigint_primary_column(table)
++                                  : std::nullopt;
++    const auto* key = ordered_base ? primary_point_argument(table, *ordered_base, statement.where, parameters,
++                                                            nullptr, nullptr)
++                                   : memory_point_key(table, statement.where, parameters);
+     const auto composite = key ? std::nullopt : bind_composite_point_key(table, statement.where, parameters);
+     if ((!key && !composite) || statement.assignments.empty()) {
+         return std::nullopt;
+@@ -8587,7 +8601,8 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
+     bool writes_key = false;
+     std::size_t parameter_count = 0;
+     ExpressionBindings bindings;
+-    const auto primary = key ? table.memory_primary_key->column : kMaxColumns;
++    const auto primary =
++        ordered_base ? *ordered_base : (key ? table.memory_primary_key->column : kMaxColumns);
+     bind_update(statement, table, parameters, parameter_count, bindings, [&](std::size_t column) {
+         // A key write must validate the completed tuple against the entire successor.
+         writes_key = writes_key || column == primary ||
+@@ -8602,13 +8617,25 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
+     if (writes_key) {
+         return std::nullopt;
+     }
+-    const auto probe = composite ? composite->probe(table) : probe_nullable_memory_primary_key(table, *key);
++    const auto row_count = ordered_base ? table.base->row_count : table.delta.size();
++    const auto probe = [&]() noexcept {
++        if (ordered_base) {
++            std::optional<std::size_t> row;
++            if (const auto* integer = std::get_if<std::int64_t>(key)) {
++                const auto ordinal = ordered_bigint_bound(table, *ordered_base, *integer);
++                if (ordinal < row_count && table.base->bigint_cell_at(ordinal, *ordered_base) == *integer) {
++                    row = ordinal;
++                }
++            }
++            return MemoryPrimaryKeyProbe{true, row};
++        }
++        return composite ? composite->probe(table) : probe_nullable_memory_primary_key(table, *key);
++    }();
+     if (!probe.admitted) {
+         return std::nullopt;
+     }
+ 
+     std::size_t work_budget = kStatementWorkBudget;
+-    const auto row_count = table.delta.size();
+     const auto predicate_work = composite ? composite->work() : kComparisonPredicateWork;
+     plan.row = probe.row;
+     const auto edits = plan.edits();
+@@ -8617,7 +8644,7 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
+         prefix = *plan.row + 1;
+         // Settle all preceding predicates before evaluating the matched row's RHS.
+         consume_work(work_budget, predicate_work * prefix);
+-        const InputRows input{nullptr, table.delta};
++        const InputRows input{table.base.get(), table.delta};
+         const Evaluation context{&table, &input, parameters, nullptr, &work_budget, *plan.row, &bindings};
+         auto replacement_text_budget = kMaxStatementTextBytes;
+         for (std::size_t index = 0; index < edits.size(); ++index) {

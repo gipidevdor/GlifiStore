@@ -1,0 +1,19 @@
+{
+  "scales": [
+    1000,
+    10000,
+    100000
+  ],
+  "repeats": 3,
+  "boundary": "reopen",
+  "platform": "macOS-27.3.1-arm64-arm-64bit",
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91\n",
+  "prior_binary_sha256": "09a54b3e4a52a7423bb2d8539911ebcd087b980d721174e58af7a44e0a4913f8",
+  "candidate_binary_sha256": "7bca5bf1fde1acea014c281f35640a5b37202d05d6f4994ad5b7b332933c4b07",
+  "probe_source_sha256": "bde860fabace7b11d2a584bf82bd6b20583712ac3877f846efea7cacb643c5cb",
+  "runner_source_sha256": "40693db605bef310d2d2e5d37eba904b59624e16b82050959cb339a557b73c77",
+  "prior_linked_libraries": "/private/var/tmp/glifistore-erasure.OJf4oJ/pair-prior:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)\n",
+  "candidate_linked_libraries": "/private/var/tmp/glifistore-erasure.OJf4oJ/pair-candidate:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)\n",
+  "reference_library_sha256": "71fe46b392955c6149b0b35d8d5008989dc41457c8c7d0091201d11d9a2a0d6b",
+  "reference_header_sha256": "d6c84557261893439b341d2e6c35187ae3ea24fbfd843ad94616f72d89242b8c"
+}

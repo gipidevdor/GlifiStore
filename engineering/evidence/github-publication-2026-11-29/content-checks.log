@@ -1,0 +1,12 @@
+PASS: homepage describes the current relational HTAP prototype
+PASS: homepage contains exactly one source revision record
+PASS: Database public API is generated
+PASS: Transaction public API is generated
+PASS: 17 source-document links resolve at the declared revision
+PASS: 4405 generated local asset/page links resolve; missing=[]
+PASS: regeneration removes obsolete output
+PASS: regeneration preserves identical homepage content
+PASS: invalid source revision is rejected
+PASS: invalid source revision preserves the last successful preview
+PASS: CMake and shell support files are excluded from language statistics
+PASS: documentation, evidence and grammar inputs are marked as documentation

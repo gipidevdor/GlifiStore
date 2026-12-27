@@ -1,0 +1,12 @@
+--- a/reads/text-reads.cpp
++++ b/reads/text-reads.cpp
+@@ -255,6 +255,9 @@
+         require_read(take_read(wal_size(path, false)) == 0, "native seed WAL was not retired");
+     }
+     for (const auto& test : cases_for(rows, composite)) {
++        if (test.name != "range_16") {
++            continue;
++        }
+         observe_reads(
+             test,
+             [&](const Input& input) {

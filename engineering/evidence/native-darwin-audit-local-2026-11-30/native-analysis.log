@@ -1,0 +1,14 @@
+[0/2] Re-checking globbed directories...
+[1/12] Checking mandatory pinned native formatting
+-- Checked 132 native source files with clang-format 21.1.8 (check)
+[2/12] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+[3/12] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[4/12] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_rows.cpp.o
+[5/12] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_catalog.cpp.o
+[6/12] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_row_replacements.cpp.o
+[7/12] Linking CXX static library libglifistore_fault_engine.a
+[8/12] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 102 owned source files
+[9/12] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[10/12] Linking CXX static library libglifistore_engine.a
+[11/12] Linking CXX executable glifistore

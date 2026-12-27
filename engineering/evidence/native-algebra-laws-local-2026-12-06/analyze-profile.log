@@ -1,0 +1,4 @@
+-- analyze: configure (log: /tmp/glifistore-laws.u0kXzpw5/candidate-source/build/verification/analyze-configure.log)
+-- analyze: build (log: /tmp/glifistore-laws.u0kXzpw5/candidate-source/build/verification/analyze-build.log)
+-- analyze: tool-version (log: /tmp/glifistore-laws.u0kXzpw5/candidate-source/build/verification/analyze-tool-version.log)
+-- analyze: all selected checks passed; logs: /tmp/glifistore-laws.u0kXzpw5/candidate-source/build/verification

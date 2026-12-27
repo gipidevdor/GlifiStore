@@ -1,0 +1,44 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph book_system {
+    graph [bgcolor="#f8fafc", pad=0.25, nodesep=0.38, ranksep=0.5,
+           fontname="Helvetica", fontcolor="#0f172a"];
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12,
+          fontcolor="#0f172a", color="#1d4ed8", fillcolor="#eff6ff",
+          margin="0.16,0.12"];
+    edge [fontname="Helvetica", fontsize=10, color="#64748b", fontcolor="#334155"];
+
+    app [label="Application / CLI\nPublic C++23 interface"];
+    frontend [label="Checked SQL frontend\nSyntax, typed values and binding"];
+    snapshot [label="Statement view\nPinned catalog / V3 epoch + private overlay",
+              color="#0f766e", fillcolor="#f0fdfa"];
+    executor [label="Relational execution\nShared comparison and work rules"];
+    output [label="Owned statement result\nRows or result-page reader",
+            color="#0f766e", fillcolor="#f0fdfa"];
+    private_write [label="Prepared private write\nChecked candidate",
+                   color="#a16207", fillcolor="#fffbeb"];
+    authority [label="One commit authority\nValidate dependencies, persist, publish",
+               color="#a16207", fillcolor="#fef3c7"];
+    memory [label="Memory catalog\nShared immutable objects"];
+    file [label="V3 .gsdb + redo WAL\nChecked roots, pages and bytes"];
+    platform [label="Apple-native platform\nDarwin I/O · CPU kernels · worker coordination",
+              color="#64748b", fillcolor="#f1f5f9"];
+
+    app -> frontend;
+    app -> snapshot [label=" pin"];
+    frontend -> executor;
+    snapshot -> executor [label=" visible input"];
+    executor -> output [label=" SELECT"];
+    executor -> private_write [label=" mutation"];
+    private_write -> authority;
+    authority -> memory [label=" memory"];
+    authority -> file [label=" durable"];
+    authority -> snapshot [label=" successor for new pins", style=dashed,
+                           color="#0f766e", constraint=false];
+    file -> platform;
+    executor -> platform [label=" admitted kernels", style=dotted, constraint=false];
+    {rank=same; frontend; snapshot;}
+    {rank=same; output; private_write;}
+    {rank=same; memory; file;}
+}

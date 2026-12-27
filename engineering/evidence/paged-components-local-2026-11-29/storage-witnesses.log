@@ -1,0 +1,5 @@
+Index branch encoding, routing, split and leaf composition passed
+B+Tree insertion planning, two ancestor promotions, rejection and reopen passed
+BIGINT column blocks passed canonical bytes, 65 widths, nullable range and corruption checks
+Same-extent page images passed: two frames, zero-frame no-op, pre-arm preservation, one returned partial write and one partial-write process cut
+Fault campaign passed: returned_errors=380, process_cuts=304, sampled_prefix_cases=328; native process interruption only, not physical power loss

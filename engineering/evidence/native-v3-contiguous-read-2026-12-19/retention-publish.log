@@ -1,0 +1,7 @@
+From /Users/gpicchiarelli/Documents/GlifiStore/build/native-next.q4mnyb1e/prior-source
+ * [new ref]         085408cc8f5500aad824b50e36341d01e8ca40d3 -> codex/benchmark-archive-v3-checked-streams-20261219
+PASS 97 checksum entries: /Users/gpicchiarelli/Documents/GlifiStore/build/native-next.q4mnyb1e/evidence-draft/retention-final/native-v3-contiguous-read-2026-12-19
+PASS 60 checksum entries: /Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-checked-streams-2026-12-19
+PASS 97 checksum entries: /Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-contiguous-read-2026-12-19
+PASS 52 checksum entries: /Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-checked-streams-2026-12-19
+Published GFS-EVID-NATIVE-V3-CONTIGUOUS-READ-20261219; pruned 8 exact archived results, 51913 logical bytes, 69632 filesystem-allocated bytes

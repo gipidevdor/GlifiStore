@@ -1,0 +1,12 @@
+Darwin arm64
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+5c9ec173b613f543725cc90588c0952a3f9c937e7fbcaf997a05a4020564b6f1  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior/src/catalog/paged_catalog_writer.cpp
+aacf2182503453e5fe0c5efe858a801211ca467fc5464a67eb1feec63571a9bc  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior/tests/paged_catalog_writer_tests.cpp
+0b08b66decf2be2d1a433120bdfa8d96663e64702418323ef5d0d4da799551e8  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior-build/libglifistore_engine.a
+4d2e1b12e8bfca1c1fa889cf7cabc8147df67da5ef8a4ac5fad6c318831fbc42  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior-build/libglifistore_storage.a
+29992cd9584c42fe7c913cd4a73cc841aa32c6e3e5bdae9b5c1ce439e437abdb  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior-build/libglifistore_grammar.a
+ddd0efaf5826da8264b65c14cf97819bd6be2d528c70673450589e9d08f4986d  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior-build/libglifistore_foundation.a
+Both cmp commands and focused writer checks exited 0.

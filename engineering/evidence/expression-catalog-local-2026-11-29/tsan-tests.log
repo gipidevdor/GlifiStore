@@ -1,0 +1,20 @@
+Test project /tmp/glifistore-publish.pJClngEG/build
+    Start  6: engine
+1/5 Test  #6: engine ...........................   Passed    2.17 sec
+    Start  7: catalog
+2/5 Test  #7: catalog ..........................   Passed    0.53 sec
+    Start  8: concurrency
+3/5 Test  #8: concurrency ......................   Passed    0.41 sec
+    Start  9: publication
+4/5 Test  #9: publication ......................   Passed    0.56 sec
+    Start 10: parallel
+5/5 Test #10: parallel .........................   Passed    0.72 sec
+
+100% tests passed out of 5
+
+Label Time Summary:
+concurrency    =   3.87 sec*proc (4 tests)
+quick          =   4.40 sec*proc (5 tests)
+unit           =   0.53 sec*proc (1 test)
+
+Total Test time (real) =   4.40 sec

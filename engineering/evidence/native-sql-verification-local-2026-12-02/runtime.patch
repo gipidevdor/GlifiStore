@@ -1,0 +1,106 @@
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 11f4af3..3d532a0 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -884,0 +885 @@ constexpr std::size_t kLikeWordBits = std::numeric_limits<std::uint64_t>::digits
++constexpr std::size_t kLikeInlineAtoms = 32;
+@@ -922,3 +923,4 @@ LikeScalar take_like_scalar(std::string_view& text, std::size_t* work_budget) {
+-std::vector<LikeScalar> parse_like_pattern(std::string_view pattern, std::optional<LikeScalar> escape,
+-                                           std::size_t* work_budget) {
+-    std::vector<LikeScalar> atoms;
++template <std::invocable<LikeScalar> Append>
++void decode_like_pattern(std::string_view pattern, std::optional<LikeScalar> escape, std::size_t* work_budget,
++                         Append append) {
++    LikeScalar previous = 0;
+@@ -936 +938 @@ std::vector<LikeScalar> parse_like_pattern(std::string_view pattern, std::option
+-            if (!atoms.empty() && atoms.back() == kLikeMany) {
++            if (previous == kLikeMany) {
+@@ -943 +945,2 @@ std::vector<LikeScalar> parse_like_pattern(std::string_view pattern, std::option
+-        atoms.push_back(scalar);
++        append(scalar);
++        previous = scalar;
+@@ -945 +947,0 @@ std::vector<LikeScalar> parse_like_pattern(std::string_view pattern, std::option
+-    return atoms;
+@@ -998 +1000,9 @@ bool find_like_literal(std::span<const LikeScalar> pattern, std::string_view& su
+-    std::vector<std::uint32_t> prefix(pattern.size());
++    std::array<std::uint32_t, kLikeInlineAtoms> small_prefix;
++    std::vector<std::uint32_t> long_prefix;
++    std::span<std::uint32_t> prefix = small_prefix;
++    if (pattern.size() > small_prefix.size()) {
++        long_prefix.resize(pattern.size());
++        prefix = long_prefix;
++    }
++    prefix = prefix.first(pattern.size());
++    prefix.front() = 0;
+@@ -1148 +1158,13 @@ Value evaluate_like(std::string_view operation, const Value& subject_value, cons
+-    const auto atoms = parse_like_pattern(*pattern, escape, work_budget);
++    std::array<LikeScalar, kLikeInlineAtoms> small_atoms;
++    std::vector<LikeScalar> long_atoms;
++    std::span<const LikeScalar> atoms;
++    if (pattern->size() <= small_atoms.size()) {
++        std::size_t count = 0;
++        decode_like_pattern(*pattern, escape, work_budget,
++                            [&](LikeScalar atom) { small_atoms[count++] = atom; });
++        atoms = std::span(small_atoms).first(count);
++    } else {
++        decode_like_pattern(*pattern, escape, work_budget,
++                            [&](LikeScalar atom) { long_atoms.push_back(atom); });
++        atoms = long_atoms;
++    }
+diff --git a/src/execution/memory_point_update.hpp b/src/execution/memory_point_update.hpp
+index 1188957..bd3f53c 100644
+--- a/src/execution/memory_point_update.hpp
++++ b/src/execution/memory_point_update.hpp
+@@ -21 +21 @@ struct MemoryPointCell {
+-    Value value;
++    Value value{};
+diff --git a/src/parser/parser.cpp b/src/parser/parser.cpp
+index b3f9397..645424d 100644
+--- a/src/parser/parser.cpp
++++ b/src/parser/parser.cpp
+@@ -800 +800 @@ class Parser {
+-        return prefix().tree;
++        return prefix(kUnaryPower).tree;
+@@ -999 +999,2 @@ class Parser {
+-        auto left = prefix();
++        auto left = prefix(minimum_power);
++        bool comparison_complete = false;
+@@ -1004,0 +1006,4 @@ class Parser {
++            if (comparison_complete && operation.power >= kComparisonPower) {
++                fail("a comparison result requires parentheses before another scalar operator");
++            }
++            comparison_complete = operation.power == kComparisonPower;
+@@ -1147,3 +1152,6 @@ class Parser {
+-        constexpr std::array<std::string_view, 18> delimiters{
+-            "as",   "from", "where", "group", "having", "order", "offset",  "fetch", "then",
+-            "else", "end",  "and",   "or",    "is",     "at",    "between", "in",    "like"};
++        if (matches(next, "at")) {
++            return !matches(tokens_[cursor_ + 2], "time");
++        }
++        constexpr std::array<std::string_view, 17> delimiters{
++            "as",   "from", "where", "group", "having", "order",   "offset", "fetch", "then",
++            "else", "end",  "and",   "or",    "is",     "between", "in",     "like"};
+@@ -1181 +1189 @@ class Parser {
+-    ParsedExpression word_prefix() {
++    ParsedExpression word_prefix(int minimum_power) {
+@@ -1232,0 +1241,3 @@ class Parser {
++                if (minimum_power > kTruthTestPower) {
++                    fail("a NOT expression requires parentheses in a scalar operand");
++                }
+@@ -1252 +1263 @@ class Parser {
+-    ParsedExpression prefix() {
++    ParsedExpression prefix(int minimum_power) {
+@@ -1263 +1274 @@ class Parser {
+-            return word_prefix();
++            return word_prefix(minimum_power);
+diff --git a/src/storage/paged/wire.hpp b/src/storage/paged/wire.hpp
+index 81aa417..665675b 100644
+--- a/src/storage/paged/wire.hpp
++++ b/src/storage/paged/wire.hpp
+@@ -86,3 +86,3 @@ struct RootSet {
+-    PageRef catalog;
+-    PageRef reusable;
+-    PageRef retirement;
++    PageRef catalog{};
++    PageRef reusable{};
++    PageRef retirement{};

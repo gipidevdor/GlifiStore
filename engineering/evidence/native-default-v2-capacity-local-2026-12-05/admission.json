@@ -1,0 +1,28 @@
+[
+  {
+    "before_reopen": "delta",
+    "database_count": 1,
+    "committed_rows": 1000000,
+    "columns": 30,
+    "main_bytes": 270041088,
+    "wal_bytes": 0,
+    "rejected_next_row": true,
+    "count_digest": "e0a0a27a32b9948",
+    "point_digest": "156eb350f94f78f9",
+    "rollback_verified": true,
+    "reopen_verified": true
+  },
+  {
+    "before_reopen": "consolidated",
+    "database_count": 1,
+    "committed_rows": 1000000,
+    "columns": 30,
+    "main_bytes": 270041088,
+    "wal_bytes": 0,
+    "rejected_next_row": true,
+    "count_digest": "e0a0a27a32b9948",
+    "point_digest": "156eb350f94f78f9",
+    "rollback_verified": true,
+    "reopen_verified": true
+  }
+]

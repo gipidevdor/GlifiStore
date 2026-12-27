@@ -1,0 +1,39 @@
+$ ctest --test-dir /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build -R ^native_format(_gate)?$ --no-tests=error -V
+UpdateCTestConfiguration  from :/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build/DartConfiguration.tcl
+Parse Config file:/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build/DartConfiguration.tcl
+Test project /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 39
+    Start 39: native_format
+
+39: Test command: /opt/homebrew/bin/cmake "-DROOT=/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source" "-DMODE=check" "-P" "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/scripts/format.cmake"
+39: Working Directory: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build
+39: Test timeout computed to be: 120
+39: -- Checked 77 native source files with clang-format 21.1.8 (check)
+1/2 Test #39: native_format ....................   Passed    0.83 sec
+test 40
+    Start 40: native_format_gate
+
+40: Test command: /opt/homebrew/bin/cmake "-DROOT=/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source" "-DBINARY_DIR=/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build/formatting-regression" "-DCXX_COMPILER=/usr/bin/clang++" "-DGENERATOR=Ninja" "-DBUILD_CONFIG=Debug" "-P" "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/cmake/CheckFormattingGate.cmake"
+40: Working Directory: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build
+40: Test timeout computed to be: 180
+40: -- Case-insensitive ignore-file alias guard passed
+40: -- Mandatory formatting gate, explicit repair, inventory, toolchain and path guards passed
+2/2 Test #40: native_format_gate ...............   Passed    4.37 sec
+
+The following tests passed:
+	native_format
+	native_format_gate
+
+100% tests passed out of 2
+
+Label Time Summary:
+quick      =   5.20 sec*proc (2 tests)
+tooling    =   5.20 sec*proc (2 tests)
+
+Total Test time (real) =   5.20 sec

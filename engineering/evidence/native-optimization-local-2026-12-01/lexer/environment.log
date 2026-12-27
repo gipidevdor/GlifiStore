@@ -1,0 +1,11 @@
+arm64
+Apple M4
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+Baseline commit: 4b20a3be1ef261df8da2787de67ec0ed3a6a5626
+Baseline lexer SHA-256: 61746dd490d1494d7c291bdba1d65430d7d0312addb979be24ec9f09af3b7381  -

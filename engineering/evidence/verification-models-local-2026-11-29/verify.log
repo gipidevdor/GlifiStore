@@ -1,0 +1,7 @@
+-- verify: format (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/verify-format.log)
+-- verify: workflows (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/verify-workflows.log)
+-- verify: configure (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/verify-configure.log)
+-- verify: build (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/verify-build.log)
+-- verify: tests (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/verify-tests.log)
+-- verify: consumer (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/verify-consumer.log)
+-- verify: all selected checks passed; logs: /Users/gpicchiarelli/Documents/GlifiStore/build/verification

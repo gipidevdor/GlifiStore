@@ -1,0 +1,31 @@
+Packed range selection, Apple M4 arm64, macOS 27.2.1, Apple Clang 21.0.0.
+Compile the same probe and two versions of the checked block and platform
+translation units with native Release C++23 from the repository root.
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-split-probe.XXXXXX")
+revision=6a4de7fd1b1cd8e6fb3f57aad0b1517dfb8766ca
+evidence=engineering/evidence/native-darwin-audit-local-2026-11-30
+probe="$evidence/split-selection-probe.cpp"
+git show "$revision:src/storage/column/bigint_column_block.cpp" > "$scratch/block-reference.cpp"
+git show "$revision:src/platform/byte_delta_selection.cpp" > "$scratch/platform-reference.cpp"
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Werror -Iinclude -Isrc "$probe" \
+  "$scratch/block-reference.cpp" "$scratch/platform-reference.cpp" -o "$scratch/baseline"
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Werror -Iinclude -Isrc "$probe" \
+  src/storage/column/bigint_column_block.cpp src/platform/byte_delta_selection.cpp -o "$scratch/candidate"
+
+Run nine pairs, baseline first for odd pairs and candidate first for even pairs.
+Each binary emits 168 matched cases. Prepend the pair and variant to every
+observation. Each observation checks the timed digest for eight deterministic
+ranges against an independent signed-row mask. The timer includes 16,384
+calls to checked-view selection and digest accumulation. Encoding, opening the
+view and building the independent oracle are outside timing. Divide elapsed_ns
+by iterations for latency per call.
+
+To inspect the candidate instructions:
+
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc -S \
+  src/platform/byte_delta_selection.cpp -o "$scratch/packed.s"
+
+The select_split_byte_deltas symbol contains TBL and USHL for exact groups
+of sixteen fields. ADDV compacts the lane matches using one mask bit per
+row. The short tail uses checked byte reads and a fixed-width extraction.

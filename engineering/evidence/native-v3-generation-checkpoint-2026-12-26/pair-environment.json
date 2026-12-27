@@ -1,0 +1,35 @@
+{
+  "scales": [
+    1000,
+    10000,
+    100000,
+    1000000
+  ],
+  "repeats": 3,
+  "boundary": "reopen",
+  "platform": "macOS-27.3.1-arm64-arm-64bit",
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91\n",
+  "prior_binary_sha256": "3bc1a17b44c239bd746bc9fd8b48a94dc0e30d6bcb9aab2420bcb0968c626238",
+  "candidate_binary_sha256": "c06d96efac8f4967db7cb396c92c0ed14e33b206681a7b13f2cecbebc9168e94",
+  "probe_source_sha256": "ba4f18c35eb619f12cccf37495f9fb42a948c36e3d94122378643e08bd5a9b04",
+  "runner_source_sha256": "2326c714d1f9ccebd8575d08d7626fa1b7b63f6b8beb919b5d13948f4fb0e20b",
+  "build_identity_sha256": "3e82a59d45a555b4fa131db08a7aa00dcff972d0045ae3297820e22c0e3b82d8",
+  "argv": [
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/pair_campaign.py",
+    "run",
+    "--prior",
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/pair-prior",
+    "--candidate",
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/pair-candidate",
+    "--scratch",
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt",
+    "--output",
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/accepted-pair",
+    "--boundary",
+    "reopen"
+  ],
+  "prior_linked_libraries": "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/pair-prior:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)\n",
+  "candidate_linked_libraries": "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/pair-candidate:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)\n",
+  "reference_library_sha256": "71fe46b392955c6149b0b35d8d5008989dc41457c8c7d0091201d11d9a2a0d6b",
+  "reference_header_sha256": "d6c84557261893439b341d2e6c35187ae3ea24fbfd843ad94616f72d89242b8c"
+}

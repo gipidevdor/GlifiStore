@@ -1,0 +1,16 @@
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_grammar_compiler
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_sql_grammar_audit
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_assurance
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_cpp23_policy
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_foundation_tests
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_scalar_tests
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_sql_tests
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_storage_tests
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_page_tests
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_engine_tests
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_catalog_tests
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_concurrency_tests
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_publication_tests
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_parallel_tests
+/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_property_tests

@@ -1,0 +1,33 @@
+Apple M4 arm64, macOS 27.2.1 (26B131), Apple Clang 21.0.0, SDK 27.2.
+Run from the repository root with sql_evidence set to the absolute evidence directory.
+
+sql_scratch=$(mktemp -d /private/tmp/glifistore-delete-compare.XXXXXXXX)
+cmake -S . -B "$sql_scratch/release" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake --build "$sql_scratch/release" --target glifistore_engine
+mkdir -p "$sql_scratch/baseline/src/execution"
+cp src/execution/executor.cpp "$sql_scratch/baseline/src/execution/"
+(cd "$sql_scratch/baseline" && git apply --unidiff-zero "$sql_evidence/sql-delete-reference.patch")
+
+Both executables use these options and the same Release archives:
+flags=(-std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Wconversion \
+       -Wshadow -Wold-style-cast -Werror=unused-result -Iinclude -Isrc -I"$sql_scratch/release/generated")
+for variant in reference candidate; do
+    source=src/execution/executor.cpp
+    if [[ "$variant" == reference ]]; then source="$sql_scratch/baseline/$source"; fi
+    c++ "${flags[@]}" -c "$source" -o "$sql_scratch/$variant.o"
+    c++ "${flags[@]}" "$sql_evidence/sql-delete-probe.cpp" "$sql_scratch/$variant.o" \
+        "$sql_scratch/release/libglifistore_engine.a" "$sql_scratch/release/libglifistore_storage.a" \
+        "$sql_scratch/release/libglifistore_grammar.a" "$sql_scratch/release/libglifistore_foundation.a" \
+        -o "$sql_scratch/delete-$variant"
+done
+
+Run eight fresh paired processes per route, alternating which route runs first.
+Each process reports six combinations of input layout and deletion density.
+Both layouts contain 2,048 rows with 4,096 bytes per text field. In the mixed
+layout, the first 1,024 rows are consolidated before inserting the second batch.
+Each shape verifies exact survivor sequences and typed values before the first
+and after the last measured operation. Every invocation checks the affected
+count. The elapsed interval covers Transaction::execute, including parsing,
+private catalog preparation and validation. Transaction opening, rollback and
+survivor verification are outside the measurement. Every sample contains
+20 elapsed intervals and each route has eight observations per shape.

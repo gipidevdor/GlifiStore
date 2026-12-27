@@ -1,0 +1,30 @@
+---
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# High-signal correctness checks for the native analysis profile. Naming,
+# modernization and performance suggestions are reviewed separately.
+InheritParentConfig: false
+Checks: >-
+  -*,
+  clang-analyzer-core.*,
+  clang-analyzer-cplusplus.*,
+  clang-analyzer-unix.*,
+  clang-analyzer-deadcode.DeadStores,
+  bugprone-use-after-move,
+  bugprone-dangling-handle,
+  bugprone-unused-raii,
+  bugprone-undefined-memory-manipulation,
+  bugprone-sizeof-expression,
+  google-explicit-constructor,
+  cppcoreguidelines-noexcept-destructor,
+  cppcoreguidelines-pro-type-const-cast,
+  cppcoreguidelines-pro-type-static-cast-downcast,
+  cppcoreguidelines-pro-type-union-access,
+  cppcoreguidelines-use-enum-class,
+  cppcoreguidelines-virtual-class-destructor
+WarningsAsErrors: '*'
+HeaderFilterRegex: '(^|/)(include|src|tests|tools|cli|examples|benchmarks|fuzzing)/'
+SystemHeaders: false
+FormatStyle: none
+...

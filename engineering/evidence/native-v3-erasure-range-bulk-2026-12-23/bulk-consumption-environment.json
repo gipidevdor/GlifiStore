@@ -1,0 +1,66 @@
+{
+  "profiles": [
+    [
+      10000,
+      30
+    ],
+    [
+      100000,
+      30
+    ],
+    [
+      400000,
+      30
+    ],
+    [
+      1000000,
+      30
+    ]
+  ],
+  "arms": [
+    [
+      "prior-default",
+      "prior",
+      "bulk-default"
+    ],
+    [
+      "candidate-default",
+      "candidate",
+      "bulk-default"
+    ],
+    [
+      "candidate-ordinary",
+      "candidate",
+      "bulk-ordinary"
+    ],
+    [
+      "prior-cow",
+      "prior",
+      "bulk-cow"
+    ],
+    [
+      "candidate-cow",
+      "candidate",
+      "bulk-cow"
+    ],
+    [
+      "reference",
+      "candidate",
+      "bulk-reference"
+    ]
+  ],
+  "repeats": 3,
+  "prior_sha256": "47e96a7a3ee01d17ac657d1cd059716dc3202d61ba32127de63fa1fac72fee21",
+  "candidate_sha256": "5733e534ca168bae73636a97215ed70c8cdc568cb29b9b73ea369b56e4c2b77e",
+  "prior_path": "/private/var/tmp/glifistore-erasure.OJf4oJ/prior-bulk-consumption-probe",
+  "candidate_path": "/private/var/tmp/glifistore-erasure.OJf4oJ/candidate-bulk-consumption-probe",
+  "probe_source_sha256": "1b9847b8214056bf43f1d75ebd132f3453c9b2122966b244a11f19ab653396e4",
+  "runner_sha256": "5c6ac50a89908abd3ca42de81bcd27043ec04d6b93f0531877c62c791759d387",
+  "machine": "arm64",
+  "os_build": "26C91",
+  "os_version": "27.3.1",
+  "hardware": "Mac16,3",
+  "cpu": "Apple M4",
+  "reference": "3.54.1 2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76 (64-bit)",
+  "schedule": "cyclic permutation by profile and repetition; one process at a time"
+}

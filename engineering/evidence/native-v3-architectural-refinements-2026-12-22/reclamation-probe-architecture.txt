@@ -1,0 +1,2 @@
+prior arm64
+candidate arm64

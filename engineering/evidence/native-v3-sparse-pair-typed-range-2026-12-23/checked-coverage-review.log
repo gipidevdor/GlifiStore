@@ -1,0 +1,13 @@
+49 native executable scopes; 13 changed production paths
+glifistore_engine_tests: 13 changed-source file maps, 60 function records, 219 changed mapped branch records with a zero direction
+glifistore_v3_public_database_tests: 13 changed-source file maps, 60 function records, 210 changed mapped branch records with a zero direction
+glifistore_concurrent_writer_tests: 13 changed-source file maps, 60 function records, 248 changed mapped branch records with a zero direction
+glifistore_concurrent_writer_fault_tests: 13 changed-source file maps, 60 function records, 243 changed mapped branch records with a zero direction
+glifistore_publication_tests: no mapped changed sources
+glifistore_paged_catalog_writer_tests: 13 changed-source file maps, 60 function records, 197 changed mapped branch records with a zero direction
+glifistore_paged_catalog_reader_tests: 13 changed-source file maps, 60 function records, 220 changed mapped branch records with a zero direction
+glifistore_paged_primary_index_tests: no mapped changed sources
+glifistore_paged_row_update_tests: 4 changed-source file maps, 14 function records, 43 changed mapped branch records with a zero direction
+glifistore_paged_storage_tests: 5 changed-source file maps, 14 function records, 34 changed mapped branch records with a zero direction
+glifistore_paged_fault_tests: 13 changed-source file maps, 60 function records, 241 changed mapped branch records with a zero direction
+Exact production source diff and file digests stable; per-binary scopes remain separate

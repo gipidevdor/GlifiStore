@@ -1,0 +1,5 @@
+Removed final private build, test and measurement workspace: 3374908 KiB allocated (prior worktree included).
+Earlier reconstructed final verification worktree removed: 59276 KiB allocated.
+Historical compact-redo raw results retired to immutable Git archive: 827392 bytes allocated.
+Retained exact source manifests, final observations, quality evidence and local generated documentation. Removed empty redundant Pages output directories.
+/Users/gpicchiarelli/Documents/GlifiStore b8a1b47 [main]

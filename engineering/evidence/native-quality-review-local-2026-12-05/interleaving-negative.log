@@ -1,0 +1,22 @@
+Test project /tmp/glifistore-comparison.bU5pGACN/source/build
+    Start 79: native_format
+1/2 Test #79: native_format ....................   Passed    2.26 sec
+    Start 54: consolidation_interleaving
+2/2 Test #54: consolidation_interleaving .......***Failed    0.30 sec
+per-table consolidation interleaving: observed table changed; transaction rolled back
+
+
+50% tests passed, 1 tests failed out of 2
+
+Label Time Summary:
+concurrency    =   0.30 sec*proc (1 test)
+integration    =   0.30 sec*proc (1 test)
+quick          =   2.26 sec*proc (1 test)
+storage        =   0.30 sec*proc (1 test)
+tooling        =   2.26 sec*proc (1 test)
+
+Total Test time (real) =   2.57 sec
+
+The following tests FAILED:
+	 54 - consolidation_interleaving (Failed)               concurrency integration storage
+Errors while running CTest

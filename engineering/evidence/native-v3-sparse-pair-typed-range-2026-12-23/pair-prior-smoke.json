@@ -1,0 +1,18 @@
+{
+  "reopen": {
+    "rows": 1000000,
+    "oracle_rows": 999999,
+    "point_hits": 32,
+    "pair_misses": 4,
+    "retained_checkpoint_warmup": false,
+    "exact_relation_verified": true
+  },
+  "retained-checkpoint": {
+    "rows": 1000,
+    "oracle_rows": 999,
+    "point_hits": 32,
+    "pair_misses": 4,
+    "retained_checkpoint_warmup": true,
+    "exact_relation_verified": true
+  }
+}

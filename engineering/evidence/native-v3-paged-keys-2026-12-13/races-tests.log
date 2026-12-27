@@ -1,0 +1,61 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+      Start 85: native_format
+ 1/24 Test #85: native_format ....................   Passed    3.20 sec
+      Start  1: darwin_scheduling
+ 2/24 Test  #1: darwin_scheduling ................   Passed    2.39 sec
+      Start  6: engine
+ 3/24 Test  #6: engine ...........................   Passed   54.95 sec
+      Start  7: relational_integration
+ 4/24 Test  #7: relational_integration ...........   Passed    9.11 sec
+      Start  8: catalog
+ 5/24 Test  #8: catalog ..........................   Passed    1.15 sec
+      Start  9: concurrency
+ 6/24 Test  #9: concurrency ......................   Passed    0.43 sec
+      Start 10: publication
+ 7/24 Test #10: publication ......................   Passed    0.49 sec
+      Start 11: parallel
+ 8/24 Test #11: parallel .........................   Passed   12.38 sec
+      Start 14: adaptive_execution
+ 9/24 Test #14: adaptive_execution ...............   Passed    8.75 sec
+      Start 15: paged_execution
+10/24 Test #15: paged_execution ..................   Passed   51.60 sec
+      Start 16: paged_join_coordinates
+11/24 Test #16: paged_join_coordinates ...........   Passed   42.29 sec
+      Start 17: paged_ranking_coordinates
+12/24 Test #17: paged_ranking_coordinates ........   Passed   13.01 sec
+      Start 18: paged_group_coordinates
+13/24 Test #18: paged_group_coordinates ..........   Passed   43.33 sec
+      Start 19: paged_membership_coordinates
+14/24 Test #19: paged_membership_coordinates .....   Passed   17.72 sec
+      Start 20: v3_public_database
+15/24 Test #20: v3_public_database ...............   Passed   42.08 sec
+      Start 23: paged_epoch
+16/24 Test #23: paged_epoch ......................   Passed    0.22 sec
+      Start 24: paged_rows
+17/24 Test #24: paged_rows .......................   Passed    0.83 sec
+      Start 25: paged_row_cursor
+18/24 Test #25: paged_row_cursor .................   Passed    0.25 sec
+      Start 31: paged_primary_index
+19/24 Test #31: paged_primary_index ..............   Passed    0.61 sec
+      Start 33: paged_storage
+20/24 Test #33: paged_storage ....................   Passed    3.65 sec
+      Start 34: paged_catalog_reader
+21/24 Test #34: paged_catalog_reader .............   Passed    6.97 sec
+      Start 36: paged_catalog_writer
+22/24 Test #36: paged_catalog_writer .............   Passed   42.89 sec
+      Start 52: concurrent_writer
+23/24 Test #52: concurrent_writer ................   Passed    6.46 sec
+      Start 54: consolidation_interleaving
+24/24 Test #54: consolidation_interleaving .......   Passed   23.82 sec
+
+100% tests passed out of 24
+
+Label Time Summary:
+concurrency    = 385.39 sec*proc (23 tests)
+integration    =  81.48 sec*proc (4 tests)
+quick          = 364.76 sec*proc (23 tests)
+storage        = 289.27 sec*proc (14 tests)
+tooling        =   5.59 sec*proc (2 tests)
+unit           =   1.15 sec*proc (1 test)
+
+Total Test time (real) = 388.61 sec

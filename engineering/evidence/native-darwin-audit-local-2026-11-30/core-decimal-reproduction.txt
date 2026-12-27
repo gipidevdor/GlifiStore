@@ -1,0 +1,20 @@
+Native Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2, Apple Clang 21.0.0.
+Reference source commit 6a4de7fd1b1cd8e6fb3f57aad0b1517dfb8766ca.
+
+Run from the checkout root and set decimal_evidence to the absolute path of
+the evidence directory. The reference stores the original coefficient check.
+Both builds use the same probe and standard architecture flags.
+
+decimal_scratch=$(mktemp -d /private/tmp/glifistore-decimal-compare.XXXXXXXX)
+git show 6a4de7fd1b1cd8e6fb3f57aad0b1517dfb8766ca:src/types/scalars.cpp > "$decimal_scratch/reference.cpp"
+flags=(-std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result -Iinclude)
+c++ "${flags[@]}" "$decimal_evidence/core-decimal-probe.cpp" "$decimal_scratch/reference.cpp" -o "$decimal_scratch/reference"
+c++ "${flags[@]}" "$decimal_evidence/core-decimal-probe.cpp" src/types/scalars.cpp -o "$decimal_scratch/selected"
+
+Run eight fresh pairs, with reference first for odd pairs and selected first
+for even pairs. Each process runs all three fixture groups after 64 warmups
+per group and checks every call. Times are elapsed nanoseconds for 131,072
+independent calls. The valid cases verify both coefficient and scale. Overflow
+cases verify the exact error code after either coefficient or scale rejection.
+For each observation divide elapsed time by calls. Compare both routes within
+each pair and take the median across the eight paired ratios.

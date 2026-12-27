@@ -1,0 +1,19 @@
+Run from the repository root with scalar_evidence set to this evidence directory
+and scalar_scratch set to a private temporary directory. These samples used
+Apple M4, macOS 27.2.1, the 27.2 SDK and Apple Clang 21.0.0.
+
+git show 0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6:src/types/scalars.cpp > "$scalar_scratch/reference.cpp"
+c++ -std=c++23 -O3 -DNDEBUG -Iinclude "$scalar_evidence/decimal-order-probe.cpp" \
+  "$scalar_scratch/reference.cpp" -o "$scalar_scratch/reference"
+c++ -std=c++23 -O3 -DNDEBUG -Iinclude "$scalar_evidence/decimal-order-probe.cpp" \
+  src/types/scalars.cpp -o "$scalar_scratch/selected"
+
+Run eight fresh process pairs, alternating the route order. Every executable
+checks all input pairs against a signed fixed-width string oracle, then checks
+the digest of all 1,048,576 timed comparisons per fixture. Divide elapsed_ns
+by comparisons and pair by fixture and pair number. Source comparison uses
+the same Decimal public layout in both translation units.
+
+Same scale: 11.198 to 1.461 ns (7.674x median paired, 8 of 8).
+Mixed scales: 10.438 to 3.747 ns (2.777x median paired, 8 of 8).
+Cross-scale ties and nearest remainders: 37.796 to 4.610 ns (8.197x median paired, 8 of 8).

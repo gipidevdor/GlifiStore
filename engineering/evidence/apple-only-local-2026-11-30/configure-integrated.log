@@ -1,0 +1,11 @@
+-- GlifiStore target: macos; architecture(s): arm64; VFS: darwin; Apple-only product; native macOS admission
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES - Success
+-- Performing Test GLIFISTORE_CPP23_CONTRACT_COMPILES
+-- Performing Test GLIFISTORE_CPP23_CONTRACT_COMPILES - Success
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES - Failed
+-- SQLite test-only reference disabled; GlifiStore SQL logic tests remain enabled
+-- Configuring done (1.7s)
+-- Generating done (0.1s)
+-- Build files have been written to: /private/tmp/glifistore-apple-only.KZAnpo/build

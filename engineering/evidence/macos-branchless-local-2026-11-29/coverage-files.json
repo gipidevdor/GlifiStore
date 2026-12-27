@@ -1,0 +1,259 @@
+{
+  "sql": {
+    "parser.cpp": {
+      "branches": {
+        "count": 259,
+        "covered": 219,
+        "notcovered": 40,
+        "percent": 84.55598455598455
+      },
+      "functions": {
+        "count": 23,
+        "covered": 23,
+        "percent": 100
+      },
+      "instantiations": {
+        "count": 23,
+        "covered": 23,
+        "percent": 100
+      },
+      "lines": {
+        "count": 447,
+        "covered": 420,
+        "percent": 93.95973154362416
+      },
+      "mcdc": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "regions": {
+        "count": 332,
+        "covered": 316,
+        "notcovered": 16,
+        "percent": 95.18072289156626
+      }
+    }
+  },
+  "engine": {
+    "executor.cpp": {
+      "branches": {
+        "count": 966,
+        "covered": 683,
+        "notcovered": 283,
+        "percent": 70.70393374741201
+      },
+      "functions": {
+        "count": 75,
+        "covered": 70,
+        "percent": 93.33333333333333
+      },
+      "instantiations": {
+        "count": 82,
+        "covered": 75,
+        "percent": 91.46341463414635
+      },
+      "lines": {
+        "count": 1421,
+        "covered": 1122,
+        "percent": 78.95847994370162
+      },
+      "mcdc": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "regions": {
+        "count": 1169,
+        "covered": 923,
+        "notcovered": 246,
+        "percent": 78.95637296834902
+      }
+    }
+  },
+  "page": {
+    "snapshot_checksum.cpp": {
+      "branches": {
+        "count": 20,
+        "covered": 16,
+        "notcovered": 4,
+        "percent": 80
+      },
+      "functions": {
+        "count": 6,
+        "covered": 6,
+        "percent": 100
+      },
+      "instantiations": {
+        "count": 6,
+        "covered": 6,
+        "percent": 100
+      },
+      "lines": {
+        "count": 57,
+        "covered": 50,
+        "percent": 87.71929824561403
+      },
+      "mcdc": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "regions": {
+        "count": 36,
+        "covered": 33,
+        "notcovered": 3,
+        "percent": 91.66666666666666
+      }
+    },
+    "page_file.cpp": {
+      "branches": {
+        "count": 210,
+        "covered": 145,
+        "notcovered": 65,
+        "percent": 69.04761904761905
+      },
+      "functions": {
+        "count": 34,
+        "covered": 33,
+        "percent": 97.05882352941177
+      },
+      "instantiations": {
+        "count": 34,
+        "covered": 33,
+        "percent": 97.05882352941177
+      },
+      "lines": {
+        "count": 380,
+        "covered": 305,
+        "percent": 80.26315789473685
+      },
+      "mcdc": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "regions": {
+        "count": 313,
+        "covered": 266,
+        "notcovered": 47,
+        "percent": 84.98402555910543
+      }
+    }
+  },
+  "storage": {
+    "snapshot_file.cpp": {
+      "branches": {
+        "count": 392,
+        "covered": 300,
+        "notcovered": 92,
+        "percent": 76.53061224489795
+      },
+      "functions": {
+        "count": 43,
+        "covered": 42,
+        "percent": 97.67441860465115
+      },
+      "instantiations": {
+        "count": 97,
+        "covered": 96,
+        "percent": 98.96907216494846
+      },
+      "lines": {
+        "count": 731,
+        "covered": 606,
+        "percent": 82.9001367989056
+      },
+      "mcdc": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "regions": {
+        "count": 555,
+        "covered": 474,
+        "notcovered": 81,
+        "percent": 85.4054054054054
+      }
+    }
+  },
+  "index_branch": {
+    "branch_page.cpp": {
+      "branches": {
+        "count": 96,
+        "covered": 76,
+        "notcovered": 20,
+        "percent": 79.16666666666666
+      },
+      "functions": {
+        "count": 14,
+        "covered": 14,
+        "percent": 100
+      },
+      "instantiations": {
+        "count": 16,
+        "covered": 16,
+        "percent": 100
+      },
+      "lines": {
+        "count": 168,
+        "covered": 158,
+        "percent": 94.04761904761905
+      },
+      "mcdc": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "regions": {
+        "count": 143,
+        "covered": 134,
+        "notcovered": 9,
+        "percent": 93.7062937062937
+      }
+    }
+  },
+  "metal_bigint_order": {
+    "metal_bigint_order.mm": {
+      "branches": {
+        "count": 56,
+        "covered": 37,
+        "notcovered": 19,
+        "percent": 66.07142857142857
+      },
+      "functions": {
+        "count": 7,
+        "covered": 6,
+        "percent": 85.71428571428571
+      },
+      "instantiations": {
+        "count": 7,
+        "covered": 6,
+        "percent": 85.71428571428571
+      },
+      "lines": {
+        "count": 139,
+        "covered": 105,
+        "percent": 75.53956834532374
+      },
+      "mcdc": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "regions": {
+        "count": 89,
+        "covered": 74,
+        "notcovered": 15,
+        "percent": 83.14606741573034
+      }
+    }
+  }
+}

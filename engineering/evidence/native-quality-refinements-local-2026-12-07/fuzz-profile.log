@@ -1,0 +1,6 @@
+-- fuzz: configure (log: /private/tmp/glifistore-quality-next.5vedR2s9/fuzz-source/build/verification/fuzz-configure.log)
+-- fuzz: build (log: /private/tmp/glifistore-quality-next.5vedR2s9/fuzz-source/build/verification/fuzz-build.log)
+-- fuzz: sql_frontend (log: /private/tmp/glifistore-quality-next.5vedR2s9/fuzz-source/build/verification/fuzz-sql_frontend.log)
+-- fuzz: catalog_decoder (log: /private/tmp/glifistore-quality-next.5vedR2s9/fuzz-source/build/verification/fuzz-catalog_decoder.log)
+-- fuzz: snapshot_file (log: /private/tmp/glifistore-quality-next.5vedR2s9/fuzz-source/build/verification/fuzz-snapshot_file.log)
+-- fuzz: all selected checks passed; logs: /private/tmp/glifistore-quality-next.5vedR2s9/fuzz-source/build/verification

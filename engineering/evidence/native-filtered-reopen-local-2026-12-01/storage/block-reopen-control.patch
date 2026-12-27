@@ -1,0 +1,76 @@
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -295,25 +295,6 @@
+ 
+     std::int64_t native_bigint(const Column& column);
+ 
+-    [[nodiscard]] std::size_t native_bigint_prefix(std::span<std::int64_t> cells) noexcept {
+-        if (cells.size() > remaining() / kCatalogBigintCellBytes) {
+-            return 0;
+-        }
+-        const auto encoded = input_.subspan(cursor_, cells.size() * kCatalogBigintCellBytes);
+-        std::size_t valid = 0;
+-        for (auto& cell : cells) {
+-            const auto offset = valid * kCatalogBigintCellBytes;
+-            if (encoded[offset] != static_cast<std::byte>(CellTag::bigint)) {
+-                break;
+-            }
+-            const auto payload = encoded.subspan(offset + kCatalogValueTagBytes).first<kCatalogBigintBytes>();
+-            cell = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(payload));
+-            ++valid;
+-        }
+-        cursor_ += valid * kCatalogBigintCellBytes;
+-        return valid;
+-    }
+-
+     std::size_t remaining() const {
+         return input_.size() - cursor_;
+     }
+@@ -586,22 +567,10 @@
+     const auto width = table.columns.size();
+     table.delta.reserve(static_cast<std::size_t>(delta_rows), width);
+     if (table.delta.stores_bigints()) {
+-        constexpr std::size_t kMinimumBlockDecodeRows = 64;
+-        if (delta_rows < kMinimumBlockDecodeRows) {
+-            for (std::size_t row = 0; row < delta_rows; ++row) {
+-                const auto cells = table.delta.append_bigints_row(width);
+-                for (std::size_t column = 0; column < width; ++column) {
+-                    cells[column] = reader.native_bigint(table.columns[column]);
+-                }
+-            }
+-        } else {
+-            for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
+-                const auto cells = table.delta.append_bigints_block(remaining, width);
+-                const auto valid = reader.native_bigint_prefix(cells);
+-                for (auto cell = valid; cell < cells.size(); ++cell) {
+-                    cells[cell] = reader.native_bigint(table.columns[cell % width]);
+-                }
+-                remaining -= cells.size() / width;
++        for (std::size_t row = 0; row < delta_rows; ++row) {
++            const auto cells = table.delta.append_bigints_row(width);
++            for (std::size_t column = 0; column < width; ++column) {
++                cells[column] = reader.native_bigint(table.columns[column]);
+             }
+         }
+         return;
+--- a/src/core/delta_rows.hpp
++++ b/src/core/delta_rows.hpp
+@@ -243,18 +243,6 @@
+         assert(stores_bigints());
+         auto& target = prepare_append(1, layout_for(width));
+         return target.writable_row<std::int64_t>(target.size++);
+-    }
+-
+-    /// A private decoder fills this tail and discards the table on failure.
+-    [[nodiscard]] std::span<std::int64_t> append_bigints_block(std::size_t remaining_rows,
+-                                                               std::size_t width) {
+-        assert(stores_bigints() && remaining_rows != 0);
+-        const auto layout = layout_for(width);
+-        const auto rows = std::min(remaining_rows, layout.rows() - layout.slot(size()));
+-        auto& target = prepare_append(rows, layout);
+-        const auto cells = target.writable_block_tail<std::int64_t>(target.size).first(rows * layout.width);
+-        target.size += rows;
+-        return cells;
+     }
+ 
+     void clear() noexcept {

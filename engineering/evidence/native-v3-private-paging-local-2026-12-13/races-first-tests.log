@@ -1,0 +1,24 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+      Start 85: native_format
+ 1/24 Test #85: native_format ....................   Passed    3.09 sec
+      Start  1: darwin_scheduling
+ 2/24 Test  #1: darwin_scheduling ................   Passed    2.38 sec
+      Start  6: engine
+ 3/24 Test  #6: engine ...........................   Passed   54.95 sec
+      Start  7: relational_integration
+ 4/24 Test  #7: relational_integration ...........   Passed    9.09 sec
+      Start  8: catalog
+ 5/24 Test  #8: catalog ..........................   Passed    1.14 sec
+      Start  9: concurrency
+ 6/24 Test  #9: concurrency ......................   Passed    0.43 sec
+      Start 10: publication
+ 7/24 Test #10: publication ......................   Passed    0.48 sec
+      Start 11: parallel
+ 8/24 Test #11: parallel .........................   Passed   12.38 sec
+      Start 14: adaptive_execution
+ 9/24 Test #14: adaptive_execution ...............   Passed    8.71 sec
+      Start 15: paged_execution
+10/24 Test #15: paged_execution ..................   Passed   51.53 sec
+      Start 16: paged_join_coordinates
+11/24 Test #16: paged_join_coordinates ...........   Passed   42.45 sec
+      Start 17: paged_ranking_coordinates

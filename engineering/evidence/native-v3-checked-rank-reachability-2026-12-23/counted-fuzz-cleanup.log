@@ -1,0 +1,4 @@
+Removed only generated owned seed corpus and fuzz output directories after retaining any bounded failure artifacts.
+Generated temporary files: 180
+Logical bytes: 9952
+Allocated bytes: 737280

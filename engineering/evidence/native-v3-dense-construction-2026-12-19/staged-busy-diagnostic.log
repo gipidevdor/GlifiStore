@@ -1,0 +1,62 @@
+staged sparse 3 frames pair 1/7 prior
+staged sparse 3 frames pair 1/7 candidate
+staged sparse 3 frames pair 2/7 candidate
+staged sparse 3 frames pair 2/7 prior
+staged sparse 3 frames pair 3/7 prior
+staged sparse 3 frames pair 3/7 candidate
+staged sparse 3 frames pair 4/7 candidate
+staged sparse 3 frames pair 4/7 prior
+staged sparse 3 frames pair 5/7 prior
+staged sparse 3 frames pair 5/7 candidate
+staged sparse 3 frames pair 6/7 candidate
+staged sparse 3 frames pair 6/7 prior
+staged sparse 3 frames pair 7/7 prior
+staged sparse 3 frames pair 7/7 candidate
+staged sparse 4097 frames pair 1/7 prior
+staged sparse 4097 frames pair 1/7 candidate
+staged sparse 4097 frames pair 2/7 candidate
+staged sparse 4097 frames pair 2/7 prior
+staged sparse 4097 frames pair 3/7 prior
+staged sparse 4097 frames pair 3/7 candidate
+staged sparse 4097 frames pair 4/7 candidate
+staged sparse 4097 frames pair 4/7 prior
+staged sparse 4097 frames pair 5/7 prior
+staged sparse 4097 frames pair 5/7 candidate
+staged sparse 4097 frames pair 6/7 candidate
+staged sparse 4097 frames pair 6/7 prior
+staged sparse 4097 frames pair 7/7 prior
+staged sparse 4097 frames pair 7/7 candidate
+staged dense 4097 frames pair 1/7 prior
+staged dense 4097 frames pair 1/7 candidate
+staged dense 4097 frames pair 2/7 candidate
+staged dense 4097 frames pair 2/7 prior
+staged dense 4097 frames pair 3/7 prior
+staged dense 4097 frames pair 3/7 candidate
+staged dense 4097 frames pair 4/7 candidate
+staged dense 4097 frames pair 4/7 prior
+staged dense 4097 frames pair 5/7 prior
+staged dense 4097 frames pair 5/7 candidate
+staged dense 4097 frames pair 6/7 candidate
+staged dense 4097 frames pair 6/7 prior
+staged dense 4097 frames pair 7/7 prior
+staged dense 4097 frames pair 7/7 candidate
+resident sparse 4097 frames pair 1/7 prior
+resident sparse 4097 frames pair 1/7 candidate
+resident sparse 4097 frames pair 2/7 candidate
+resident sparse 4097 frames pair 2/7 prior
+resident sparse 4097 frames pair 3/7 prior
+Traceback (most recent call last):
+  File "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/evidence/paired-preparation.py", line 231, in <module>
+    main()
+  File "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/evidence/paired-preparation.py", line 210, in main
+    collect(args, binaries, oracle)
+  File "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/evidence/paired-preparation.py", line 144, in collect
+    data = trial(args, oracle, binaries[arm], mode, carrier, frames, commands)
+  File "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/evidence/paired-preparation.py", line 102, in trial
+    require(process.returncode == 0 and not process.stderr.strip(),
+  File "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/candidate-source/engineering/evidence/native-v3-paged-reference-2026-12-13/run.py", line 35, in require
+    raise ValueError(message)
+ValueError: ('/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/trials/native-staged-probes-3zhc2nji/prior/staging-preparation', 'resident', 'sparse', '4097', '/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/trials/staged-wal-hfdtxi03/fixture.gsdb'): status 1
+
+database is already open
+

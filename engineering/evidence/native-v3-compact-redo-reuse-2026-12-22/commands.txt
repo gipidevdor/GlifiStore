@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+# Set MAIN_SOURCE, PRIOR_SOURCE, CANDIDATE_SOURCE, PRIOR_BUILD, CANDIDATE_BUILD,
+# ITERATION and CAMPAIGN to their distinct existing local roots, with both
+# worktrees and native build directories under a local /private/var/tmp workspace.
+# The immutable public source revision is the preceding accepted production source.
+git worktree add --detach "$PRIOR_SOURCE" d973c77872e37b33c91cf4a1df7c26ce1989d955
+git worktree add --detach "$CANDIDATE_SOURCE" d973c77872e37b33c91cf4a1df7c26ce1989d955
+(cd "$CANDIDATE_SOURCE" && gzip -dc "$CAMPAIGN/candidate-source.patch.gz" | git apply --binary)
+# The full documentation and evidence checkout contains the corresponding updated models and fixtures.
+export CLANG_FORMAT="$MAIN_SOURCE/.tools/venv/bin/clang-format"
+(cd "$CANDIDATE_SOURCE" && scripts/dev.sh format && scripts/dev.sh format-check)
+# Apply in each checkout with its corresponding BUILD path.
+cmake --preset release -G Ninja -B "$BUILD" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$PRIOR_BUILD" --parallel 5 --target glifistore_reference_scale glifistore_reference_workloads glifistore_reference_concurrency glifistore_reference_large
+# For the isolated compact WAL pilot, create a third detached worktree at the same
+# baseline and apply root-pilot-source.patch.gz (only the native WAL source change).
+# Use the compact WAL fault fixtures from the integrated tests. The pilot has its
+# separately preserved source manifest and validator, and its intermediate
+# timing observations have been superseded by the final integrated campaign.
+(cd "$PILOT_SOURCE" && gzip -dc "$CAMPAIGN/root-pilot-source.patch.gz" | git apply --binary)
+# Configure PILOT_BUILD as Release with identical flags; build the fault and workload targets.
+ctest --test-dir "$PILOT_BUILD" -R '^(paged_wire|paged_storage|paged_fault)$' --output-on-failure --no-tests=error -j 2
+python3 -B engineering/paired_system_campaign.py run --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" --candidate-build "$PILOT_BUILD" --scratch /private/var/tmp --output "$ITERATION/root-pilot-results" --mode full --only crud
+python3 -B engineering/paired_system_campaign.py verify "$ITERATION/root-pilot-results" --prior-source "$PRIOR_SOURCE"
+# Isolated primary kernel and direct encoding reproduction in primary-bigint-probes-commands.txt.
+# Run before the final integrated system measurement with other native builds quiescent.
+cmake --build "$CANDIDATE_BUILD" --parallel 5 --target all glifistore_reference_scale
+"$CANDIDATE_BUILD/glifistore_assurance" "$CANDIDATE_SOURCE" --write-generated
+ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 3
+# Run from the integrated candidate checkout with other builds quiescent.
+python3 -B engineering/qualify_native_performance.py --prior-build "$PRIOR_BUILD" --candidate-build "$CANDIDATE_BUILD" --candidate-revision d973c77872e37b33c91cf4a1df7c26ce1989d955 --output "$ITERATION/protected-results"
+python3 -B engineering/paired_system_campaign.py run --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" --candidate-build "$CANDIDATE_BUILD" --scratch /private/var/tmp --output "$ITERATION/smoke-results" --mode smoke
+python3 -B engineering/paired_system_campaign.py verify "$ITERATION/smoke-results" --prior-source "$PRIOR_SOURCE"
+python3 -B engineering/paired_system_campaign.py run --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" --candidate-build "$CANDIDATE_BUILD" --scratch /private/var/tmp --output "$ITERATION/paired-results" --mode full --large-mib 1024
+python3 -B engineering/paired_system_campaign.py verify "$ITERATION/paired-results" --prior-source "$PRIOR_SOURCE"
+python3 -B engineering/paired_system_report.py "$ITERATION/paired-results"
+# Distinct quality configurations after performance measurement; execute from candidate source.
+cmake --preset sanitizers -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target all glifistore_reference_scale
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 3
+cmake --preset analyze -G Ninja -B "$ITERATION/analysis" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$ITERATION/analysis" --parallel 4 --target glifistore_static_checks
+cmake --preset tsan -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target glifistore_race_checks
+ctest --test-dir "$CANDIDATE_BUILD" -L concurrency -N
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$CANDIDATE_BUILD" -L concurrency -E 'paged_(ranking|group)_coordinates|paged_execution' --output-on-failure --no-tests=error -j 1
+# Wait for concurrent analysis and the first race selection before long coordinate cases.
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$CANDIDATE_BUILD" -L concurrency -R 'paged_(ranking|group)_coordinates|paged_execution' --output-on-failure --no-tests=error -j 1

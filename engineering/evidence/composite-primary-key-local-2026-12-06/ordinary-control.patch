@@ -1,0 +1,23 @@
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -445,6 +445,9 @@
+         return std::nullopt;
+     }
+     const auto& table = found->second;
++    if (!table.primary_key_columns.empty()) {
++        return std::nullopt;
++    }
+     const bool ordered_prefix = table.delta.empty() || (working && working->append_order_table == &table) ||
+                                 table.ordered_composite_primary_key ||
+                                 detail::has_ordered_memory_primary_key(table);
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -4888,7 +4888,7 @@
+                                                           std::span<const Value> parameters) {
+     using Kind = sql::Expression::Kind;
+     const auto& key = table.primary_key_columns;
+-    if (!table.ordered_composite_primary_key || table.base || key.size() < 2 ||
++    if (!key.empty() || !table.ordered_composite_primary_key || table.base || key.size() < 2 ||
+         key.size() > kInlineRowDegree || !predicate || predicate->kind != Kind::binary ||
+         predicate->name != "=" || predicate->children.size() != 2 ||
+         !row_constructor(predicate->children.front()) || !row_constructor(predicate->children.back())) {

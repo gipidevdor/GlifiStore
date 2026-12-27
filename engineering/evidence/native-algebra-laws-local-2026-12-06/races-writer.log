@@ -1,0 +1,16 @@
+Test project /tmp/glifistore-laws.u0kXzpw5/races
+    Start 77: native_format
+1/2 Test #77: native_format ....................   Passed    2.91 sec
+    Start 55: concurrent_writer_fault
+2/2 Test #55: concurrent_writer_fault ..........   Passed    6.71 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+fault          =   6.71 sec*proc (1 test)
+integration    =   6.71 sec*proc (1 test)
+quick          =   2.91 sec*proc (1 test)
+storage        =   6.71 sec*proc (1 test)
+tooling        =   2.91 sec*proc (1 test)
+
+Total Test time (real) =   9.62 sec

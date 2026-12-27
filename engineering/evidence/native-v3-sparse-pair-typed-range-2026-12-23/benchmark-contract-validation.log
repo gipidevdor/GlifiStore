@@ -1,0 +1,4 @@
+legacy exact read and synthetic versioned read accepted; incorrect contract rejected
+legacy exact mixed and synthetic versioned mixed accepted; incorrect contract rejected
+legacy exact recovery and synthetic versioned recovery accepted; incorrect contract rejected
+PASS: exact historical scale/concurrent records, explicit versioned controls, wrong version/phase/WAL rejection; no timing evidence retained.

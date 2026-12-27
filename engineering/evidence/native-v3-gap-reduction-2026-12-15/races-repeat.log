@@ -1,0 +1,24 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build/native-gap.9gwqvAw2/final-tsan
+    Start 85: native_format
+1/4 Test #85: native_format ....................   Passed    4.06 sec
+    Start  6: engine
+2/4 Test  #6: engine ...........................***Timeout  60.04 sec
+
+    Start 15: paged_execution
+3/4 Test #15: paged_execution ..................   Passed   53.28 sec
+    Start 16: paged_join_coordinates
+4/4 Test #16: paged_join_coordinates ...........   Passed   42.55 sec
+
+75% tests passed, 1 tests failed out of 4
+
+Label Time Summary:
+concurrency    = 155.87 sec*proc (3 tests)
+quick          = 159.93 sec*proc (4 tests)
+storage        =  95.83 sec*proc (2 tests)
+tooling        =   4.06 sec*proc (1 test)
+
+Total Test time (real) = 159.94 sec
+
+The following tests FAILED:
+	  6 - engine (Timeout)                                  concurrency quick
+Errors while running CTest

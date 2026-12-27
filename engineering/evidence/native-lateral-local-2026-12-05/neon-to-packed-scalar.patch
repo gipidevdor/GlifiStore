@@ -1,0 +1,11 @@
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -5345,7 +5345,7 @@
+                 const auto extent =
+                     std::min({block.size(), *row_count - block_start, platform::kPackedBigintMatchRows});
+                 assert(extent != 0);
+-                auto mask = platform::packed_bigint_equal_mask(block.first(extent), bigint_where->key);
++                auto mask = platform::packed_bigint_equal_mask_scalar(block.first(extent), bigint_where->key);
+                 std::size_t settled = 0;
+                 for (; mask != 0; mask &= mask - 1) {
+                     const auto match = static_cast<std::size_t>(std::countr_zero(mask));

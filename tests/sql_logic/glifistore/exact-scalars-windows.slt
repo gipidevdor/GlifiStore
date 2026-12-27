@@ -1,0 +1,153 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Exact typed results are compared inside SQL and exposed as Boolean cells.
+
+# exact-scalars-schema
+statement ok
+CREATE TABLE samples(id BIGINT PRIMARY KEY,amount DECIMAL(8,2),observed DATE,clock TIME(3),event TIMESTAMP(3) WITH TIME ZONE,calendar INTERVAL YEAR TO MONTH,elapsed INTERVAL DAY(2) TO SECOND(3),active BOOLEAN,tag TEXT) STORAGE ROW;
+
+# exact-scalars-data
+statement ok
+INSERT INTO samples VALUES(1,CAST('12.30' AS DECIMAL(8,2)),DATE '2024-02-29',TIME '23:59:59.500',TIMESTAMP '2024-02-29 23:59:59.500+01:00',INTERVAL '1-1' YEAR TO MONTH,INTERVAL '0 00:00:00.500' DAY TO SECOND,TRUE,'a'),(2,CAST('-1.25' AS DECIMAL(8,2)),DATE '2024-01-31',TIME '03:00:00',TIMESTAMP '2024-02-29 22:59:59.500+00:00',INTERVAL '-1' MONTH,INTERVAL '1' SECOND,FALSE,'b'),(3,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),(4,CAST('12.30' AS DECIMAL(8,2)),DATE '2024-02-29',TIME '23:59:59.500',TIMESTAMP '2024-03-01 01:59:59.500+03:00',INTERVAL '13' MONTH,INTERVAL '0.5' SECOND,TRUE,'a');
+
+query IIIII nosort exact-scalars-decimal-positive
+SELECT amount+CAST(1 AS DECIMAL)=CAST('13.30' AS DECIMAL(8,2)),amount IS NOT DISTINCT FROM CAST('12.3' AS DECIMAL(8,1)),ROUND(amount,1)=CAST('12.3' AS DECIMAL(8,1)),amount*CAST('0.5' AS DECIMAL(8,1))=CAST('6.15' AS DECIMAL(8,2)),amount/CAST(2 AS DECIMAL)=CAST('6.150000' AS DECIMAL(8,6)) FROM samples WHERE id=1;
+----
+1
+1
+1
+1
+1
+
+query IIII nosort exact-scalars-decimal-negative
+SELECT ROUND(amount,1)=CAST('-1.3' AS DECIMAL(8,1)),ROUND(amount)=CAST('-1' AS DECIMAL(8,0)),amount-CAST(1 AS DECIMAL)=CAST('-2.25' AS DECIMAL(8,2)),amount/CAST(2 AS DECIMAL)=CAST('-0.625' AS DECIMAL(8,3)) FROM samples WHERE id=2;
+----
+1
+1
+1
+1
+
+query IIII nosort exact-scalars-decimal-aggregate
+SELECT COUNT(amount),SUM(amount)=CAST('23.35' AS DECIMAL(8,2)),MIN(amount)=CAST('-1.25' AS DECIMAL(8,2)),MAX(amount)=CAST('12.30' AS DECIMAL(8,2)) FROM samples;
+----
+3
+1
+1
+1
+
+query II nosort exact-scalars-leap-month
+SELECT observed+INTERVAL '1' MONTH=DATE '2024-02-29',observed+INTERVAL '1' DAY=TIMESTAMP '2024-02-01 00:00:00' FROM samples WHERE id=2;
+----
+1
+1
+
+query III nosort exact-scalars-clock-and-zone
+SELECT clock+elapsed=TIME '00:00:00',clock-TIME '23:59:59'=INTERVAL '0.5' SECOND,event AT TIME ZONE 'UTC'=TIMESTAMP '2024-02-29 22:59:59.500' FROM samples WHERE id=1;
+----
+1
+1
+1
+
+query IIII nosort exact-scalars-intervals
+SELECT calendar*2=INTERVAL '26' MONTH,elapsed/2=INTERVAL '0.250' SECOND,calendar+INTERVAL '1' MONTH=INTERVAL '14' MONTH,elapsed-INTERVAL '1' SECOND=INTERVAL '-0.5' SECOND FROM samples WHERE id=1;
+----
+1
+1
+1
+1
+
+query II nosort exact-scalars-interval-sums
+SELECT SUM(calendar)=INTERVAL '25' MONTH,SUM(elapsed)=INTERVAL '2' SECOND FROM samples;
+----
+1
+1
+
+query II nosort exact-scalars-normalized-zoned-groups
+SELECT COUNT(*) AS n,COUNT(event) AS present FROM samples GROUP BY event ORDER BY n;
+----
+1
+0
+3
+3
+
+query IIIII nosort exact-scalars-between-and-unknown
+SELECT id,amount BETWEEN SYMMETRIC CAST('13.00' AS DECIMAL(8,2)) AND CAST('1.00' AS DECIMAL(8,2)),amount NOT BETWEEN ASYMMETRIC CAST('13.00' AS DECIMAL(8,2)) AND CAST('1.00' AS DECIMAL(8,2)),active IS UNKNOWN,active IS NOT UNKNOWN FROM samples ORDER BY id;
+----
+1
+1
+1
+0
+1
+2
+0
+1
+0
+1
+3
+NULL
+NULL
+1
+0
+4
+1
+1
+0
+1
+
+query T nosort exact-scalars-distinct-window
+SELECT DISTINCT s.tag AS label FROM samples s ORDER BY s.tag NULLS FIRST OFFSET 1 ROW FETCH NEXT 2 ROWS ONLY;
+----
+a
+b
+
+query TI nosort exact-scalars-group-window
+SELECT tag,COUNT(*) AS n FROM samples GROUP BY tag HAVING MIN(id)>0 ORDER BY n DESC,tag NULLS FIRST OFFSET 1 ROW FETCH FIRST ROW ONLY;
+----
+NULL
+1
+
+query I nosort exact-scalars-unordered-offset-skips-projection
+SELECT 10/(id-1) FROM samples WHERE id<=2 OFFSET 1 ROW FETCH FIRST ROW ONLY;
+----
+10
+
+# exact-scalars-ordered-window-evaluates-candidates
+statement error
+SELECT id,10/(id-1) FROM samples WHERE id<=2 ORDER BY id OFFSET 1 ROW FETCH FIRST ROW ONLY;
+
+# exact-scalars-atomic-scale
+statement error
+INSERT INTO samples(id,amount) VALUES(5,CAST('1.500' AS DECIMAL(8,3))),(6,CAST('1.501' AS DECIMAL(8,3)));
+
+# exact-scalars-atomic-clock-precision
+statement error
+UPDATE samples SET clock=CASE WHEN id=1 THEN TIME '00:00:00' ELSE TIME '12:00:00.000001' END WHERE id IN (1,2);
+
+query III nosort exact-scalars-mutation-postcondition
+SELECT COUNT(*),COUNT(CASE WHEN id>4 THEN 1 END),COUNT(CASE WHEN clock=TIME '23:59:59.500' THEN 1 END) FROM samples;
+----
+4
+0
+2
+
+# exact-scalars-invalid-case-bind
+statement error
+SELECT CASE WHEN FALSE THEN missing ELSE 0 END FROM samples;
+
+# exact-scalars-invalid-like-escape
+statement error
+SELECT tag LIKE 'a!x' ESCAPE '!' FROM samples WHERE id=1;
+
+# exact-scalars-ambiguous-sort-key
+statement error
+SELECT id AS k,tag AS k FROM samples ORDER BY k;
+
+# exact-scalars-invalid-ungrouped-having
+statement error
+SELECT tag,COUNT(*) FROM samples GROUP BY tag HAVING id>0;
+
+query I nosort exact-scalars-error-postcondition
+SELECT COUNT(*) FROM samples;
+----
+4

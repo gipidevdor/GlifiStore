@@ -1,0 +1,119 @@
+{
+  "prior_binary_sha256": "bb5248914c59b80cf162867326fc8cd399690a2faa9e1ba0cd7f4bfac2953ac9",
+  "candidate_binary_sha256": "81237fa9a42a27ebad115f25cdca41406c58916ebe2d19e672d707b55cf1e53c",
+  "prior_source": "4cf2405963b5f9bee1638f368d498d20704279dd",
+  "candidate_source_sha256": "e09013a0a47f134c63c341ff4b1ebe2ed74ae6a97ca7031f5c4db53e9e0fe2a8",
+  "profiles": [
+    [
+      128,
+      "narrow",
+      31
+    ],
+    [
+      128,
+      "nullable",
+      21
+    ],
+    [
+      10000,
+      "narrow",
+      31
+    ],
+    [
+      10000,
+      "medium",
+      9
+    ],
+    [
+      10000,
+      "wide",
+      7
+    ],
+    [
+      100000,
+      "narrow",
+      31
+    ],
+    [
+      100000,
+      "wide",
+      5
+    ]
+  ],
+  "repeats": 5,
+  "fixtures": [
+    {
+      "rows": 128,
+      "layout": "delta",
+      "sha256": {
+        "": "2a332fcf778aa3d8674936e323f0c4a244375cd0d8374e82dc05cb81422b6b55",
+        ".wal": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "rows": 128,
+      "layout": "consolidated",
+      "sha256": {
+        "": "1ca6fda66cf63a5e8d4715393d73865b54bb4fc136a73342a4bf2540733f1902",
+        ".wal": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "rows": 128,
+      "layout": "reference",
+      "sha256": {
+        "": "ecb215a9c6b004f02de3fbdf18e2024f030a0313bb1c9f997549e8a17c05ce40"
+      }
+    },
+    {
+      "rows": 10000,
+      "layout": "delta",
+      "sha256": {
+        "": "4d14b20c164703f482b85843fe0c3cce0e308de5c26acbdb0cfc25f60416f357",
+        ".wal": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "rows": 10000,
+      "layout": "consolidated",
+      "sha256": {
+        "": "16d098ee4a37a4b611cd0dff4f8c31336f3420c3b2a1469a22b142c6181172c3",
+        ".wal": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "rows": 10000,
+      "layout": "reference",
+      "sha256": {
+        "": "484c6d520c89a03082d08e86e5b06c7e75c45044096c7912ea19a6995b070695"
+      }
+    },
+    {
+      "rows": 100000,
+      "layout": "delta",
+      "sha256": {
+        "": "e7ac123f84edc3032f866fa4ed1eaebd4bdbae44f7ace8c281ff05699725a721",
+        ".wal": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "rows": 100000,
+      "layout": "consolidated",
+      "sha256": {
+        "": "d238199e60f719a455aaf63fbe5a9b591b88377f5098225ca8eca960907cc657",
+        ".wal": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "rows": 100000,
+      "layout": "reference",
+      "sha256": {
+        "": "993a1f642ecc8ac13594dda6e61f5f170855280e01a72a6938e9e53a121afb31"
+      }
+    }
+  ],
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91\n",
+  "machine": "Mac16,3\nApple M4\n17179869184\n",
+  "probe_source_sha256": "1e13b9b81f21e4896bf42722c49bba8bc64fc453dec9ac62a6789c494e1fa356",
+  "reference_library_sha256": "71fe46b392955c6149b0b35d8d5008989dc41457c8c7d0091201d11d9a2a0d6b"
+}

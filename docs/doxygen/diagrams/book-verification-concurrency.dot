@@ -1,0 +1,56 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph durable_read_overlap {
+    graph [bgcolor="#f8fafc", pad=0.20, nodesep=0.32, ranksep=0.38, fontname="Helvetica",
+           fontcolor="#0f172a"];
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12,
+          fontcolor="#0f172a", color="#1d4ed8", fillcolor="#eff6ff",
+          penwidth=1.2, margin="0.16,0.10"];
+    edge [fontname="Helvetica", fontsize=10, fontcolor="#334155", color="#64748b", arrowsize=0.72];
+
+    subgraph cluster_before {
+        label="Exclusive preparation";
+        labeljust=l;
+        color="#a16207";
+        fillcolor="#fffbeb";
+        style="rounded,filled";
+        before [label="Writer holds writer mutex\nand exclusive file gate", color="#a16207", fillcolor="#fef3c7"];
+        prepare [label="Check successor images\nand readable locations", color="#a16207", fillcolor="#fef3c7"];
+        before -> prepare;
+    }
+
+    subgraph cluster_transfer {
+        label="Admitted compatible transport window";
+        labeljust=l;
+        style="rounded,filled";
+        color="#0f766e";
+        fillcolor="#f0fdfa";
+        writer [label="Writer retains writer mutex\nRelease exclusive file gate", color="#a16207", fillcolor="#fffbeb"];
+        transfer [label="WAL, main and anchor transfer\nAdmitted fresh tail or predecessor reuse", color="#a16207", fillcolor="#fffbeb"];
+        reader [label="Read lane + shared file gate\nPinned epoch g", color="#0f766e", fillcolor="#ccfbf1"];
+        result [label="Complete checked result\nfrom old root g", color="#0f766e", fillcolor="#ccfbf1"];
+        writer -> transfer;
+        writer -> reader [label=" gate available", style=dashed, color="#0f766e"];
+        reader -> result;
+        {rank=same; transfer; reader;}
+    }
+
+    subgraph cluster_after {
+        label="Exclusive settlement";
+        labeljust=l;
+        style="rounded,filled";
+        color="#a16207";
+        fillcolor="#fffbeb";
+        settle [label="Reacquire exclusive file gate\nWriter ownership still held", color="#a16207", fillcolor="#fef3c7"];
+        success [label="Durable success\nPublish root g+1", color="#0f766e", fillcolor="#ccfbf1"];
+        failure [label="Armed error\nSet terminal poison", color="#b91c1c", fillcolor="#fef2f2"];
+        settle -> success [label=" success"];
+        settle -> failure [label=" indeterminate", color="#b91c1c"];
+    }
+
+    prepare -> writer [label=" disjointness guard passes"];
+    prepare -> settle [label=" ordinary exclusive fallback\n completes transfers first", style=dashed, constraint=false];
+    transfer -> settle;
+    result -> settle [label=" release shared gate", style=dashed, color="#0f766e"];
+}

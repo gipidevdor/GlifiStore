@@ -1,0 +1,1151 @@
+diff --git a/docs/spec/models/catalog-codec-bounds.md b/docs/spec/models/catalog-codec-bounds.md
+--- a/docs/spec/models/catalog-codec-bounds.md
++++ b/docs/spec/models/catalog-codec-bounds.md
+@@ -105,19 +105,20 @@
+ 
+ ## Dense BIGINT catalog base columns
+ 
+-Status [I] implemented after prior review. A consolidated base may own non-key
+-BIGINT NOT NULL cells as signed 64-bit words. Its ordinary cell vectors
+-remain authoritative for all other columns, including primary keys. An
+-already owning ordinary base with no dense directory is also admitted.
++Status [I] implemented after prior review. A consolidated base may own
++BIGINT NOT NULL cells as signed 64-bit words, including its primary key.
++Other columns use ordinary cell vectors. An already owning ordinary base
++with no dense directory, or a mixed base with an ordinary key column, is
++also admitted.
+ The [column bound model](column-statistics-pruning.md) continues to govern
+ the derived extrema, modular sum and NULL metadata.
+ 
+ | State and event | Guard, transition and outcome |
+ | --- | --- |
+-| `base_guard`, prepare | After the existing schema, count and minimum wire extent checks pass, prepare the private base directories. Choose the dense slot only for a non-key BIGINT NOT NULL column. |
+-| `base`, decode dense column | Reserve only its admitted row count. At each visit decode the existing BIGINT tag and little-endian word into the dense slot, then update the same statistics. A non-BIGINT tag takes the ordinary reader to preserve malformed, truncated and schema diagnostics at that visit. |
+-| Encode or count a dense base | Require the dense directory to match the schema extent. At each column visit require a dense slot of exactly the base row count with an empty ordinary slot for the admitted kind, or an empty dense slot for an ordinary column. Write the usual tag and signed bits in column order. Count the same checked byte extent without reading integer contents. |
+-| Any active state, reject | Discard private directories and any temporary output. Retain the existing checked failure and allocation-error outcomes. Key checks still visit only admitted ordinary slots in their prior order. |
++| `base_guard`, prepare | After the existing schema, count and minimum wire extent checks pass, prepare the private base directories. Choose the dense slot for BIGINT NOT NULL. Check primary keys from stable signed cells in arrival order. |
++| `base`, decode dense column | Reserve only its admitted row count. At each visit decode the existing BIGINT tag and little-endian word into the dense slot, admit the key when applicable, then update the same statistics. A non-BIGINT tag takes the ordinary reader to preserve malformed, truncated and schema diagnostics at that visit. |
++| Encode or count a dense base | Require the dense directory to match the schema extent. At each column visit require a dense slot of exactly the base row count with an empty ordinary slot for the admitted kind, or an empty dense slot for an ordinary column. Validate a dense key from its stable signed slots. If its whole extent does not fit, check each key and its bytes in turn to preserve the first rejection. Count-only ordinary dense columns need no integer reads. |
++| Any active state, reject | Discard private directories and any temporary output. Retain the existing checked failure and allocation-error outcomes. Key checks visit admitted slots in their prior order. |
+ | `finish`, accept | Return the existing owning catalog after all tables and trailing bytes are checked. The byte span stays borrowed through the operation and no view of it is retained. |
+ 
+ For `R` admitted base rows, `C` columns and `K` dense columns, the dense
+@@ -125,10 +126,11 @@
+ entries cost `O(C)` space and every dense column uses its row count as
+ the allocation request. The decoder reads each admitted cell once in
+ canonical order with constant dense-cell scratch and no extra I/O. It
+-adds no retries. Encoding reads each dense word once and counting needs
+-constant work per dense column after schema and shape checks. Ordinary
+-key replay, checks, bytes, errors and memory bounds retain their existing
+-contracts. No storage format or publication transition changes.
++adds no retries. Encoding visits each dense word. Counting needs constant
++work per dense non-key column after schema and shape checks. A dense key
++adds its existing membership checks with no boxed copy. Key replay, bytes,
++errors and memory bounds retain their existing contracts. No storage format
++or publication transition changes.
+ 
+ The [catalog witness](../../../tests/catalog_tests.cpp) verifies ordinary-to-dense
+ decoding for a mixed base with signed extrema, derived bounds and a disordered
+diff --git a/docs/spec/models/compact-bigint-order-window.md b/docs/spec/models/compact-bigint-order-window.md
+--- a/docs/spec/models/compact-bigint-order-window.md
++++ b/docs/spec/models/compact-bigint-order-window.md
+@@ -12,10 +12,11 @@
+ 
+ | State and guard | Transition and outcome |
+ | --- | --- |
+-| Bound after ordinary predicate, projection, order and window validation and input selection | Admit ungrouped, non-distinct queries with positive FETCH, at most 64 rows in OFFSET plus FETCH, at least 64 input rows remaining, and one or two sort keys. Each projection is a direct fixed-width column and each sort key is a non-null BIGINT. The query has no predicate, one BOOLEAN or NULL literal, or an admitted direct BIGINT condition. The existing base pruning and ordered primary-key window run before this selection. A checked candidate row and cell extent and qualified sort implementation are required. Failed admission leaves ordinary evaluation in charge. |
++| Bound after ordinary predicate, projection, order and window validation and input selection | Admit ungrouped, non-distinct queries with positive FETCH up to 4,096 emitted rows, at least 64 input rows remaining, and one or two sort keys. Each projection is a direct fixed-width column and each sort key is a non-null BIGINT. The query has no predicate, one BOOLEAN or NULL literal, or an admitted direct BIGINT condition. The existing base pruning and ordered primary-key window run before this selection. A checked candidate row and cell extent and qualified sort implementation are required. Failed admission leaves ordinary evaluation in charge. |
+ | Admitted | Check the worst-case predicate and projection work before collection. Enumerate the same borrowed input in base-then-delta order and append keys and an input ordinal for each match. Map descending signed keys through bitwise complement, which reverses their order across the complete signed domain. |
++| Admitted, OFFSET is at least the input row bound | Settle the ordinary presort charges and return an empty result without collecting keys. An unfiltered input has an exact match count from its extent. A typed predicate uses the checked count traversal to settle actual projected cell work. A rejected presort budget still declines to ordinary evaluation before this test. |
+ | Collected | Charge the reference work for visited predicates and each matching candidate projection. Skip sorting when OFFSET exhausts the matches. Otherwise sort the compact candidates by lexicographic keys, charging a unit for each examined key. Equal keys are equivalent, with the original relative-order contract. Insufficient comparison work rejects with the ordinary diagnostic. |
+-| Ordered | Clamp FETCH to the available ordered suffix. Construct owning rows for the selected ordinals with the already bound projections. Only selected columns contribute owning output cells. |
++| Ordered | Narrow OFFSET only when it is below the actual matching count. Subtract the starting ordinal from that count and clamp FETCH to the resulting suffix before computing the final ordinal. Construct owning rows for the selected ordinals with the already bound projections. Only selected columns contribute owning output cells. |
+ | Complete or rejected | Release all temporary candidates. The input owner remains live and immutable during collection, comparison and output. |
+ 
+ All projections are direct and fixed-width, so the existing candidate cell
+@@ -59,16 +60,35 @@
+ unindexed rows in the worst case. Collection takes `O(N)` time for the
+ one or two sort keys and at most one fixed-width predicate. Retaining the
+ reference comparison sequence keeps the `O(M log M)` worst-case sort for
+-`M` matches. Owning output construction takes `O(F P)` for at most 64 rows
+-`F` and `P` projected columns. Auxiliary space is `O(M)` compact triples
++`M` matches. Owning output construction takes `O(F P)` for the `F` emitted
++rows and `P` projected columns. The emitted extent is bounded by the smaller
++of FETCH (at most 4,096 rows) and the remaining matches after OFFSET. A deep
++offset reduces only the emitted extent and does not add sort candidates.
++Auxiliary space is `O(M)` compact triples
+ and an `O(log(1+M))` library sort stack, with `O(F P)` retained owning cells. Filtered
+ storage grows with the matching rows. The ordinary route can require
+ `O(M P)` owning cells before the window is applied. This path
+ performs no I/O or worker dispatch after input selection. Declined admission
+ checks at most `O(P)` metadata and performs no input scan.
+ 
++A fully exhausted window needs only the presort work charges. After metadata
++admission, the unfiltered case needs constant additional time and scratch.
++The typed predicate counts in `O(N)` worst-case time with constant scratch
++and no workers, including mixed column and row input. Both cases keep the
++ordinary rule that an exhausted window makes no sort comparisons.
++
++Bounded FETCH orders rows that can be discarded after comparison without
++acquiring ownership of every projected cell. The 4,096-row cap limits
++retained output on this path and also bounds the overlap of the two owned
++buffers when a sparse predicate matches few rows and most matches are emitted.
++The row, cell and work limits still apply to the presort candidate sequence,
++including when OFFSET exhausts it. The comparison trace depends on that
++sequence and the keys, independently of the size and position of the final
++window.
++
+ Verify exact results against the ordinary full order, ties and secondary
+-keys, ascending and descending signed extrema, explicit NULL options on
++keys, ascending and descending signed extrema, deep or exhausted offsets,
++FETCH above 64 and explicit NULL options on
+ non-null columns, packed and consolidated input, unsupported nullable sort
+ columns and fallible expressions, candidate limits, and a small input control.
+ Predicate witnesses include empty and sparse matches, a parameter with NULL,
+diff --git a/docs/spec/models/consolidated-bigint-columns.md b/docs/spec/models/consolidated-bigint-columns.md
+--- a/docs/spec/models/consolidated-bigint-columns.md
++++ b/docs/spec/models/consolidated-bigint-columns.md
+@@ -9,20 +9,31 @@
+ 
+ | State | Guard and action | Outcome |
+ | --- | --- | --- |
+-| Plan | Allocate column metadata after checking row and cell dimensions. Admit signed native cells for a declared NOT NULL BIGINT with no primary-key role. | Each ordinal has exactly one selected representation. |
++| Plan | Allocate column metadata after checking row and cell dimensions. Admit signed native cells for a declared NOT NULL BIGINT, including the primary key. | Each ordinal has exactly one selected representation. |
+ | Transform | Visit the old base, then live delta rows, in logical row order. Write admitted cells directly to a private signed vector. Copy all other cells to their ordinary value columns. | A whole-column job owns one column. Range jobs write disjoint, pre-sized elements. |
+-| Install | After all jobs finish, move the new base to the private candidate. Compare or combine summaries in the existing order. | Publication and conflict checks stay at the existing commit boundary. A pinned old generation retains its original owners. |
++| Install | After all jobs finish, check the signed key order directly in the complete key column, or use the existing witness bound to an ordered predecessor. Move the new base to the private candidate. Compare or combine summaries in the existing order. | Publication and conflict checks stay at the existing commit boundary. A pinned old generation retains its original owners. |
+ | Read | Borrow ordinary cells or expose a dense integer through caller-owned scalar scratch. A checked dense span can serve a typed scan directly. | Identical SQL type, value, order, work charge and result ownership. |
+ | Encode / decode | Traverse column ordinals and row ordinals in the existing canonical order. Write the existing BIGINT tag and eight little-endian bytes. Accept dense cells only after the same declaration, tag, value and length checks. | Identical canonical bytes and rejection order. A truncated, invalid or exhausted decode publishes no catalog. |
+ 
+-Primary keys in the consolidated base retain their stable ordinary cell
+-addresses for ordered-prefix checks and the bounded borrowed-key fallback.
+-The delta can provide its [own signed key borrows](delta-row-ownership.md).
+-Generic callers keep their
+-scratch local to one evaluation or copy the cell before reuse. No scratch
+-reference outlives its caller. A published segment holds immutable columns
+-and preserves each BIGINT summary, including its modular sum and NULL flag.
+-The layouts share one logical catalog and one persistence format.
++Check a packed primary cell directly from its stable signed slot. The encoder
++borrows complete columns and the decoder reserves the admitted native key
++column before its first cell. A decoded key is admitted immediately after its
++cell reaches a stable slot. Each step retains the same canonical field order.
++An encode that can admit the whole column tracks the key sequence before
++emitting that fixed-width span. Otherwise interleave key admission and byte
++admission at each cell to retain the first checked outcome. An inversion
++replays the same admitted prefix across base and delta. The base can retain a
++previous boxed primary column and lend the integer in that cell. The delta can
++provide its [own signed key borrows](delta-row-ownership.md). Typed validation
++combines these stable borrows across both segments. Other key types keep their
++ordinary stable cell addresses.
++
++A checked ordered primary bound may use the dense span directly. Generic
++callers keep their scratch local to one evaluation or copy the cell before
++reuse. No scratch reference outlives its caller. A published segment holds
++immutable columns and preserves each BIGINT summary, including its modular
++sum and NULL flag. The layouts share one logical catalog and one persistence
++format.
+ 
+ ## Bounds and verification
+ 
+@@ -34,6 +45,11 @@
+ by the existing admitted workers. During replacement the scanned generation,
+ the new base and any older pinned generations may coexist. For file commits,
+ snapshot encoding and staging also retain their existing bounded buffers.
++One packed key column contributes `8 R` bytes of integer payload. Ordered
++admission visits each key once with constant validation scratch, and an
++inversion retains the existing bounded membership fallback. Search within
++an admitted ordered key span uses the existing checked endpoint arithmetic
++or `O(log(1+R))` signed comparisons. No materialized key copy is needed.
+ 
+ Verify signed extrema, mixed retained column types, nullable BIGINT, duplicate
+ primary keys, concatenation of an old base with new delta rows, multiple worker
+diff --git a/docs/spec/models/incremental-page-wal.md b/docs/spec/models/incremental-page-wal.md
+--- a/docs/spec/models/incremental-page-wal.md
++++ b/docs/spec/models/incremental-page-wal.md
+@@ -59,9 +59,9 @@
+ | Transition | Guard, effects and outcome |
+ | --- | --- |
+ | healthy -> healthy | A payload over the bound or a generation other than the nonwrapping successor returns the existing known error before allocating or arming the WAL. Both input modes preserve the cached snapshot and files. |
+-| healthy -> prepared | Admit generation and size. Borrowed input creates a private payload copy. Owned input uses the caller's vector as the stable image source. Prepare ordered page IDs, the target descriptor and WAL metadata before arming. A preparation allocation failure returns `limit` and leaves the owned input intact. |
++| healthy -> prepared | Admit generation and size. An extent-changing borrowed input creates a private payload copy. Same-extent borrowed input uses the caller's immutable span directly. Owned input uses the caller's vector as the stable image source. Prepare ordered page IDs, the target descriptor and WAL metadata before arming. A preparation allocation failure returns `limit` and leaves the owned input intact. |
+ | prepared -> wal_armed -> wal_committed -> applying -> publishing -> retiring | Both input modes follow the same WAL and main transitions below. On a returned post-arm failure the file is poisoned and the caller's owned input remains intact. |
+-| retiring -> healthy | After successful WAL retirement, move the prepared payload vector into the cache and acknowledge the commit. Owned input's vector remains valid in its moved-from state. |
++| retiring -> healthy | After successful WAL retirement, adopt the prepared vector or overwrite the changed logical bytes in the admitted same-extent cache. Acknowledge the commit after this nonallocating handoff. Owned input's vector remains valid in its moved-from state. |
+ | poisoned -> poisoned | Both commit calls return `indeterminate` before input preparation and preserve the caller's owned input. |
+ 
+ For a page present in both generations, compare the shared logical prefix and
+@@ -84,6 +84,30 @@
+ Eligible full engine commits use [bounded parallel frame preparation](parallel-wal-frame-preparation.md).
+ The preparation model preserves the same page IDs, frame bytes and checked
+ native call sequence described here.
++
++For a complete same-extent borrowed commit, the verified cache stays live
++and unchanged throughout comparison, CRC preparation, WAL and main writes.
++Public reads only return owning copies or copy to caller-supplied pages.
++Therefore the borrowed input cannot alias the cache, and its lifetime
++extends through this serialized call. After WAL retirement, the cache
++already has enough live writable storage for every logical page. Copy only
++the slices recorded in the changed page list, clipped to the logical tail.
++Equal extent and checked page comparison prove that every omitted page
++already matches the successor bytes. No caller buffer is retained. A
++post-arm failure retains the old cache behind the existing poison guard.
++
++For a payload of `B` bytes, page size `P` and `D` changed pages, discovery
++and checksum preparation retain their original bounds. Additional cache
++handoff work is proportional to the logical bytes in the changed pages, at
++most `D * P`. The admitted route uses the existing changed-page list and
++bounded WAL scratch, with constant extra byte storage. This removes one
++`B`-byte private allocation and its input copy. The retained cache extent,
++total WAL and main I/O, and number of participants retain their bounds.
++Verify both cache owner representations, no-op generation advances, a
++first-page edit and a partial last-page edit, rejected calls, returned
++failures, extent changes and exact complete reopen. Compare peak RSS and
++durable commit time for the same large borrowed payload, including unchanged,
++sparse, dense and small or extent-changing control inputs.
+ 
+ ### Checkpoint and replay byte initialization
+ 
+diff --git a/docs/spec/models/row-record-page.md b/docs/spec/models/row-record-page.md
+--- a/docs/spec/models/row-record-page.md
++++ b/docs/spec/models/row-record-page.md
+@@ -88,6 +88,33 @@
+ 
+ ## Refinement and evidence
+ 
++### Private sequential page construction
++
++A builder starts only by initializing a freshly owned page. It borrows that
++fixed live span exclusively until it is destroyed or moved. Each successful
++append owns the next two checked coordinates, issued slots and payload start.
++It uses the same nonempty, disjoint source and capacity checks as ordinary
++insertion. A rejected record preserves the coordinates and every page byte.
++The move transfers access and leaves the source inactive. The caller ends
++the builder before moving or exposing its page storage. This mode does not
++admit externally supplied contents, replacement or erasure.
++
++Every append preserves the checked geometry, zero free bytes and original
++slot order. Earlier output was produced by the same builder and no other
++writer has access, so rescanning it before the next append contributes no
++new check. With `P` page bytes, `R` appended records and `B` emitted record
++bytes, construction takes `O(P + R + B)` time and constant scratch, with
++no I/O. The ordinary route bounds each validation separately for external
++or independently mutated page images. The catalog ends the old builder
++before growing its vector and creates the next builder only for a fresh
++page. A record-capacity failure can carry the already validated record into
++that new page in the same encounter position. Compare exact canonical bytes,
++slot ordinals, alias and capacity failures against ordinary insertion on
++all four page sizes. Measure complete paged catalog encoding independently
++from commit and filesystem scheduling.
++
++### Validation of borrowed images
++
+ Once the slot directory and packed record suffix are admitted, validation
+ checks exactly the intervening free extent with the shared storage
+ zero-padding adapter. The selected backend may reduce full vector groups
+diff --git a/docs/spec/models/v3-offline-import.md b/docs/spec/models/v3-offline-import.md
+--- a/docs/spec/models/v3-offline-import.md
++++ b/docs/spec/models/v3-offline-import.md
+@@ -46,11 +46,13 @@
+ ordering before encoding. The comparison reader operates on one immutable
+ file and retains each expected source row only during comparison.
+ 
+-When a legacy delta stores native BIGINT keys, reserve one scalar owner
+-per delta row before making primary index entries. Each entry borrows its
+-boxed key from that stable reserve through sorting, leaf writes and branch
+-writes. The row encoder uses separate scratch that expires after each
+-row. Base and generic delta keys continue to borrow their existing owners.
++When a legacy base or delta stores native BIGINT keys, reserve one scalar
++owner per packed key before making primary index entries. Each entry borrows
++its boxed key from that stable reserve through sorting, leaf writes and
++branch writes. The row encoder uses separate scratch that expires after each
++row. Generic base and delta keys borrow their existing owners. Reservation
++uses the admitted row count in each packed owner, so no adapter reference
++can be invalidated while the index is being built.
+ 
+ ## Invariants and refinement
+ 
+diff --git a/include/glifistore/storage/snapshot_file.hpp b/include/glifistore/storage/snapshot_file.hpp
+--- a/include/glifistore/storage/snapshot_file.hpp
++++ b/include/glifistore/storage/snapshot_file.hpp
+@@ -121,8 +121,8 @@
+     [[nodiscard]] Result<void> read_page(std::uint64_t index, std::uint64_t expected_generation,
+                                          std::span<std::byte> destination) const;
+ 
+-    /** @brief Commit a copy of a complete logical payload up to 320 MiB.
+-     *  @param payload Logical bytes borrowed for the synchronous call.
++    /** @brief Commit a complete logical payload up to 320 MiB.
++     *  @param payload Logical bytes borrowed and kept immutable for the synchronous call.
+      *  @param next_generation Generation immediately following the current one.
+      */
+     [[nodiscard]] Result<void> commit(std::span<const std::byte> payload, std::uint64_t next_generation);
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -600,21 +600,19 @@
+     /// Replays the validated base and delta prefix into the bounded membership check.
+     template <typename Hash, typename Key>
+     void replay(const Table& table, std::size_t column, BoundedBorrowedKeys<Hash, Key>& keys) {
+-        const auto base =
+-            table.base ? std::span<const Value>(table.base->columns[column]) : std::span<const Value>{};
+-        const auto base_prefix = std::min(base.size(), prefix_size_);
++        const auto base_prefix = std::min(table.base ? table.base->row_count : 0, prefix_size_);
+         keys.start(prefix_size_ + 1);
+         // The admitted prefix is strictly increasing across both segments.
+         if constexpr (std::is_same_v<Key, std::int64_t>) {
+-            for (const auto& value : base.first(base_prefix)) {
+-                static_cast<void>(keys.insert(std::get<std::int64_t>(value)));
++            for (std::size_t row = 0; row < base_prefix; ++row) {
++                static_cast<void>(keys.insert(table.base->bigint_cell_at(row, column)));
+             }
+             for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
+                 static_cast<void>(keys.insert(table.delta.bigint_cell_at(row, column)));
+             }
+         } else {
+-            for (const auto& value : base.first(base_prefix)) {
+-                static_cast<void>(keys.insert(value));
++            for (std::size_t row = 0; row < base_prefix; ++row) {
++                static_cast<void>(keys.insert(table.base->columns[column][row]));
+             }
+             for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
+                 static_cast<void>(keys.insert(table.delta[row][column]));
+@@ -674,45 +672,37 @@
+         for (std::size_t column = 0; column < table.columns.size(); ++column) {
+             const auto& descriptor = table.columns[column];
+             auto* bounds = segment->build_bounds(column, descriptor.type);
++            const bool key_column = primary == column;
+             if (ColumnSegment::stores_dense_bigints(descriptor)) {
+                 auto& cells = segment->dense_bigints[column];
+                 cells.reserve(segment->row_count);
+                 for (std::size_t row = 0; row < segment->row_count; ++row) {
+                     const auto value = reader.native_bigint(descriptor);
+                     cells.push_back(value);
++                    if (key_column) {
++                        keys.check_bigint(cells.back(), table);
++                    }
+                     if (bounds) {
+                         bounds->include(value);
+                     }
+                 }
++                if (key_column && keys.ordered_bigint()) {
++                    segment->ordered_bigint_primary = column;
++                }
+                 continue;
+             }
+             auto& cells = segment->columns[column];
+             cells.reserve(segment->row_count);
+-            const bool key_column = primary == column;
+-            const auto admit = [&] {
++            for (std::size_t row = 0; row < segment->row_count; ++row) {
++                auto value = reader.value();
++                check_value(value, descriptor);
++                cells.push_back(std::move(value));
+                 if (key_column) {
+                     keys.check(cells.back(), table);
+                 }
+                 if (bounds) {
+                     bounds->include(cells.back());
+                 }
+-            };
+-            if (descriptor.type == SqlType::bigint && !descriptor.nullable) {
+-                // Every tagged BIGINT bit pattern is valid in this column.
+-                for (std::size_t row = 0; row < segment->row_count; ++row) {
+-                    cells.emplace_back(std::in_place_type<std::int64_t>, reader.native_bigint(descriptor));
+-                    admit();
+-                }
+-            } else {
+-                for (std::size_t row = 0; row < segment->row_count; ++row) {
+-                    auto value = reader.value();
+-                    check_value(value, descriptor);
+-                    cells.push_back(std::move(value));
+-                    admit();
+-                }
+-            }
+-            if (key_column && keys.ordered_bigint()) {
+-                segment->ordered_bigint_primary = column;
+             }
+         }
+     }
+@@ -839,11 +829,27 @@
+                 for (std::size_t column_index = 0; column_index < table.columns.size(); ++column_index) {
+                     const auto& column = table.base->columns[column_index];
+                     const auto& descriptor = table.columns[column_index];
++                    const bool key_column = primary == column_index;
+                     if (!table.base->dense_bigints.empty()) {
+                         const auto dense = table.base->bigint_cells(column_index);
+-                        if (ColumnSegment::stores_dense_bigints(descriptor)) {
++                        // Keep the checked boxed key route for legacy in-memory column layouts.
++                        if (ColumnSegment::stores_dense_bigints(descriptor) &&
++                            (!key_column || !dense.empty())) {
+                             if (!column.empty() || dense.size() != base_rows) {
+                                 fail("invalid dense BIGINT column segment");
++                            }
++                            if (key_column) {
++                                if (!writer.fits_native_bigints(dense.size())) {
++                                    // Keep the original key/byte admission order at the first failing cell.
++                                    for (const auto& key : dense) {
++                                        keys.check_bigint(key, table);
++                                        writer.bigint(key);
++                                    }
++                                    continue;
++                                }
++                                for (const auto& key : dense) {
++                                    keys.check_bigint(key, table);
++                                }
+                             }
+                             if constexpr (Emit) {
+                                 writer.native_bigints(dense);
+@@ -861,7 +867,7 @@
+                     }
+                     for (const auto& value : column) {
+                         check_value(value, descriptor);
+-                        if (primary && *primary == column_index) {
++                        if (key_column) {
+                             keys.check(value, table);
+                         }
+                         writer.value(value);
+diff --git a/src/catalog/offline_catalog_import.cpp b/src/catalog/offline_catalog_import.cpp
+--- a/src/catalog/offline_catalog_import.cpp
++++ b/src/catalog/offline_catalog_import.cpp
+@@ -305,16 +305,19 @@
+         return base_rows_ + table_.delta.size();
+     }
+ 
+-    /// Reserve stable owners for native delta keys borrowed by the index builder.
+-    void reserve_keys() {
+-        if (table_.delta.stores_bigints()) {
+-            native_keys_.reserve(table_.delta.size());
+-        }
++    /// Reserve stable owners for native keys borrowed by the index builder.
++    void reserve_keys(std::size_t column) {
++        const auto base_count = table_.base ? table_.base->bigint_cells(column).size() : 0;
++        const auto delta_count = table_.delta.stores_bigints() ? table_.delta.size() : 0;
++        native_keys_.reserve(base_count + delta_count);
+     }
+ 
+     /// Borrows each primary key once in row order through the final index build.
+     [[nodiscard]] const Value& primary_key(std::size_t row, std::size_t column) {
+         if (row < base_rows_) {
++            if (const auto integers = table_.base->bigint_cells(column); !integers.empty()) {
++                return native_keys_.emplace_back(integers[row]);
++            }
+             return table_.base->columns[column][row];
+         }
+         const auto delta_row = row - base_rows_;
+@@ -555,7 +558,7 @@
+     std::vector<paged::PrimaryIndexEntry> keys;
+     if (primary != table.columns.end()) {
+         keys.reserve(rows.size());
+-        rows.reserve_keys();
++        rows.reserve_keys(primary_column);
+     }
+     std::vector<paged::RowValueOverflow> refs;
+     for (std::size_t position = 0; position < rows.size(); ++position) {
+diff --git a/src/catalog/paged_catalog.cpp b/src/catalog/paged_catalog.cpp
+--- a/src/catalog/paged_catalog.cpp
++++ b/src/catalog/paged_catalog.cpp
+@@ -14,6 +14,7 @@
+ #include <array>
+ #include <map>
+ #include <new>
++#include <optional>
+ #include <utility>
+ #include <variant>
+ 
+@@ -23,6 +24,7 @@
+ using storage::detail::IndexLeafEntry;
+ using storage::detail::IndexLeafView;
+ using storage::detail::RecordSlotId;
++using storage::detail::RowRecordPageBuilder;
+ using storage::detail::RowRecordPageView;
+ 
+ constexpr std::array kMagicPrefix{std::byte{'G'}, std::byte{'S'}, std::byte{'C'}, std::byte{'A'},
+@@ -194,8 +196,16 @@
+         }
+ 
+         std::vector<std::byte> bytes(2 * kPageBytes);
+-        const auto record_page = [&bytes]() noexcept { return std::span{bytes}.last<kPageBytes>(); };
+-        if (auto initialized = storage::detail::initialize_row_record_page(record_page()); !initialized) {
++        std::optional<RowRecordPageBuilder> page;
++        const auto start_page = [&]() -> Result<void> {
++            auto next = RowRecordPageBuilder::start(std::span{bytes}.last<kPageBytes>());
++            if (!next) {
++                return std::unexpected(std::move(next.error()));
++            }
++            page.emplace(std::move(*next));
++            return {};
++        };
++        if (auto initialized = start_page(); !initialized) {
+             return std::unexpected(std::move(initialized.error()));
+         }
+         std::array<LeafRow, kMaximumRows> leaf_rows;
+@@ -213,16 +223,16 @@
+                 }
+                 return std::unexpected(encoded.error());
+             }
+-            auto slot = storage::detail::insert_row_record(record_page(), *encoded);
++            auto slot = page->append(*encoded);
+             if (!slot && slot.error().code == ErrorCode::limit && page_has_rows &&
+                 record_pages < kMaxPagedCatalogRecordPages) {
+                 ++record_pages;
++                page.reset();
+                 bytes.resize((record_pages + 1) * kPageBytes);
+-                if (auto initialized = storage::detail::initialize_row_record_page(record_page());
+-                    !initialized) {
++                if (auto initialized = start_page(); !initialized) {
+                     return std::unexpected(std::move(initialized.error()));
+                 }
+-                slot = storage::detail::insert_row_record(record_page(), *encoded);
++                slot = page->append(*encoded);
+             }
+             if (!slot) {
+                 if (slot.error().code == ErrorCode::limit) {
+@@ -256,6 +266,7 @@
+         } else {
+             prepare_entries(membership);
+         }
++        page.reset();
+         bytes.resize((record_pages + 2) * kPageBytes);
+         if (auto indexed =
+                 storage::detail::encode_ordered_index_leaf(std::span{bytes}.last<kPageBytes>(), entries);
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -1206,11 +1206,8 @@
+                     !table.base &&
+                     (detail::has_ordered_memory_primary_key(table) ||
+                      (table.fixed_point_layout && table.fixed_point_layout->primary == ordinal));
+-                const auto& keys = segment->columns[ordinal];
+-                const auto inversion = [](const Value& left, const Value& right) {
+-                    return std::get<std::int64_t>(left) >= std::get<std::int64_t>(right);
+-                };
+-                if (ordered_delta || std::ranges::adjacent_find(keys, inversion) == keys.end()) {
++                const auto keys = segment->bigint_cells(ordinal);
++                if (ordered_delta || std::ranges::adjacent_find(keys, std::greater_equal<>{}) == keys.end()) {
+                     segment->ordered_bigint_primary = ordinal;
+                 }
+             }
+diff --git a/src/core/state.hpp b/src/core/state.hpp
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -85,16 +85,16 @@
+ 
+ struct ColumnSegment {
+     std::vector<std::vector<Value>> columns;
+-    // Dense ordinals leave their ordinary column empty. Key borrows stay in ordinary storage.
++    // Dense ordinals leave their ordinary column empty.
+     std::vector<std::vector<std::int64_t>> dense_bigints;
+     std::size_t row_count = 0;
+     std::vector<BigintColumnBounds> bigint_bounds;
+     // Strict signed order of the validated BIGINT primary column in this segment.
+     std::optional<std::size_t> ordered_bigint_primary;
+ 
+-    /// Admit unboxed storage when the schema excludes NULL and stable key borrows.
++    /// Admit unboxed storage when the schema excludes NULL.
+     [[nodiscard]] static bool stores_dense_bigints(const Column& column) noexcept {
+-        return column.type == SqlType::bigint && !column.nullable && !column.primary_key;
++        return column.type == SqlType::bigint && !column.nullable;
+     }
+ 
+     /// Prepare schema-indexed column slots before any parallel job borrows their shape.
+@@ -109,6 +109,12 @@
+     /// Borrow the typed cells of one dense column, or return an empty span for an ordinary column.
+     [[nodiscard]] std::span<const std::int64_t> bigint_cells(std::size_t column) const noexcept {
+         return dense_bigints.empty() ? std::span<const std::int64_t>{} : dense_bigints[column];
++    }
++
++    /// Borrow an admitted non-null BIGINT without using temporary boxed scratch.
++    [[nodiscard]] const std::int64_t& bigint_cell_at(std::size_t row, std::size_t column) const noexcept {
++        const auto integers = bigint_cells(column);
++        return integers.empty() ? std::get<std::int64_t>(columns[column][row]) : integers[row];
+     }
+ 
+     /// Borrow an ordinary cell or expose a dense integer through the caller's scratch.
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -3726,11 +3726,11 @@
+         if (ordinary_end < *row_count) {
+             validate_row(ordinary_end);
+         }
+-    } else if (native) {
++    } else if (rows.delta && table.columns[*primary].type == SqlType::bigint) {
+         validate_primary_keys<BoundedBorrowedKeys<std::hash<std::int64_t>, std::int64_t>>(
+             *row_count, validate_row, [&](std::size_t row) -> const std::int64_t& {
+                 if (row < base_rows) {
+-                    return std::get<std::int64_t>(rows.base->columns[*primary][row]);
++                    return rows.base->bigint_cell_at(row, *primary);
+                 }
+                 return rows.delta->bigint_cell_at(row - base_rows, *primary);
+             });
+@@ -4174,14 +4174,13 @@
+ /// Admit only the bounded projection and sort shape qualified by the native comparison oracle.
+ bool admits_compact_bigint_order(const Table& table, std::size_t row_count,
+                                  std::span<const SelectProjection> projections,
+-                                 std::span<const BoundSortKey> keys, std::uint64_t offset,
+-                                 std::uint64_t fetch) noexcept {
++                                 std::span<const BoundSortKey> keys, std::uint64_t fetch) noexcept {
+     constexpr std::size_t kMinimumRows = 64;
+-    constexpr std::size_t kMaxWindowRows = 64;
++    constexpr std::size_t kMaxWindowRows = 4'096;
+     static_assert(kMaxQueryCells <= kMaxQueryBytes / kDecimalCellBytes);
+     if (row_count < kMinimumRows || keys.empty() || keys.size() > 2 || fetch > kMaxWindowRows ||
+-        offset > kMaxWindowRows - fetch || row_count > kMaxQueryRows ||
+-        row_count > kMaxQueryCells / projections.size() || !platform::has_qualified_comparison_work()) {
++        row_count > kMaxQueryRows || row_count > kMaxQueryCells / projections.size() ||
++        !platform::has_qualified_comparison_work()) {
+         return false;
+     }
+     return std::ranges::none_of(projections,
+@@ -4257,9 +4256,10 @@
+         return false;
+     });
+     const auto begin = static_cast<std::size_t>(offset);
+-    const auto end = std::min(static_cast<std::size_t>(offset + fetch), candidates.size());
++    const auto count = std::min(static_cast<std::size_t>(fetch), candidates.size() - begin);
++    const auto end = begin + count;
+     std::vector<Row> result;
+-    result.reserve(end - begin);
++    result.reserve(count);
+     Value scratch;
+     for (auto index = begin; index < end; ++index) {
+         auto& row = result.emplace_back();
+@@ -4276,7 +4276,7 @@
+ compact_bigint_order_window(const Table& table, const InputRows& input, std::size_t row_count,
+                             std::span<const SelectProjection> projections, std::span<const BoundSortKey> keys,
+                             std::uint64_t offset, std::uint64_t fetch, std::size_t& work_budget) {
+-    if (!admits_compact_bigint_order(table, row_count, projections, keys, offset, fetch)) {
++    if (!admits_compact_bigint_order(table, row_count, projections, keys, fetch)) {
+         return std::nullopt;
+     }
+     const auto cells = row_count * projections.size();
+@@ -4284,6 +4284,9 @@
+         return std::nullopt;
+     }
+     consume_work(work_budget, cells);
++    if (offset >= row_count) {
++        return std::vector<Row>{};
++    }
+     std::vector<BigintOrderCandidate> candidates;
+     candidates.reserve(row_count);
+     collect_bigint_order(input, table.columns.size(), {0, row_count}, projections, keys, candidates,
+@@ -4315,7 +4318,7 @@
+         }
+         return window;
+     }
+-    if (!admits_compact_bigint_order(table, row_count, projections, keys, offset, fetch)) {
++    if (!admits_compact_bigint_order(table, row_count, projections, keys, fetch)) {
+         return std::nullopt;
+     }
+     const auto predicate_work = row_count * (bigint_where ? bigint_where->work() : 1U);
+@@ -4326,6 +4329,12 @@
+     if (!bigint_where) {
+         // The remaining admitted literals are FALSE and NULL.
+         consume_work(work_budget, predicate_work);
++        return std::vector<Row>{};
++    }
++    if (offset >= row_count) {
++        // Even every matching row would be discarded. Settle its projection charge without retaining keys.
++        const auto count = count_filtered_bigints(input, table.columns.size(), *bigint_where, rows, nullptr);
++        consume_work(work_budget, predicate_work + count * projections.size());
+         return std::vector<Row>{};
+     }
+     std::vector<BigintOrderCandidate> candidates;
+@@ -4786,6 +4795,9 @@
+         return static_cast<std::size_t>(end - rows.begin());
+     };
+     if (table.base) {
++        if (const auto keys = table.base->bigint_cells(column); !keys.empty()) {
++            return bound(keys, std::identity{});
++        }
+         return bound(std::span<const Value>{table.base->columns[column]},
+                      [](const Value& value) { return std::get<std::int64_t>(value); });
+     }
+diff --git a/src/storage/record/row_record_page.cpp b/src/storage/record/row_record_page.cpp
+--- a/src/storage/record/row_record_page.cpp
++++ b/src/storage/record/row_record_page.cpp
+@@ -124,6 +124,24 @@
+     const auto before = std::less<const std::byte*>{};
+     return !record.empty() && (!before(record.data(), page.data() + page.size()) ||
+                                !before(page.data(), record.data() + record.size()));
++}
++
++/// Apply a checked append through either the inspected image or a private builder.
++[[nodiscard]] Result<RecordSlotId> append_record(std::span<std::byte> page, PageLayout& layout,
++                                                 std::span<const std::byte> record) {
++    if (!valid_record(page, record)) {
++        return std::unexpected(Error{ErrorCode::invalid_argument, "empty or aliased row record"});
++    }
++    if (!record_fits(layout.free_bytes(), record.size())) {
++        return std::unexpected(Error{ErrorCode::limit, "row-record page is full"});
++    }
++    ++layout.slot_count;
++    layout.payload_start -= record.size();
++    std::ranges::copy(record, page.subspan(layout.payload_start).begin());
++    write_slot(page, layout.slot_count, {layout.payload_start, record.size()});
++    write_field(page, kSlotCountOffset, layout.slot_count);
++    write_field(page, kPayloadStartOffset, layout.payload_start);
++    return static_cast<RecordSlotId>(layout.slot_count);
+ }
+ 
+ // All source extents, destination extents and net growth are admitted before mutation.
+@@ -194,26 +212,38 @@
+     return {};
+ }
+ 
++/// Claim exclusive append access only after establishing the empty canonical image.
++Result<RowRecordPageBuilder> RowRecordPageBuilder::start(std::span<std::byte> page) {
++    if (auto initialized = initialize_row_record_page(page); !initialized) {
++        return std::unexpected(std::move(initialized.error()));
++    }
++    return RowRecordPageBuilder(page);
++}
++
++/// Transfer the borrow without leaving a second writer to the same image.
++RowRecordPageBuilder::RowRecordPageBuilder(RowRecordPageBuilder&& source) noexcept
++    : page_(std::exchange(source.page_, {})), slot_count_(source.slot_count_),
++      payload_start_(source.payload_start_) {}
++
++/// The retained coordinates describe only bytes already initialized by this builder.
++Result<RecordSlotId> RowRecordPageBuilder::append(std::span<const std::byte> record) {
++    if (page_.empty()) {
++        return std::unexpected(Error{ErrorCode::invalid_argument, "inactive row-record page builder"});
++    }
++    PageLayout layout{slot_count_, payload_start_};
++    auto appended = append_record(page_, layout, record);
++    slot_count_ = layout.slot_count;
++    payload_start_ = layout.payload_start;
++    return appended;
++}
++
+ /// Append a stable slot and pack the new bytes without moving existing records.
+ Result<RecordSlotId> insert_row_record(std::span<std::byte> page, std::span<const std::byte> record) {
+     auto layout = inspect_page(page);
+     if (!layout) {
+         return std::unexpected(std::move(layout.error()));
+     }
+-    if (!valid_record(page, record)) {
+-        return std::unexpected(Error{ErrorCode::invalid_argument, "empty or aliased row record"});
+-    }
+-    if (!record_fits(layout->free_bytes(), record.size())) {
+-        return std::unexpected(Error{ErrorCode::limit, "row-record page is full"});
+-    }
+-
+-    const auto slot = layout->slot_count + 1;
+-    const auto start = layout->payload_start - record.size();
+-    std::ranges::copy(record, page.subspan(start).begin());
+-    write_slot(page, slot, {start, record.size()});
+-    write_field(page, kSlotCountOffset, slot);
+-    write_field(page, kPayloadStartOffset, start);
+-    return static_cast<RecordSlotId>(slot);
++    return append_record(page, *layout, record);
+ }
+ 
+ /// Check net growth, then replace the record and compact only the affected prefix.
+diff --git a/src/storage/record/row_record_page.hpp b/src/storage/record/row_record_page.hpp
+--- a/src/storage/record/row_record_page.hpp
++++ b/src/storage/record/row_record_page.hpp
+@@ -41,6 +41,28 @@
+     std::size_t free_bytes_;
+ };
+ 
++/// Builds a fresh page through one exclusive, fixed-address borrow. End the borrow before relocation.
++class RowRecordPageBuilder {
++  public:
++    [[nodiscard]] static Result<RowRecordPageBuilder> start(std::span<std::byte> page);
++
++    RowRecordPageBuilder(const RowRecordPageBuilder&) = delete;
++    RowRecordPageBuilder& operator=(const RowRecordPageBuilder&) = delete;
++    RowRecordPageBuilder(RowRecordPageBuilder&& source) noexcept;
++    RowRecordPageBuilder& operator=(RowRecordPageBuilder&&) = delete;
++
++    /// Append to the initialized page. Rejection preserves the page and its coordinates.
++    [[nodiscard]] Result<RecordSlotId> append(std::span<const std::byte> record);
++
++  private:
++    explicit RowRecordPageBuilder(std::span<std::byte> page) noexcept
++        : page_(page), payload_start_(page.size()) {}
++
++    std::span<std::byte> page_;
++    std::size_t slot_count_ = 0;
++    std::size_t payload_start_;
++};
++
+ /// Initialize a fresh page lifetime after all prior references have been retired.
+ [[nodiscard]] Result<void> initialize_row_record_page(std::span<std::byte> page);
+ 
+diff --git a/src/storage/snapshot_file.cpp b/src/storage/snapshot_file.cpp
+--- a/src/storage/snapshot_file.cpp
++++ b/src/storage/snapshot_file.cpp
+@@ -387,7 +387,10 @@
+     bool poisoned = false;
+ 
+     [[nodiscard]] Result<void> admit_commit(std::size_t size, std::uint64_t next_generation) const;
+-    [[nodiscard]] Result<void> commit_snapshot(Snapshot& next, ParallelPreparation preparation);
++    [[nodiscard]] Result<void> commit_snapshot(std::span<const std::byte> payload,
++                                               std::uint64_t next_generation,
++                                               std::vector<std::byte>* successor,
++                                               ParallelPreparation preparation);
+     [[nodiscard]] Result<void> commit_patches(std::span<const SnapshotPatch> patches,
+                                               std::uint64_t next_generation);
+     [[nodiscard]] Result<void> commit_after_images(std::span<const SnapshotPageUpdate> updates,
+@@ -867,12 +870,15 @@
+     }
+ }
+ 
+-/// Discover changed pages, checksum the successor and adopt its owned bytes after commit.
+-[[nodiscard]] Result<void> SnapshotFile::Impl::commit_snapshot(Snapshot& next,
++/// Discover changed pages, checksum the successor and update the cache after retirement.
++[[nodiscard]] Result<void> SnapshotFile::Impl::commit_snapshot(std::span<const std::byte> payload,
++                                                               std::uint64_t next_generation,
++                                                               std::vector<std::byte>* successor,
+                                                                ParallelPreparation preparation) {
+     try {
+-        const std::span<const std::byte> payload = next.payload;
+         const auto previous = borrow_payload(std::as_const(cache));
++        assert(successor ? payload.data() == successor->data() && payload.size() == successor->size()
++                         : payload.size() == previous.size());
+         std::vector<std::uint64_t> pages;
+         const auto old_pages = page_count(header.length);
+         const auto new_pages = page_count(payload.size());
+@@ -949,7 +955,7 @@
+             }
+             payload_checksum = checksum;
+         }
+-        const Header target{next.generation, payload.size(),
++        const Header target{next_generation, payload.size(),
+                             payload_checksum ? *payload_checksum : storage_crc32c(payload),
+                             header.identity_low, header.identity_high};
+         concurrency::ParallelExecutor* frame_executor = nullptr;
+@@ -963,7 +969,16 @@
+         if (auto committed = commit_pages(target, pages, {payload, {}}, frame_executor); !committed) {
+             return committed;
+         }
+-        cache = std::move(next.payload);
++        if (successor) {
++            cache = std::move(*successor);
++        } else {
++            // Equal extent proves that unlisted pages already hold the successor bytes.
++            const auto destination = borrow_payload(cache);
++            for (const auto page : pages) {
++                const auto offset = static_cast<std::size_t>(page * kPageBytes);
++                std::ranges::copy(logical_page(payload, page), destination.subspan(offset).begin());
++            }
++        }
+         poisoned = false;
+         return {};
+     } catch (const std::bad_alloc&) {
+@@ -1098,19 +1113,22 @@
+     return std::unexpected(Error{poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
+ }
+ 
+-/// Admit the request before copying the borrowed bytes into an owning candidate.
++/// A same-extent commit borrows the caller's bytes and updates the existing cache.
+ [[nodiscard]] Result<void> SnapshotFile::commit(std::span<const std::byte> payload,
+                                                 std::uint64_t next_generation) {
+     if (auto admitted = impl_->admit_commit(payload.size(), next_generation); !admitted) {
+         return admitted;
+     }
+-    Snapshot next{next_generation, {}};
++    if (payload.size() == impl_->header.length) {
++        return impl_->commit_snapshot(payload, next_generation, nullptr, {});
++    }
++    std::vector<std::byte> next;
+     try {
+-        next.payload.assign(payload.begin(), payload.end());
++        next.assign(payload.begin(), payload.end());
+     } catch (const std::bad_alloc&) {
+         return std::unexpected(Error{ErrorCode::limit, {}});
+     }
+-    return impl_->commit_snapshot(next, {});
++    return impl_->commit_snapshot(next, next_generation, &next, {});
+ }
+ 
+ /// Use the owning commit path with serial preparation.
+@@ -1124,7 +1142,7 @@
+     if (auto admitted = impl_->admit_commit(next.payload.size(), next.generation); !admitted) {
+         return admitted;
+     }
+-    return impl_->commit_snapshot(next, preparation);
++    return impl_->commit_snapshot(next.payload, next.generation, &next.payload, preparation);
+ }
+ 
+ /// Keep the current payload extent while committing checked sparse replacements.
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -1856,11 +1856,12 @@
+     auto decoded = take(decode_catalog(payload));
+     const auto& segment = *decoded.tables.at("mixed").base;
+     const auto& bounds = segment.bigint_bounds[0];
++    const auto keys = segment.bigint_cells(1);
+     require(segment.columns[0].empty() && std::ranges::equal(segment.bigint_cells(0), expected) &&
+-                segment.bigint_cells(1).empty() && segment.columns[1].size() == rows &&
+-                segment.bigint_cells(2).empty() && segment.columns[2].size() == rows &&
+-                !segment.ordered_bigint_primary,
+-            "only the non-key, non-nullable column uses signed-word storage");
++                segment.columns[1].empty() && keys.size() == rows && keys.front() == 1 && keys[1] == 0 &&
++                keys.back() == static_cast<std::int64_t>(rows - 1) && segment.bigint_cells(2).empty() &&
++                segment.columns[2].size() == rows && !segment.ordered_bigint_primary,
++            "both non-nullable columns, including the disordered key, use signed-word storage");
+     require(bounds.has_value && !bounds.has_null && bounds.minimum == minimum && bounds.maximum == maximum &&
+                 bounds.modular_sum == sum && segment.bigint_bounds[2].has_null &&
+                 !segment.bigint_bounds[2].has_value,
+@@ -1886,6 +1887,8 @@
+     reject_shape([](auto& invalid) { invalid.dense_bigints[1].push_back(0); },
+                  "invalid dense BIGINT column segment");
+     reject_shape([](auto& invalid) { invalid.columns[0].push_back(std::int64_t{0}); },
++                 "invalid dense BIGINT column segment");
++    reject_shape([](auto& invalid) { invalid.columns[1].push_back(std::int64_t{0}); },
+                  "invalid dense BIGINT column segment");
+ 
+     constexpr std::size_t row_bytes = 2 * kCatalogBigintCellBytes + 1;
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -2196,12 +2196,17 @@
+     verify(database, "id DESC", 0, 4);
+     verify(database, "ranking", 0, 16);
+     verify(database, "ranking, id", 1, 64);
++    verify(database, "ranking, id", 25, 96);
++    verify(database, "ranking DESC, id", 98, 96, "id >= 0");
++    verify(database, "ranking, id", largest, 4'096);
++    verify(database, "ranking, id", 64, 4'097);
+     verify(database, "ranking DESC NULLS FIRST, id DESC", 1, 16, "TRUE");
+     verify(database, "ranking, id", 1, 2, "FALSE");
+     verify(database, "ranking DESC, id", 0, 16, "NULL");
+     const std::array<Value, 1> threshold{std::int64_t{3}};
+     const std::array<Value, 1> absent{Value{}};
+     verify(database, "ranking DESC, id", 1, 16, "? <= score", threshold);
++    verify(database, "ranking DESC, id", largest, 96, "score >= ?", threshold);
+     verify(database, "ranking DESC, id", 0, 16, "score >= ?", absent);
+     verify(database, "ranking DESC, id", 3, 16, "id = 3");
+     verify(database, "ranking DESC, id", 0, 16, "score IS NOT NULL");
+@@ -2211,6 +2216,9 @@
+     take(database.execute("INSERT INTO ordering_rows VALUES (128, 9)"));
+     verify(database, "ranking DESC, id", 0, 16);
+     verify(pinned, "ranking DESC, id", 0, 16);
++    verify(database, "ranking DESC, id", 80, 96);
++    verify(pinned, "ranking DESC, id", 80, 96);
++    verify(database, "ranking DESC, id", largest, 96, "score >= ?", threshold);
+     require(take(pinned.query("SELECT id, score FROM ordering_rows ORDER BY score FETCH FIRST 0 ROWS ONLY"))
+                 .rows.empty(),
+             "zero window binds aliases and returns without visiting the input");
+@@ -2232,6 +2240,12 @@
+         database.query(wide + " FROM ordering_rows ORDER BY projected_id FETCH FIRST ROW ONLY");
+     require(!cells && cells.error().message == "query result exceeds row or cell limit",
+             "candidate cell limit precedes a small ordered window");
++    const auto exhausted = database.query(wide + " FROM ordering_rows ORDER BY projected_id "
++                                                 "OFFSET 9223372036854775807 ROWS FETCH NEXT 96 ROWS ONLY");
++    require(!exhausted && exhausted.error().code == cells.error().code &&
++                exhausted.error().message == cells.error().message &&
++                exhausted.error().offset == cells.error().offset,
++            "exhausting the output window still validates the presort candidate extent");
+     const auto sparse_wide = take(database.query(
+         wide + " FROM ordering_rows WHERE id = 128 ORDER BY projected_id FETCH FIRST ROW ONLY"));
+     require(sparse_wide.rows.size() == 1 && sparse_wide.rows.front().values.size() == 8'001,
+diff --git a/tests/fault_tests.cpp b/tests/fault_tests.cpp
+--- a/tests/fault_tests.cpp
++++ b/tests/fault_tests.cpp
+@@ -548,6 +548,34 @@
+                 "the armed commit and later guards report indeterminate without consuming the owned input");
+     }
+     verify_scenario(raw.seed, raw, Expected::next);
++
++    current_case = "same-extent borrowed commit keeps the cache through prepared and poisoned states";
++    auto borrowed = raw.next;
++    ++borrowed.generation;
++    borrowed.payload.back() ^= std::byte{1};
++    const auto expected = borrowed;
++    {
++        auto file = take(SnapshotFile::open(raw.seed));
++        const auto rejected = [&] {
++            const AllocationFailure failure;
++            return file->commit(borrowed.payload, borrowed.generation);
++        }();
++        require(!rejected && rejected.error().code == ErrorCode::limit && same(borrowed, expected) &&
++                    same(take(file->read()), raw.next) && std::filesystem::file_size(wal_path(raw.seed)) == 0,
++                "failed page discovery preserves the borrowed input and healthy cache");
++        const auto blocked = [&] {
++            const fault::ObserverScope scope(observer);
++            const auto outcome = file->commit(borrowed.payload, borrowed.generation);
++            const auto read = file->read();
++            const auto retry = file->commit(borrowed.payload, borrowed.generation);
++            return empty_indeterminate(outcome) && empty_indeterminate(read) && empty_indeterminate(retry);
++        }();
++        const bool fired = exhausted.has_value();
++        exhausted.reset();
++        require(fired && blocked && same(borrowed, expected),
++                "a borrowed commit fault preserves its input and poisons cache access");
++    }
++    static_cast<void>(verify_raw(raw.seed, raw.next, expected, Expected::next));
+ 
+     current_case = "SQL commit diagnostic allocation failure after WAL sync";
+     const auto sql = database_scenario(scratch, "database-diagnostic-fixture");
+diff --git a/tests/offline_import_tests.cpp b/tests/offline_import_tests.cpp
+--- a/tests/offline_import_tests.cpp
++++ b/tests/offline_import_tests.cpp
+@@ -455,10 +455,14 @@
+     auto& integers = input.tables["native_bigints"];
+     integers.columns = {{"n", SqlType::bigint, true, false}};
+     auto integer_base = std::make_shared<detail::ColumnSegment>();
+-    integer_base->row_count = 1;
+-    integer_base->columns = {{integer_values.front()}};
++    constexpr std::size_t base_count = 128;
++    integer_base->row_count = base_count;
++    integer_base->columns.resize(1);
++    for (const auto key : std::span{integer_values}.first(base_count)) {
++        integer_base->columns.front().emplace_back(key);
++    }
+     integers.base = std::move(integer_base);
+-    for (const auto key : std::span{integer_values}.subspan(1)) {
++    for (const auto key : std::span{integer_values}.subspan(base_count)) {
+         integers.delta.push_back(Row{{key}});
+     }
+ 
+diff --git a/tests/parallel_tests.cpp b/tests/parallel_tests.cpp
+--- a/tests/parallel_tests.cpp
++++ b/tests/parallel_tests.cpp
+@@ -652,7 +652,9 @@
+                                 std::string_view{"SELECT n FROM tall WHERE n < -100"},
+                                 std::string_view{"SELECT n FROM tall WHERE n > 9000"},
+                                 std::string_view{"SELECT * FROM mixed"},
+-                                std::string_view{"SELECT label FROM mixed WHERE n = 1017"}};
++                                std::string_view{"SELECT label FROM mixed WHERE n = 1017"},
++                                std::string_view{"SELECT n FROM mixed WHERE n >= 1500 ORDER BY n "
++                                                 "OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY"}};
+     std::string initial = "INSERT INTO tall VALUES (NULL)";
+     for (std::size_t index = 1; index < 255; ++index) {
+         initial += index < 128 ? ", (NULL)" : ", (" + std::to_string(index) + ')';
+@@ -689,8 +691,13 @@
+         auto pinned_catalog = take(catalog.begin_transaction());
+         for (auto* database : databases) {
+             take(database->execute(more));
+-            take(database->execute("CREATE TABLE mixed (n BIGINT, label TEXT) STORAGE HYBRID"));
++            take(database->execute("CREATE TABLE mixed (n BIGINT PRIMARY KEY, label TEXT) STORAGE HYBRID"));
+             take(database->execute(mixed));
++            success(database->consolidate());
++            take(database->execute("INSERT INTO mixed VALUES (1517, NULL)"));
++            const auto duplicate = database->execute("INSERT INTO mixed VALUES (1017, 'duplicate')");
++            require(!duplicate && duplicate.error().code == glifistore::ErrorCode::constraint,
++                    "boxed delta insertion checks ownership of an existing dense base key");
+             success(database->consolidate());
+         }
+         for (auto query : checks) {
+diff --git a/tests/row_record_tests.cpp b/tests/row_record_tests.cpp
+--- a/tests/row_record_tests.cpp
++++ b/tests/row_record_tests.cpp
+@@ -31,6 +31,7 @@
+ using glifistore::storage::detail::insert_row_record;
+ using glifistore::storage::detail::RecordSlotId;
+ using glifistore::storage::detail::replace_row_record;
++using glifistore::storage::detail::RowRecordPageBuilder;
+ using glifistore::storage::detail::RowRecordPageView;
+ 
+ /// Raises the test diagnostic when the checked invariant fails.
+@@ -109,6 +110,43 @@
+     require(!take(erase_row_record(page, 1)) && !take(replace_row_record(page, 1, first)) && page == expected,
+             "tombstoned slot operations return absence and preserve every byte");
+     require(take(insert_row_record(page, first)) == 3, "insertion never reissues a tombstone");
++}
++
++/// Compare fresh-page appends to checked ordinary insertion, including rejected prefixes.
++void private_builder_matches_ordinary() {
++    std::array<std::byte, 513> payload;
++    payload.fill(std::byte{0x71});
++    for (const std::size_t extent : {4096U, 8192U, 16384U, 32768U}) {
++        std::vector<std::byte> page(extent, std::byte{0xe7});
++        std::vector<std::byte> expected(extent);
++        take(initialize_row_record_page(expected));
++        {
++            auto source = take(RowRecordPageBuilder::start(page));
++            auto builder = std::move(source);
++            const auto inactive = source.append(std::span(payload).first(1));
++            require(!inactive && inactive.error().code == ErrorCode::invalid_argument && page == expected,
++                    "moving a builder retires its source without changing the page");
++            const auto alias = builder.append(std::span(page).first(1));
++            require(!alias && alias.error().code == ErrorCode::invalid_argument && page == expected,
++                    "a private builder rejects an aliased source before writing");
++            for (std::size_t slot = 1;; ++slot) {
++                const auto record = std::span(payload).first(17 + (slot * 83) % 491);
++                const auto inserted = insert_row_record(expected, record);
++                const auto appended = builder.append(record);
++                require(page == expected, "private builder writes the identical canonical image");
++                if (!inserted) {
++                    require(!appended && appended.error().code == inserted.error().code &&
++                                appended.error().message == inserted.error().message,
++                            "the next nonfitting record produces the same capacity error");
++                    break;
++                }
++                require(appended && *appended == *inserted && *appended == slot,
++                        "private builder issues the same slot in encounter order");
++            }
++        }
++        require(take(RowRecordPageView::open(page)).slot_count() > 0,
++                "the finished page passes ordinary validation");
++    }
+ }
+ 
+ /// Checks that full-page insertion rejection preserves the original bytes.
+@@ -261,6 +299,7 @@
+ int main() {
+     try {
+         golden_bytes_and_corruption();
++        private_builder_matches_ordinary();
+         capacity_and_alias_rejection();
+         matches_independent_slot_oracle();
+         persists_with_pin_and_reopen();
+diff --git a/tests/storage_tests.cpp b/tests/storage_tests.cpp
+--- a/tests/storage_tests.cpp
++++ b/tests/storage_tests.cpp
+@@ -634,6 +634,43 @@
+     const auto reopened = take(database->read());
+     require(reopened.generation == 5 && reopened.payload == initial,
+             "owned shrink restores canonical padding and reopens");
++}
++
++/// Checks borrowed retirement against both live cache representations and exact reopened bytes.
++void borrowed_same_extent_cache(const Scratch& scratch) {
++    const auto path = scratch.path("borrowed-same-extent-cache");
++    auto file = take(SnapshotFile::open(path));
++    std::vector<std::byte> payload(3 * kPageBytes + 19, std::byte{0x24});
++    success(file->commit_owned(Snapshot{1, payload}));
++    success(file->commit(payload, 2));
++    const auto unchanged = take(file->read());
++    require(unchanged.generation == 2 && unchanged.payload == payload,
++            "an unchanged borrowed commit advances the generation");
++
++    payload.front() = std::byte{0x56};
++    payload.back() = std::byte{0x7f};
++    success(file->commit(payload, 3));
++    const auto sparse = take(file->read());
++    require(sparse.generation == 3 && sparse.payload == payload &&
++                unchanged.payload.front() == std::byte{0x24} && unchanged.payload.back() == std::byte{0x24},
++            "borrowed sparse retirement affects the cache and leaves earlier owning reads intact");
++
++    file.reset();
++    file = take(SnapshotFile::open(path));
++    std::ranges::fill(payload, std::byte{0xe2});
++    const auto rejected = file->commit(payload, 5);
++    require(!rejected && rejected.error().code == ErrorCode::conflict &&
++                take(file->read()).payload == sparse.payload,
++            "a stale borrowed request cannot change the recovered cache");
++    success(file->commit(payload, 4));
++    auto expected = payload;
++    payload.back() = std::byte{0x3d};
++    require(take(file->read()).payload == expected, "borrowed retirement retains no caller buffer");
++    file.reset();
++    const auto reread = take(take(SnapshotFile::open(path))->read());
++    require(reread.generation == 4 && reread.payload == expected &&
++                std::filesystem::file_size(wal_path(path)) == 0,
++            "recovered-cache replacement reopens at exactly the retired generation and payload");
+ }
+ 
+ /// Compares bounded checksum reuse and full-checksum fallback with an independent CRC.
+@@ -1101,6 +1138,7 @@
+         checksum_valid_wal_extent_boundaries(scratch);
+         incremental_pages_and_retained_tail(scratch);
+         owned_commit_preserves_input_and_canonical_padding(scratch);
++        borrowed_same_extent_cache(scratch);
+         full_snapshot_sparse_checksum(scratch);
+         fixed_commit_matches_full_payload(scratch);
+         page_images_match_full_payload(scratch);

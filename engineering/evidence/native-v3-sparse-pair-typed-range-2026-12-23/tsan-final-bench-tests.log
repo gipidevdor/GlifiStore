@@ -1,0 +1,31 @@
+Test project /private/var/tmp/glifistore-sparse.8OtT4A/race-build
+      Start 130: native_format
+ 1/10 Test #130: native_format .....................   Passed    4.32 sec
+      Start 107: reference_delta_read
+ 2/10 Test #107: reference_delta_read ..............   Passed    0.15 sec
+      Start 108: reference_delta_mixed
+ 3/10 Test #108: reference_delta_mixed .............   Passed    0.20 sec
+      Start 109: reference_delta_recovery
+ 4/10 Test #109: reference_delta_recovery ..........   Passed    0.31 sec
+      Start 114: reference_consolidated_read
+ 5/10 Test #114: reference_consolidated_read .......   Passed    0.19 sec
+      Start 115: reference_consolidated_mixed
+ 6/10 Test #115: reference_consolidated_mixed ......   Passed    0.24 sec
+      Start 116: reference_consolidated_recovery
+ 7/10 Test #116: reference_consolidated_recovery ...   Passed    0.34 sec
+      Start 121: reference_reference_read
+ 8/10 Test #121: reference_reference_read ..........   Passed    0.11 sec
+      Start 122: reference_reference_mixed
+ 9/10 Test #122: reference_reference_mixed .........   Passed    0.13 sec
+      Start 123: reference_reference_recovery
+10/10 Test #123: reference_reference_recovery ......   Passed    0.23 sec
+
+100% tests passed out of 10
+
+Label Time Summary:
+comparison     =   1.89 sec*proc (9 tests)
+concurrency    =   1.89 sec*proc (9 tests)
+quick          =   4.32 sec*proc (1 test)
+tooling        =   6.21 sec*proc (10 tests)
+
+Total Test time (real) =   6.22 sec

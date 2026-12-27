@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Run from the repository root on native macOS arm64.
+set -eu
+export CLANG_FORMAT="$PWD/.tools/venv/bin/clang-format"
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake --preset release -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON
+cmake --build build --parallel 3
+build/glifistore_assurance "$PWD"
+ctest --test-dir build -j 3 --output-on-failure --no-tests=error
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze
+cmake -P scripts/check-documentation.cmake
+cmake -P scripts/build-pages.cmake

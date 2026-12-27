@@ -1,0 +1,5 @@
+executable,source,covered_lines,mapped_lines,covered_branch_outcomes,mapped_branch_outcomes
+glifistore_engine_tests,src/execution/executor.cpp,2362,2645,1388,1726
+glifistore_catalog_tests,src/catalog/catalog_codec.cpp,720,793,373,433
+glifistore_catalog_tests,src/core/delta_rows.hpp,356,427,129,190
+glifistore_publication_tests,include/glifistore/concurrency/immutable_publication.hpp,104,113,36,46

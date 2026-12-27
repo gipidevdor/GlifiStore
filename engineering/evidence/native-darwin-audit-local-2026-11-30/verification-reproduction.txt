@@ -1,0 +1,61 @@
+Run from the repository root in Zsh or Bash on the recorded native macOS host.
+Use temporary test directories and remove the build, fixtures, raw profiles
+and generated corpora after retaining the logs.
+
+set -eu
+audit=$(mktemp -d /private/tmp/glifistore-darwin-verification.XXXXXX)
+sdk=$(xcrun --sdk macosx --show-sdk-path)
+reference=/opt/homebrew/opt/sqlite
+llvm=/opt/homebrew/opt/llvm@23/bin
+common=(-G Ninja -DCMAKE_BUILD_TYPE=Debug)
+reference_options=(-DGLIFISTORE_SQLITE_COMPARISON=ON
+  "-DSQLite3_INCLUDE_DIR=$reference/include" "-DSQLite3_LIBRARY=$reference/lib/libsqlite3.dylib")
+mkdir -p "$audit"/{test-data,tsan-data,coverage-data,fuzz-data}
+
+cmake -S . -B "$audit/native" "${common[@]}" "${reference_options[@]}" \
+  -DGLIFISTORE_SANITIZERS=ON -DGLIFISTORE_EXPERIMENTAL_METAL=ON
+cmake --build "$audit/native" --parallel 3
+GLIFISTORE_TEST_DIRECTORY="$audit/test-data" ASAN_OPTIONS=halt_on_error=1 \
+  UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 MTL_DEBUG_LAYER=1 \
+  MTL_DEBUG_LAYER_ERROR_MODE=assert ctest --test-dir "$audit/native" \
+  --parallel 3 --output-on-failure --no-tests=error --timeout 120
+cmake -DBUILD_DIR="$audit/native" -P scripts/verify-install.cmake
+
+cmake -S . -B "$audit/tsan" "${common[@]}" -DGLIFISTORE_THREAD_SANITIZER=ON
+cmake --build "$audit/tsan" --target glifistore_race_checks --parallel 2
+GLIFISTORE_TEST_DIRECTORY="$audit/tsan-data" TSAN_OPTIONS=halt_on_error=1 \
+  ctest --test-dir "$audit/tsan" -L concurrency --parallel 2 \
+  --output-on-failure --no-tests=error --timeout 120
+
+cmake -S . -B "$audit/analysis" "${common[@]}" "-DCMAKE_OSX_SYSROOT=$sdk" \
+  -DGLIFISTORE_STATIC_ANALYSIS=ON "-DGLIFISTORE_CLANG_TIDY=$llvm/clang-tidy"
+cmake --build "$audit/analysis" --target glifistore_static_checks --parallel 2
+
+cmake -S . -B "$audit/coverage" "${common[@]}" "${reference_options[@]}" \
+  -DGLIFISTORE_COVERAGE=ON -DGLIFISTORE_EXPERIMENTAL_METAL=ON
+cmake --build "$audit/coverage" --parallel 2
+GLIFISTORE_TEST_DIRECTORY="$audit/coverage-data" MTL_DEBUG_LAYER=1 \
+  MTL_DEBUG_LAYER_ERROR_MODE=assert \
+  cmake -DBUILD_DIR="$audit/coverage" -P scripts/coverage.cmake
+
+cmake -S . -B "$audit/fuzz" "${common[@]}" "-DCMAKE_CXX_COMPILER=$llvm/clang++" \
+  "-DCMAKE_OSX_SYSROOT=$sdk" -DGLIFISTORE_FUZZING=ON -DGLIFISTORE_SANITIZERS=ON
+cmake --build "$audit/fuzz" --target glifistore_fuzz_checks --parallel 2
+for harness in sql_frontend catalog_decoder snapshot_file; do
+  run_dir="$audit/$harness"
+  mkdir -p "$run_dir"/{corpus,artifacts}
+  if test -d "fuzzing/corpus/$harness"; then
+    cp -R "fuzzing/corpus/$harness/." "$run_dir/corpus/"
+  fi
+  GLIFISTORE_TEST_DIRECTORY="$audit/fuzz-data" ASAN_OPTIONS=halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "$audit/fuzz/glifistore_fuzz_$harness" \
+    "$run_dir/corpus" -seed=475344 -runs=10000 -max_len=4096 -max_total_time=20 \
+    -timeout=2 -rss_limit_mb=512 -artifact_prefix="$run_dir/artifacts/"
+done
+
+xcrun clang++ -std=c++23 -O1 -g -fsanitize=address,undefined \
+  -fno-sanitize-recover=all -U__ARM_NEON -Iinclude -Isrc tests/column_block_tests.cpp \
+  src/storage/column/bigint_column_block.cpp src/platform/byte_delta_selection.cpp \
+  -o "$audit/forced-scalar-column"
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  "$audit/forced-scalar-column"

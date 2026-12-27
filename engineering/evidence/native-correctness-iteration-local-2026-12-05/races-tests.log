@@ -1,0 +1,38 @@
+Test project /tmp/gfs-correctness.xulXua/races
+      Start 76: native_format
+ 1/12 Test #76: native_format ....................   Passed    4.71 sec
+      Start 12: engine
+      Start 13: catalog
+ 2/12 Test #13: catalog ..........................   Passed   17.53 sec
+      Start 47: parallel_snapshot_pages
+ 3/12 Test #47: parallel_snapshot_pages ..........   Passed    7.26 sec
+      Start 52: concurrent_writer
+ 4/12 Test #52: concurrent_writer ................   Passed    7.84 sec
+      Start 16: parallel
+ 5/12 Test #16: parallel .........................   Passed    3.85 sec
+      Start  1: darwin_scheduling
+ 6/12 Test  #1: darwin_scheduling ................   Passed    2.23 sec
+      Start 30: paged_storage
+ 7/12 Test #12: engine ...........................   Passed   39.61 sec
+      Start 54: consolidation_interleaving
+ 8/12 Test #54: consolidation_interleaving .......   Passed    1.88 sec
+      Start 15: publication
+ 9/12 Test #15: publication ......................   Passed    0.46 sec
+      Start 14: concurrency
+10/12 Test #14: concurrency ......................   Passed    0.34 sec
+      Start 21: paged_epoch
+11/12 Test #30: paged_storage ....................   Passed    3.65 sec
+12/12 Test #21: paged_epoch ......................   Passed    0.20 sec
+
+100% tests passed out of 12
+
+Label Time Summary:
+concurrency    =  84.86 sec*proc (11 tests)
+fault          =   7.26 sec*proc (1 test)
+integration    =   9.72 sec*proc (2 tests)
+quick          =  80.43 sec*proc (10 tests)
+storage        =  12.99 sec*proc (4 tests)
+tooling        =   6.94 sec*proc (2 tests)
+unit           =  17.53 sec*proc (1 test)
+
+Total Test time (real) =  47.30 sec

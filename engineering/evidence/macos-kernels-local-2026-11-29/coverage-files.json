@@ -1,0 +1,148 @@
+{
+  "sql": {
+    "lexer.cpp": {
+      "branches": {
+        "count": 108,
+        "covered": 93,
+        "notcovered": 15,
+        "percent": 86.11111111111111
+      },
+      "functions": {
+        "count": 5,
+        "covered": 5,
+        "percent": 100
+      },
+      "instantiations": {
+        "count": 6,
+        "covered": 6,
+        "percent": 100
+      },
+      "lines": {
+        "count": 119,
+        "covered": 117,
+        "percent": 98.31932773109243
+      },
+      "mcdc": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "regions": {
+        "count": 130,
+        "covered": 128,
+        "notcovered": 2,
+        "percent": 98.46153846153847
+      }
+    },
+    "sql_quote_scan.cpp": {
+      "branches": {
+        "count": 8,
+        "covered": 8,
+        "notcovered": 0,
+        "percent": 100
+      },
+      "functions": {
+        "count": 2,
+        "covered": 1,
+        "percent": 50
+      },
+      "instantiations": {
+        "count": 2,
+        "covered": 1,
+        "percent": 50
+      },
+      "lines": {
+        "count": 32,
+        "covered": 28,
+        "percent": 87.5
+      },
+      "mcdc": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "regions": {
+        "count": 20,
+        "covered": 19,
+        "notcovered": 1,
+        "percent": 95
+      }
+    }
+  },
+  "engine": {
+    "executor.cpp": {
+      "branches": {
+        "count": 870,
+        "covered": 588,
+        "notcovered": 282,
+        "percent": 67.58620689655173
+      },
+      "functions": {
+        "count": 67,
+        "covered": 62,
+        "percent": 92.53731343283582
+      },
+      "instantiations": {
+        "count": 72,
+        "covered": 65,
+        "percent": 90.27777777777779
+      },
+      "lines": {
+        "count": 1320,
+        "covered": 1019,
+        "percent": 77.1969696969697
+      },
+      "mcdc": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "regions": {
+        "count": 1091,
+        "covered": 842,
+        "notcovered": 249,
+        "percent": 77.1769019248396
+      }
+    }
+  },
+  "metal_bigint_filter": {
+    "metal_bigint_filter.mm": {
+      "branches": {
+        "count": 60,
+        "covered": 43,
+        "notcovered": 17,
+        "percent": 71.66666666666667
+      },
+      "functions": {
+        "count": 11,
+        "covered": 9,
+        "percent": 81.81818181818183
+      },
+      "instantiations": {
+        "count": 11,
+        "covered": 9,
+        "percent": 81.81818181818183
+      },
+      "lines": {
+        "count": 147,
+        "covered": 116,
+        "percent": 78.91156462585033
+      },
+      "mcdc": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "regions": {
+        "count": 94,
+        "covered": 79,
+        "notcovered": 15,
+        "percent": 84.04255319148936
+      }
+    }
+  }
+}

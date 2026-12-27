@@ -1,0 +1,55 @@
+Same-length CRC32C difference on Apple Silicon
+
+Host Apple M4 with 16 GiB RAM. macOS 27.2.1 (26B131), macOS SDK 27.2,
+Apple clang 21.0.0 (clang-2100.4.1.1), arm64 native. The run did not use
+a machine-specific compiler target, fast-math, LTO or sanitizers for timings.
+
+Compile from the project root using the retained probe source:
+
+/usr/bin/clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror \
+    -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result -Iinclude -Isrc \
+    "$proof/crc32c_difference.cpp" src/platform/snapshot_checksum.cpp \
+    -o "$scratch/crc32c_difference"
+
+The reference evaluates two complete selected CRC32C checksums per call and
+XORs them, as the previous production replacement path did. Both modes use
+the same binary, inputs, checks and compiler flags. Fused mode loads the two
+operands and advances one raw CRC32C. Inputs cycle through 16 independently
+unaligned reference pairs. Each measured process first checks every pair
+for exact reference equality, then verifies each workload's aggregate witness.
+Input allocation, generation and validation occur outside the timed interval.
+
+Run one primer per mode. Then run 11 pairs of
+/usr/bin/time -l "$scratch/crc32c_difference" reference
+/usr/bin/time -l "$scratch/crc32c_difference" fused
+
+Reverse the order within each even pair. Retain the five workload rows and
+the maximum resident set size in each run. Derive ns per operation from
+elapsed_ns divided by iterations. The p10 and p90 use inclusive quantiles.
+
+Median preparation time per equal-size pair, reference then fused
+
+8 B        7.189 ns     2.877 ns
+64 B      13.918 ns     6.251 ns
+256 B     31.699 ns    15.842 ns
+4096 B   501.139 ns   303.513 ns
+16384 B   2016.653 ns  1322.713 ns
+
+The peak resident set size of the whole probe was 2,326,528 B in every
+process. This includes fixture data and the shared runtime. The operation
+uses no extra payload buffer or allocation. These are preparation-only
+observations, separate from synchronization and physical durability.
+
+Standalone native Foundation verification:
+
+/usr/bin/clang++ -std=c++23 -g -O1 -fsanitize=address,undefined -Wall \
+    -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast \
+    -Werror=unused-result -Iinclude -Isrc tests/foundation_tests.cpp \
+    src/platform/snapshot_checksum.cpp src/platform/crc32c_shift.cpp \
+    src/memory/arena.cpp -o "$scratch/foundation-native"
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+    "$scratch/foundation-native"
+
+Repeat the verification compile with -U__ARM_FEATURE_CRC32 and executable
+name foundation-portable. That compile exercises the portable implementation
+on this host and is separate from target-platform qualification. Both passed.

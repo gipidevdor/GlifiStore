@@ -1,0 +1,28 @@
+Test project <scratch>/build
+    Start 47: native_format
+1/8 Test #47: native_format ....................   Passed    1.99 sec
+    Start 12: engine
+    Start 36: concurrent_writer
+2/8 Test #36: concurrent_writer ................   Passed    2.96 sec
+    Start 13: catalog
+3/8 Test #13: catalog ..........................   Passed    2.07 sec
+    Start 16: parallel
+4/8 Test #16: parallel .........................   Passed    0.83 sec
+    Start 15: publication
+5/8 Test #15: publication ......................   Passed    0.69 sec
+    Start  1: darwin_scheduling
+6/8 Test  #1: darwin_scheduling ................   Passed    2.37 sec
+    Start 14: concurrency
+7/8 Test #14: concurrency ......................   Passed    0.43 sec
+8/8 Test #12: engine ...........................   Passed   12.96 sec
+
+100% tests passed out of 8
+
+Label Time Summary:
+concurrency    =  22.32 sec*proc (7 tests)
+integration    =   2.96 sec*proc (1 test)
+quick          =  24.32 sec*proc (8 tests)
+tooling        =   4.36 sec*proc (2 tests)
+unit           =   2.07 sec*proc (1 test)
+
+Total Test time (real) =  14.97 sec

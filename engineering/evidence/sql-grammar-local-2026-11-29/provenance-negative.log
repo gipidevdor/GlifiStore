@@ -1,0 +1,4 @@
+CMake Error at cmake/VerifySqlGrammar.cmake:17 (message):
+  Official SQL grammar differs from its reviewed provenance manifest
+
+

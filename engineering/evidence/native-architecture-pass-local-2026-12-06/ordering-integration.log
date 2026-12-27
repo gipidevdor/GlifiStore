@@ -1,0 +1,5 @@
+Prior executor SHA-256 a56b8152762933c5503d93d3fbc036aa56f226640b494d15c080bc14a964755d
+/usr/bin/c++ -I/tmp/glifistore-architecture.0xp8zY7U/source/src -I/tmp/glifistore-architecture.0xp8zY7U/source/include -O3 -DNDEBUG -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result -o /tmp/glifistore-architecture.0xp8zY7U/executor-prior.o -c /tmp/glifistore-architecture.0xp8zY7U/executor-prior.cpp
+/usr/bin/c++ /tmp/glifistore-architecture.0xp8zY7U/executor-prior.o -O3 -DNDEBUG -arch arm64 -Wl,-search_paths_first -Wl,-headerpad_max_install_names CMakeFiles/glifistore_relational_integration_tests.dir/tests/relational_integration_tests.cpp.o -o /tmp/glifistore-architecture.0xp8zY7U/relational-integration-prior libglifistore_engine.a libglifistore_storage.a libglifistore_grammar.a libglifistore_foundation.a -framework CoreFoundation
+prior exit 0
+candidate exit 0

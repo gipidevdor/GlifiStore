@@ -1,0 +1,7 @@
+CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o:
+  input: CXX_COMPILER__glifistore_engine_unscanned_Debug
+    /Users/gpicchiarelli/Documents/GlifiStore/src/core/database.cpp
+    | /Users/gpicchiarelli/Documents/GlifiStore/.clang-tidy
+    || cmake_object_order_depends_target_glifistore_engine
+  outputs:
+    libglifistore_engine.a

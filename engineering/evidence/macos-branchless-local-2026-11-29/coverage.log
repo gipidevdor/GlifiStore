@@ -1,0 +1,3 @@
+-- Collecting fresh profiles from 50 native tests (two jobs, 60 seconds per test)
+-- Coverage retained 29 separate executable reports in [scratch]/native/verification/coverage
+-- No global percentage, summed metrics, acceptance threshold or MC/DC claim is established

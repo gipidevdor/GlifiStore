@@ -1,0 +1,876 @@
+diff --git a/include/glifistore/concurrency/immutable_publication.hpp b/include/glifistore/concurrency/immutable_publication.hpp
+index c6b04c6..c6fa97e 100644
+--- a/include/glifistore/concurrency/immutable_publication.hpp
++++ b/include/glifistore/concurrency/immutable_publication.hpp
+@@ -2,6 +2,7 @@
+ 
+ #include "glifistore/error.hpp"
+ 
++#include <algorithm>
+ #include <array>
+ #include <atomic>
+ #include <cassert>
+@@ -180,19 +181,19 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
+         if (retired_count_ == 0) {
+             return;
+         }
+-        std::array<Node*, MaxReaders> protected_nodes{};
+-        for (std::size_t index = 0; index < MaxReaders; ++index) {
+-            protected_nodes[index] = hazards_[index].pointer.load(std::memory_order_seq_cst);
++        std::array<Node*, MaxReaders> protected_nodes;
++        std::size_t protected_count = 0;
++        for (const auto& slot : hazards_) {
++            if (auto* const node = slot.pointer.load(std::memory_order_seq_cst)) {
++                protected_nodes[protected_count++] = node;
++            }
+         }
++        // Only the initialized prefix participates in membership checks.
++        const auto end = protected_nodes.data() + protected_count;
+         std::size_t retained = 0;
+         for (std::size_t index = 0; index < retired_count_; ++index) {
+-            bool protected_node = false;
+-            for (Node* const hazard : protected_nodes) {
+-                if (hazard == retired_[index].get()) {
+-                    protected_node = true;
+-                    break;
+-                }
+-            }
++            const auto* const address = retired_[index].get();
++            const auto protected_node = std::find(protected_nodes.data(), end, address) != end;
+             if (protected_node) {
+                 if (retained != index) {
+                     retired_[retained] = std::move(retired_[index]);
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index eb55d48..3b6fcbc 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -106,6 +106,30 @@ template <bool Emit> class Writer {
+         account(cells * kCatalogBigintCellBytes);
+     }
+ 
++    void native_bigints(std::span<const std::int64_t> cells)
++        requires Emit
++    {
++        constexpr std::size_t kMinimumSpanCells = 32;
++        if (cells.size() < kMinimumSpanCells) {
++            for (const auto cell : cells) {
++                bigint(cell);
++            }
++            return;
++        }
++        static_assert(kMaxCells <= std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
++        const auto bytes = cells.size() * kCatalogBigintCellBytes;
++        account(bytes);
++        const auto previous = output_.size();
++        output_.resize(previous + bytes);
++        std::span<std::byte> output{output_.data() + previous, bytes};
++        for (const auto cell : cells) {
++            output.front() = static_cast<std::byte>(CellTag::bigint);
++            core::write_le<std::uint64_t>(output.subspan<kCatalogValueTagBytes, kCatalogBigintBytes>(),
++                                          std::bit_cast<std::uint64_t>(cell));
++            output = output.subspan(kCatalogBigintCellBytes);
++        }
++    }
++
+     void value(const Value& value) {
+         if (const auto* integer_value = std::get_if<std::int64_t>(&value)) {
+             bigint(*integer_value);
+@@ -271,6 +295,25 @@ class Reader {
+ 
+     std::int64_t native_bigint(const Column& column);
+ 
++    [[nodiscard]] std::size_t native_bigint_prefix(std::span<std::int64_t> cells) noexcept {
++        if (cells.size() > remaining() / kCatalogBigintCellBytes) {
++            return 0;
++        }
++        const auto encoded = input_.subspan(cursor_, cells.size() * kCatalogBigintCellBytes);
++        std::size_t valid = 0;
++        for (auto& cell : cells) {
++            const auto offset = valid * kCatalogBigintCellBytes;
++            if (encoded[offset] != static_cast<std::byte>(CellTag::bigint)) {
++                break;
++            }
++            const auto payload = encoded.subspan(offset + kCatalogValueTagBytes).first<kCatalogBigintBytes>();
++            cell = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(payload));
++            ++valid;
++        }
++        cursor_ += valid * kCatalogBigintCellBytes;
++        return valid;
++    }
++
+     std::size_t remaining() const {
+         return input_.size() - cursor_;
+     }
+@@ -542,24 +585,49 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+     const auto row_begin = reader.position();
+     const auto width = table.columns.size();
+     table.delta.reserve(static_cast<std::size_t>(delta_rows), width);
++    constexpr std::size_t kMinimumBlockDecodeRows = 64;
+     if (table.delta.stores_bigints()) {
+-        for (std::size_t row = 0; row < delta_rows; ++row) {
+-            const auto cells = table.delta.append_bigints_row(width);
+-            for (std::size_t column = 0; column < width; ++column) {
+-                cells[column] = reader.native_bigint(table.columns[column]);
++        if (delta_rows < kMinimumBlockDecodeRows) {
++            for (std::size_t row = 0; row < delta_rows; ++row) {
++                const auto cells = table.delta.append_bigints_row(width);
++                for (std::size_t column = 0; column < width; ++column) {
++                    cells[column] = reader.native_bigint(table.columns[column]);
++                }
++            }
++        } else {
++            for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
++                const auto cells = table.delta.append_bigints_block(remaining, width);
++                const auto valid = reader.native_bigint_prefix(cells);
++                for (auto cell = valid; cell < cells.size(); ++cell) {
++                    cells[cell] = reader.native_bigint(table.columns[cell % width]);
++                }
++                remaining -= cells.size() / width;
+             }
+         }
+         return;
+     }
+-    for (std::size_t row = 0; row < delta_rows; ++row) {
+-        const auto cells = table.delta.append_empty_row(width);
+-        for (std::size_t column = 0; column < width; ++column) {
+-            auto value = reader.value();
+-            check_value(value, table.columns[column]);
+-            cells[column] = std::move(value);
+-            if (primary && *primary == column) {
+-                keys.check(cells[column], table);
++    const bool block_decode = delta_rows >= kMinimumBlockDecodeRows;
++    const bool direct_bigint = block_decode && std::ranges::all_of(table.columns, [](const Column& column) {
++                                   return column.type == SqlType::bigint && !column.nullable;
++                               });
++    for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
++        auto cells = block_decode ? table.delta.append_empty_block(remaining, width)
++                                  : table.delta.append_empty_row(width);
++        remaining -= cells.size() / width;
++        while (!cells.empty()) {
++            for (std::size_t column = 0; column < width; ++column) {
++                if (direct_bigint) {
++                    cells[column] = reader.native_bigint(table.columns[column]);
++                } else {
++                    auto value = reader.value();
++                    check_value(value, table.columns[column]);
++                    cells[column] = std::move(value);
++                }
++                if (primary && *primary == column) {
++                    keys.check(cells[column], table);
++                }
+             }
++            cells = cells.subspan(width);
+         }
+     }
+     if (keys.ordered_bigint()) {
+@@ -643,9 +711,7 @@ template <bool Emit, bool PrepareMemory = false>
+                 if constexpr (Emit) {
+                     for (std::size_t ordinal = 0; ordinal < table.delta.size();) {
+                         const auto block = table.delta.bigint_block_at(ordinal);
+-                        for (const auto value : block) {
+-                            writer.bigint(value);
+-                        }
++                        writer.native_bigints(block);
+                         ordinal += block.size() / width;
+                     }
+                 } else {
+diff --git a/src/core/delta_rows.hpp b/src/core/delta_rows.hpp
+index 5f1c9ed..26ce28d 100644
+--- a/src/core/delta_rows.hpp
++++ b/src/core/delta_rows.hpp
+@@ -245,11 +245,34 @@ class DeltaRows {
+         return target.writable_row<std::int64_t>(target.size++);
+     }
+ 
++    /// A private decoder fills this tail and discards the table on failure.
++    [[nodiscard]] std::span<Value> append_empty_block(std::size_t remaining_rows, std::size_t width) {
++        assert(!stores_bigints());
++        return append_decode_block<Value>(remaining_rows, width);
++    }
++
++    [[nodiscard]] std::span<std::int64_t> append_bigints_block(std::size_t remaining_rows,
++                                                               std::size_t width) {
++        assert(stores_bigints());
++        return append_decode_block<std::int64_t>(remaining_rows, width);
++    }
++
+     void clear() noexcept {
+         directory_.reset();
+     }
+ 
+   private:
++    template <typename Cell>
++    [[nodiscard]] std::span<Cell> append_decode_block(std::size_t remaining_rows, std::size_t width) {
++        assert(remaining_rows != 0);
++        const auto layout = layout_for(width);
++        const auto rows = std::min(remaining_rows, layout.rows() - layout.slot(size()));
++        auto& target = prepare_append(rows, layout);
++        const auto cells = target.writable_block_tail<Cell>(target.size).first(rows * layout.width);
++        target.size += rows;
++        return cells;
++    }
++
+     static constexpr std::size_t kBlocksPerGroup = 32;
+     static constexpr std::size_t kGroupsPerSection = 8;
+ 
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 16bd9e1..f99a26b 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -1222,7 +1222,8 @@ bool selected(const sql::Expr& predicate, const Evaluation& context) {
+ constexpr unsigned kLessOrder = 1;
+ constexpr unsigned kEqualOrder = 2;
+ constexpr unsigned kGreaterOrder = 4;
+-constexpr std::size_t kMaxBigintPredicateWork = 3;
++constexpr std::size_t kComparisonPredicateWork = 3;
++static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / kComparisonPredicateWork);
+ 
+ enum class BigintMatch : unsigned {
+     equal = kEqualOrder,
+@@ -1242,7 +1243,7 @@ struct BoundBigintWhere {
+     std::int64_t key = 0;
+ 
+     [[nodiscard]] std::size_t work() const noexcept {
+-        return match == BigintMatch::is_null || match == BigintMatch::present ? 2 : kMaxBigintPredicateWork;
++        return match == BigintMatch::is_null || match == BigintMatch::present ? 2 : kComparisonPredicateWork;
+     }
+ };
+ 
+@@ -1375,8 +1376,64 @@ decltype(auto) with_bigint_matcher(const BoundBigintWhere& where, Scan&& scan, N
+     std::unreachable();
+ }
+ 
+-std::size_t count_filtered_bigints(const InputRows& input, const BoundBigintWhere& where, WorkRange rows,
+-                                   DatabaseState* workers) {
++template <std::size_t Stride, typename Compare>
++    requires((Stride == 1 || Stride == 2) && std::predicate<Compare, std::int64_t, std::int64_t>)
++std::size_t count_native_bigint_blocks(const DeltaRows& delta, WorkRange rows,
++                                       const BoundBigintWhere& where) noexcept {
++    assert(where.column < Stride);
++    constexpr Compare compare;
++    std::size_t count = 0;
++    for (auto row = rows.begin; row < rows.end;) {
++        const auto cells = delta.bigint_block_at(row);
++        const auto length = std::min(rows.end - row, cells.size() / Stride);
++        assert(length != 0);
++        for (std::size_t index = 0; index < length; ++index) {
++            count += compare(cells[index * Stride + where.column], where.key);
++        }
++        row += length;
++    }
++    return count;
++}
++
++using NativeBigintCount = std::size_t (*)(const DeltaRows&, WorkRange, const BoundBigintWhere&) noexcept;
++
++NativeBigintCount select_native_bigint_count(std::size_t width, BigintMatch match) noexcept {
++    const auto select = [width]<typename Compare>(Compare) -> NativeBigintCount {
++        return width == 1 ? count_native_bigint_blocks<1, Compare> : count_native_bigint_blocks<2, Compare>;
++    };
++    switch (match) {
++    case BigintMatch::equal:
++        return select(std::equal_to<>{});
++    case BigintMatch::unequal:
++        return select(std::not_equal_to<>{});
++    case BigintMatch::less:
++        return select(std::less<>{});
++    case BigintMatch::at_most:
++        return select(std::less_equal<>{});
++    case BigintMatch::greater:
++        return select(std::greater<>{});
++    case BigintMatch::at_least:
++        return select(std::greater_equal<>{});
++    case BigintMatch::present:
++    case BigintMatch::is_null:
++    case BigintMatch::never:
++        return nullptr;
++    }
++    std::unreachable();
++}
++
++std::size_t count_filtered_bigints(const InputRows& input, std::size_t width, const BoundBigintWhere& where,
++                                   WorkRange rows, DatabaseState* workers) {
++    if (rows.end - rows.begin >= DeltaRows::kRowsPerBlock && width <= 2 && !input.base && input.delta &&
++        input.delta->stores_bigints()) {
++        const auto size = rows.end - rows.begin;
++        if (const auto count = select_native_bigint_count(width, where.match)) {
++            return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
++                return count(*input.delta, {rows.begin + range.begin, rows.begin + range.end}, where);
++            });
++        }
++        return where.match == BigintMatch::present ? size : 0;
++    }
+     return with_bigint_matcher(
+         where, [&](const auto& matches) { return count_column(input, where.column, rows, workers, matches); },
+         []() noexcept { return std::size_t{0}; });
+@@ -1735,6 +1792,56 @@ std::size_t result_cell_bytes(const Value& value) noexcept {
+     return {};
+ }
+ 
++const Value* point_key_expression(const sql::Expression& constant,
++                                  std::span<const Value> parameters) noexcept {
++    using Kind = sql::Expression::Kind;
++    if (constant.kind == Kind::literal) {
++        return &constant.literal;
++    }
++    if (constant.kind == Kind::parameter && constant.parameter_index < parameters.size()) {
++        return &parameters[constant.parameter_index];
++    }
++    return nullptr;
++}
++
++const Value* memory_point_key(const Table& table, const sql::Expr& predicate,
++                              std::span<const Value> parameters) {
++    using Kind = sql::Expression::Kind;
++    const auto& witness = table.memory_primary_key;
++    if (!witness || table.base || witness->column >= table.columns.size() ||
++        witness->row_count != table.delta.size() || !predicate || predicate->kind != Kind::binary ||
++        predicate->name != "=" || predicate->children.size() != 2 || !predicate->children[0] ||
++        !predicate->children[1]) {
++        return nullptr;
++    }
++    const auto& left = *predicate->children[0];
++    const auto& right = *predicate->children[1];
++    const bool reversed = left.kind != Kind::column;
++    const auto& column = reversed ? right : left;
++    const auto& constant = reversed ? left : right;
++    const auto& primary = table.columns[witness->column];
++    if (!primary.primary_key || primary.nullable || column.kind != Kind::column ||
++        column.name != primary.name) {
++        return nullptr;
++    }
++    const auto* key = point_key_expression(constant, parameters);
++    if (!key || key->valueless_by_exception() ||
++        (!std::holds_alternative<std::monostate>(*key) && value_type(*key) != column_type(primary.type))) {
++        return nullptr;
++    }
++    if (const auto* text = std::get_if<std::string>(key);
++        text && text->size() >= kTextBytesPerWorkUnit &&
++        (primary.max_length == 0 || primary.max_length >= kTextBytesPerWorkUnit)) {
++        return nullptr;
++    }
++    return key;
++}
++
++MemoryPrimaryKeyProbe probe_nullable_memory_primary_key(const Table& table, const Value& key) noexcept {
++    return std::holds_alternative<std::monostate>(key) ? MemoryPrimaryKeyProbe{true, {}}
++                                                       : probe_memory_primary_key(table, key);
++}
++
+ QueryResult select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
+                    std::size_t& parameter_count, DatabaseState* materialization_workers = nullptr,
+                    std::optional<PagedSelectSource> paged = std::nullopt,
+@@ -1848,9 +1955,15 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+     }
+     const bool ordinary_rows = !aggregates && group_indices.empty();
+     const auto& first_projection = *statement.projections.front();
+-    const bool filtered_count = statement.where && group_indices.empty() && projections.size() == 1 &&
+-                                first_projection.kind == Kind::call && first_projection.name == "count" &&
+-                                first_projection.children[0]->kind == Kind::star;
++    const auto* count_operand = statement.where && group_indices.empty() && projections.size() == 1 &&
++                                        first_projection.kind == Kind::call &&
++                                        first_projection.name == "count"
++                                    ? first_projection.children.front().get()
++                                    : nullptr;
++    const bool filtered_star = count_operand && count_operand->kind == Kind::star;
++    const bool filtered_count =
++        filtered_star || (count_operand && count_operand->kind == Kind::column &&
++                          !table.columns[find_column(table, count_operand->name, bindings)].nullable);
+     const bool direct_counts = scan_workers && aggregates && !statement.where && group_indices.empty() &&
+                                std::ranges::all_of(statement.projections, [](const auto& projection) {
+                                    if (projection->kind != Kind::call || projection->name != "count") {
+@@ -1865,7 +1978,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+         (ordinary_rows && statement.where) || filtered_count || (!materialize && has_bounds)
+             ? bind_bigint_where(table, statement.where, parameters, bindings)
+             : std::nullopt;
+-    const bool materialize_input = materialize && !(scan_workers && filtered_count && bigint_where);
++    const bool materialize_input = materialize && !(scan_workers && filtered_star && bigint_where);
+     std::vector<Row> materialized;
+     InputRows input{table.base.get(), table.delta};
+     if (table.base && materialize_input) {
+@@ -1902,6 +2015,12 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+         first_row = input.base_size();
+         consume_bigint_predicate_work(work_budget, first_row, *bigint_where);
+     }
++    MemoryPrimaryKeyProbe memory_point;
++    if (statement.where && table.memory_primary_key && ((ordinary_rows && streaming) || filtered_count)) {
++        if (const auto* key = memory_point_key(table, statement.where, parameters)) {
++            memory_point = probe_nullable_memory_primary_key(table, *key);
++        }
++    }
+     std::size_t result_bytes = 0;
+     auto append = [&](const Evaluation& evaluation) {
+         if (streaming && offset != 0) {
+@@ -1957,6 +2076,18 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+                 return result;
+             }
+         }
++        if (memory_point.admitted) {
++            const auto prefix = memory_point.row ? *memory_point.row + 1 : *row_count;
++            consume_work(work_budget, prefix * kComparisonPredicateWork);
++            if (memory_point.row) {
++                append(Evaluation{&table, &input, parameters, nullptr, &work_budget, *memory_point.row,
++                                  bindings});
++                if (remaining != std::uint64_t{0}) {
++                    consume_work(work_budget, (*row_count - prefix) * kComparisonPredicateWork);
++                }
++            }
++            return result;
++        }
+         const auto scan = [&]<std::predicate<const Evaluation&> Matches>(const Matches& matches) {
+             for (std::size_t row = first_row; row < *row_count; ++row) {
+                 const Evaluation evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings};
+@@ -1986,8 +2117,6 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+                                                            predicate_workers, matches);
+                     if (!marks.empty()) {
+                         // Bound BIGINT predicates charge at most three steps per visited row.
+-                        static_assert(kMaxRows <=
+-                                      std::numeric_limits<std::size_t>::max() / kMaxBigintPredicateWork);
+                         std::size_t charged = 0;
+                         for (std::size_t index = 0; index < marks.size(); ++index) {
+                             if (marks[index] == 0) {
+@@ -2015,11 +2144,18 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+         } else {
+             scan([&](const Evaluation& evaluation) { return selected(statement.where, evaluation); });
+         }
+-    } else if (filtered_count && bigint_where) {
+-        consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where);
+-        // This exact COUNT(*) projection consumes cardinality without visiting member ordinals.
+-        const GroupRows group{
+-            {}, count_filtered_bigints(input, *bigint_where, {first_row, *row_count}, scan_workers)};
++    } else if (filtered_count && (memory_point.admitted || bigint_where)) {
++        const auto count = [&] {
++            if (memory_point.admitted) {
++                consume_work(work_budget, *row_count * kComparisonPredicateWork);
++                return std::size_t{memory_point.row.has_value()};
++            }
++            consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where);
++            return count_filtered_bigints(input, table.columns.size(), *bigint_where, {first_row, *row_count},
++                                          scan_workers);
++        }();
++        // A star or bound non-nullable column needs only cardinality, with its ordinary charge.
++        const GroupRows group{{}, count};
+         append(Evaluation{&table, &input, parameters, &group, &work_budget, kNoRow, bindings});
+     } else if (group_indices.empty() && !statement.where) {
+         const GroupRows group{{}, *row_count, direct_counts ? scan_workers : nullptr};
+@@ -2196,51 +2332,6 @@ Value evaluate_update_value(const sql::Assignment& assignment, const Column& col
+     return value;
+ }
+ 
+-const Value* point_key_expression(const sql::Expression& constant,
+-                                  std::span<const Value> parameters) noexcept {
+-    using Kind = sql::Expression::Kind;
+-    if (constant.kind == Kind::literal) {
+-        return &constant.literal;
+-    }
+-    if (constant.kind == Kind::parameter && constant.parameter_index < parameters.size()) {
+-        return &parameters[constant.parameter_index];
+-    }
+-    return nullptr;
+-}
+-
+-const Value* memory_point_key(const Table& table, const sql::Expr& predicate,
+-                              std::span<const Value> parameters) {
+-    using Kind = sql::Expression::Kind;
+-    const auto& witness = table.memory_primary_key;
+-    if (!witness || table.base || witness->column >= table.columns.size() ||
+-        witness->row_count != table.delta.size() || !predicate || predicate->kind != Kind::binary ||
+-        predicate->name != "=" || predicate->children.size() != 2 || !predicate->children[0] ||
+-        !predicate->children[1]) {
+-        return nullptr;
+-    }
+-    const auto& left = *predicate->children[0];
+-    const auto& right = *predicate->children[1];
+-    const bool reversed = left.kind != Kind::column;
+-    const auto& column = reversed ? right : left;
+-    const auto& constant = reversed ? left : right;
+-    const auto& primary = table.columns[witness->column];
+-    if (!primary.primary_key || primary.nullable || column.kind != Kind::column ||
+-        column.name != primary.name) {
+-        return nullptr;
+-    }
+-    const auto* key = point_key_expression(constant, parameters);
+-    if (!key || key->valueless_by_exception() ||
+-        (!std::holds_alternative<std::monostate>(*key) && value_type(*key) != column_type(primary.type))) {
+-        return nullptr;
+-    }
+-    if (const auto* text = std::get_if<std::string>(key);
+-        text && text->size() >= kTextBytesPerWorkUnit &&
+-        (primary.max_length == 0 || primary.max_length >= kTextBytesPerWorkUnit)) {
+-        return nullptr;
+-    }
+-    return key;
+-}
+-
+ // Matches the canonical catalog codec's tag and payload widths for validated cells.
+ std::size_t encoded_cell_bytes(const Value& value) noexcept {
+     if (const auto* text = std::get_if<std::string>(&value)) {
+@@ -2507,8 +2598,7 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
+     if (writes_key) {
+         return std::nullopt;
+     }
+-    const auto probe = std::holds_alternative<std::monostate>(*key) ? MemoryPrimaryKeyProbe{true, {}}
+-                                                                    : probe_memory_primary_key(table, *key);
++    const auto probe = probe_nullable_memory_primary_key(table, *key);
+     if (!probe.admitted) {
+         return std::nullopt;
+     }
+diff --git a/src/parser/parser.cpp b/src/parser/parser.cpp
+index 77e0e86..44e2b4a 100644
+--- a/src/parser/parser.cpp
++++ b/src/parser/parser.cpp
+@@ -10,6 +10,7 @@
+ #include <cmath>
+ #include <concepts>
+ #include <cstdint>
++#include <cstring>
+ #include <limits>
+ #include <string>
+ #include <string_view>
+@@ -27,6 +28,16 @@ constexpr std::array<std::string_view, 32> kContextualKeywords{
+     "desc",    "nulls", "last",    "date",   "timestamp", "without", "time",     "zone",
+     "decimal", "dec",   "numeric", "cast",   "precision", "with",    "interval", "year",
+     "month",   "day",   "hour",    "minute", "second",    "to",      "round",    "at"};
++constexpr auto kKeywordLengthsByInitial = [] {
++    std::array<std::uint32_t, 128> masks{};
++    for (const auto word : generated::reserved_keywords) {
++        const auto initial = static_cast<unsigned char>(word.front());
++        if (initial < masks.size() && word.size() < std::numeric_limits<std::uint32_t>::digits) {
++            masks[initial] |= std::uint32_t{1} << word.size();
++        }
++    }
++    return masks;
++}();
+ constexpr std::size_t kMaxExpressionDepth = 128;
+ constexpr std::uint8_t kMaxDecimalPrecision = 18;
+ 
+@@ -65,12 +76,40 @@ std::string lower(std::string_view value) {
+     return result;
+ }
+ 
++bool could_be_reserved(std::string_view name) noexcept {
++    // The lexer admits a nonempty ASCII word on this path.
++    return name.size() >= std::numeric_limits<std::uint32_t>::digits ||
++           (kKeywordLengthsByInitial[static_cast<unsigned char>(name.front())] &
++            (std::uint32_t{1} << name.size())) != 0;
++}
++
+ bool is_minimum_bigint_magnitude(std::string_view number) noexcept {
+     constexpr std::string_view kMagnitude = "9223372036854775808";
+     // A numeric token may carry extra leading zeroes, but no other prefix or suffix.
+     return number.ends_with(kMagnitude) && number.find_first_not_of('0') == number.size() - kMagnitude.size();
+ }
+ 
++std::size_t copy_sparse_escaped_suffix(char* output, std::string_view suffix, char quote,
++                                       std::size_t pairs) noexcept {
++    std::size_t written = 0;
++    for (std::size_t pair = 1; pair < pairs; ++pair) {
++        output[written++] = quote;
++        suffix.remove_prefix(2);
++        const auto run = suffix.find(quote);
++        if (run != 0) {
++            std::memcpy(output + written, suffix.data(), run);
++            written += run;
++            suffix.remove_prefix(run);
++        }
++    }
++    output[written++] = quote;
++    suffix.remove_prefix(2);
++    if (!suffix.empty()) {
++        std::memcpy(output + written, suffix.data(), suffix.size());
++    }
++    return written + suffix.size();
++}
++
+ std::string unquote(std::string_view input) {
+     const auto body = input.substr(1, input.size() - 2);
+     const char quote = input.front();
+@@ -79,18 +118,27 @@ std::string unquote(std::string_view input) {
+         return std::string(body);
+     }
+     // The lexer only returns a complete quoted token when interior delimiters are paired.
+-    const auto delimiters = static_cast<std::size_t>(std::ranges::count(body.substr(first_quote), quote));
++    const auto suffix = body.substr(first_quote);
++    const auto pairs = static_cast<std::size_t>(std::ranges::count(suffix, quote)) / 2;
+     std::string result;
+-    result.resize_and_overwrite(body.size() - delimiters / 2,
+-                                [body, quote](char* output, std::size_t) noexcept {
+-                                    std::size_t written = 0;
+-                                    for (std::size_t index = 0; index < body.size();) {
+-                                        const char byte = body[index];
+-                                        output[written++] = byte;
+-                                        index += 1 + static_cast<std::size_t>(byte == quote);
+-                                    }
+-                                    return written;
+-                                });
++    result.resize_and_overwrite(body.size() - pairs, [body, quote, first_quote, pairs](char* output,
++                                                                                       std::size_t) noexcept {
++        if (first_quote != 0) {
++            std::memcpy(output, body.data(), first_quote);
++        }
++        constexpr std::size_t kMinimumBytesPerSparsePair = 128;
++        if (pairs <= (body.size() - first_quote) / kMinimumBytesPerSparsePair) {
++            return first_quote +
++                   copy_sparse_escaped_suffix(output + first_quote, body.substr(first_quote), quote, pairs);
++        }
++        std::size_t written = first_quote;
++        for (std::size_t index = first_quote; index < body.size();) {
++            const char byte = body[index];
++            output[written++] = byte;
++            index += 1 + static_cast<std::size_t>(byte == quote);
++        }
++        return written;
++    });
+     return result;
+ }
+ 
+@@ -169,7 +217,7 @@ class Parser {
+             fail("expected identifier");
+         }
+         auto name = lower(current().text);
+-        if (generated::is_reserved_keyword(name) &&
++        if (could_be_reserved(name) && generated::is_reserved_keyword(name) &&
+             std::ranges::find(kContextualKeywords, name) == kContextualKeywords.end()) {
+             fail("expected identifier");
+         }
+diff --git a/src/platform/byte_delta_selection.cpp b/src/platform/byte_delta_selection.cpp
+index f69d1ce..a224bc6 100644
+--- a/src/platform/byte_delta_selection.cpp
++++ b/src/platform/byte_delta_selection.cpp
+@@ -164,7 +164,7 @@ consteval SplitByteLanes split_byte_lanes(unsigned width) noexcept {
+ }
+ 
+ template <unsigned Width>
+-    requires(Width == 3 || Width == 5 || Width == 6)
++    requires(Width == 3 || Width == 5 || Width == 6 || Width == 7)
+ [[nodiscard]] BigintBlockSelection select_split_words(std::span<const std::byte> bytes, std::size_t rows,
+                                                       std::uint8_t lower, std::uint8_t upper) noexcept {
+     constexpr auto plan = split_byte_lanes(Width);
+@@ -234,6 +234,8 @@ std::optional<BigintBlockSelection> select_split_byte_deltas(std::span<const std
+         return select_split_words<5>(bytes, rows, lower, upper);
+     case 6:
+         return select_split_words<6>(bytes, rows, lower, upper);
++    case 7:
++        return select_split_words<7>(bytes, rows, lower, upper);
+     }
+     std::unreachable();
+ }
+diff --git a/src/storage/column/bigint_column_block.cpp b/src/storage/column/bigint_column_block.cpp
+index 38b0c9d..1d7d758 100644
+--- a/src/storage/column/bigint_column_block.cpp
++++ b/src/storage/column/bigint_column_block.cpp
+@@ -413,6 +413,18 @@ BigintBlockSelection BigintColumnBlockView::select_inclusive(std::int64_t lower,
+     }
+     std::size_t row = 0;
+     if (width_ == 7) {
++        constexpr std::size_t kSevenBitNativeRows = 64;
++        if (rows_ >= kSevenBitNativeRows) {
++            auto selected =
++                select_split_byte_deltas(deltas_, rows_, width_, static_cast<std::uint8_t>(lower_delta),
++                                         static_cast<std::uint8_t>(std::min(upper_delta, greatest_delta_)));
++            if (selected) {
++                for (std::size_t byte = 0; byte < validity_.size(); byte += sizeof(std::uint64_t)) {
++                    (*selected)[byte / sizeof(std::uint64_t)] &= read_word_prefix(validity_.subspan(byte));
++                }
++                return *selected;
++            }
++        }
+         const auto lower_lanes = lower_delta * kByteLaneOnes;
+         const auto upper_lanes = std::min(upper_delta, std::uint64_t{127}) * kByteLaneOnes;
+         for (; rows_ - row >= kSevenBitGroupRows; row += kSevenBitGroupRows) {
+diff --git a/src/storage/column/byte_delta_selection.hpp b/src/storage/column/byte_delta_selection.hpp
+index f908fd0..a827ee0 100644
+--- a/src/storage/column/byte_delta_selection.hpp
++++ b/src/storage/column/byte_delta_selection.hpp
+@@ -21,7 +21,7 @@ namespace glifistore::storage::detail {
+ 
+ inline constexpr std::size_t kSplitDeltaVectorRows = 16;
+ 
+-// Exact packed extent of 16 to 256 deltas of width 3, 5 or 6. The inclusive
++// Exact packed extent of 16 to 256 deltas of width 3, 5, 6 or 7. The inclusive
+ // bounds are ordered and representable at the checked width.
+ [[nodiscard]] std::optional<BigintBlockSelection> select_split_byte_deltas(std::span<const std::byte> bytes,
+                                                                            std::size_t rows, unsigned width,
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index 693fc12..acc3ca6 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -1164,6 +1164,60 @@ void dense_memory_primary_keys() {
+             "a sequence spanning the signed domain requires ordered search");
+ }
+ 
++void memory_primary_key_reads() {
++    using namespace glifistore;
++    auto db = take(Database::open(":memory:"));
++    take(db.execute("CREATE TABLE point_reads (id BIGINT PRIMARY KEY, score BIGINT)"));
++    take(db.execute("INSERT INTO point_reads VALUES (40, 4), (10, 1), (30, 3), (20, 2)"));
++    const std::array hit{Value{std::int64_t{30}}};
++    const std::array miss{Value{std::int64_t{50}}};
++    const std::array null_key{Value{}};
++    const auto value = take(db.query("SELECT score * 2 AS doubled FROM point_reads WHERE ? = id "
++                                     "FETCH FIRST ROW ONLY",
++                                     hit));
++    require(value.columns == std::vector<std::string>{"doubled"} && value.rows.size() == 1 &&
++                value.rows.front().values == std::vector<Value>{std::int64_t{6}},
++            "point lookup preserves the physical row and projected expression");
++    const auto invalid = db.query("SELECT 1 / 0 FROM point_reads WHERE id = ?", hit);
++    require(!invalid && invalid.error().message == "invalid BIGINT division" &&
++                take(db.query("SELECT 1 / 0 FROM point_reads WHERE id = ?", miss)).rows.empty() &&
++                take(db.query("SELECT 1 / 0 FROM point_reads WHERE id = ?", null_key)).rows.empty() &&
++                take(db.query("SELECT 1 / 0 FROM point_reads WHERE id = ? OFFSET 1 ROWS", hit)).rows.empty(),
++            "only a projected hit evaluates a fallible expression");
++    const auto bad_name =
++        db.query("SELECT absent FROM point_reads WHERE id = ? FETCH FIRST 0 ROWS ONLY", hit);
++    const auto unbound = db.query("SELECT score FROM point_reads WHERE id = ? FETCH FIRST 0 ROWS ONLY");
++    const std::array excess{hit.front(), hit.front()};
++    const auto extra = db.query("SELECT score FROM point_reads WHERE id = ? FETCH FIRST 0 ROWS ONLY", excess);
++    require(!bad_name && bad_name.error().message == "unknown column: absent" && !unbound &&
++                unbound.error().message == "missing SQL parameter" && !extra &&
++                extra.error().message == "SQL parameter count mismatch",
++            "zero-point FETCH retains binding and parameter diagnostics");
++    constexpr auto count = "SELECT COUNT(*) AS matches FROM point_reads WHERE id = ? ORDER BY matches";
++    require(take(db.query(count, hit)).rows.front().values == std::vector<Value>{std::int64_t{1}} &&
++                take(db.query(count, miss)).rows.front().values == std::vector<Value>{std::int64_t{0}} &&
++                take(db.query(count, null_key)).rows.front().values == std::vector<Value>{std::int64_t{0}},
++            "filtered COUNT(*) preserves one result for a hit, miss and NULL");
++
++    take(db.execute("CREATE TABLE decimals_at_points (id DECIMAL(8,2) PRIMARY KEY, score BIGINT)"));
++    take(db.execute("INSERT INTO decimals_at_points VALUES (2, 8), (1, 5)"));
++    const std::array decimal_key{Value{take(Decimal::parse("1.000"))}};
++    require(take(db.query("SELECT score FROM decimals_at_points WHERE id = ?", decimal_key))
++                        .rows.front()
++                        .values == std::vector<Value>{std::int64_t{5}} &&
++                take(db.query("SELECT COUNT(*) FROM decimals_at_points WHERE ? = id", decimal_key))
++                        .rows.front()
++                        .values == std::vector<Value>{std::int64_t{1}},
++            "point equality and count preserve decimal identity across scales");
++    require(take(db.query("SELECT COUNT(id) FROM decimals_at_points WHERE ? = id", decimal_key))
++                        .rows.front()
++                        .values == std::vector<Value>{std::int64_t{1}} &&
++                take(db.query("SELECT COUNT(id) FROM decimals_at_points WHERE id = ?", null_key))
++                        .rows.front()
++                        .values == std::vector<Value>{std::int64_t{0}},
++            "a non-null decimal key count keeps point cardinality for a hit and NULL");
++}
++
+ void memory_point_extent_rebase() {
+     using namespace glifistore;
+     const std::string larger(8192, 'g');
+@@ -1455,9 +1509,14 @@ void filtered_bigint_count() {
+                 take(db.query(prefix + std::string(clause) + " ORDER BY matches", parameters));
+             const auto reference =
+                 take(db.query(prefix + "(" + std::string(clause) + ") OR FALSE", parameters));
++            const auto present = take(db.query("SELECT COUNT(k) AS matches FROM candidates WHERE " +
++                                                   std::string(clause) + " ORDER BY matches",
++                                               parameters));
+             require(ordinary.rows.size() == 1 && reference.rows.size() == 1 &&
+                         ordinary.rows.front().values == std::vector<Value>{expected} &&
+-                        ordinary.rows.front().values == reference.rows.front().values,
++                        ordinary.rows.front().values == reference.rows.front().values &&
++                        present.columns == ordinary.columns && present.rows.size() == 1 &&
++                        present.rows.front().values == ordinary.rows.front().values,
+                     clause);
+             const auto projected_prefix = "SELECT k, n FROM candidates WHERE ";
+             const auto direct = take(db.query(projected_prefix + std::string(clause), parameters));
+@@ -1477,6 +1536,10 @@ void filtered_bigint_count() {
+         require(take(db.query(prefix + "n > 0 OFFSET 1 ROW")).rows.empty() &&
+                     take(db.query(prefix + "n > 0 FETCH FIRST 0 ROWS ONLY")).rows.empty(),
+                 "the optimized aggregate still applies the existing row window");
++        require(take(db.query("SELECT COUNT(n) FROM candidates WHERE n IS NULL")).rows.front().values ==
++                        std::vector<Value>{std::int64_t{0}} &&
++                    take(db.query("SELECT COUNT(k) FROM candidates WHERE n >= 0 OFFSET 1 ROW")).rows.empty(),
++                "nullable operands and the existing window retain their semantics");
+         const auto incompatible = db.query(prefix + "n = 'text' FETCH FIRST 0 ROWS ONLY");
+         require(!incompatible &&
+                     incompatible.error().message == "comparison requires compatible operand types",
+@@ -1487,7 +1550,7 @@ void filtered_bigint_count() {
+         auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 2,
+                                                                   .enable_parallel_queries = workers,
+                                                                   .enable_parallel_select_scans = false}));
+-        take(db.execute("CREATE TABLE candidates (k BIGINT, n BIGINT) STORAGE HYBRID"));
++        take(db.execute("CREATE TABLE candidates (k BIGINT NOT NULL, n BIGINT) STORAGE HYBRID"));
+         const auto empty = take(db.query("SELECT COUNT(*) FROM candidates WHERE n >= 0"));
+         require(empty.rows.front().values == std::vector<Value>{std::int64_t{0}},
+                 "a filtered count over empty input still yields one zero");
+@@ -1504,6 +1567,66 @@ void filtered_bigint_count() {
+     }
+ }
+ 
++void dense_native_bigint_filtered_count() {
++    using namespace glifistore;
++    for (const std::size_t participants : {1U, 2U}) {
++        DatabaseOptions options{.max_workers = participants};
++        options.parallel_thresholds.select_scan_min_rows = 5;
++        auto db = take(Database::open(":memory:", options));
++        take(db.execute("CREATE TABLE single_key (n BIGINT NOT NULL) STORAGE ROW"));
++        take(db.execute("CREATE TABLE paired_keys (other BIGINT NOT NULL, n BIGINT NOT NULL) STORAGE ROW"));
++        std::string first = "INSERT INTO single_key VALUES ";
++        std::string second = "INSERT INTO paired_keys VALUES ";
++        for (std::int64_t row = 0; row < 131; ++row) {
++            if (row != 0) {
++                first += ", ";
++                second += ", ";
++            }
++            const auto key = row == 63   ? std::numeric_limits<std::int64_t>::min()
++                             : row == 64 ? std::numeric_limits<std::int64_t>::max()
++                                         : row % 7 - 3;
++            first += "(" + std::to_string(key) + ")";
++            second += "(" + std::to_string(row) + ", " + std::to_string(key) + ")";
++        }
++        take(db.execute(first));
++        take(db.execute(second));
++        constexpr std::array<std::pair<std::string_view, std::int64_t>, 10> predicates{{
++            {"n = ?", 19},
++            {"n <> ?", 112},
++            {"n < ?", 56},
++            {"? >= n", 75},
++            {"? < n", 56},
++            {"n >= ?", 75},
++            {"n = -9223372036854775808", 1},
++            {"n = 9223372036854775807", 1},
++            {"n IS NULL", 0},
++            {"n IS NOT NULL", 131},
++        }};
++        const std::array<Value, 1> zero{std::int64_t{0}};
++        for (const auto* table : {"single_key", "paired_keys"}) {
++            for (const auto* expression : {"COUNT(*)", "COUNT(n)"}) {
++                const auto prefix =
++                    std::string("SELECT ") + expression + " AS matches FROM " + table + " WHERE ";
++                for (const auto& [clause, expected] : predicates) {
++                    const auto parameters =
++                        clause.contains('?') ? std::span<const Value>{zero} : std::span<const Value>{};
++                    const auto result = take(db.query(prefix + std::string(clause), parameters));
++                    const auto reference =
++                        take(db.query(prefix + "(" + std::string(clause) + ") OR FALSE", parameters));
++                    require(result.rows.size() == 1 && reference.rows.size() == 1 &&
++                                result.rows.front().values == std::vector<Value>{expected} &&
++                                result.rows.front().values == reference.rows.front().values,
++                            clause);
++                }
++                const std::array<Value, 1> null{std::monostate{}};
++                const auto unknown = take(db.query(prefix + "n >= ?", std::span<const Value>{null}));
++                require(unknown.rows.front().values == std::vector<Value>{std::int64_t{0}},
++                        "a nullable comparison parameter matches no native BIGINT rows");
++            }
++        }
++    }
++}
++
+ void parallel_select_counts() {
+     using namespace glifistore;
+     constexpr DatabaseOptions defaults;
+@@ -2339,12 +2462,14 @@ int main() {
+         borrowed_expression_operands();
+         memory_primary_key_updates();
+         dense_memory_primary_keys();
++        memory_primary_key_reads();
+         memory_point_extent_rebase();
+         contiguous_column_count_budget({.enable_parallel_select_scans = false});
+         parallel_consolidation();
+         column_statistics_pruning(scratch);
+         pruned_where_work_budget();
+         filtered_bigint_count();
++        dense_native_bigint_filtered_count();
+         parallel_select_counts();
+         parallel_select_outputs();
+         filtered_bigint_select_windows();

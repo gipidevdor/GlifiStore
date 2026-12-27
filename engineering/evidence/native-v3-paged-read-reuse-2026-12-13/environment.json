@@ -1,0 +1,52 @@
+{
+  "revision_prior": "911bf5a97cd1f82f45d8d5760e9c5120e424402c",
+  "revision_candidate": "95b980a02424c4bea1c8483bb867c95fbfa92638",
+  "release": {
+    "prior": {
+      "CMAKE_BUILD_TYPE": "Release",
+      "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+      "CMAKE_CXX_FLAGS": "",
+      "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+      "CMAKE_OSX_ARCHITECTURES": "",
+      "CMAKE_OSX_SYSROOT": "",
+      "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+    },
+    "candidate": {
+      "CMAKE_BUILD_TYPE": "Release",
+      "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+      "CMAKE_CXX_FLAGS": "",
+      "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+      "CMAKE_OSX_ARCHITECTURES": "",
+      "CMAKE_OSX_SYSROOT": "",
+      "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+    }
+  },
+  "binaries": [
+    {
+      "path": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-rationalize.1vgy6Rcg/prior-probe/reads/run",
+      "sha256": "563a4f365a27daf39094ce6b122edc6f4e69860fba1545ae9482ba88b2761f4b",
+      "linkage": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-rationalize.1vgy6Rcg/prior-probe/reads/run:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    {
+      "path": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-rationalize.1vgy6Rcg/candidate-probe/reads/run",
+      "sha256": "18c07b68ee9c31ba7cab40cd7441336f5faf68f9dcfae7399ce4dd6b57a5f30a",
+      "linkage": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-rationalize.1vgy6Rcg/candidate-probe/reads/run:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    {
+      "path": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-rationalize.1vgy6Rcg/prior/build/glifistore_reference_scale",
+      "sha256": "5ed0f051d9154a532da990d2aeb040adc318069b08121a87c3ca0bfc5b7cbea5",
+      "linkage": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-rationalize.1vgy6Rcg/prior/build/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    {
+      "path": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-rationalize.1vgy6Rcg/candidate/build/glifistore_reference_scale",
+      "sha256": "fb7d173fa509c38ecd2ac6f065189edfbb3dff57edc4c09269612ceb08b38a19",
+      "linkage": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-rationalize.1vgy6Rcg/candidate/build/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    }
+  ],
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.2.1\nBuildVersion:\t\t26B131",
+  "cpu": "Apple M4",
+  "oracle_sha256": {
+    "scale_oracle": "73e1f24fa333bf34653e4f4888b1f3238ca9d844125fcb20e74fe98504182f51",
+    "text_oracle": "37878c3a8fe0d66ba5b56d26f1bce1c7abb2427e2ab195229e0ab787d6d4d548"
+  }
+}

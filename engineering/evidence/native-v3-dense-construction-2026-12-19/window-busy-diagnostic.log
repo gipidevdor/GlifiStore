@@ -1,0 +1,35 @@
+delta: prior, pair 1/5
+delta: candidate, pair 1/5
+delta: candidate, pair 2/5
+delta: prior, pair 2/5
+delta: prior, pair 3/5
+delta: candidate, pair 3/5
+delta: candidate, pair 4/5
+delta: prior, pair 4/5
+delta: prior, pair 5/5
+delta: candidate, pair 5/5
+consolidated: prior, pair 1/5
+consolidated: candidate, pair 1/5
+consolidated: candidate, pair 2/5
+consolidated: prior, pair 2/5
+consolidated: prior, pair 3/5
+consolidated: candidate, pair 3/5
+consolidated: candidate, pair 4/5
+consolidated: prior, pair 4/5
+consolidated: prior, pair 5/5
+consolidated: candidate, pair 5/5
+Traceback (most recent call last):
+  File "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/evidence/paired-window.py", line 147, in <module>
+    main()
+  File "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/evidence/paired-window.py", line 131, in main
+    collect(args, binaries, directory, oracle)
+  File "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/evidence/paired-window.py", line 69, in collect
+    record = observe(binaries[arm], layout, Path(trial) / "trial.db", commands, oracle)
+  File "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/evidence/paired-window.py", line 33, in observe
+    require(process.returncode == 0 and not process.stderr.strip(),
+  File "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/candidate-source/engineering/evidence/native-v3-paged-reference-2026-12-13/run.py", line 35, in require
+    raise ValueError(message)
+ValueError: probe status 1
+
+database is already open
+

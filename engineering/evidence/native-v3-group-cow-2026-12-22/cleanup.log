@@ -1,0 +1,13 @@
+4865816	/private/var/tmp/glifistore-cow-next.YoW7c0
+/dev/disk3s5   482797652 200186896 257759896    44% 2718212 2577598960    0%   /System/Volumes/Data
+61488	/private/var/tmp/glifistore-cow-next.YoW7c0/final-source-reconstruct
+No failure artifacts. Remove only generated copied corpus and empty artifact directories.
+Generated files 296
+Logical bytes 62020
+Allocated bytes 1212416
+Removed the private iteration tree and detached comparison worktree.
+Removed empty redundant generated site directory build/pages 6
+Earlier reconstruction removed: 61,484 KiB. Historical raw campaign retired: 835,584 allocated bytes.
+/dev/disk3s5   482797652 195315944 262630840    43% 2710181 2626308400    0%   /System/Volumes/Data
+/Users/gpicchiarelli/Documents/GlifiStore 09592a7 [main]
+Total measured allocated file bytes removed: 5110566912 (4.760 GiB).

@@ -1,0 +1,233 @@
+    1|       |#pragma once
+    2|       |
+    3|       |#include "glifistore/error.hpp"
+    4|       |
+    5|       |#include <cerrno>
+    6|       |#include <cstddef>
+    7|       |#include <cstdint>
+    8|       |#include <cstring>
+    9|       |#include <fcntl.h>
+   10|       |#include <filesystem>
+   11|       |#include <span>
+   12|       |#include <string>
+   13|       |#include <sys/file.h>
+   14|       |#include <sys/stat.h>
+   15|       |#include <unistd.h>
+   16|       |#include <utility>
+   17|       |
+   18|       |namespace glifistore::platform::detail {
+   19|       |
+   20|      5|inline Error make_error(ErrorCode code, std::string message) {
+   21|      5|    return Error{code, std::move(message)};
+   22|      5|}
+   23|       |
+   24|      2|inline Error io_error(std::string operation) {
+   25|      2|    return make_error(ErrorCode::io, std::move(operation) + ": " + std::strerror(errno));
+   26|      2|}
+   27|       |
+   28|       |class PosixFile {
+   29|       |  public:
+   30|      5|    PosixFile() = default;
+   31|       |
+   32|      5|    ~PosixFile() {
+   33|      5|        close();
+   34|      5|    }
+   35|       |
+   36|       |    PosixFile(const PosixFile&) = delete;
+   37|       |    PosixFile& operator=(const PosixFile&) = delete;
+   38|       |    PosixFile(PosixFile&&) = delete;
+   39|       |    PosixFile& operator=(PosixFile&&) = delete;
+   40|       |
+   41|      5|    [[nodiscard]] Result<bool> open(const std::filesystem::path& path) {
+   42|      5|        descriptor_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+   43|      5|        if (descriptor_ >= 0) {
+  ------------------
+  |  Branch (43:13): [True: 2, False: 3]
+  ------------------
+   44|      2|            return true;
+   45|      2|        }
+   46|      3|        if (errno != EEXIST) {
+  ------------------
+  |  Branch (46:13): [True: 1, False: 2]
+  ------------------
+   47|      1|            return std::unexpected(io_error("create database file"));
+   48|      1|        }
+   49|      2|        descriptor_ = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+   50|      2|        if (descriptor_ < 0) {
+  ------------------
+  |  Branch (50:13): [True: 0, False: 2]
+  ------------------
+   51|      0|            return std::unexpected(io_error("open database file"));
+   52|      0|        }
+   53|      2|        return false;
+   54|      2|    }
+   55|       |
+   56|      4|    [[nodiscard]] Result<void> lock() {
+   57|      4|        if (::flock(descriptor_, LOCK_EX | LOCK_NB) != 0) {
+  ------------------
+  |  Branch (57:13): [True: 1, False: 3]
+  ------------------
+   58|      1|            if (errno == EWOULDBLOCK || errno == EAGAIN) {
+  ------------------
+  |  Branch (58:17): [True: 1, False: 0]
+  |  Branch (58:41): [True: 0, False: 0]
+  ------------------
+   59|      1|                return std::unexpected(make_error(ErrorCode::busy, "database is already open"));
+   60|      1|            }
+   61|      0|            return std::unexpected(io_error("lock database"));
+   62|      1|        }
+   63|      3|        return {};
+   64|      4|    }
+   65|       |
+   66|      6|    [[nodiscard]] Result<std::uint64_t> size() const {
+   67|      6|        struct stat status{};
+   68|      6|        if (::fstat(descriptor_, &status) != 0) {
+  ------------------
+  |  Branch (68:13): [True: 0, False: 6]
+  ------------------
+   69|      0|            return std::unexpected(io_error("size database file"));
+   70|      0|        }
+   71|      6|        if (status.st_size < 0) {
+  ------------------
+  |  Branch (71:13): [True: 0, False: 6]
+  ------------------
+   72|      0|            return std::unexpected(make_error(ErrorCode::corruption, "negative database file size"));
+   73|      0|        }
+   74|      6|        return static_cast<std::uint64_t>(status.st_size);
+   75|      6|    }
+   76|       |
+   77|      5|    [[nodiscard]] Result<void> read(std::uint64_t offset, std::span<std::byte> bytes) const {
+   78|      5|        std::size_t completed = 0;
+   79|      8|        while (completed != bytes.size()) {
+  ------------------
+  |  Branch (79:16): [True: 5, False: 3]
+  ------------------
+   80|      5|            const auto transferred = ::pread(descriptor_, bytes.data() + completed, bytes.size() - completed,
+   81|      5|                                             static_cast<off_t>(offset + completed));
+   82|      5|            if (transferred < 0) {
+  ------------------
+  |  Branch (82:17): [True: 0, False: 5]
+  ------------------
+   83|      0|                if (errno == EINTR) {
+  ------------------
+  |  Branch (83:21): [True: 0, False: 0]
+  ------------------
+   84|      0|                    continue;
+   85|      0|                }
+   86|      0|                return std::unexpected(io_error("read database file"));
+   87|      0|            }
+   88|      5|            if (transferred == 0) {
+  ------------------
+  |  Branch (88:17): [True: 2, False: 3]
+  ------------------
+   89|      2|                return std::unexpected(make_error(ErrorCode::corruption, "truncated database file"));
+   90|      2|            }
+   91|      3|            completed += static_cast<std::size_t>(transferred);
+   92|      3|        }
+   93|      3|        return {};
+   94|      5|    }
+   95|       |
+   96|      3|    [[nodiscard]] Result<void> write(std::uint64_t offset, std::span<const std::byte> bytes) {
+   97|      3|        std::size_t completed = 0;
+   98|      5|        while (completed != bytes.size()) {
+  ------------------
+  |  Branch (98:16): [True: 2, False: 3]
+  ------------------
+   99|      2|            const auto transferred = ::pwrite(descriptor_, bytes.data() + completed, bytes.size() - completed,
+  100|      2|                                              static_cast<off_t>(offset + completed));
+  101|      2|            if (transferred < 0) {
+  ------------------
+  |  Branch (101:17): [True: 0, False: 2]
+  ------------------
+  102|      0|                if (errno == EINTR) {
+  ------------------
+  |  Branch (102:21): [True: 0, False: 0]
+  ------------------
+  103|      0|                    continue;
+  104|      0|                }
+  105|      0|                return std::unexpected(io_error("write database file"));
+  106|      0|            }
+  107|      2|            if (transferred == 0) {
+  ------------------
+  |  Branch (107:17): [True: 0, False: 2]
+  ------------------
+  108|      0|                return std::unexpected(make_error(ErrorCode::io, "zero-length database write"));
+  109|      0|            }
+  110|      2|            completed += static_cast<std::size_t>(transferred);
+  111|      2|        }
+  112|      3|        return {};
+  113|      3|    }
+  114|       |
+  115|      3|    [[nodiscard]] Result<void> resize(std::uint64_t bytes) {
+  116|      3|        if (::ftruncate(descriptor_, static_cast<off_t>(bytes)) != 0) {
+  ------------------
+  |  Branch (116:13): [True: 0, False: 3]
+  ------------------
+  117|      0|            return std::unexpected(io_error("truncate database file"));
+  118|      0|        }
+  119|      3|        return {};
+  120|      3|    }
+  121|       |
+  122|      1|    [[nodiscard]] Result<void> sync() {
+  123|      1|        while (::fsync(descriptor_) != 0) {
+  ------------------
+  |  Branch (123:16): [True: 0, False: 1]
+  ------------------
+  124|      0|            if (errno != EINTR) {
+  ------------------
+  |  Branch (124:17): [True: 0, False: 0]
+  ------------------
+  125|      0|                return std::unexpected(io_error("synchronize database file"));
+  126|      0|            }
+  127|      0|        }
+  128|      1|        return {};
+  129|      1|    }
+  130|       |
+  131|       |  private:
+  132|      5|    void close() {
+  133|      5|        if (descriptor_ >= 0) {
+  ------------------
+  |  Branch (133:13): [True: 4, False: 1]
+  ------------------
+  134|      4|            ::close(descriptor_);
+  135|      4|            descriptor_ = -1;
+  136|      4|        }
+  137|      5|    }
+  138|       |
+  139|       |    int descriptor_ = -1;
+  140|       |};
+  141|       |
+  142|      2|[[nodiscard]] inline Result<void> posix_sync_parent(const std::filesystem::path& path) {
+  143|      2|    const auto parent = path.has_parent_path() ? path.parent_path() : std::filesystem::path{"."};
+  ------------------
+  |  Branch (143:25): [True: 2, False: 0]
+  ------------------
+  144|      2|    const int descriptor = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  145|      2|    if (descriptor < 0) {
+  ------------------
+  |  Branch (145:9): [True: 1, False: 1]
+  ------------------
+  146|      1|        return std::unexpected(io_error("open database directory"));
+  147|      1|    }
+  148|      1|    int result = 0;
+  149|      1|    do {
+  150|      1|        result = ::fsync(descriptor);
+  151|      1|    } while (result != 0 && errno == EINTR);
+  ------------------
+  |  Branch (151:14): [True: 0, False: 1]
+  |  Branch (151:29): [True: 0, False: 0]
+  ------------------
+  152|      1|    const int saved_errno = errno;
+  153|      1|    ::close(descriptor);
+  154|      1|    errno = saved_errno;
+  155|      1|    if (result != 0) {
+  ------------------
+  |  Branch (155:9): [True: 0, False: 1]
+  ------------------
+  156|      0|        return std::unexpected(io_error("synchronize database directory"));
+  157|      0|    }
+  158|      1|    return {};
+  159|      1|}
+  160|       |
+  161|       |} // namespace glifistore::platform::detail
+

@@ -1,0 +1,14 @@
+{
+  "command": [
+    "/private/var/tmp/glifistore-predicate.7oVtYm/pair-candidate",
+    "native",
+    "/private/var/tmp/glifistore-predicate.7oVtYm/pair-smoke-ul8ei5y1/smoke.gsdb",
+    "1000"
+  ],
+  "exit": 0,
+  "stderr": "",
+  "timing_observations_retained": false,
+  "exact_oracle_rows": 999,
+  "point_hits": 32,
+  "point_misses": 4
+}

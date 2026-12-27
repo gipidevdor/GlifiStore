@@ -1,0 +1,48 @@
+2026-12-06T14:02:37Z stock
+memory-1000-bulk: 9 exact pairs
+memory-1000-point-update: 9 exact pairs
+memory-10000-bulk: 9 exact pairs
+memory-10000-point-update: 9 exact pairs
+memory-50000-bulk: 9 exact pairs
+memory-50000-point-update: 9 exact pairs
+memory-100000-bulk: 9 exact pairs
+memory-100000-point-update: 9 exact pairs
+file-1000-bulk: 9 exact pairs
+file-1000-point-update: 9 exact pairs
+file-10000-bulk: 9 exact pairs
+file-10000-point-update: 9 exact pairs
+file-50000-bulk: 9 exact pairs
+file-50000-point-update: 9 exact pairs
+file-100000-bulk: 9 exact pairs
+file-100000-point-update: 9 exact pairs
+2026-12-06T14:02:46Z read queries
+matched-memory-1000: 7 verified pairs
+matched-memory-100000: 7 verified pairs
+matched-file-100000: 7 verified pairs
+2026-12-06T14:03:20Z scale
+scale-memory-1000x3: 6 verified triples
+scale-memory-100000x3: 6 verified triples
+scale-memory-100000x30: 6 verified triples
+scale-durable-1000x3: 6 verified triples
+scale-durable-100000x3: 6 verified triples
+scale-durable-100000x30: 6 verified triples
+2026-12-06T14:03:38Z transaction lifecycle
+lifecycle-memory-1000: nine pairs verified
+lifecycle-memory-100000: nine pairs verified
+lifecycle-file-1000: nine pairs verified
+lifecycle-file-100000: nine pairs verified
+2026-12-06T14:03:41Z keyed-delete
+keyed_delete/file/1000: 7 exact pairs verified
+keyed_delete/file/100000: 7 exact pairs verified
+2026-12-06T14:03:43Z variable-width
+variable_width_point_update/file/1000: 7 exact pairs verified
+variable_width_point_update/file/100000: 7 exact pairs verified
+2026-12-06T14:03:46Z extended
+batch8_warm_reopen/memory/50000: 7 exact pairs verified
+batch8_warm_reopen/file/50000: 7 exact pairs verified
+batch8_warm_reopen/memory/100000: 7 exact pairs verified
+batch8_warm_reopen/file/100000: 7 exact pairs verified
+2026-12-06T14:03:50Z complete
+2026-12-06T14:04:06Z prepared insert
+prepared INSERT: 24 exact triples verified
+2026-12-06T14:04:08Z prepared insert complete

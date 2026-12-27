@@ -1,0 +1,52 @@
+Apple Clang 21.0.0, arm64, C++23 -O3 -DNDEBUG.
+Selected executor source SHA-256 59bff13b14b649205d669324dff7fdc1280728975cca968301361c4237a8f6d2.
+
+Signed order mask. Conditional select and bit test compute the match. The variant tag guards the integer load.
+LBB6_299:
+	ldr	x15, [x11], #32
+	cmp	x15, x10
+	csel	w15, w14, w13, eq
+	csinc	w15, w15, wzr, ge
+	tst	w15, w9
+	cset	w15, ne
+	add	x8, x15, x8
+	subs	x12, x12, #32
+	b.eq	LBB6_302
+LBB6_300:
+	ldr	w15, [x11, #24]
+	cmp	w15, #1
+	b.eq	LBB6_299
+
+IS NULL base loop. Vector comparisons accumulate tag matches. Only the loop bound branches in the excerpt.
+	cmeq.4s	v17, v17, #0
+	ushll.2d	v21, v17, #0
+	and.16b	v21, v21, v1
+	ushll2.2d	v17, v17, #0
+	and.16b	v17, v17, v1
+	cmeq.4s	v18, v18, #0
+	ushll.2d	v22, v18, #0
+	and.16b	v22, v22, v1
+	ushll2.2d	v18, v18, #0
+	and.16b	v18, v18, v1
+	cmeq.4s	v19, v19, #0
+	ushll.2d	v23, v19, #0
+	and.16b	v23, v23, v1
+	ushll2.2d	v19, v19, #0
+	and.16b	v19, v19, v1
+	cmeq.4s	v20, v20, #0
+	ushll.2d	v24, v20, #0
+	and.16b	v24, v24, v1
+	ushll2.2d	v20, v20, #0
+	and.16b	v20, v20, v1
+	add.2d	v2, v2, v17
+	add.2d	v0, v0, v21
+	add.2d	v5, v5, v18
+	add.2d	v4, v4, v22
+	add.2d	v16, v16, v19
+	add.2d	v3, v3, v23
+	add.2d	v7, v7, v20
+	add.2d	v6, v6, v24
+	sub	x15, x15, #16
+	add	x8, x8, #512
+	cmp	x14, x15
+	b.ne	LBB6_398

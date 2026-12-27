@@ -1,0 +1,29 @@
+Apple M4 arm64, macOS 27.2.1 (26B131), Apple Clang 21.0.0, SDK 27.2,
+native C++23 Release. Run from the project root. Set sql_evidence to the
+absolute evidence path and sql_scratch to a new private scratch directory.
+
+cmake -S . -B "$sql_scratch/release" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_TESTING=OFF -DGLIFISTORE_SQLITE_REFERENCE=OFF
+cmake --build "$sql_scratch/release" --parallel 3 --target glifistore_engine
+mkdir -p "$sql_scratch/reference/src/execution"
+cp src/execution/executor.cpp "$sql_scratch/reference/src/execution/"
+(cd "$sql_scratch/reference" && git apply --unidiff-zero "$sql_evidence/sql-text-compare-reference.patch")
+
+sql_flags=(-std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Wconversion \
+    -Wshadow -Wold-style-cast -Werror=unused-result -Iinclude -Isrc)
+for route in reference selected; do
+    source=src/execution/executor.cpp
+    if [[ "$route" == reference ]]; then source="$sql_scratch/reference/$source"; fi
+    c++ "${sql_flags[@]}" -c "$source" -o "$sql_scratch/executor-$route.o"
+    c++ "${sql_flags[@]}" "$sql_evidence/sql-text-compare-probe.cpp" \
+        "$sql_scratch/executor-$route.o" "$sql_scratch/release"/libglifistore_{engine,storage,grammar,foundation}.a \
+        -o "$sql_scratch/probe-$route"
+done
+
+Run eight fresh process pairs with alternating order. Each process creates
+the same 96 two-column TEXT rows, using 64 KiB per value and a last-byte
+difference in half the pairs. It also creates 2,048 BIGINT pairs. Each timed
+call verifies the matching count. Divide elapsed_ns by iterations, pair
+by fixture and ordinal, and compute the median of matched ratios. Exact
+syntax, TEXT budget and mutation preservation are separately checked by
+tests/sql_tests.cpp and tests/engine_tests.cpp.

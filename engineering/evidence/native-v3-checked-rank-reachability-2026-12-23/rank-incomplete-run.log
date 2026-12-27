@@ -1,0 +1,40 @@
+accepted 10000 1/5 prior
+accepted 10000 1/5 candidate
+accepted 10000 1/5 reference
+accepted 10000 2/5 prior
+accepted 10000 2/5 reference
+accepted 10000 2/5 candidate
+accepted 10000 3/5 candidate
+accepted 10000 3/5 prior
+accepted 10000 3/5 reference
+accepted 10000 4/5 candidate
+accepted 10000 4/5 reference
+accepted 10000 4/5 prior
+accepted 10000 5/5 reference
+accepted 10000 5/5 prior
+accepted 10000 5/5 candidate
+accepted 100000 1/5 prior
+accepted 100000 1/5 candidate
+accepted 100000 1/5 reference
+accepted 100000 2/5 prior
+accepted 100000 2/5 reference
+accepted 100000 2/5 candidate
+accepted 100000 3/5 candidate
+accepted 100000 3/5 prior
+accepted 100000 3/5 reference
+accepted 100000 4/5 candidate
+accepted 100000 4/5 reference
+accepted 100000 4/5 prior
+accepted 100000 5/5 reference
+accepted 100000 5/5 prior
+accepted 100000 5/5 candidate
+Traceback (most recent call last):
+  File "/private/var/tmp/glifistore-next-arch.uDrzs7/rank_campaign.py", line 231, in <module>
+    main()
+  File "/private/var/tmp/glifistore-next-arch.uDrzs7/rank_campaign.py", line 225, in main
+    run(args)
+  File "/private/var/tmp/glifistore-next-arch.uDrzs7/rank_campaign.py", line 173, in run
+    output = subprocess.run(command, capture_output=True, text=True, timeout=180, check=True)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/subprocess.py", line 528, in run
+    raise CalledProcessError(retcode, process.args,
+subprocess.CalledProcessError: Command '['/private/var/tmp/glifistore-next-arch.uDrzs7/rank-prior-probe', 'native', '/private/var/tmp/glifistore-next-arch.uDrzs7/rank-campaign-pc2s6zem/sample.gsdb', '1000000']' returned non-zero exit status 1.

@@ -1,0 +1,8 @@
+$ git merge --ff-only 1afbcf889e1e0c1dd04c695e63df65e1f1b8bf26
+Updating cb147ad..1afbcf8
+Fast-forward
+ cmake/CheckFormattingGate.cmake            | 52 ++++++++++++++++++++++++++++++
+ docs/development/code-style.md             |  5 +++
+ docs/spec/models/native-formatting-gate.md | 49 +++++++++++++++++++++-------
+ scripts/format.cmake                       | 41 ++++++++++++++++-------
+ 4 files changed, 124 insertions(+), 23 deletions(-)

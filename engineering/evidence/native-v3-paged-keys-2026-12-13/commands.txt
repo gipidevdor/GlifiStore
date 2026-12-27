@@ -1,0 +1,38 @@
+Published baseline d939b8f53f7ac27f96dacf061f95ae361f2e1c5e
+Measured candidate c646ef3a385bbe02a8b530c12a4b8a5999752a55
+
+Use a clean checkout of each revision and configure both Release builds
+with the same native C++23 toolchain and pinned formatter. Run these commands
+from both checkouts with the formatter installed.
+
+cmake --preset release -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build --preset release
+
+Set baseline_root and candidate_root to the two checkout paths, and
+evidence_root to the directory of this record. Choose a new results_path in
+an existing parent directory. The collector links each probe against its own
+source revision and archives.
+
+python3 -B "$evidence_root/pair.py" \
+  --baseline-source "$baseline_root" --baseline-build "$baseline_root/build" \
+  --candidate-source "$candidate_root" --candidate-build "$candidate_root/build" \
+  --output "$results_path"
+
+From the candidate checkout run the Release capacity driver before changing
+build profiles. Use a disposable capacity_dir for the two checkpoints.
+
+ctest --preset release
+cmake --build build --parallel 3 --target glifistore_reference_scale
+build/glifistore_reference_scale delta durable single 1000000 30 "$capacity_dir/delta" --capacity
+build/glifistore_reference_scale consolidated durable single 1000000 30 "$capacity_dir/consolidated" --capacity
+
+scripts/dev.sh format
+scripts/dev.sh format-check
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze
+cmake -P scripts/check-documentation.cmake
+cmake -P scripts/build-pages.cmake

@@ -1,0 +1,27 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+      Start  4: storage
+      Start  7: catalog
+ 1/11 Test  #4: storage ..........................   Passed    0.20 sec
+      Start  2: scalar
+ 2/11 Test  #7: catalog ..........................   Passed    0.20 sec
+      Start  5: page
+ 3/11 Test  #2: scalar ...........................   Passed    0.18 sec
+      Start  6: engine
+ 4/11 Test  #5: page .............................   Passed    0.19 sec
+      Start  3: sql
+ 5/11 Test  #6: engine ...........................   Passed    0.17 sec
+      Start 10: assurance_parser
+ 6/11 Test  #3: sql ..............................   Passed    0.16 sec
+      Start  1: foundation
+ 7/11 Test #10: assurance_parser .................   Passed    0.16 sec
+      Start  9: grammar_check
+ 8/11 Test  #1: foundation .......................   Passed    0.16 sec
+      Start 11: assurance_metadata
+ 9/11 Test  #9: grammar_check ....................   Passed    0.01 sec
+      Start  8: grammar_analysis
+10/11 Test #11: assurance_metadata ...............   Passed    0.00 sec
+11/11 Test  #8: grammar_analysis .................   Passed    0.00 sec
+
+100% tests passed out of 11
+
+Total Test time (real) =   0.71 sec

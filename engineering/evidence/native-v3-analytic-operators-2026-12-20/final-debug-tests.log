@@ -1,0 +1,17 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build/analytic-iteration.QMk4kPNC/analysis
+    Start 114: native_format
+1/3 Test #114: native_format ....................   Passed    3.31 sec
+    Start  22: paged_ranking_coordinates
+2/3 Test  #22: paged_ranking_coordinates ........   Passed    7.19 sec
+    Start  23: paged_group_coordinates
+3/3 Test  #23: paged_group_coordinates ..........   Passed    8.25 sec
+
+100% tests passed out of 3
+
+Label Time Summary:
+concurrency    =  15.44 sec*proc (2 tests)
+quick          =  18.74 sec*proc (3 tests)
+storage        =  15.44 sec*proc (2 tests)
+tooling        =   3.31 sec*proc (1 test)
+
+Total Test time (real) =  18.75 sec

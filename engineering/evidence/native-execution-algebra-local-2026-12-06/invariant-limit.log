@@ -1,0 +1,3 @@
+PASS reads file single point_hit 1.1000 <= 1.1000 (7 pairs)
+REGRESSION reads file single point_hit 1.1010 <= 1.1000 (7 pairs)
+INCONCLUSIVE incomplete pair rejected

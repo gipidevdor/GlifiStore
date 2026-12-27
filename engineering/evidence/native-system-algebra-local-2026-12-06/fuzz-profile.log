@@ -1,0 +1,6 @@
+-- fuzz: configure (log: /tmp/glifistore-system-laws.ShG2RZ5t/fuzz-source/build/verification/fuzz-configure.log)
+-- fuzz: build (log: /tmp/glifistore-system-laws.ShG2RZ5t/fuzz-source/build/verification/fuzz-build.log)
+-- fuzz: sql_frontend (log: /tmp/glifistore-system-laws.ShG2RZ5t/fuzz-source/build/verification/fuzz-sql_frontend.log)
+-- fuzz: catalog_decoder (log: /tmp/glifistore-system-laws.ShG2RZ5t/fuzz-source/build/verification/fuzz-catalog_decoder.log)
+-- fuzz: snapshot_file (log: /tmp/glifistore-system-laws.ShG2RZ5t/fuzz-source/build/verification/fuzz-snapshot_file.log)
+-- fuzz: all selected checks passed; logs: /tmp/glifistore-system-laws.ShG2RZ5t/fuzz-source/build/verification

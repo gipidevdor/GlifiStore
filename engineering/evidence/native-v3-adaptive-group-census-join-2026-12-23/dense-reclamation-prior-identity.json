@@ -1,0 +1,46 @@
+{
+  "command": [
+    "/usr/bin/c++",
+    "-O3",
+    "-DNDEBUG",
+    "-std=c++23",
+    "-arch",
+    "arm64",
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror",
+    "-Wconversion",
+    "-Wshadow",
+    "-Wold-style-cast",
+    "-Wimplicit-fallthrough",
+    "-Werror=unused-result",
+    "-I/private/var/tmp/glifistore-next.wne1hy2y/prior/include",
+    "-I/private/var/tmp/glifistore-next.wne1hy2y/prior/src",
+    "-I/private/var/tmp/glifistore-next.wne1hy2y/prior/benchmarks",
+    "/private/var/tmp/glifistore-next.wne1hy2y/dense-reclamation-probe.cpp",
+    "/private/var/tmp/glifistore-next.wne1hy2y/prior-build/libglifistore_engine.a",
+    "/private/var/tmp/glifistore-next.wne1hy2y/prior-build/libglifistore_storage.a",
+    "/private/var/tmp/glifistore-next.wne1hy2y/prior-build/libglifistore_grammar.a",
+    "/private/var/tmp/glifistore-next.wne1hy2y/prior-build/libglifistore_foundation.a",
+    "-framework",
+    "CoreFoundation",
+    "-o",
+    "/private/var/tmp/glifistore-next.wne1hy2y/dense-reclamation-prior"
+  ],
+  "binary_sha256": "00ab411fe4ef7482b659c8af420498e0532c8f87e3cbe30c7370f9670aeddb71",
+  "archive_sha256": {
+    "/private/var/tmp/glifistore-next.wne1hy2y/prior-build/libglifistore_engine.a": "7ceb103120be92c621eb5463246a2b97151b672c1d1f95681d49695d5955e138",
+    "/private/var/tmp/glifistore-next.wne1hy2y/prior-build/libglifistore_storage.a": "6e98c4d6d00ef061730cd1ae6a7ae85fe2658d53d38eece05ce47fe7d16fcd47",
+    "/private/var/tmp/glifistore-next.wne1hy2y/prior-build/libglifistore_grammar.a": "1e10a0a95d59bfc5b7e0b350c81b4dd8433e9115b474b8164298aca2763a07e3",
+    "/private/var/tmp/glifistore-next.wne1hy2y/prior-build/libglifistore_foundation.a": "7edcbe62facc9f2002da7ed39929d4e0461e70423c85c6b215ebe69d78621a3e"
+  },
+  "production_source_manifest": {
+    "name": "prior-source-sha256.txt",
+    "sha256": "297cc4a108455078b89fb259212ce25342cca2f5e17f910aa25864ab80859a8c"
+  },
+  "included_header_sha256": {
+    "benchmarks/reference_measurement.hpp": "913629d7167b3d322d036ce170bce8aee572a10927e4422d3f54163fb69802bc",
+    "include/glifistore/database.hpp": "31c8a231ff7e23bad00574a3476a23573f404c75de47e7aba8149b7000839dbf"
+  }
+}

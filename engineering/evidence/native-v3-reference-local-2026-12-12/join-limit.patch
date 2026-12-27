@@ -1,0 +1,12 @@
+--- a/benchmarks/reference_scale.cpp
++++ b/benchmarks/reference_scale.cpp
+@@ -487,6 +487,9 @@
+ }
+ 
+ bool includes_workload(const Options& scenario, std::size_t workload) noexcept {
++    if (scenario.rows == kMaxRows && kWorkloads[workload] == "equi_join") {
++        return false;
++    }
+     return !scenario.capacity_witness || workload == kCountWorkload || workload == kPointWorkload;
+ }
+ 

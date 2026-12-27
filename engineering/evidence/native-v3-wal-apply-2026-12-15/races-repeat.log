@@ -1,0 +1,24 @@
+Test project /private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-wal.xcKv1I18/race/build
+    Start 75: native_format
+1/6 Test #75: native_format ....................   Passed    4.03 sec
+    Start 15: paged_execution
+2/6 Test #15: paged_execution ..................   Passed   59.81 sec
+    Start 16: paged_join_coordinates
+3/6 Test #16: paged_join_coordinates ...........   Passed   48.72 sec
+    Start 36: paged_catalog_writer
+4/6 Test #36: paged_catalog_writer .............   Passed   54.43 sec
+    Start 52: concurrent_writer
+5/6 Test #52: concurrent_writer ................   Passed    7.73 sec
+    Start 54: consolidation_interleaving
+6/6 Test #54: consolidation_interleaving .......   Passed   13.55 sec
+
+100% tests passed out of 6
+
+Label Time Summary:
+concurrency    = 184.25 sec*proc (5 tests)
+integration    =  21.29 sec*proc (2 tests)
+quick          = 174.72 sec*proc (5 tests)
+storage        = 176.51 sec*proc (4 tests)
+tooling        =   4.03 sec*proc (1 test)
+
+Total Test time (real) = 188.28 sec

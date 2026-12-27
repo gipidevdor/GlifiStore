@@ -1,0 +1,19 @@
+1:__ZN10glifistore7storage6detail24select_split_byte_deltasENSt3__14spanIKSt4byteLm18446744073709551615EEEmjhh: ; @_ZN10glifistore7storage6detail24select_split_byte_deltasENSt3__14spanIKSt4byteLm18446744073709551615EEEmjhh
+54:	tbl.16b	v19, { v18 }, v3
+55:	ushl.16b	v19, v19, v4
+56:	tbl.16b	v18, { v18 }, v5
+57:	ushl.16b	v18, v18, v6
+64:	addv.8b	b19, v19
+67:	addv.8b	b18, v18
+125:	tbl.16b	v18, { v17 }, v2
+126:	ushl.16b	v18, v18, v3
+127:	tbl.16b	v17, { v17 }, v4
+128:	ushl.16b	v17, v17, v5
+135:	addv.8b	b18, v18
+138:	addv.8b	b17, v17
+200:	tbl.16b	v19, { v18 }, v3
+201:	ushl.16b	v19, v19, v4
+202:	tbl.16b	v18, { v18 }, v5
+203:	ushl.16b	v18, v18, v6
+210:	addv.8b	b19, v19
+213:	addv.8b	b18, v18

@@ -1,0 +1,8 @@
+C++23 policy self-tests passed
+C++23 scoped policy passed: 222 owned source files
+C++23 scoped policy passed: 222 owned source files
+fuzzing/ownership_witness.cppm:5: raw-allocation: raw new/delete expressions are forbidden; use RAII factories/construct_at
+tests/ownership_witness.ipp:5: raw-allocation: raw new/delete expressions are forbidden; use RAII factories/construct_at
+C++23 scoped policy passed: 222 owned source files
+[4/7] Linking CXX executable glifistore_assurance
+unsafe source entry: /private/tmp/glifistore-guidelines.EyLglT9P/gate-source/tests/linked_witness.hpp

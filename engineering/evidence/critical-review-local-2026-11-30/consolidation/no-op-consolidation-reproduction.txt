@@ -1,0 +1,37 @@
+Native Release C++23 paired no-op consolidation measurement
+
+The reference is commit 6a4de7fd1b1cd8e6fb3f57aad0b1517dfb8766ca.
+Reference database.cpp SHA-256 daa0382530532d085085823f1cd5c25340b34ec20e9ad09ca86f68d67cf88bbc.
+Selected database.cpp SHA-256 edf64f6b5de209e7c10f1796948eec16793563a25c80e1d8ebeeed51e0f71bf6.
+Probe SHA-256 3b05e2fade1781eacace16fe75c18588f644caed1cc91507e55d6affc4e0416e.
+
+From the live repository root, populate a private temporary directory and set
+CLANG_FORMAT to the repository's pinned clang-format executable before building.
+
+    evidence="$PWD/engineering/evidence/critical-review-local-2026-11-30/consolidation"
+    scratch=$(mktemp -d)
+    trap 'rm -rf -- "$scratch"' EXIT
+    mkdir -p "$scratch/reference" "$scratch/selected/src/core"
+    git archive 6a4de7fd1b1cd8e6fb3f57aad0b1517dfb8766ca \
+        CMakeLists.txt CMakePresets.json .clang-format .clang-format-version \
+        cmake scripts src include tools grammar cli | tar -xf - -C "$scratch/reference"
+    cp "$scratch/reference/src/core/database.cpp" "$scratch/selected/src/core/database.cpp"
+    (cd "$scratch/selected" && git apply --include=src/core/database.cpp "$evidence/../critical-source.patch")
+    mv "$scratch/selected/src/core/database.cpp" "$scratch/selected/database.cpp"
+    cp "$evidence/probe.cpp" "$evidence/link-variants.py" "$evidence/measure.py" "$scratch/"
+    cmake -S "$scratch/reference" -B "$scratch/build" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+        -DBUILD_TESTING=OFF -DGLIFISTORE_BENCHMARKS=OFF -DCMAKE_CXX_COMPILER=/usr/bin/clang++
+    cmake --build "$scratch/build" --target glifistore_engine --parallel 2
+    python3 "$scratch/link-variants.py" "$scratch"
+    python3 "$scratch/measure.py" "$scratch"
+
+Only database.cpp changes between arms. The selected object is linked before
+the common archives so the reference database.cpp archive member is unneeded.
+Both executables use the same in-memory fixture, with setup, 32 warmup
+calls and row count oracles outside the timed interval. Each sample has a fresh
+process. Route order alternates and fixture order rotates across eight pairs.
+Elapsed times measure synchronous public consolidate() calls. The row-and-base
+fixture uses explicit catalog-wide mode. The wide fixture has a 10,000-column
+ROW schema with names longer than the small-string inline capacity. All measured calls have
+zero eligible tables. Positive consolidation costs require a separate measurement.

@@ -1,0 +1,65 @@
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -24,0 +25 @@
++#include <cstring>
+@@ -922,0 +924,30 @@
++std::size_t like_ascii_prefix(std::string_view text) noexcept {
++    constexpr std::uint64_t high_bits = 0x8080'8080'8080'8080ULL;
++    std::size_t bytes = 0;
++    while (text.size() - bytes >= sizeof(std::uint64_t)) {
++        std::uint64_t word;
++        std::memcpy(&word, text.data() + bytes, sizeof(word));
++        if ((word & high_bits) != 0) {
++            break;
++        }
++        bytes += sizeof(word);
++    }
++    while (bytes < text.size() && static_cast<unsigned char>(text[bytes]) < 0x80) {
++        ++bytes;
++    }
++    return bytes;
++}
++
++void validate_like_subject(std::string_view subject, std::size_t* work_budget) {
++    if (subject.empty()) {
++        return;
++    }
++    const auto admitted = work_budget ? subject.substr(0, *work_budget) : subject;
++    const auto ascii_bytes = like_ascii_prefix(admitted);
++    charge_like(work_budget, ascii_bytes);
++    subject.remove_prefix(ascii_bytes);
++    while (!subject.empty()) {
++        static_cast<void>(take_like_scalar(subject, work_budget));
++    }
++}
++
+@@ -1171,4 +1202 @@
+-    std::string_view unchecked = *subject;
+-    while (!unchecked.empty()) {
+-        static_cast<void>(take_like_scalar(unchecked, work_budget));
+-    }
++    validate_like_subject(*subject, work_budget);
+@@ -3015 +3043 @@
+-    } else if (filtered_count && (key_point.admitted || bigint_where)) {
++    } else if (filtered_count) {
+@@ -3021,3 +3049,11 @@
+-            consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where);
+-            return count_filtered_bigints(input, table.columns.size(), *bigint_where, {first_row, *row_count},
+-                                          scan_workers);
++            if (bigint_where) {
++                consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where);
++                return count_filtered_bigints(input, table.columns.size(), *bigint_where,
++                                              {first_row, *row_count}, scan_workers);
++            }
++            std::size_t matched = 0;
++            for (std::size_t row = first_row; row < *row_count; ++row) {
++                matched += selected(statement.where, Evaluation{&table, &input, parameters, nullptr,
++                                                                &work_budget, row, bindings});
++            }
++            return matched;
+--- a/src/parser/parser.cpp
++++ b/src/parser/parser.cpp
+@@ -672 +672,2 @@
+-                                     (infix().power > 0 && !matches("+") && !matches("-") && !matches("*"));
++                                     (infix().power > 0 && !matches("+") && !matches("-") && !matches("*") &&
++                                      (!matches("at") || matches(tokens_[cursor_ + 1], "time")));

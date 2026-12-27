@@ -1,0 +1,36 @@
+1000000 delta
+exit=1
+Scale observation failed: statement exceeds 10 million execution steps
+1000000 consolidated
+exit=1
+Scale observation failed: statement exceeds 10 million execution steps
+1000000 reference
+exit=0
+ok 1000000 ['count', 'equi_join', 'filtered_sum', 'grouped_count', 'point', 'wide_page']
+750000 delta
+exit=1
+Scale observation failed: statement exceeds 10 million execution steps
+750000 consolidated
+exit=1
+Scale observation failed: statement exceeds 10 million execution steps
+750000 reference
+exit=0
+ok 750000 ['count', 'equi_join', 'filtered_sum', 'grouped_count', 'point', 'wide_page']
+500000 delta
+exit=0
+ok 500000 ['count', 'equi_join', 'filtered_sum', 'grouped_count', 'point', 'wide_page']
+500000 consolidated
+exit=0
+ok 500000 ['count', 'equi_join', 'filtered_sum', 'grouped_count', 'point', 'wide_page']
+500000 reference
+exit=0
+ok 500000 ['count', 'equi_join', 'filtered_sum', 'grouped_count', 'point', 'wide_page']
+250000 delta
+exit=0
+ok 250000 ['count', 'equi_join', 'filtered_sum', 'grouped_count', 'point', 'wide_page']
+250000 consolidated
+exit=0
+ok 250000 ['count', 'equi_join', 'filtered_sum', 'grouped_count', 'point', 'wide_page']
+250000 reference
+exit=0
+ok 250000 ['count', 'equi_join', 'filtered_sum', 'grouped_count', 'point', 'wide_page']

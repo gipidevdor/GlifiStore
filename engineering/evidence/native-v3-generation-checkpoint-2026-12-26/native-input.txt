@@ -1,0 +1,6 @@
+tree aa1557c45c08d8031cb903ecb34e18d3746091aa
+parent 96df6ca639d4dd1dd84b3ba636d48eabe1f3564f
+author Giacomo Picchiarelli <1062111+gipidevdor@users.noreply.github.com> 1798293965 +0100
+committer Giacomo Picchiarelli <1062111+gipidevdor@users.noreply.github.com> 1798293965 +0100
+
+Local native input for generation-paced checkpoint qualification

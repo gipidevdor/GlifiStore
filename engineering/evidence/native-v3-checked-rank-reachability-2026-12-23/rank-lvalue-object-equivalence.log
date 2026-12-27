@@ -1,0 +1,8 @@
+cmp exit: 0
+045c8751c2d77187bc63f35cfbb65be9b83662090629892dc65e59aa660ab588  /private/var/tmp/glifistore-next-arch.uDrzs7/measure-writer.o
+045c8751c2d77187bc63f35cfbb65be9b83662090629892dc65e59aa660ab588  /private/var/tmp/glifistore-next-arch.uDrzs7/final-writer.o
+Measured writer manifest entry:
+40896b824c266c8b6cee6ccf0c5a11a42844edb92f2134763f030c668aa21365  src/catalog/paged_catalog_writer.cpp
+Measured and final writer sources:
+40896b824c266c8b6cee6ccf0c5a11a42844edb92f2134763f030c668aa21365  /private/var/tmp/glifistore-next-arch.uDrzs7/measure-writer.cpp
+ac559bed777e1583a493a779573e9a2af29b53abf122ec397bf45cf2a086dcc2  src/catalog/paged_catalog_writer.cpp

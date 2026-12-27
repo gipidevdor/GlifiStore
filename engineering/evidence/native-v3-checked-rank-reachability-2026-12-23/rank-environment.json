@@ -1,0 +1,14 @@
+{
+  "scales": [
+    10000,
+    100000,
+    1000000
+  ],
+  "repeats": 5,
+  "platform": "macOS-27.3.1-arm64-arm-64bit",
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91\n",
+  "prior_binary_sha256": "35cda89e3ab9908957863e3eadecdbc797ccb59e5d04669bd365b53b87d7c983",
+  "candidate_binary_sha256": "1b169ab9595a81f4af6caaed0c2fa03527bd9f317654cd235cd13b13fb786245",
+  "probe_source_sha256": "b6fab9adef481ffff5215afff7dcf47c8239200179698f5c562475736b5dd575",
+  "binary_identity_scope": "exact supplied native executables"
+}

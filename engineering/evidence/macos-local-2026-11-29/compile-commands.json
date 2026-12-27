@@ -1,0 +1,122 @@
+[
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_foundation.dir/src/memory/arena.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/src/memory/arena.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/src/memory/arena.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_foundation.dir/src/memory/arena.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_foundation.dir/src/types/scalars.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/src/types/scalars.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/src/types/scalars.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_foundation.dir/src/types/scalars.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_grammar_compiler.dir/tools/grammar_compiler/main.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/tools/grammar_compiler/main.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/tools/grammar_compiler/main.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_grammar_compiler.dir/tools/grammar_compiler/main.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/build/generated -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_grammar.dir/src/lexer/lexer.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/src/lexer/lexer.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/src/lexer/lexer.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_grammar.dir/src/lexer/lexer.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/build/generated -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_grammar.dir/src/parser/parser.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/src/parser/parser.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/src/parser/parser.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_grammar.dir/src/parser/parser.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/src -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_storage.dir/src/storage/snapshot_file.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/src/storage/snapshot_file.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/src/storage/snapshot_file.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_storage.dir/src/storage/snapshot_file.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/src -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_storage.dir/src/storage/pager/page_file.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/src/storage/pager/page_file.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/src/storage/pager/page_file.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_storage.dir/src/storage/pager/page_file.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/src -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_storage.dir/src/storage/buffer/buffer_pool.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/src/storage/buffer/buffer_pool.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/src/storage/buffer/buffer_pool.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_storage.dir/src/storage/buffer/buffer_pool.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/src -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/src/core/database.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/src/core/database.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/src -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/src -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/src/execution/executor.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/src/execution/executor.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore.dir/cli/main.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/cli/main.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/cli/main.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore.dir/cli/main.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_assurance.dir/tools/assurance/main.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/tools/assurance/main.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/tools/assurance/main.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_assurance.dir/tools/assurance/main.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_foundation_tests.dir/tests/foundation_tests.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/tests/foundation_tests.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/tests/foundation_tests.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_foundation_tests.dir/tests/foundation_tests.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_scalar_tests.dir/tests/scalar_tests.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/tests/scalar_tests.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/tests/scalar_tests.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_scalar_tests.dir/tests/scalar_tests.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/build/generated -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_sql_tests.dir/tests/sql_tests.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/tests/sql_tests.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/tests/sql_tests.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_sql_tests.dir/tests/sql_tests.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_storage_tests.dir/tests/storage_tests.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/tests/storage_tests.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/tests/storage_tests.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_storage_tests.dir/tests/storage_tests.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_page_tests.dir/tests/page_tests.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/tests/page_tests.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/tests/page_tests.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_page_tests.dir/tests/page_tests.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_engine_tests.dir/tests/engine_tests.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/tests/engine_tests.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/tests/engine_tests.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_engine_tests.dir/tests/engine_tests.cpp.o"
+},
+{
+  "directory": "/Users/gpicchiarelli/Documents/GlifiStore/build",
+  "command": "/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/src -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer -o CMakeFiles/glifistore_catalog_tests.dir/tests/catalog_tests.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/tests/catalog_tests.cpp",
+  "file": "/Users/gpicchiarelli/Documents/GlifiStore/tests/catalog_tests.cpp",
+  "output": "/Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/glifistore_catalog_tests.dir/tests/catalog_tests.cpp.o"
+}
+]

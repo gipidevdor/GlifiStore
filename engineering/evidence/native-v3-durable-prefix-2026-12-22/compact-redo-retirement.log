@@ -1,0 +1,24 @@
+Published immutable archive: b8a1b470f6a4288131d9521fc84cdfb6b6864d5b (origin/main)
+Original compact-redo checksum inventory: 61 verified files; architectural-refinements: 60 verified files.
+Archived observations verified byte-for-byte against the published Git blobs:
+filename | logical bytes | allocated bytes | SHA-256
+paired-raw.jsonl.gz | 358261 | 360448 | 904f5a1c8e3f789c7cebd2f6d170e495eb57da8bb3bc38fe57bac3f467e52228
+paired-summary.csv | 451939 | 454656 | 2ec8f5b0fe6706c443cf6c128c17502bec7947da9cf76ef6d22c7e31ea6686d0
+primary-bigint-encoder-probe.csv | 3769 | 4096 | b5e10b149b0fa96fb8d3a2ba0ef5307bb04842a4978498740caaea550e06e67a
+primary-bigint-slot-probe.csv | 6706 | 8192 | 7be0383271247aa69e4e914d0ca1b788eb94deb409ee227ed6d357eadf7cf268
+Removed 820675 logical bytes, 827392 allocated bytes.
+Updated compact-redo archival README, report links and checksum inventory; all 57 retained checksums pass. All other retained compact-redo artifact hashes are unchanged.
+All 60 preceding campaign checksums remain unchanged. No registry or engineering project edits.
+All three direct historical report links now use the immutable archived revision. Added new campaign report link to docs/README.md.
+All four archived files absent from the current checkout; original proof sources and commands retained.
+Scoped git diff --check passed; scoped status contains only expected archival and documentation deltas.
+ M docs/README.md
+ M docs/development/reference-comparison.md
+ M docs/doxygen/performance.md
+ M engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/README.md
+ M engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/SHA256SUMS
+ D engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/paired-raw.jsonl.gz
+ D engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/paired-summary.csv
+ D engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/primary-bigint-encoder-probe.csv
+ D engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/primary-bigint-slot-probe.csv
+ M engineering/evidence/native-v3-compact-redo-reuse-2026-12-22/results.md

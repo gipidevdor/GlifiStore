@@ -1,0 +1,28 @@
+--- a/include/glifistore/concurrency/immutable_publication.hpp
++++ b/include/glifistore/concurrency/immutable_publication.hpp
+@@ -132,17 +132,18 @@
+         for (std::size_t attempt = 0; attempt < MaxAttempts; ++attempt) {
+             Node* const candidate = published_.load(std::memory_order_seq_cst);
+             slot->pointer.store(candidate, std::memory_order_seq_cst);
+-            Node* const validated = published_.load(std::memory_order_seq_cst);
+-            if (candidate != validated) {
++            if (candidate != published_.load(std::memory_order_seq_cst)) {
+                 continue;
+             }
+-            if (!validated) {
++            if (!candidate) {
+                 return std::unexpected(Error{ErrorCode::closed, "no immutable generation is published"});
+             }
+-            // A retirement scan sees the matching hazard until the copy completes.
+-            // The validating load supplies the pointer to that allocation, including
+-            // when a later published node reused the first load's address.
+-            std::shared_ptr<const T> value = validated->value;
++            // Sequential consistency establishes the hazard argument: if this validation
++            // precedes the publisher's exchange, the later retirement scan sees the hazard
++            // unless we already finished copying. If exchange precedes validation, the
++            // reader retries before dereferencing a retired node. The copied shared_ptr
++            // takes over value lifetime before guard clears its node hazard.
++            std::shared_ptr<const T> value = candidate->value;
+             return value;
+         }
+         return std::unexpected(Error{ErrorCode::busy, "immutable generation changed during acquisition"});

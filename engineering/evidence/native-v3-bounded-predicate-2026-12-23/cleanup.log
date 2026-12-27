@@ -1,0 +1,13 @@
+5683896	/private/var/tmp/glifistore-predicate.7oVtYm
+Filesystem   1024-blocks      Used Available Capacity iused      ifree %iused  Mounted on
+/dev/disk3s5   482797652 201533632 256413160    45% 2720480 2564131600    0%   /System/Volumes/Data
+70956	/private/var/tmp/glifistore-predicate.7oVtYm/reconstruction
+No failure artifacts. Copied and generated corpus files: 314
+Logical bytes: 64072
+Allocated bytes: 1286144
+Verified 207 historical checksums in immutable local revision e4eaa61778a197b414dfc7f7d25bacf2b0c3286d.
+Raw population: 10 files, 1515611 logical bytes, 1536000 allocated bytes.
+Removed the task-owned scratch directory and clean detached predecessor worktree.
+Filesystem   1024-blocks      Used Available Capacity iused      ifree %iused  Mounted on
+/dev/disk3s5   482797652 195849260 262097532    43% 2710825 2620975320    0%   /System/Volumes/Data
+/Users/gpicchiarelli/Documents/GlifiStore e4eaa61 [main]

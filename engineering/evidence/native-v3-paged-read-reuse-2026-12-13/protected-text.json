@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "baseline_revision": "6b1420cd3731fa40292ab30163103155dc92fd9e",
+  "host": {
+    "architecture": "arm64",
+    "processor": "Apple M4",
+    "macos_build": "26B131",
+    "memory_bytes": 17179869184
+  },
+  "release": {
+    "compiler": "AppleClang 21.0.0.21000401",
+    "global_cxx_flags": "",
+    "configuration_cxx_flags": "-O3 -DNDEBUG"
+  },
+  "inputs_sha256": {
+    "reads": "9a2562eebec2b802a6d3df7e83d7d6efa86bac1af5b4d6a2cc51676b8fafa0ad",
+    "writes": "a444c6de478b40c4d5e1113c5a708f0573ea85ebd73ef014de1e3188f436ddc6",
+    "rss": "5ea0c9881a780a714eba11d43fb2e2c3e36ecedc5e2844c36e4c6f931ec6ac98",
+    "common/text_keys.hpp": "e6edae433e8bcbe8e763c08a79300a87503439932d4dd976d6f0a22b5e2fd7c9",
+    "fixture_runner": "37878c3a8fe0d66ba5b56d26f1bce1c7abb2427e2ab195229e0ab787d6d4d548",
+    "collector": "4232f3a69e7d139ce7098b29a9e7ed28d7bce2850540a7e93d9cf50ea3c03212",
+    "build_adapter": "a7e88d5f10b378ca062b157b8eb2a732c71fa90bfc285c266b7434885b4d727f"
+  },
+  "latency_ratio_limit": 1.1,
+  "rss_ratio_limit": 1.01,
+  "controls": [],
+  "cases": [
+    {
+      "phase": "reads",
+      "mode": "file",
+      "workload": "single",
+      "metric": "point_hit",
+      "pairs": 7
+    },
+    {
+      "phase": "reads",
+      "mode": "file",
+      "workload": "single",
+      "metric": "point_miss",
+      "pairs": 7
+    },
+    {
+      "phase": "reads",
+      "mode": "file",
+      "workload": "single",
+      "metric": "range_16",
+      "pairs": 7
+    }
+  ]
+}

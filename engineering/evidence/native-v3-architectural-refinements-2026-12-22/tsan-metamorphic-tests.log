@@ -1,0 +1,15 @@
+Test project /private/var/tmp/glifistore-architecture.zOeNMd/candidate/build
+    Start 114: native_format
+1/2 Test #114: native_format ....................   Passed    3.78 sec
+    Start  14: sql_metamorphic
+2/2 Test  #14: sql_metamorphic ..................   Passed   10.74 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+integration    =  10.74 sec*proc (1 test)
+quick          =  14.53 sec*proc (2 tests)
+sql_logic      =  10.74 sec*proc (1 test)
+tooling        =   3.78 sec*proc (1 test)
+
+Total Test time (real) =  14.53 sec

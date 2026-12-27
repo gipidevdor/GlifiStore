@@ -1,0 +1,1 @@
+page and buffer tests failed: an exhausted corruption diagnostic preserves its code and poisons later reads

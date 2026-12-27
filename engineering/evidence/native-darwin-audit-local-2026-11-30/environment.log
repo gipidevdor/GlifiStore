@@ -1,0 +1,18 @@
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+hw.model: Mac16,3
+machdep.cpu.brand_string: Apple M4
+hw.ncpu: 10
+hw.pagesize: 16384
+hw.cachelinesize: 128
+hw.perflevel0.physicalcpu: 4
+hw.perflevel1.physicalcpu: 6
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+27.2
+   File System Personality:   APFS
+   Device Location:           Internal
+   Solid State:               Yes

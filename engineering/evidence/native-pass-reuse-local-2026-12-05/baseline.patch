@@ -1,0 +1,3451 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -111,7 +111,8 @@
+     src/storage/paged/allocation.cpp src/storage/paged/epochs.cpp src/storage/paged/rows.cpp
+     src/storage/paged/overflow.cpp src/storage/paged/table_descriptor.cpp src/storage/paged/import_publish.cpp
+     src/storage/paged/catalog_tree.cpp src/storage/paged/row_values.cpp src/storage/paged/schema.cpp
+-    src/storage/paged/primary_index.cpp src/storage/paged/row_update.cpp)
++    src/storage/paged/primary_index.cpp src/storage/paged/primary_insert.cpp
++    src/storage/paged/row_append.cpp src/storage/paged/row_update.cpp)
+ set(storage_checksum_sources src/platform/snapshot_checksum.cpp src/platform/crc32c_shift.cpp)
+ add_library(glifistore_storage ${storage_checksum_sources} src/platform/byte_delta_selection.cpp src/storage/snapshot_file.cpp
+     ${paged_row_storage_sources} ${paged_storage_sources} src/storage/column/bigint_column_block.cpp)
+diff --git a/benchmarks/reference_scale.cpp b/benchmarks/reference_scale.cpp
+--- a/benchmarks/reference_scale.cpp
++++ b/benchmarks/reference_scale.cpp
+@@ -48,6 +48,8 @@
+ constexpr std::int64_t kPageRows = 128;
+ constexpr std::int64_t kJoinRows = 16;
+ constexpr std::size_t kWarmRuns = 5;
++constexpr std::size_t kCountWorkload = 0;
++constexpr std::size_t kPointWorkload = 3;
+ constexpr std::string_view kCount = "SELECT COUNT(*) FROM sample";
+ constexpr std::string_view kSum = "SELECT SUM(v1) FROM sample WHERE v1 >= ?";
+ constexpr std::string_view kGroups = "SELECT v2, COUNT(*) FROM sample GROUP BY v2 ORDER BY v2";
+@@ -69,6 +71,7 @@
+     std::int64_t rows;
+     std::int64_t columns;
+     std::string_view prefix;
++    bool capacity_witness;
+ };
+ 
+ struct Phase {
+@@ -128,14 +131,21 @@
+ }
+ 
+ Options options(int argc, char** argv) {
+-    require(argc == 7, "expected engine mode layout rows columns scratch-prefix");
++    require(argc == 7 || (argc == 8 && std::string_view{argv[7]} == "--capacity"),
++            "expected engine mode layout rows columns scratch-prefix [--capacity]");
+     const Options result{
+-        argv[1], argv[2], argv[3], number(argv[4], 1, kMaxRows), number(argv[5], 3, kMaxColumns), argv[6]};
++        argv[1], argv[2],  argv[3], number(argv[4], 1, kMaxRows), number(argv[5], 3, kMaxColumns),
++        argv[6], argc == 8};
+     require(result.engine == "delta" || result.engine == "consolidated" || result.engine == "reference",
+             "unknown benchmark engine");
+     require(result.mode == "memory" || result.mode == "durable", "unknown benchmark medium");
+     require(result.layout == "single" || result.layout == "partitioned", "unknown benchmark layout");
+     require(!result.prefix.empty(), "scratch prefix is empty");
++    if (result.capacity_witness) {
++        require(result.engine != "reference" && result.mode == "durable" && result.layout == "single" &&
++                    result.rows == kMaxRows && result.columns == kMaxColumns,
++                "capacity witness requires the native single durable 1000000 by 30 fixture");
++    }
+     return result;
+ }
+ 
+@@ -371,13 +381,17 @@
+                         shard_rows,
+                         {}};
+     result.join_end = std::min(result.join_start + kJoinRows, scenario.rows + 1);
++    result.expected[kCountWorkload] = {scenario.rows};
++    append_row(result.expected[kPointWorkload], point, scenario.columns);
++    if (scenario.capacity_witness) {
++        return result;
++    }
+     std::int64_t sum = 0;
+     std::array<std::int64_t, 8> groups{};
+     for (std::int64_t id = 1; id <= scenario.rows; ++id) {
+         sum += std::max<std::int64_t>(0, cell(id, 1));
+         ++groups[static_cast<std::size_t>(id % 8)];
+     }
+-    result.expected[0] = {scenario.rows};
+     result.expected[1] = {sum};
+     for (std::size_t group = 0; group < groups.size(); ++group) {
+         if (groups[group] != 0) {
+@@ -385,7 +399,6 @@
+             result.expected[2].push_back(groups[group]);
+         }
+     }
+-    append_row(result.expected[3], point, scenario.columns);
+     for (auto id = page_start; id < result.page_end; ++id) {
+         append_row(result.expected[4], id, scenario.columns);
+     }
+@@ -473,11 +486,19 @@
+     return values;
+ }
+ 
++bool includes_workload(const Options& scenario, std::size_t workload) noexcept {
++    return !scenario.capacity_witness || workload == kCountWorkload || workload == kPointWorkload;
++}
++
+ template <class Engine>
+-void read_queries(std::span<Engine> owners, const QueryFixture& data, Observation& observation) {
++void read_queries(std::span<Engine> owners, const Options& scenario, const QueryFixture& data,
++                  Observation& observation) {
+     const auto columns = static_cast<std::size_t>(data.columns);
+     const std::array widths{std::size_t{1}, std::size_t{1}, std::size_t{2}, columns, columns, std::size_t{2}};
+     for (std::size_t workload = 0; workload < kWorkloads.size(); ++workload) {
++        if (!includes_workload(scenario, workload)) {
++            continue;
++        }
+         auto& estimate = observation.queries[workload];
+         for (auto& sample : estimate.ns) {
+             const auto started = Clock::now();
+@@ -517,8 +538,9 @@
+     paths.reserve(static_cast<std::size_t>(shards));
+     const auto create = schema(scenario.columns);
+     for (std::int64_t shard = 0; shard < shards; ++shard) {
+-        const auto path =
+-            durable ? std::string(scenario.prefix) + "-" + std::to_string(shard) + ".db" : ":memory:";
++        const auto path = durable ? std::string(scenario.prefix) + "-" + std::to_string(shard) +
++                                        (scenario.capacity_witness ? ".gsdb" : ".db")
++                                  : ":memory:";
+         require(!durable || !std::filesystem::exists(path), "benchmark needs a fresh scratch database");
+         paths.push_back(path);
+         auto started = Clock::now();
+@@ -538,6 +560,7 @@
+         auto rejected = load(owner, first, count, scenario.columns, capacity, accepted);
+         stamp(observation.load, started);
+         if (rejected) {
++            require(!scenario.capacity_witness, *rejected);
+             observation.accepted_before_rejection = accepted;
+             observation.limit_reason = std::move(*rejected);
+             started = Clock::now();
+@@ -546,6 +569,14 @@
+             require(scalar(take(owner.query(kCount))) == 0, "rejected insert retained committed rows");
+             observation.memory = take(glifistore::platform::benchmark_resident_memory());
+             return observation;
++        }
++        if (scenario.capacity_witness) {
++            const std::array<Value, 1> extra{count + 1};
++            const auto overflow = owner.execute("INSERT INTO sample (id) VALUES (?)", extra);
++            require(!overflow && overflow.error().code == ErrorCode::limit &&
++                        overflow.error().message == "table exceeds row limit",
++                    "million-row fixture must reject the next row before evaluating its values");
++            require(scalar(take(owner.query(kCount))) == count, "rejected row changed the transaction count");
+         }
+         started = Clock::now();
+         take(commit(owner));
+@@ -569,16 +600,23 @@
+         }
+     }
+     const auto data = fixture(scenario, shard_rows);
+-    read_queries(std::span(owners), data, observation);
++    read_queries(std::span(owners), scenario, data, observation);
+     auto& owner = owners[static_cast<std::size_t>((data.point - 1) / shard_rows)];
+     const auto started = Clock::now();
+     take(begin(owner));
+     const std::array<Value, 2> change{std::int64_t{-1'000'000}, data.point};
+     take(owner.execute(kUpdate, change));
+     require(owner.changes() == 1, "rollback witness must stage exactly one change");
++    if (scenario.capacity_witness) {
++        auto expected = data.expected[kPointWorkload];
++        expected[1] = std::get<std::int64_t>(change[0]);
++        require(read_workload(std::span(owners), data, kPointWorkload) == expected,
++                "transaction SELECT must observe its staged update");
++    }
+     take(rollback(owner));
+     stamp(observation.rollback, started);
+-    require(read_workload(std::span(owners), data, 3) == data.expected[3], "rollback changed the point");
++    require(read_workload(std::span(owners), data, kPointWorkload) == data.expected[kPointWorkload],
++            "rollback changed the point");
+     if (durable) {
+         for (const auto& path : paths) {
+             observation.main_bytes += size_if_present(path);
+@@ -592,7 +630,7 @@
+         }
+         stamp(observation.reopen, reopen_started);
+         require(total_rows(std::span(owners)) == scenario.rows &&
+-                    read_workload(std::span(owners), data, 3) == data.expected[3],
++                    read_workload(std::span(owners), data, kPointWorkload) == data.expected[kPointWorkload],
+                 "reopened database differs from its fixture");
+     }
+     observation.memory = take(glifistore::platform::benchmark_resident_memory());
+@@ -642,6 +680,9 @@
+     const bool rejected = result.accepted_before_rejection.has_value();
+     std::cout << ",\"status\":";
+     emit_text(rejected ? "limit" : "ok");
++    if (scenario.capacity_witness) {
++        std::cout << ",\"capacity_witness\":true,\"rejected_next_row\":true";
++    }
+     if (rejected) {
+         std::cout << ",\"accepted_before_rejection\":" << *result.accepted_before_rejection
+                   << ",\"limit_reason\":";
+@@ -680,8 +721,12 @@
+     emit_phase("reopen", result.reopen);
+     std::cout << "},\"queries\":{";
+     if (!rejected) {
++        bool first = true;
+         for (std::size_t workload = 0; workload < kWorkloads.size(); ++workload) {
+-            if (workload != 0) {
++            if (!includes_workload(scenario, workload)) {
++                continue;
++            }
++            if (!std::exchange(first, false)) {
+                 std::cout << ',';
+             }
+             emit_text(kWorkloads[workload]);
+diff --git a/include/glifistore/storage/snapshot_file.hpp b/include/glifistore/storage/snapshot_file.hpp
+--- a/include/glifistore/storage/snapshot_file.hpp
++++ b/include/glifistore/storage/snapshot_file.hpp
+@@ -121,7 +121,7 @@
+     [[nodiscard]] Result<void> read_page(std::uint64_t index, std::uint64_t expected_generation,
+                                          std::span<std::byte> destination) const;
+ 
+-    /** @brief Commit a copy of a complete logical payload up to 64 MiB.
++    /** @brief Commit a copy of a complete logical payload up to 320 MiB.
+      *  @param payload Logical bytes borrowed for the synchronous call.
+      *  @param next_generation Generation immediately following the current one.
+      */
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -282,7 +282,7 @@
+     /// Enforces the snapshot byte cap and advances counting mode.
+     void account(std::size_t bytes) {
+         if (bytes > kMaxSnapshotBytes - size()) {
+-            fail("catalog snapshot exceeds 64 MiB limit", ErrorCode::limit);
++            fail("catalog snapshot exceeds 320 MiB limit", ErrorCode::limit);
+         }
+         if constexpr (!Emit) {
+             output_ += bytes;
+@@ -564,9 +564,10 @@
+ }
+ 
+ /// Adds a row set to the catalog cell count after checking the remaining capacity.
+-void account_cells(std::size_t rows, std::size_t columns, std::size_t& total_cells) {
++void account_cells(std::size_t rows, std::size_t columns, std::size_t& total_cells,
++                   ErrorCode excess = ErrorCode::corruption) {
+     if (rows > kMaxRows || columns == 0 || rows > (kMaxCells - total_cells) / columns) {
+-        fail("catalog row or cell limit exceeded");
++        fail("catalog row or cell limit exceeded", excess);
+     }
+     total_cells += rows * columns;
+ }
+@@ -698,14 +699,25 @@
+         }
+         auto segment = std::make_shared<ColumnSegment>();
+         segment->row_count = static_cast<std::size_t>(base_rows);
+-        segment->columns.resize(table.columns.size());
+-        segment->prepare_bounds(table.columns);
++        segment->prepare_columns(table.columns);
+         table.base = segment;
+         for (std::size_t column = 0; column < table.columns.size(); ++column) {
+             const auto& descriptor = table.columns[column];
++            auto* bounds = segment->build_bounds(column, descriptor.type);
++            if (ColumnSegment::stores_dense_bigints(descriptor)) {
++                auto& cells = segment->dense_bigints[column];
++                cells.reserve(segment->row_count);
++                for (std::size_t row = 0; row < segment->row_count; ++row) {
++                    const auto value = reader.native_bigint(descriptor);
++                    cells.push_back(value);
++                    if (bounds) {
++                        bounds->include(value);
++                    }
++                }
++                continue;
++            }
+             auto& cells = segment->columns[column];
+             cells.reserve(segment->row_count);
+-            auto* bounds = segment->build_bounds(column, descriptor.type);
+             const bool key_column = primary == column;
+             const auto admit = [&] {
+                 if (key_column) {
+@@ -844,10 +856,13 @@
+             const auto base_rows = table.base ? table.base->row_count : 0;
+             if (base_rows > kMaxRows || table.delta.size() > kMaxRows - base_rows ||
+                 (table.base &&
+-                 (table.base->columns.size() != table.columns.size() || table.storage == StorageMode::row))) {
++                 (table.base->columns.size() != table.columns.size() || table.storage == StorageMode::row ||
++                  (!table.base->dense_bigints.empty() &&
++                   table.base->dense_bigints.size() != table.columns.size())))) {
+                 fail("invalid column segment dimensions");
+             }
+-            account_cells(base_rows + table.delta.size(), table.columns.size(), total_cells);
++            account_cells(base_rows + table.delta.size(), table.columns.size(), total_cells,
++                          ErrorCode::limit);
+             writer.text(name);
+             writer.integer(static_cast<std::uint8_t>(table.storage), 1);
+             writer.integer(table.columns.size(), 4);
+@@ -868,11 +883,29 @@
+             if (table.base) {
+                 for (std::size_t column_index = 0; column_index < table.columns.size(); ++column_index) {
+                     const auto& column = table.base->columns[column_index];
++                    const auto& descriptor = table.columns[column_index];
++                    if (!table.base->dense_bigints.empty()) {
++                        const auto dense = table.base->bigint_cells(column_index);
++                        if (ColumnSegment::stores_dense_bigints(descriptor)) {
++                            if (!column.empty() || dense.size() != base_rows) {
++                                fail("invalid dense BIGINT column segment");
++                            }
++                            if constexpr (Emit) {
++                                writer.native_bigints(dense);
++                            } else {
++                                writer.account_native_bigints(dense.size());
++                            }
++                            continue;
++                        }
++                        if (!dense.empty()) {
++                            fail("invalid dense BIGINT column segment");
++                        }
++                    }
+                     if (column.size() != base_rows) {
+                         fail("ragged column segment");
+                     }
+                     for (const auto& value : column) {
+-                        check_value(value, table.columns[column_index]);
++                        check_value(value, descriptor);
+                         if (primary && *primary == column_index) {
+                             keys.check(value, table);
+                         }
+@@ -1045,7 +1078,7 @@
+ [[nodiscard]] Result<std::size_t> measure_catalog_append(std::span<const Row> rows, std::size_t prior_bytes) {
+     try {
+         if (prior_bytes > kMaxSnapshotBytes) {
+-            fail("catalog snapshot exceeds 64 MiB limit", ErrorCode::limit);
++            fail("catalog snapshot exceeds 320 MiB limit", ErrorCode::limit);
+         }
+         Writer<false> writer(prior_bytes);
+         for (const auto& row : rows) {
+@@ -1121,7 +1154,7 @@
+ [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload) {
+     try {
+         if (payload.size() > kMaxSnapshotBytes) {
+-            fail("catalog payload exceeds 64 MiB limit");
++            fail("catalog payload exceeds 320 MiB limit");
+         }
+         Reader reader(payload);
+         for (const auto byte : kMagic) {
+diff --git a/src/catalog/offline_catalog_import.cpp b/src/catalog/offline_catalog_import.cpp
+--- a/src/catalog/offline_catalog_import.cpp
++++ b/src/catalog/offline_catalog_import.cpp
+@@ -314,8 +314,9 @@
+     [[nodiscard]] std::span<const Value> values(std::size_t row) {
+         if (row < base_rows_) {
+             row_values_.clear();
+-            for (const auto& column : table_.base->columns) {
+-                row_values_.push_back(column[row]);
++            Value scratch;
++            for (std::size_t column = 0; column < table_.columns.size(); ++column) {
++                row_values_.push_back(table_.base->read_cell(row, column, scratch));
+             }
+         } else if (table_.delta.stores_bigints()) {
+             table_.delta.copy_row(row - base_rows_, row_values_);
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -254,7 +254,7 @@
+     }
+     const auto retained = extent - removed;
+     if (added > detail::kMaxSnapshotBytes - retained) {
+-        return std::unexpected(Error{ErrorCode::limit, "catalog snapshot exceeds 64 MiB limit"});
++        return std::unexpected(Error{ErrorCode::limit, "catalog snapshot exceeds 320 MiB limit"});
+     }
+     return retained + added;
+ }
+@@ -848,12 +848,44 @@
+                                Visit visit) {
+     const auto base_rows = table.base ? table.base->row_count : 0;
+     const auto base_end = std::min(range.end, base_rows);
++    Value scratch;
+     for (auto index = range.begin; index < base_end; ++index) {
+-        visit(index, table.base->columns[column][index]);
+-    }
+-    Value scratch;
++        visit(index, table.base->read_cell(index, column, scratch));
++    }
+     for (auto index = std::max(range.begin, base_rows); index < range.end; ++index) {
+         visit(index, table.delta.read_cell(index - base_rows, column, scratch));
++    }
++}
++
++/// Visits a checked NOT NULL BIGINT without boxing an already dense source cell.
++template <typename Visit>
++    requires std::invocable<Visit&, std::size_t, std::int64_t>
++void visit_consolidation_bigints(const detail::Table& table, std::size_t column, detail::WorkRange range,
++                                 Visit visit) {
++    const auto base_rows = table.base ? table.base->row_count : 0;
++    const auto base_end = std::min(range.end, base_rows);
++    if (range.begin < base_end) {
++        const auto integers = table.base->bigint_cells(column);
++        if (integers.empty()) {
++            const auto& cells = table.base->columns[column];
++            for (auto index = range.begin; index < base_end; ++index) {
++                visit(index, std::get<std::int64_t>(cells[index]));
++            }
++        } else {
++            for (auto index = range.begin; index < base_end; ++index) {
++                visit(index, integers[index]);
++            }
++        }
++    }
++    const auto delta_begin = std::max(range.begin, base_rows);
++    if (table.delta.stores_bigints()) {
++        for (auto index = delta_begin; index < range.end; ++index) {
++            visit(index, table.delta.bigints_at(index - base_rows)[column]);
++        }
++    } else {
++        for (auto index = delta_begin; index < range.end; ++index) {
++            visit(index, std::get<std::int64_t>(table.delta[index - base_rows][column]));
++        }
+     }
+ }
+ 
+@@ -1064,36 +1096,67 @@
+             }
+             auto segment = std::make_shared<detail::ColumnSegment>();
+             segment->row_count = *combined;
+-            segment->columns.resize(table.columns.size());
+-            segment->prepare_bounds(table.columns);
++            segment->prepare_columns(table.columns);
+             return Plan{table, std::move(segment)};
+         }
+ 
+         /// Copies one complete column and accumulates its bounds in input order.
+         void build_column(std::size_t column) const {
+-            auto& output = segment->columns[column];
+-            output.reserve(segment->row_count);
+-            auto* bounds = segment->build_bounds(column, table.columns[column].type);
+-            visit_consolidation_cells(table, column, {0, segment->row_count},
+-                                      [&](std::size_t, const Value& value) {
+-                                          output.push_back(value);
+-                                          if (bounds) {
+-                                              bounds->include(value);
+-                                          }
+-                                      });
++            const auto& descriptor = table.columns[column];
++            auto* bounds = segment->build_bounds(column, descriptor.type);
++            const detail::WorkRange rows{0, segment->row_count};
++            if (detail::ColumnSegment::stores_dense_bigints(descriptor)) {
++                auto& output = segment->dense_bigints[column];
++                output.reserve(segment->row_count);
++                visit_consolidation_bigints(table, column, rows, [&](std::size_t, std::int64_t value) {
++                    output.push_back(value);
++                    if (bounds) {
++                        bounds->include(value);
++                    }
++                });
++            } else {
++                auto& output = segment->columns[column];
++                output.reserve(segment->row_count);
++                visit_consolidation_cells(table, column, rows, [&](std::size_t, const Value& value) {
++                    output.push_back(value);
++                    if (bounds) {
++                        bounds->include(value);
++                    }
++                });
++            }
++        }
++
++        /// Size the selected representation before dispatching disjoint writes.
++        void resize_column(std::size_t column, std::size_t size) const {
++            if (detail::ColumnSegment::stores_dense_bigints(table.columns[column])) {
++                segment->dense_bigints[column].resize(size);
++            } else {
++                segment->columns[column].resize(size);
++            }
+         }
+ 
+         /// Writes a disjoint column slice and records its local value bounds.
+         void build_range(std::size_t column, detail::WorkRange range,
+                          detail::BigintColumnBounds& summary) const {
+-            auto& output = segment->columns[column];
+-            const auto collect_bounds = segment->build_bounds(column, table.columns[column].type) != nullptr;
+-            visit_consolidation_cells(table, column, range, [&](std::size_t index, const Value& value) {
+-                output[index] = value;
+-                if (collect_bounds) {
+-                    summary.include(value);
+-                }
+-            });
++            const auto& descriptor = table.columns[column];
++            const auto collect_bounds = segment->build_bounds(column, descriptor.type) != nullptr;
++            if (detail::ColumnSegment::stores_dense_bigints(descriptor)) {
++                auto& output = segment->dense_bigints[column];
++                visit_consolidation_bigints(table, column, range, [&](std::size_t index, std::int64_t value) {
++                    output[index] = value;
++                    if (collect_bounds) {
++                        summary.include(value);
++                    }
++                });
++            } else {
++                auto& output = segment->columns[column];
++                visit_consolidation_cells(table, column, range, [&](std::size_t index, const Value& value) {
++                    output[index] = value;
++                    if (collect_bounds) {
++                        summary.include(value);
++                    }
++                });
++            }
+         }
+ 
+         /// Folds one range summary into its destination column bounds.
+@@ -1139,8 +1202,11 @@
+                              [&](const auto& entry) { return eligible(entry.second); })) {
+         return {};
+     }
++    // Consolidation preserves the ordinary file's canonical width: the same cells
++    // move between two segments whose row counts both occupy fixed-width fields.
++    const auto extent = database.file ? context.snapshot->canonical_catalog_extent : std::nullopt;
+     auto& working = context.working.emplace(detail::TransactionState::WorkingCatalog{
+-        std::make_shared<detail::CatalogState>(*context.snapshot), std::nullopt});
++        std::make_shared<detail::CatalogState>(*context.snapshot), extent});
+     for (const auto& [name, table] : working.catalog->tables) {
+         // The merge may retain a newer version of any table outside this plan.
+         if (!eligible(table)) {
+@@ -1193,7 +1259,7 @@
+                 const bool reset = ranges_prepared && range_count(plan) > 1;
+                 for (std::size_t column = 0; column < plan.table.columns.size(); ++column) {
+                     if (reset) {
+-                        plan.segment->columns[column].clear();
++                        plan.resize_column(column, 0);
+                     }
+                     plan.build_column(column);
+                 }
+@@ -1223,7 +1289,7 @@
+                     jobs.push_back({plan, column});
+                     continue;
+                 }
+-                plan.segment->columns[column].resize(plan.segment->row_count);
++                plan.resize_column(column, plan.segment->row_count);
+                 for (std::size_t index = 0; index < ranges.count; ++index) {
+                     jobs.push_back({plan, column, ranges.range(index)});
+                 }
+diff --git a/src/core/state.hpp b/src/core/state.hpp
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -12,6 +12,7 @@
+ #include "glifistore/sql/ast.hpp"
+ #include "glifistore/storage/snapshot_file.hpp"
+ #include "glifistore/types.hpp"
++#include "storage/snapshot_limits.hpp"
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -32,10 +33,14 @@
+ namespace glifistore::detail {
+ 
+ inline constexpr std::size_t kMaxTables = 128;
+-inline constexpr std::size_t kMaxRows = 100000;
++inline constexpr std::size_t kMaxRows = 1'000'000;
++inline constexpr std::size_t kMaxCells = 30'000'000;
+ inline constexpr std::size_t kMaxTextBytes = 1024 * 1024;
+-inline constexpr std::size_t kMaxSnapshotBytes = 64 * 1024 * 1024;
+-inline constexpr std::size_t kMaxCells = 1000000;
++inline constexpr std::size_t kMaxSnapshotBytes = storage::kMaxSnapshotImageBytes;
++inline constexpr std::size_t kMaxQueryRows = 100'000;
++inline constexpr std::size_t kMaxQueryCells = 1'000'000;
++inline constexpr std::size_t kMaxQueryBytes = 64 * 1024 * 1024;
++inline constexpr std::size_t kMaxStatementTextBytes = 64 * 1024 * 1024;
+ inline constexpr std::size_t kMaxObservedTables = 256;
+ inline constexpr std::size_t kCatalogGenerationOffset = 8;
+ inline constexpr std::size_t kCatalogValueTagBytes = 1;
+@@ -49,13 +54,18 @@
+     bool has_null = false;
+     bool has_value = false;
+ 
++    /// Updates extrema and the modular sum directly from a present BIGINT.
++    void include(std::int64_t integer) noexcept {
++        minimum = has_value ? std::min(minimum, integer) : integer;
++        maximum = has_value ? std::max(maximum, integer) : integer;
++        modular_sum += static_cast<std::uint64_t>(integer);
++        has_value = true;
++    }
++
+     /// Updates extrema, modular sum and NULL presence from one cell.
+     void include(const Value& value) noexcept {
+         if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+-            minimum = has_value ? std::min(minimum, *integer) : *integer;
+-            maximum = has_value ? std::max(maximum, *integer) : *integer;
+-            modular_sum += static_cast<std::uint64_t>(*integer);
+-            has_value = true;
++            include(*integer);
+         } else {
+             has_null = true;
+         }
+@@ -75,10 +85,41 @@
+ 
+ struct ColumnSegment {
+     std::vector<std::vector<Value>> columns;
++    // Dense ordinals leave their ordinary column empty. Key borrows stay in ordinary storage.
++    std::vector<std::vector<std::int64_t>> dense_bigints;
+     std::size_t row_count = 0;
+     std::vector<BigintColumnBounds> bigint_bounds;
+     // Strict signed order of the validated BIGINT primary column in this segment.
+     std::optional<std::size_t> ordered_bigint_primary;
++
++    /// Admit unboxed storage when the schema excludes NULL and stable key borrows.
++    [[nodiscard]] static bool stores_dense_bigints(const Column& column) noexcept {
++        return column.type == SqlType::bigint && !column.nullable && !column.primary_key;
++    }
++
++    /// Prepare schema-indexed column slots before any parallel job borrows their shape.
++    void prepare_columns(std::span<const Column> schema) {
++        columns.resize(schema.size());
++        if (std::ranges::any_of(schema, stores_dense_bigints)) {
++            dense_bigints.resize(schema.size());
++        }
++        prepare_bounds(schema);
++    }
++
++    /// Borrow the typed cells of one dense column, or return an empty span for an ordinary column.
++    [[nodiscard]] std::span<const std::int64_t> bigint_cells(std::size_t column) const noexcept {
++        return dense_bigints.empty() ? std::span<const std::int64_t>{} : dense_bigints[column];
++    }
++
++    /// Borrow an ordinary cell or expose a dense integer through the caller's scratch.
++    [[nodiscard]] const Value& read_cell(std::size_t row, std::size_t column, Value& scratch) const noexcept {
++        const auto integers = bigint_cells(column);
++        if (integers.empty()) {
++            return columns[column][row];
++        }
++        scratch = integers[row];
++        return scratch;
++    }
+ 
+     /// Allocates bound slots for eligible segments with BIGINT columns.
+     void prepare_bounds(std::span<const Column> schema) {
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -417,7 +417,7 @@
+     std::map<const sql::Select*, SubqueryEntry> entries{};
+     std::size_t retained_rows = 0;
+     std::size_t retained_bytes = 0;
+-    std::size_t projection_label_bytes = kMaxSnapshotBytes;
++    std::size_t projection_label_bytes = kMaxQueryBytes;
+ };
+ 
+ const SubqueryDescription& describe_subquery(const sql::Expression& node, SubqueryScope& scope);
+@@ -1193,7 +1193,7 @@
+         const auto base_rows = base_size();
+         if (row < base_rows) {
+             assert(base != nullptr);
+-            return base->columns[column][row];
++            return base->read_cell(row, column, scratch);
+         }
+         const auto ordinal = row - base_rows;
+         return delta ? delta->read_cell(ordinal, column, scratch) : materialized[ordinal].values[column];
+@@ -2541,7 +2541,7 @@
+ /// Apply the bound row predicate after evaluating each participating field exactly once.
+ Value evaluate_row_predicate(const sql::Expression& node, const Evaluation& outer, std::size_t depth) {
+     using Kind = sql::Expression::Kind;
+-    auto text_allowance = kMaxSnapshotBytes;
++    auto text_allowance = kMaxQueryBytes;
+     auto context = outer;
+     if (!context.retained_row_text) {
+         context.retained_row_text = &text_allowance;
+@@ -2612,9 +2612,19 @@
+     const auto base_end = std::min(rows.end, base_rows);
+     std::size_t count = 0;
+     if (rows.begin < base_end) {
+-        const auto cells = std::span(input.base->columns[column]).subspan(rows.begin, base_end - rows.begin);
+-        for (const auto& cell : cells) {
+-            count += matches(cell);
++        const auto integers = input.base->bigint_cells(column);
++        if (integers.empty()) {
++            const auto cells =
++                std::span(input.base->columns[column]).subspan(rows.begin, base_end - rows.begin);
++            for (const auto& cell : cells) {
++                count += matches(cell);
++            }
++        } else {
++            Value scratch;
++            for (const auto integer : integers.subspan(rows.begin, base_end - rows.begin)) {
++                scratch = integer;
++                count += matches(scratch);
++            }
+         }
+     }
+     const auto begin = std::max(rows.begin, base_rows) - base_rows;
+@@ -2791,6 +2801,22 @@
+     return total;
+ }
+ 
++/// Fold a typed group in encounter order with the ordinary per-cell work and overflow checks.
++template <typename Read>
++    requires std::invocable<const Read&, std::size_t> &&
++             std::same_as<std::invoke_result_t<const Read&, std::size_t>, std::int64_t>
++std::int64_t sum_bigint_members(const GroupRows& group, std::size_t* work_budget, const Read& read) {
++    std::int64_t total = 0;
++    for (std::size_t position = 0; position < group.count; ++position) {
++        // The aggregate visit and its bound column expression each charge one unit.
++        if (work_budget) {
++            consume_work(*work_budget, kSumWorkPerRow);
++        }
++        total = checked_add(total, read(group.row(position)));
++    }
++    return total;
++}
++
+ /// Use contiguous one- or two-column blocks and preserve charged member order otherwise.
+ std::int64_t sum_packed_bigint_delta(const DeltaRows& delta, const GroupRows& group, std::size_t width,
+                                      std::size_t column, std::size_t* work_budget) {
+@@ -2802,15 +2828,8 @@
+             return sum_bigint_blocks<2>(delta, group.count, column, work_budget);
+         }
+     }
+-    std::int64_t total = 0;
+-    for (std::size_t position = 0; position < group.count; ++position) {
+-        // The aggregate visit and its bound column expression each charge one unit.
+-        if (work_budget) {
+-            consume_work(*work_budget, kSumWorkPerRow);
+-        }
+-        total = checked_add(total, delta.bigints_at(group.row(position))[column]);
+-    }
+-    return total;
++    return sum_bigint_members(group, work_budget,
++                              [&](std::size_t row) { return delta.bigints_at(row)[column]; });
+ }
+ 
+ struct PeriodCoordinates {
+@@ -2952,20 +2971,24 @@
+             const auto& input = *context.rows;
+             const auto& group = *context.group;
+             const bool packed_delta = input.base_size() == 0 && input.delta && input.delta->stores_bigints();
+-            const bool complete_base = input.base && !input.base->bigint_bounds.empty() &&
+-                                       group.members.empty() && group.count == input.base_size() &&
+-                                       input.delta_size() == 0;
+-            if (packed_delta || complete_base) {
++            const auto* base_only = input.delta_size() == 0 ? input.base : nullptr;
++            if (packed_delta || base_only) {
+                 const auto column = find_column(*context.table, operand.name);
+                 if (packed_delta) {
+                     return sum_packed_bigint_delta(*input.delta, group, context.table->columns.size(), column,
+                                                    context.work_budget);
+                 }
+-                if (context.table->columns[column].type == SqlType::bigint) {
+-                    if (const auto total = sum_complete_bigint_column(input.base->bigint_bounds[column],
++                if (!base_only->bigint_bounds.empty() && group.members.empty() &&
++                    group.count == input.base_size() &&
++                    context.table->columns[column].type == SqlType::bigint) {
++                    if (const auto total = sum_complete_bigint_column(base_only->bigint_bounds[column],
+                                                                       group.count, context.work_budget)) {
+                         return *total;
+                     }
++                }
++                if (const auto integers = base_only->bigint_cells(column); !integers.empty()) {
++                    return sum_bigint_members(group, context.work_budget,
++                                              [&](std::size_t row) { return integers[row]; });
+                 }
+             }
+         }
+@@ -3458,6 +3481,17 @@
+     return count;
+ }
+ 
++/// Count a dense signed span with the comparison specialized before scanning.
++template <typename Compare>
++std::size_t count_dense_bigints(std::span<const std::int64_t> cells, std::int64_t key) noexcept {
++    constexpr Compare compare;
++    std::size_t count = 0;
++    for (const auto integer : cells) {
++        count += compare(integer, key);
++    }
++    return count;
++}
++
+ /// Select a concrete comparison outside the native scan loop.
+ template <typename Select>
+     requires std::invocable<Select&, std::equal_to<>>
+@@ -3515,6 +3549,16 @@
+             return size;
+         }
+         if (size >= DeltaRows::kRowsPerBlock) {
++            if (const auto integers = input.base->bigint_cells(where.column); !integers.empty()) {
++                const auto select = []<typename Compare>(Compare) { return count_dense_bigints<Compare>; };
++                if (const auto count = select_native_bigint_count(where.match, select)) {
++                    return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
++                        return count(integers.subspan(rows.begin + range.begin, range.end - range.begin),
++                                     where.key);
++                    });
++                }
++                return where.match == BigintMatch::present ? size : 0;
++            }
+             const auto select = []<typename Compare>(Compare) { return count_base_bigints<Compare>; };
+             if (const auto count = select_native_bigint_count(where.match, select)) {
+                 const auto cells = std::span(input.base->columns[where.column]).subspan(rows.begin, size);
+@@ -3548,7 +3592,7 @@
+                                                             WorkRange rows, DatabaseState* workers,
+                                                             const Matches& matches) {
+     const auto size = rows.end - rows.begin;
+-    if (!admits_parallel_scan(workers, size) || size > kMaxRows) {
++    if (!admits_parallel_scan(workers, size) || size > kMaxQueryRows) {
+         return {};
+     }
+     try {
+@@ -3764,11 +3808,11 @@
+ /// Compute ranks in private arrays indexed by the filtered or grouped encounter position.
+ void compute_ranking(RankingPlan& plan, const InputRows& input, std::span<const std::size_t> rows,
+                      std::size_t& work_budget) {
+-    static_assert(std::in_range<std::int64_t>(kMaxRows));
++    static_assert(std::in_range<std::int64_t>(kMaxQueryRows));
+     if (rows.empty()) {
+         return;
+     }
+-    if (rows.size() > kMaxRows || plan.values.size() > kMaxCells / rows.size()) {
++    if (rows.size() > kMaxQueryRows || plan.values.size() > kMaxQueryCells / rows.size()) {
+         fail("window result exceeds row or cell limit", ErrorCode::limit);
+     }
+     consume_work(work_budget, rows.size() * plan.values.size());
+@@ -3940,10 +3984,14 @@
+ /// Build an owning row by gathering one coordinate from each immutable column.
+ void copy_base_row(Row& row, const ColumnSegment& base, std::size_t index) {
+     row.values.reserve(base.columns.size());
+-    for (const auto& column : base.columns) {
+-        row.values.push_back(column[index]);
+-    }
+-}
++    Value scratch;
++    for (std::size_t column = 0; column < base.columns.size(); ++column) {
++        row.values.push_back(base.read_cell(index, column, scratch));
++    }
++}
++
++constexpr auto kDateCellBytes = kCatalogValueTagBytes + sizeof(std::int32_t);
++constexpr auto kDecimalCellBytes = kCatalogBigintCellBytes + 1;
+ 
+ /// Fill private materialized rows in bounded batches before borrowing the result for a scan.
+ [[nodiscard]] Result<std::optional<std::vector<Row>>> materialize_select(const Table& table,
+@@ -3965,8 +4013,34 @@
+     if (!row_count) {
+         return std::unexpected(row_count.error());
+     }
+-    if (*row_count < 2) {
++    const auto width = base.columns.size();
++    if (*row_count < 2 || *row_count > kMaxQueryRows || width == 0 || *row_count > kMaxQueryCells / width) {
+         return std::nullopt;
++    }
++    // Prove the optional copy's payload bound before allocating row owners. Borrow the actual
++    // lengths when a TEXT column's schema alone cannot bound the copy.
++    static_assert(kMaxQueryCells <= kMaxQueryBytes / kDecimalCellBytes);
++    auto text_budget = kMaxQueryBytes - *row_count * width * kDecimalCellBytes;
++    const InputRows input{&base, table.delta};
++    for (std::size_t index = 0; index < width; ++index) {
++        const auto& column = table.columns[index];
++        if (column.type != SqlType::text) {
++            continue;
++        }
++        const auto text_bytes = column.max_length == 0 ? kMaxTextBytes : column.max_length;
++        if (text_bytes <= text_budget / *row_count) {
++            text_budget -= text_bytes * *row_count;
++            continue;
++        }
++        Value scratch;
++        for (std::size_t row = 0; row < *row_count; ++row) {
++            if (const auto* text = std::get_if<std::string>(&input.value(row, index, scratch))) {
++                if (text->size() > text_budget) {
++                    return std::nullopt;
++                }
++                text_budget -= text->size();
++            }
++        }
+     }
+     auto acquired = acquire_executor(workers);
+     if (!acquired) {
+@@ -4027,9 +4101,6 @@
+                                  key);
+ }
+ 
+-constexpr auto kDateCellBytes = kCatalogValueTagBytes + sizeof(std::int32_t);
+-constexpr auto kDecimalCellBytes = kCatalogBigintCellBytes + 1;
+-
+ struct BigintOrderCandidate {
+     std::int64_t first;
+     std::int64_t second;
+@@ -4044,8 +4115,8 @@
+     constexpr std::size_t kMinimumRows = 64;
+     constexpr std::size_t kMaxWindowRows = 64;
+     if (row_count < kMinimumRows || keys.empty() || keys.size() > 2 || fetch > kMaxWindowRows ||
+-        offset > kMaxWindowRows - fetch || row_count > kMaxRows ||
+-        row_count > kMaxCells / projections.size() || !platform::has_qualified_row_sort()) {
++        offset > kMaxWindowRows - fetch || row_count > kMaxQueryRows ||
++        row_count > kMaxQueryCells / projections.size() || !platform::has_qualified_row_sort()) {
+         return std::nullopt;
+     }
+     if (std::ranges::any_of(projections,
+@@ -4059,7 +4130,7 @@
+         })) {
+         return std::nullopt;
+     }
+-    static_assert(kMaxCells <= kMaxSnapshotBytes / kDecimalCellBytes);
++    static_assert(kMaxQueryCells <= kMaxQueryBytes / kDecimalCellBytes);
+     const auto cells = row_count * projections.size();
+     if (cells > work_budget) {
+         return std::nullopt;
+@@ -4151,8 +4222,8 @@
+         return window;
+     }
+     if (row_count < kMinimumRows || keys.empty() || keys.size() > 2 || fetch > kMaxWindowRows ||
+-        offset > kMaxWindowRows - fetch || row_count > kMaxRows ||
+-        row_count > kMaxCells / projections.size() || !platform::has_qualified_row_sort()) {
++        offset > kMaxWindowRows - fetch || row_count > kMaxQueryRows ||
++        row_count > kMaxQueryCells / projections.size() || !platform::has_qualified_row_sort()) {
+         return std::nullopt;
+     }
+     if (std::ranges::any_of(projections,
+@@ -4166,7 +4237,7 @@
+         })) {
+         return std::nullopt;
+     }
+-    static_assert(kMaxCells <= kMaxSnapshotBytes / kDecimalCellBytes);
++    static_assert(kMaxQueryCells <= kMaxQueryBytes / kDecimalCellBytes);
+     const auto predicate_work = row_count * (bigint_where ? bigint_where->work() : 1U);
+     const auto cell_bound = row_count * projections.size();
+     if (predicate_work > work_budget || cell_bound > work_budget - predicate_work) {
+@@ -4279,10 +4350,10 @@
+     const auto size = rows.end - rows.begin;
+     const auto width = projections.size();
+     assert(width != 0);
+-    if (size < 2 || size > kMaxRows || size > kMaxCells / width) {
++    if (size < 2 || size > kMaxQueryRows || size > kMaxQueryCells / width) {
+         return {};
+     }
+-    static_assert(kMaxCells <= kMaxSnapshotBytes / kDecimalCellBytes);
++    static_assert(kMaxQueryCells <= kMaxQueryBytes / kDecimalCellBytes);
+     const auto cells = size * width;
+     if (cells < workers.parallel_thresholds.select_projection_min_cells || cells > work_budget) {
+         return {};
+@@ -4744,7 +4815,7 @@
+     const auto bound = ordered_bigint_bound(table, where.column, where.key, upper);
+     const WorkRange candidates = suffix ? WorkRange{bound, rows} : WorkRange{0, bound};
+     const auto count = candidates.end - candidates.begin;
+-    if (count > kMaxCells / projections.size()) {
++    if (count > kMaxQueryRows || count > kMaxQueryCells / projections.size()) {
+         return std::nullopt;
+     }
+     const auto sort_work =
+@@ -4754,8 +4825,8 @@
+         })) {
+         return std::nullopt;
+     }
+-    static_assert(kMaxRows <= std::numeric_limits<std::uint32_t>::max());
+-    static_assert(kMaxCells <= kMaxSnapshotBytes / kDecimalCellBytes);
++    static_assert(kMaxQueryRows <= std::numeric_limits<std::uint32_t>::max());
++    static_assert(kMaxQueryCells <= kMaxQueryBytes / kDecimalCellBytes);
+     // Row and cell admission bound the original result, including discarded rows.
+     const auto cells = count * projections.size();
+     const auto predicate_work = rows * where.work();
+@@ -5199,11 +5270,15 @@
+         distinct_rows.emplace(distinct_order);
+     }
+     constexpr std::size_t kMaxBorrowedDistinctColumns = 16;
+-    const bool borrow_distinct = distinct_rows && projections.size() <= kMaxBorrowedDistinctColumns &&
+-                                 (!input.delta || !input.delta->stores_bigints()) &&
+-                                 std::ranges::none_of(projections, &SelectProjection::expression);
++    std::optional<std::array<Value, kMaxBorrowedDistinctColumns>> distinct_scratch;
++    if (distinct_rows && projections.size() <= kMaxBorrowedDistinctColumns &&
++        (!input.delta || !input.delta->stores_bigints()) &&
++        std::ranges::none_of(projections, &SelectProjection::expression)) {
++        distinct_scratch.emplace();
++    }
+     const auto check_result_shape = [&] {
+-        if (result.rows.size() >= kMaxRows || result.rows.size() >= kMaxCells / projections.size()) {
++        if (result.rows.size() >= kMaxQueryRows ||
++            result.rows.size() >= kMaxQueryCells / projections.size()) {
+             fail("query result exceeds row or cell limit", ErrorCode::limit);
+         }
+     };
+@@ -5214,7 +5289,7 @@
+             return std::nullopt;
+         }
+         check_result_shape();
+-        if (bytes > kMaxSnapshotBytes - result_bytes) {
++        if (bytes > kMaxQueryBytes - result_bytes) {
+             fail("query result exceeds 64 MiB limit", ErrorCode::limit);
+         }
+         return hint;
+@@ -5242,7 +5317,7 @@
+         if (!distinct_rows) {
+             check_result_shape();
+         }
+-        const auto candidate_budget = distinct_rows ? kMaxSnapshotBytes : kMaxSnapshotBytes - result_bytes;
++        const auto candidate_budget = distinct_rows ? kMaxQueryBytes : kMaxQueryBytes - result_bytes;
+         std::size_t row_bytes = 0;
+         const auto record_cell_bytes = [&](const Value& value) {
+             const auto bytes = result_cell_bytes(value);
+@@ -5251,14 +5326,14 @@
+             }
+             row_bytes += bytes;
+         };
+-        if (borrow_distinct) {
++        if (distinct_scratch) {
+             std::array<const Value*, kMaxBorrowedDistinctColumns> cells;
+             const auto key = std::span(cells).first(projections.size());
+-            Value scratch;
+             for (std::size_t index = 0; index < projections.size(); ++index) {
+                 consume_work(evaluation);
+-                const auto& value =
+-                    evaluation.rows->value(evaluation.row, projections[index].column, scratch);
++                // Dense cells need separate scratch slots until the entire key has been compared.
++                const auto& value = evaluation.rows->value(evaluation.row, projections[index].column,
++                                                           (*distinct_scratch)[index]);
+                 record_cell_bytes(value);
+                 key[index] = &value;
+             }
+@@ -5307,7 +5382,8 @@
+     std::vector<GroupRows> window_groups;
+     std::vector<std::vector<std::size_t>> owned_members;
+     const auto retain_window_row = [&](std::size_t row) {
+-        if (window_rows.size() >= kMaxRows || window_rows.size() >= kMaxCells / ranking.values.size()) {
++        if (window_rows.size() >= kMaxQueryRows ||
++            window_rows.size() >= kMaxQueryCells / ranking.values.size()) {
+             fail("window result exceeds row or cell limit", ErrorCode::limit);
+         }
+         window_rows.push_back(row);
+@@ -5529,7 +5605,14 @@
+         const GroupRows group{{}, *row_count, direct_counts ? scan_workers : nullptr};
+         append_group(group, *row_count == 0 ? kNoRow : 0);
+     } else {
++        const auto dense_group_key = group_indices.size() == 1 && input.base && input.delta_size() == 0
++                                         ? input.base->bigint_cells(group_indices.front())
++                                         : std::span<const std::int64_t>{};
+         const auto key_less = [&](std::size_t left, std::size_t right) {
++            if (!dense_group_key.empty()) {
++                charge_key_comparison(work_budget, nullptr, nullptr);
++                return dense_group_key[left] < dense_group_key[right];
++            }
+             Value first_scratch;
+             Value second_scratch;
+             for (const auto column : group_indices) {
+@@ -5651,13 +5734,13 @@
+         entry.rows.emplace(static_cast<std::size_t>(present));
+         return entry;
+     }
+-    if (rows.size() > kMaxRows - scope.retained_rows) {
++    if (rows.size() > kMaxQueryRows - scope.retained_rows) {
+         fail("retained subquery rows exceed statement limit", ErrorCode::limit);
+     }
+     scope.retained_rows += rows.size();
+     for (const auto& row : rows) {
+         const auto bytes = result_cell_bytes(row.values.front());
+-        if (bytes > kMaxSnapshotBytes - scope.retained_bytes) {
++        if (bytes > kMaxQueryBytes - scope.retained_bytes) {
+             fail("retained subquery values exceed statement byte limit", ErrorCode::limit);
+         }
+         scope.retained_bytes += bytes;
+@@ -6287,7 +6370,7 @@
+     std::size_t ordinary_width;
+     std::size_t row_limit;
+     std::size_t& work;
+-    std::size_t bytes_remaining = kMaxSnapshotBytes;
++    std::size_t bytes_remaining = kMaxQueryBytes;
+ 
+     void emit(const JoinPair& pair) {
+         if (stage.local.delta.size() >= row_limit) {
+@@ -6335,7 +6418,7 @@
+     if (first_count > kMaxRows || second_count > kMaxRows || width == 0) {
+         fail("JOIN input exceeds row or column limit", ErrorCode::limit);
+     }
+-    const auto row_limit = std::min(kMaxRows, kMaxCells / width);
++    const auto row_limit = std::min(kMaxQueryRows, kMaxQueryCells / width);
+     if (!stage.condition && stage.keys.empty() && first_count != 0 && second_count != 0) {
+         if (first_count > row_limit / second_count) {
+             fail("JOIN intermediate exceeds row or cell limit", ErrorCode::limit);
+@@ -6343,7 +6426,7 @@
+         // Fixed-width cells alone fit the byte limit throughout the admitted cell extent.
+         if (std::ranges::any_of(stage.local.columns,
+                                 [](const Column& c) { return c.type == SqlType::text; })) {
+-            std::size_t available = kMaxSnapshotBytes;
++            std::size_t available = kMaxQueryBytes;
+             const auto admit = [&](const InputRows& input, std::size_t count, std::size_t columns,
+                                    std::size_t copies) {
+                 for (std::size_t row = 0; row < count; ++row) {
+@@ -6499,7 +6582,7 @@
+     if (first_count > kMaxRows || width == 0) {
+         fail("JOIN input exceeds row or column limit", ErrorCode::limit);
+     }
+-    const auto row_limit = std::min(kMaxRows, kMaxCells / width);
++    const auto row_limit = std::min(kMaxQueryRows, kMaxQueryCells / width);
+     JoinOutput output{stage, left.columns.size() + right.columns.size(), row_limit, query.work};
+     const bool preserve_left = stage.source.join.kind == sql::Join::Kind::left;
+     if (stage.right->derived) {
+@@ -6652,7 +6735,7 @@
+     if (previous_rows > cell_row_limit || statement.rows.size() > cell_row_limit - previous_rows) {
+         fail("table exceeds row or cell limit", ErrorCode::limit);
+     }
+-    auto text_budget = kMaxSnapshotBytes;
++    auto text_budget = kMaxStatementTextBytes;
+     const Evaluation evaluation{nullptr, nullptr, parameters, nullptr, &work_budget, kNoRow, &bindings};
+     for (const auto& source : statement.rows) {
+         if (source.size() != indices.size()) {
+@@ -6693,7 +6776,7 @@
+             }
+         }
+         if (!omitted_text.empty()) {
+-            fail("catalog snapshot exceeds 64 MiB limit", ErrorCode::limit);
++            fail("statement TEXT staging exceeds 64 MiB limit", ErrorCode::limit);
+         }
+         append(std::move(row));
+     }
+@@ -6735,7 +6818,7 @@
+     if (const auto* text = std::get_if<std::string>(&value)) {
+         // This target cell retains these bytes until final catalog validation.
+         if (text->size() > replacement_text_budget) {
+-            fail("catalog snapshot exceeds 64 MiB limit", ErrorCode::limit);
++            fail("statement TEXT staging exceeds 64 MiB limit", ErrorCode::limit);
+         }
+         replacement_text_budget -= text->size();
+     }
+@@ -6757,6 +6840,23 @@
+         return kCatalogValueTagBytes + 1;
+     }
+     return result_cell_bytes(value);
++}
++
++/// Copy a borrowed row directly into its unpublished successor block.
++void append_rebuilt_row(DeltaRows& successor, const InputRows& input, std::size_t ordinal,
++                        std::size_t width) {
++    Value scratch;
++    if (successor.stores_bigints()) {
++        auto cells = successor.append_bigints_row(width);
++        for (std::size_t column = 0; column < width; ++column) {
++            cells[column] = std::get<std::int64_t>(input.value(ordinal, column, scratch));
++        }
++    } else {
++        auto cells = successor.append_empty_row(width);
++        for (std::size_t column = 0; column < width; ++column) {
++            cells[column] = input.value(ordinal, column, scratch);
++        }
++    }
+ }
+ 
+ /// Own all replacements for a row before editing it and validate before replacing the base.
+@@ -6768,20 +6868,26 @@
+     bind_update(statement, table, parameters, parameter_count, bindings,
+                 [&indices](std::size_t index) { indices.push_back(index); });
+     const bool has_base = static_cast<bool>(table.base);
+-    auto materialized = has_base ? materialize(table) : std::vector<Row>{};
++    const InputRows input{table.base.get(), table.delta};
++    const auto row_count = core::checked_add(input.base_size(), input.delta_size());
++    if (!row_count) {
++        throw ExecutionFailure{row_count.error()};
++    }
++    const auto width = table.columns.size();
++    DeltaRows rebuilt(table.delta.format());
++    if (has_base) {
++        rebuilt.reserve(*row_count, width);
++    }
++    auto& output = has_base ? rebuilt : table.delta;
+     QueryResult result;
+-    auto replacement_text_budget = kMaxSnapshotBytes;
+-    {
+-        const auto input = has_base ? InputRows{materialized} : InputRows{nullptr, table.delta};
+-        std::vector<Value> prepared;
+-        prepared.reserve(indices.size());
+-        static_assert(std::is_nothrow_move_assignable_v<Value>);
+-        const auto row_count = input.delta_size();
+-        for (std::size_t ordinal = 0; ordinal < row_count; ++ordinal) {
+-            const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal, &bindings};
+-            if (!selected(statement.where, context)) {
+-                continue;
+-            }
++    auto replacement_text_budget = kMaxStatementTextBytes;
++    std::vector<Value> prepared;
++    prepared.reserve(indices.size());
++    static_assert(std::is_nothrow_move_assignable_v<Value>);
++    for (std::size_t ordinal = 0; ordinal < *row_count; ++ordinal) {
++        const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal, &bindings};
++        const auto matches = selected(statement.where, context);
++        if (matches) {
+             // Own every RHS value before detaching the selected block or changing any cell.
+             prepared.clear();
+             for (std::size_t index = 0; index < indices.size(); ++index) {
+@@ -6789,20 +6895,18 @@
+                                                          table.columns[indices[index]], context,
+                                                          replacement_text_budget));
+             }
+-            if (has_base) {
+-                auto& cells = materialized[ordinal].values;
+-                for (std::size_t index = 0; index < indices.size(); ++index) {
+-                    cells[indices[index]] = std::move(prepared[index]);
+-                }
+-            } else {
+-                table.delta.update_row(ordinal, indices, prepared);
+-            }
++        }
++        if (has_base) {
++            append_rebuilt_row(rebuilt, input, ordinal, width);
++        }
++        if (matches) {
++            output.update_row(ordinal, indices, prepared);
+             ++result.affected_rows;
+         }
+-        validate_rows(table, input);
+-    }
++    }
++    validate_rows(table, InputRows{nullptr, output});
+     if (has_base) {
+-        table.delta = DeltaRows(std::move(materialized), table.delta.format());
++        table.delta = std::move(rebuilt);
+         table.base.reset();
+     }
+     return result;
+@@ -6829,35 +6933,24 @@
+         ++first_deleted;
+     }
+     QueryResult result;
+-    if (first_deleted == *row_count) {
+-        if (input.base) {
+-            auto retained = DeltaRows(materialize(table), table.delta.format());
+-            table.base.reset();
+-            table.delta = std::move(retained);
+-        }
++    if (first_deleted == *row_count && !input.base) {
+         return result;
+     }
+ 
+     DeltaRows remaining(table.delta.format());
+-    remaining.reserve(first_deleted, table.columns.size());
+-    const auto append_survivor = [&](std::size_t ordinal) {
+-        Row row;
+-        if (ordinal < base_rows) {
+-            copy_base_row(row, *input.base, ordinal);
+-        } else {
+-            table.delta.copy_row(ordinal - base_rows, row.values);
+-        }
+-        remaining.push_back(std::move(row));
+-    };
++    const auto width = table.columns.size();
++    remaining.reserve(first_deleted, width);
+     for (std::size_t ordinal = 0; ordinal < first_deleted; ++ordinal) {
+-        append_survivor(ordinal);
+-    }
+-    result.affected_rows = 1;
+-    for (std::size_t ordinal = first_deleted + 1; ordinal < *row_count; ++ordinal) {
+-        if (matches(ordinal)) {
+-            ++result.affected_rows;
+-        } else {
+-            append_survivor(ordinal);
++        append_rebuilt_row(remaining, input, ordinal, width);
++    }
++    if (first_deleted < *row_count) {
++        result.affected_rows = 1;
++        for (std::size_t ordinal = first_deleted + 1; ordinal < *row_count; ++ordinal) {
++            if (matches(ordinal)) {
++                ++result.affected_rows;
++            } else {
++                append_rebuilt_row(remaining, input, ordinal, width);
++            }
+         }
+     }
+     table.base.reset();
+@@ -7024,7 +7117,7 @@
+         consume_work(work_budget, kComparisonPredicateWork * prefix);
+         const InputRows input{nullptr, table.delta};
+         const Evaluation context{&table, &input, parameters, nullptr, &work_budget, *plan.row, &bindings};
+-        auto replacement_text_budget = kMaxSnapshotBytes;
++        auto replacement_text_budget = kMaxStatementTextBytes;
+         for (std::size_t index = 0; index < edits.size(); ++index) {
+             auto& target = edits[index];
+             target.value = evaluate_update_value(statement.assignments[index], table.columns[target.column],
+@@ -7095,9 +7188,9 @@
+ /// Prove each input cell corresponds to one positional BIGINT argument.
+ bool admit_bigint_append(const sql::Insert& statement, std::span<const Value> parameters,
+                          std::size_t width) noexcept {
+-    // The checked geometry bounds the multiplication and each leaf charges one step.
+-    static_assert(kMaxCells <= kStatementWorkBudget);
+-    if (!statement.columns.empty() || statement.rows.empty() ||
++    // Checking the work bounds the multiplication. Every admitted parameter leaf charges one step.
++    if (!statement.columns.empty() || statement.rows.empty() || width == 0 ||
++        statement.rows.size() > kStatementWorkBudget / width ||
+         parameters.size() != statement.rows.size() * width) {
+         return false;
+     }
+diff --git a/src/parser/parser.cpp b/src/parser/parser.cpp
+--- a/src/parser/parser.cpp
++++ b/src/parser/parser.cpp
+@@ -50,7 +50,7 @@
+     return masks;
+ }();
+ constexpr std::size_t kMaxExpressionDepth = 128;
+-constexpr std::size_t kMaxJoinSources = 16;
++constexpr std::size_t kMaxJoinSources = 64;
+ constexpr std::size_t kMaxJoinParentheses = 16;
+ constexpr std::size_t kMaxJoinColumnNames = 10'000;
+ constexpr std::uint8_t kMaxDecimalPrecision = 18;
+@@ -771,7 +771,7 @@
+     /// Charge each leaf before parsing an independent operand or allocating its names.
+     void admit_join_source(std::size_t& sources) const {
+         if (sources == kMaxJoinSources) {
+-            fail("JOIN exceeds 16 sources", ErrorCode::limit);
++            fail("JOIN exceeds " + std::to_string(kMaxJoinSources) + " sources", ErrorCode::limit);
+         }
+         ++sources;
+     }
+@@ -834,7 +834,7 @@
+     }
+ 
+     /// Create a binary tree node, preserving both operands' namespaces for execution.
+-    static TableReference joined(TableReference left, Join join, TableReference right) {
++    static TableReference joined(TableReference&& left, Join&& join, TableReference&& right) {
+         return {.kind = TableReference::Kind::joined,
+                 .left = std::make_shared<const TableReference>(std::move(left)),
+                 .right = std::make_shared<const TableReference>(std::move(right)),
+@@ -864,32 +864,45 @@
+         return result;
+     }
+ 
+-    /// Qualified operators can nest on the right before their trailing condition. Each
+-    /// recursive call follows an admitted left operand, so the leaf cap bounds this nesting.
+-    TableReference table_reference(std::size_t& sources, std::size_t depth,
+-                                   bool join_condition_pending = false) {
+-        auto left = table_factor(sources, depth, join_condition_pending);
+-        while (matches("join") || matches("inner") || matches("left") || matches("right") ||
+-               matches("full") || matches("cross") || matches("natural")) {
+-            auto join = join_operator();
+-            const bool qualified = join.kind != Join::Kind::cross && !join.natural;
+-            auto right = qualified ? table_reference(sources, depth, true)
+-                                   : table_factor(sources, depth, join_condition_pending);
+-            if (qualified) {
+-                if (take("using")) {
+-                    expect("(");
+-                    join.using_columns = join_column_names();
+-                    if (take("as")) {
+-                        join.using_alias = identifier();
+-                    }
++    /// Delay each qualified operator until its right operand and trailing condition are read.
++    TableReference table_reference(std::size_t& sources, std::size_t depth) {
++        struct PendingJoin {
++            TableReference left;
++            Join join;
++        };
++
++        std::vector<PendingJoin> pending;
++        auto left = table_factor(sources, depth, false);
++        for (;;) {
++            if (matches("join") || matches("inner") || matches("left") || matches("right") ||
++                matches("full") || matches("cross") || matches("natural")) {
++                auto join = join_operator();
++                if (join.kind != Join::Kind::cross && !join.natural) {
++                    pending.emplace_back(std::move(left), std::move(join));
++                    left = table_factor(sources, depth, true);
+                 } else {
+-                    expect("on");
+-                    join.on = expression();
+-                }
+-            }
+-            left = joined(std::move(left), std::move(join), std::move(right));
+-        }
+-        return left;
++                    auto right = table_factor(sources, depth, !pending.empty());
++                    left = joined(std::move(left), std::move(join), std::move(right));
++                }
++                continue;
++            }
++            if (pending.empty()) {
++                return left;
++            }
++            auto& parent = pending.back();
++            if (take("using")) {
++                expect("(");
++                parent.join.using_columns = join_column_names();
++                if (take("as")) {
++                    parent.join.using_alias = identifier();
++                }
++            } else {
++                expect("on");
++                parent.join.on = expression();
++            }
++            left = joined(std::move(parent.left), std::move(parent.join), std::move(left));
++            pending.pop_back();
++        }
+     }
+ 
+     /// Commas cross complete explicit joined operands and therefore have lower precedence.
+diff --git a/src/storage/paged/catalog_tree.cpp b/src/storage/paged/catalog_tree.cpp
+--- a/src/storage/paged/catalog_tree.cpp
++++ b/src/storage/paged/catalog_tree.cpp
+@@ -829,11 +829,13 @@
+     return std::move(*descriptor);
+ }
+ 
+-/// Copy one checked name path and retarget it to the successor row directory.
+-Result<CatalogRowRevisionPlan>
+-catalog_tree_detail::plan_row_revision(const Anchor& owner, PageRef root, std::string_view canonical_name,
+-                                       CatalogNameBinding expected, PageRef row_directory,
+-                                       std::span<const PageRef> destinations, PageReader reader) try {
++namespace {
++
++/// Copy the checked name path and encode the descriptor for a row change.
++[[nodiscard]] Result<CatalogRowRevisionPlan>
++plan_row_change(const Anchor& owner, PageRef root, std::string_view canonical_name,
++                CatalogNameBinding expected, PageRef row_directory, const CatalogPrimaryInsert* insert,
++                std::span<const PageRef> destinations, PageReader reader) try {
+     constexpr auto kMaxImages = static_cast<std::size_t>(kMaxCatalogNameHeight) + 2;
+     if (canonical_name.empty() || !valid_catalog_name_root(owner, root) || expected.table_id == 0 ||
+         !valid_link(owner.root, expected.descriptor, owner.high_water)) {
+@@ -851,6 +853,11 @@
+     };
+     if (!fresh(row_directory)) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid successor row directory"});
++    }
++    if (insert && (insert->row_id == 0 || !fresh(insert->primary_index) ||
++                   insert->primary_index.id == row_directory.id ||
++                   std::max(row_directory.id, insert->primary_index.id) >= destinations.front().id)) {
++        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged catalog insert placement"});
+     }
+     auto previous = owner.high_water;
+     for (const auto destination : destinations) {
+@@ -897,7 +904,17 @@
+     if (!descriptor) {
+         return std::unexpected(std::move(descriptor.error()));
+     }
+-    if (descriptor->row_directory.is_null()) {
++    if (insert) {
++        const auto next = plan_row_ids(descriptor->row_id_high_water, 1);
++        if (!next) {
++            return std::unexpected(next.error());
++        }
++        if (next->first != insert->row_id) {
++            return std::unexpected(Error{ErrorCode::conflict, "paged catalog insert RowId changed"});
++        }
++        descriptor->row_id_high_water = next->last;
++        descriptor->primary_index = insert->primary_index;
++    } else if (descriptor->row_directory.is_null()) {
+         return std::unexpected(Error{ErrorCode::conflict, "paged catalog table has no row directory"});
+     }
+     descriptor->revision = generation;
+@@ -923,7 +940,27 @@
+     return plan;
+ } catch (const std::bad_alloc&) {
+ 
+-    return std::unexpected(Error{ErrorCode::limit, "cannot allocate paged catalog row revision plan"});
++    return std::unexpected(Error{ErrorCode::limit, {}});
++}
++
++} // namespace
++
++/// Revise one existing row directory through the shared name-path planner.
++Result<CatalogRowRevisionPlan>
++catalog_tree_detail::plan_row_revision(const Anchor& owner, PageRef root, std::string_view canonical_name,
++                                       CatalogNameBinding expected, PageRef row_directory,
++                                       std::span<const PageRef> destinations, PageReader reader) {
++    return plan_row_change(owner, root, canonical_name, expected, row_directory, nullptr, destinations,
++                           reader);
++}
++
++/// Revise the directory, primary index and stable identity counter together.
++Result<CatalogRowRevisionPlan>
++catalog_tree_detail::plan_primary_insert(const Anchor& owner, PageRef root, std::string_view canonical_name,
++                                         CatalogNameBinding expected, CatalogPrimaryInsert insert,
++                                         std::span<const PageRef> destinations, PageReader reader) {
++    return plan_row_change(owner, root, canonical_name, expected, insert.row_directory, &insert, destinations,
++                           reader);
+ }
+ 
+ } // namespace glifistore::storage::paged
+diff --git a/src/storage/paged/catalog_tree.hpp b/src/storage/paged/catalog_tree.hpp
+--- a/src/storage/paged/catalog_tree.hpp
++++ b/src/storage/paged/catalog_tree.hpp
+@@ -57,6 +57,13 @@
+     std::vector<PageRef> displaced;
+ };
+ 
++/// Successor roots proved by the writer for the same schema and inserted row.
++struct CatalogPrimaryInsert {
++    std::uint64_t row_id;
++    PageRef row_directory;
++    PageRef primary_index;
++};
++
+ struct CatalogNameChild {
+     std::string_view minimum;
+     PageRef page;
+@@ -177,6 +184,10 @@
+ plan_row_revision(const Anchor& owner, PageRef root, std::string_view canonical_name,
+                   CatalogNameBinding expected, PageRef row_directory, std::span<const PageRef> destinations,
+                   PageReader reader);
++[[nodiscard]] Result<CatalogRowRevisionPlan>
++plan_primary_insert(const Anchor& owner, PageRef root, std::string_view canonical_name,
++                    CatalogNameBinding expected, CatalogPrimaryInsert insert,
++                    std::span<const PageRef> destinations, PageReader reader);
+ [[nodiscard]] Result<std::strong_ordering> compare(const Anchor& owner, CatalogNameKey left,
+                                                    CatalogNameKey right, PageReader reader);
+ [[nodiscard]] Result<std::string> read_name(const Anchor& owner, CatalogNameKey key, std::size_t byte_budget,
+@@ -210,6 +221,22 @@
+                                                   destinations, catalog_tree_detail::borrow_reader(callback));
+ }
+ 
++/// Prepare the descriptor and name path that adopt both checked roots and the next stable RowId.
++/// The writer has proved the keyed schema, new row and index entry. Its fresh
++/// descriptor and name-path destinations follow both successor roots in the private tail.
++template <CatalogPageReader Reader>
++[[nodiscard]] Result<CatalogRowRevisionPlan>
++plan_catalog_primary_insert(const Anchor& owner, PageRef root, std::string_view canonical_name,
++                            CatalogNameBinding expected, CatalogPrimaryInsert insert,
++                            std::span<const PageRef> destinations, Reader&& read_page) {
++    auto callback = [&read_page](PageRef ref, PageKind kind, std::span<std::byte> scratch) {
++        return read_page(ref, kind, scratch);
++    };
++    return catalog_tree_detail::plan_primary_insert(owner, root, canonical_name, expected, insert,
++                                                    destinations,
++                                                    catalog_tree_detail::borrow_reader(callback));
++}
++
+ /// Adapt a caller-owned reader for checked name comparison.
+ template <CatalogPageReader Reader>
+ [[nodiscard]] Result<std::strong_ordering> compare_catalog_names(const Anchor& owner, CatalogNameKey left,
+diff --git a/src/storage/paged/primary_insert.cpp b/src/storage/paged/primary_insert.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/storage/paged/primary_insert.cpp
+@@ -0,0 +1,345 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#include "storage/paged/primary_insert.hpp"
++
++#include "glifistore/core/codec.hpp"
++#include "storage/paged/row_values.hpp"
++
++#include <algorithm>
++#include <array>
++#include <bit>
++#include <cassert>
++#include <concepts>
++#include <functional>
++#include <limits>
++#include <new>
++#include <optional>
++#include <utility>
++
++namespace glifistore::storage::paged {
++namespace {
++
++struct LeafRow {
++    std::int64_t key;
++    std::uint64_t row;
++};
++
++struct IndexChild {
++    std::int64_t minimum;
++    PageRef ref;
++};
++
++struct BranchFrame {
++    PageRef ref;
++    std::uint8_t height;
++    std::size_t selected{};
++    std::vector<IndexChild> children;
++};
++
++struct IndexPath {
++    PageRef leaf;
++    std::vector<LeafRow> rows;
++    std::vector<BranchFrame> branches;
++};
++
++struct Replacement {
++    IndexChild left;
++    std::optional<IndexChild> right;
++};
++
++/// Check the exact incarnation and address admission of a base reference.
++[[nodiscard]] bool in_base(const Anchor& base, PageRef ref) noexcept {
++    return ref.id > 0 && ref.id <= base.high_water && ref.birth > 0 && ref.birth <= base.generation;
++}
++
++/// Check the enclosing root witness and canonical initial empty generation.
++[[nodiscard]] bool valid_base(const Anchor& base) noexcept {
++    if (base.identity == Identity{} || base.high_water > kMaxPageId) {
++        return false;
++    }
++    if (base.generation == 0) {
++        return base.high_water == 0 && base.root.is_null();
++    }
++    return in_base(base, base.root) && base.root.birth == base.generation;
++}
++
++/// Decode the admitted eight-byte key from a BIGINT-bound checked view.
++[[nodiscard]] std::int64_t bigint_key(const PrimaryIndexView& node, std::size_t ordinal) noexcept {
++    return std::bit_cast<std::int64_t>(
++        core::read_le<std::uint64_t>(node.key(ordinal).inline_bytes.first<8>()));
++}
++
++/// Keep all copied branch links inside the base and reject local aliases.
++[[nodiscard]] Result<BranchFrame> read_branch(const Anchor& base, PageRef current,
++                                              const PrimaryIndexView& node, std::int64_t key,
++                                              std::span<const BranchFrame> ancestors) {
++    BranchFrame branch{current, node.height(), 0, {}};
++    branch.children.reserve(node.size() + 1);
++    std::array<std::uint64_t, kMaxBigintPrimaryIndexBranchEntries> ids;
++    auto seen = std::span(ids).first(node.size());
++    for (std::size_t ordinal = 0; ordinal < node.size(); ++ordinal) {
++        const auto child = *node.child(ordinal);
++        if (!in_base(base, child) || child.id == base.root.id) {
++            return std::unexpected(Error{ErrorCode::corruption, "paged primary index child is outside base"});
++        }
++        seen[ordinal] = child.id;
++        branch.children.push_back({bigint_key(node, ordinal), child});
++    }
++    std::ranges::sort(seen);
++    if (std::ranges::adjacent_find(seen) != seen.end() ||
++        std::ranges::any_of(ancestors, [seen](const BranchFrame& ancestor) {
++            return std::ranges::binary_search(seen, ancestor.ref.id);
++        })) {
++        return std::unexpected(Error{ErrorCode::corruption, "paged primary index child aliases"});
++    }
++    // The first edge also owns insertions below the old node minimum.
++    const auto boundary = std::ranges::upper_bound(branch.children, key, {}, &IndexChild::minimum);
++    if (boundary != branch.children.begin()) {
++        branch.selected = static_cast<std::size_t>(boundary - branch.children.begin() - 1);
++    }
++    return branch;
++}
++
++/// Trace the old path once, retaining decoded ancestors for private rewrites.
++[[nodiscard]] Result<IndexPath> trace_path(const Anchor& base, PageRef root, PrimaryIndexBinding binding,
++                                           std::int64_t key, const PrimaryIndexPageReader& reader) {
++    IndexPath path{};
++    if (root.is_null()) {
++        return path;
++    }
++    PageImage scratch;
++    std::optional<std::int64_t> lower;
++    std::optional<std::int64_t> upper;
++    std::optional<std::uint8_t> expected_height;
++    auto ref = root;
++    for (std::size_t depth = 0; depth <= kMaxPrimaryIndexHeight; ++depth) {
++        if (auto read = reader(ref, PageKind::index, scratch); !read) {
++            return std::unexpected(std::move(read.error()));
++        }
++        auto node = PrimaryIndexView::open(scratch, ref, base.identity, binding);
++        if (!node) {
++            return std::unexpected(std::move(node.error()));
++        }
++        if ((expected_height && node->height() != *expected_height) ||
++            (lower && bigint_key(*node, 0) != *lower) ||
++            (upper && bigint_key(*node, node->size() - 1) >= *upper)) {
++            return std::unexpected(Error{ErrorCode::corruption, "paged primary index route does not match"});
++        }
++        if (node->height() == 0) {
++            path.leaf = ref;
++            path.rows.reserve(node->size() + 1);
++            for (std::size_t ordinal = 0; ordinal < node->size(); ++ordinal) {
++                path.rows.push_back({bigint_key(*node, ordinal), *node->row_id(ordinal)});
++            }
++            return path;
++        }
++        if (depth == 0) {
++            path.branches.reserve(node->height());
++        }
++        auto branch = read_branch(base, ref, *node, key, path.branches);
++        if (!branch) {
++            return std::unexpected(std::move(branch.error()));
++        }
++        const auto selected = branch->selected;
++        const auto child = branch->children[selected];
++        lower = child.minimum;
++        if (selected + 1 < branch->children.size()) {
++            upper = branch->children[selected + 1].minimum;
++        }
++        expected_height = static_cast<std::uint8_t>(node->height() - 1);
++        ref = child.ref;
++        path.branches.push_back(std::move(*branch));
++    }
++    return std::unexpected(Error{ErrorCode::corruption, "paged primary index route exceeds height"});
++}
++
++/// Compute the exact reservation prefix using the admitted occupancy of each node.
++[[nodiscard]] Result<std::size_t> required_images(const IndexPath& path) {
++    bool split = path.rows.size() > kMaxBigintPrimaryIndexLeafEntries;
++    std::size_t count = split ? 2 : 1;
++    for (auto branch = path.branches.rbegin(); branch != path.branches.rend(); ++branch) {
++        split = split && branch->children.size() == kMaxBigintPrimaryIndexBranchEntries;
++        count += split ? 2 : 1;
++    }
++    if (split) {
++        if (path.branches.size() == kMaxPrimaryIndexHeight) {
++            return std::unexpected(Error{ErrorCode::limit, "paged primary index height limit"});
++        }
++        ++count;
++    }
++    return count;
++}
++
++/// Append one typed image and retain its smallest key as a successor fence.
++class ImageWriter {
++  public:
++    ImageWriter(PrimaryIndexInsertPlan& plan, Identity identity, PrimaryIndexBinding binding,
++                std::span<const PageRef> destinations)
++        : plan_(plan), identity_(identity), binding_(binding), destinations_(destinations) {}
++
++    [[nodiscard]] Result<IndexChild> leaf(std::span<const LeafRow> rows) {
++        const auto ref = next();
++        keys_.clear();
++        rows_.clear();
++        keys_.reserve(rows.size());
++        rows_.reserve(rows.size());
++        for (const auto& row : rows) {
++            keys_.emplace_back(row.key);
++            rows_.push_back({std::cref(keys_.back()), row.row});
++        }
++        return retain(encode_primary_index_leaf(ref, identity_, binding_, rows_), rows.front().key, ref);
++    }
++
++    [[nodiscard]] Result<IndexChild> branch(std::uint8_t height, std::span<const IndexChild> children) {
++        const auto ref = next();
++        keys_.clear();
++        children_.clear();
++        keys_.reserve(children.size());
++        children_.reserve(children.size());
++        for (const auto& child : children) {
++            keys_.emplace_back(child.minimum);
++            children_.push_back({std::cref(keys_.back()), child.ref});
++        }
++        return retain(encode_primary_index_branch(ref, identity_, binding_, height, children_),
++                      children.front().minimum, ref);
++    }
++
++  private:
++    [[nodiscard]] PageRef next() const noexcept {
++        // The size comes from the same slot capacity rule as required_images().
++        assert(plan_.images.size() < destinations_.size());
++        return destinations_[plan_.images.size()];
++    }
++
++    [[nodiscard]] Result<IndexChild> retain(Result<PageImage> image, std::int64_t minimum, PageRef ref) {
++        if (!image) {
++            return std::unexpected(std::move(image.error()));
++        }
++        plan_.images.push_back(std::move(*image));
++        return IndexChild{minimum, ref};
++    }
++
++    PrimaryIndexInsertPlan& plan_;
++    Identity identity_;
++    PrimaryIndexBinding binding_;
++    std::span<const PageRef> destinations_;
++    std::vector<Value> keys_;
++    std::vector<PrimaryIndexEntry> rows_;
++    std::vector<PrimaryIndexChild> children_;
++};
++
++/// Emit one complete replacement or two contiguous halves of a full node.
++template <typename Append>
++    requires requires(Append append, std::size_t offset, std::size_t count) {
++        { append(offset, count) } -> std::same_as<Result<IndexChild>>;
++    }
++[[nodiscard]] Result<Replacement> append_node(std::size_t count, std::size_t capacity, Append append) {
++    const auto left_size = count > capacity ? count / 2 : count;
++    auto left = append(0, left_size);
++    if (!left) {
++        return std::unexpected(std::move(left.error()));
++    }
++    if (left_size == count) {
++        return Replacement{*left, std::nullopt};
++    }
++    auto right = append(left_size, count - left_size);
++    if (!right) {
++        return std::unexpected(std::move(right.error()));
++    }
++    return Replacement{*left, *right};
++}
++
++} // namespace
++
++/// Prepare the admitted successor path and commit none of its images.
++Result<PrimaryIndexInsertPlan> plan_bigint_primary_insert(const Anchor& base, PageRef root,
++                                                          PrimaryIndexBinding binding, std::int64_t key,
++                                                          std::uint64_t row_id,
++                                                          std::span<const PageRef> destinations,
++                                                          const PrimaryIndexPageReader& reader) try {
++    if (!valid_base(base) || binding.table_id == 0 || binding.schema_version == 0 ||
++        binding.key_column >= kMaxRowValueColumns || row_id == 0 || !reader ||
++        (!root.is_null() && (!in_base(base, root) || root.id == base.root.id))) {
++        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index insertion"});
++    }
++    if (binding.key_type != SqlType::bigint) {
++        return std::unexpected(Error{ErrorCode::unsupported, "paged insertion requires a BIGINT key"});
++    }
++    if (base.generation == std::numeric_limits<std::uint64_t>::max() ||
++        destinations.size() > kMaxPrimaryIndexInsertImages) {
++        return std::unexpected(Error{ErrorCode::limit, "paged insertion exceeds generation or frame bounds"});
++    }
++    auto previous = base.high_water;
++    for (const auto ref : destinations) {
++        if (ref.id <= previous || ref.id > kMaxPageId || ref.birth != base.generation + 1) {
++            return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged index destination"});
++        }
++        previous = ref.id;
++    }
++
++    auto path = trace_path(base, root, binding, key, reader);
++    if (!path) {
++        return std::unexpected(std::move(path.error()));
++    }
++    auto& rows = path->rows;
++    const auto position = std::ranges::lower_bound(rows, key, {}, &LeafRow::key);
++    if (position != rows.end() && position->key == key) {
++        return std::unexpected(Error{ErrorCode::constraint, "duplicate paged primary index key"});
++    }
++    rows.insert(position, {key, row_id});
++    auto count = required_images(*path);
++    if (!count) {
++        return std::unexpected(std::move(count.error()));
++    }
++    if (*count > destinations.size()) {
++        return std::unexpected(Error{ErrorCode::limit, "paged primary index insertion needs more pages"});
++    }
++
++    PrimaryIndexInsertPlan plan{};
++    plan.images.reserve(*count);
++    plan.displaced_index.reserve(path->branches.size() + 1);
++    ImageWriter writer(plan, base.identity, binding, destinations.first(*count));
++    auto replacement = append_node(rows.size(), kMaxBigintPrimaryIndexLeafEntries,
++                                   [&](std::size_t offset, std::size_t size) {
++                                       return writer.leaf(std::span(rows).subspan(offset, size));
++                                   });
++    if (!replacement) {
++        return std::unexpected(std::move(replacement.error()));
++    }
++    if (!path->leaf.is_null()) {
++        plan.displaced_index.push_back(path->leaf);
++    }
++    for (auto branch = path->branches.rbegin(); branch != path->branches.rend(); ++branch) {
++        auto& children = branch->children;
++        children[branch->selected] = replacement->left;
++        if (replacement->right) {
++            const auto next = children.begin() + static_cast<std::ptrdiff_t>(branch->selected + 1);
++            children.insert(next, *replacement->right);
++        }
++        replacement = append_node(
++            children.size(), kMaxBigintPrimaryIndexBranchEntries, [&](std::size_t offset, std::size_t size) {
++                return writer.branch(branch->height, std::span(children).subspan(offset, size));
++            });
++        if (!replacement) {
++            return std::unexpected(std::move(replacement.error()));
++        }
++        plan.displaced_index.push_back(branch->ref);
++    }
++    plan.index_root = replacement->left.ref;
++    if (replacement->right) {
++        const std::array children{replacement->left, *replacement->right};
++        auto new_root = writer.branch(static_cast<std::uint8_t>(path->branches.size() + 1), children);
++        if (!new_root) {
++            return std::unexpected(std::move(new_root.error()));
++        }
++        plan.index_root = new_root->ref;
++    }
++    assert(plan.images.size() == *count);
++    return plan;
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, {}});
++}
++
++} // namespace glifistore::storage::paged
+diff --git a/src/storage/paged/primary_insert.hpp b/src/storage/paged/primary_insert.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/storage/paged/primary_insert.hpp
+@@ -0,0 +1,35 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#pragma once
++
++#include "storage/paged/primary_index.hpp"
++
++#include <cstddef>
++#include <cstdint>
++#include <span>
++#include <vector>
++
++namespace glifistore::storage::paged {
++
++inline constexpr std::size_t kMaxBigintPrimaryIndexLeafEntries =
++    (kPagePayloadBytes - kPrimaryIndexHeaderBytes) / (kPrimaryIndexLeafSlotBytes + 8);
++inline constexpr std::size_t kMaxBigintPrimaryIndexBranchEntries =
++    (kPagePayloadBytes - kPrimaryIndexHeaderBytes) / (kPrimaryIndexBranchSlotBytes + 8);
++inline constexpr std::size_t kMaxPrimaryIndexInsertImages = 2 * (kMaxPrimaryIndexHeight + 1U) + 1;
++
++struct PrimaryIndexInsertPlan {
++    PageRef index_root;
++    std::vector<PageImage> images;
++    std::vector<PageRef> displaced_index;
++};
++
++/// Prepare one distinct BIGINT key without modifying the base index.
++/// The destinations are fresh, strictly increasing tail IDs at the successor generation.
++/// The images occupy a prefix in leaf-to-root order, with left before right at a split.
++[[nodiscard]] Result<PrimaryIndexInsertPlan>
++plan_bigint_primary_insert(const Anchor& base, PageRef root, PrimaryIndexBinding binding, std::int64_t key,
++                           std::uint64_t row_id, std::span<const PageRef> destinations,
++                           const PrimaryIndexPageReader& reader);
++
++} // namespace glifistore::storage::paged
+diff --git a/src/storage/paged/row_append.cpp b/src/storage/paged/row_append.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/storage/paged/row_append.cpp
+@@ -0,0 +1,268 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#include "storage/paged/row_append.hpp"
++
++#include <algorithm>
++#include <array>
++#include <limits>
++#include <new>
++#include <ranges>
++
++namespace glifistore::storage::paged {
++namespace {
++
++constexpr std::size_t kMaxRowSlots = (kPagePayloadBytes - kRowPageHeaderBytes) / (kRowPageSlotBytes + 1);
++
++/// Check a qualified reference against the committed anchor.
++bool in_base(const Anchor& base, PageRef ref) noexcept {
++    return ref.id > 0 && ref.id <= base.high_water && ref.birth > 0 && ref.birth <= base.generation;
++}
++
++/// An immediate storage link cannot lead outside the base or into a routed ancestor.
++bool valid_link(const Anchor& base, PageRef ref, std::span<const std::uint64_t> ancestors) noexcept {
++    return in_base(base, ref) && ref.id != base.root.id && !std::ranges::binary_search(ancestors, ref.id);
++}
++
++struct BranchFrame {
++    PageRef previous;
++    std::uint8_t height;
++    std::vector<RowDirectoryChild> children;
++};
++
++/// Retain the checked branch entries without reading or retaining unrelated pages.
++[[nodiscard]] Result<BranchFrame> capture_branch(const Anchor& base, PageRef current,
++                                                 const RowDirectoryView& branch,
++                                                 std::span<const std::uint64_t> ancestors) {
++    std::array<std::uint64_t, kMaxRowDirectoryBranchEntries> ids;
++    BranchFrame frame{current, branch.height(), {}};
++    frame.children.reserve(branch.size() + 1);
++    for (std::size_t index = 0; index < branch.size(); ++index) {
++        const auto child = *branch.child(index);
++        if (!valid_link(base, child.page, ancestors)) {
++            return std::unexpected(
++                Error{ErrorCode::corruption, "paged append branch link is outside the base"});
++        }
++        ids[index] = child.page.id;
++        frame.children.push_back(child);
++    }
++    auto active_ids = std::span(ids).first(branch.size());
++    std::ranges::sort(active_ids);
++    if (std::ranges::adjacent_find(active_ids) != active_ids.end()) {
++        return std::unexpected(Error{ErrorCode::corruption, "paged append branch aliases a child"});
++    }
++    return frame;
++}
++
++/// Capture the old leaf, including its qualified record links and tombstones.
++[[nodiscard]] Result<void> capture_leaf(const Anchor& base, const RowDirectoryView& leaf,
++                                        std::span<const std::uint64_t> ancestors,
++                                        std::span<RowDirectoryEntry> entries) {
++    for (std::size_t index = 0; index < leaf.size(); ++index) {
++        const auto entry = *leaf.entry(index);
++        const auto* record = std::get_if<RowRecordLocation>(&entry.location);
++        if (record && !valid_link(base, record->page, ancestors)) {
++            return std::unexpected(
++                Error{ErrorCode::corruption, "paged append leaf record is outside the base"});
++        }
++        entries[index] = entry;
++    }
++    return {};
++}
++
++/// Compute the exact destination prefix, including a new root only if its old node splits.
++[[nodiscard]] Result<std::size_t> required_images(std::span<const BranchFrame> path, bool carry_split) {
++    std::size_t required = 1;
++    for (const auto& branch : path | std::views::reverse) {
++        carry_split = carry_split && branch.children.size() == kMaxRowDirectoryBranchEntries;
++        required += carry_split ? 2 : 1;
++    }
++    if (carry_split && path.size() == kMaxRowDirectoryHeight) {
++        return std::unexpected(Error{ErrorCode::limit, "paged append would exceed maximum directory height"});
++    }
++    return required + static_cast<std::size_t>(carry_split);
++}
++
++/// Transfer one checked image into the caller's exact output sequence.
++[[nodiscard]] Result<RowDirectoryChild> stage_image(RowDirectoryAppendPlan& plan, PageRef destination,
++                                                    std::uint64_t minimum, Result<PageImage> image) {
++    if (!image) {
++        return std::unexpected(std::move(image.error()));
++    }
++    plan.images.push_back(std::move(*image));
++    return RowDirectoryChild{minimum, destination};
++}
++
++} // namespace
++
++/// Prepare the right-edge copy and any propagated splits without changing the source owner.
++Result<RowDirectoryAppendPlan> plan_row_directory_append(const Anchor& base, PageRef directory,
++                                                         std::uint64_t table, const RowDirectoryEntry& entry,
++                                                         std::span<const PageRef> destinations,
++                                                         const RowUpdatePageReader& reader) try {
++    const auto* record = std::get_if<RowRecordLocation>(&entry.location);
++    if (base.identity == Identity{} || base.high_water > kMaxPageId || !in_base(base, base.root) ||
++        base.root.birth != base.generation || table == 0 || entry.row_id == 0 || !record ||
++        record->slot == 0 || record->slot > kMaxRowSlots ||
++        (!directory.is_null() && (!valid_link(base, directory, {}) || !reader))) {
++        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row append input"});
++    }
++    if (base.generation == std::numeric_limits<std::uint64_t>::max() || base.high_water == kMaxPageId ||
++        destinations.empty() || destinations.size() > kMaxRowDirectoryAppendImages) {
++        return std::unexpected(
++            Error{ErrorCode::limit, "paged row append exceeds generation or frame bounds"});
++    }
++    const auto generation = base.generation + 1;
++    if (entry.version != generation || record->page.birth != generation ||
++        record->page.id <= base.high_water || record->page.id > kMaxPageId) {
++        return std::unexpected(
++            Error{ErrorCode::invalid_argument, "invalid paged row append record placement"});
++    }
++    auto last = base.high_water;
++    for (const auto ref : destinations) {
++        if (ref.id <= last || ref.id > kMaxPageId || ref.birth != generation || ref.id == record->page.id) {
++            return std::unexpected(
++                Error{ErrorCode::invalid_argument, "invalid paged row append destination"});
++        }
++        last = ref.id;
++    }
++
++    std::vector<BranchFrame> path;
++    std::array<RowDirectoryEntry, kMaxRowDirectoryLeafEntries> entries;
++    PageRef leaf_ref;
++    std::size_t leaf_size = 0;
++    if (!directory.is_null()) {
++        PageImage scratch;
++        std::array<std::uint64_t, static_cast<std::size_t>(kMaxRowDirectoryHeight) + 1> ancestor_ids;
++        auto current = directory;
++        std::uint8_t expected_height{};
++        std::uint64_t minimum{};
++        for (std::size_t depth = 0; depth <= kMaxRowDirectoryHeight; ++depth) {
++            if (auto read = reader(current, PageKind::row_directory, scratch); !read) {
++                return std::unexpected(std::move(read.error()));
++            }
++            const auto view = RowDirectoryView::open(scratch, current, base.identity, table);
++            if (!view) {
++                return std::unexpected(view.error());
++            }
++            if (depth == 0) {
++                path.reserve(view->height());
++            } else if (view->height() != expected_height || view->minimum() != minimum) {
++                return std::unexpected(Error{ErrorCode::corruption, "paged append directory edge mismatch"});
++            }
++            const auto end = ancestor_ids.begin() + static_cast<std::ptrdiff_t>(depth);
++            const auto position = std::ranges::upper_bound(ancestor_ids.begin(), end, current.id);
++            std::move_backward(position, end, end + 1);
++            *position = current.id;
++            const auto ancestors = std::span(ancestor_ids).first(depth + 1);
++            if (view->height() == 0) {
++                if (auto copied = capture_leaf(base, *view, ancestors, entries); !copied) {
++                    return std::unexpected(std::move(copied.error()));
++                }
++                if (entry.row_id <= view->maximum_fence()) {
++                    return std::unexpected(
++                        Error{ErrorCode::conflict, "paged append RowId is not beyond the leaf"});
++                }
++                leaf_ref = current;
++                leaf_size = view->size();
++                break;
++            }
++            auto frame = capture_branch(base, current, *view, ancestors);
++            if (!frame) {
++                return std::unexpected(std::move(frame.error()));
++            }
++            const auto edge = frame->children.back();
++            current = edge.page;
++            minimum = edge.minimum;
++            expected_height = static_cast<std::uint8_t>(view->height() - 1);
++            path.push_back(std::move(*frame));
++        }
++        if (leaf_size == 0) {
++            return std::unexpected(Error{ErrorCode::corruption, "paged append directory height exceeded"});
++        }
++    }
++
++    const bool retain_leaf = leaf_size == kMaxRowDirectoryLeafEntries;
++    const auto needed = required_images(path, retain_leaf);
++    if (!needed) {
++        return std::unexpected(needed.error());
++    }
++    if (*needed > destinations.size()) {
++        return std::unexpected(Error{ErrorCode::limit, "insufficient paged row append destinations"});
++    }
++
++    RowDirectoryAppendPlan plan{};
++    plan.images.reserve(*needed);
++    plan.displaced_directory.reserve(path.size() + static_cast<std::size_t>(leaf_size > 0 && !retain_leaf));
++    const auto stage_leaf = [&](std::span<const RowDirectoryEntry> rows) {
++        const auto destination = destinations[plan.images.size()];
++        return stage_image(plan, destination, rows.front().row_id,
++                           encode_row_directory_leaf(destination, base.identity, table, rows));
++    };
++    const auto stage_branch = [&](std::uint8_t height, std::span<const RowDirectoryChild> children) {
++        const auto destination = destinations[plan.images.size()];
++        return stage_image(plan, destination, children.front().minimum,
++                           encode_row_directory_branch(destination, base.identity, table, height, children));
++    };
++
++    RowDirectoryChild left{};
++    std::optional<RowDirectoryChild> right;
++    if (retain_leaf) {
++        left = {entries.front().row_id, leaf_ref};
++        const auto sibling = stage_leaf(std::span(&entry, 1));
++        if (!sibling) {
++            return std::unexpected(sibling.error());
++        }
++        right = *sibling;
++    } else {
++        entries[leaf_size] = entry;
++        const auto leaf = stage_leaf(std::span(entries).first(leaf_size + 1));
++        if (!leaf) {
++            return std::unexpected(leaf.error());
++        }
++        left = *leaf;
++        if (!leaf_ref.is_null()) {
++            plan.displaced_directory.push_back(leaf_ref);
++        }
++    }
++
++    for (auto& frame : path | std::views::reverse) {
++        frame.children.back() = left;
++        if (right) {
++            frame.children.push_back(*right);
++            right.reset();
++        }
++        const auto children = std::span<const RowDirectoryChild>(frame.children);
++        const bool split = children.size() > kMaxRowDirectoryBranchEntries;
++        const auto branch =
++            stage_branch(frame.height, split ? children.first(children.size() - 2) : children);
++        if (!branch) {
++            return std::unexpected(branch.error());
++        }
++        left = *branch;
++        if (split) {
++            const auto sibling = stage_branch(frame.height, children.last(2));
++            if (!sibling) {
++                return std::unexpected(sibling.error());
++            }
++            right = *sibling;
++        }
++        plan.displaced_directory.push_back(frame.previous);
++    }
++    if (right) {
++        const std::array children{left, *right};
++        const auto root = stage_branch(static_cast<std::uint8_t>(path.size() + 1), children);
++        if (!root) {
++            return std::unexpected(root.error());
++        }
++        left = *root;
++    }
++    plan.directory_root = left.page;
++    std::ranges::reverse(plan.displaced_directory);
++    return plan;
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, {}});
++}
++
++} // namespace glifistore::storage::paged
+diff --git a/src/storage/paged/row_append.hpp b/src/storage/paged/row_append.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/storage/paged/row_append.hpp
+@@ -0,0 +1,29 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#pragma once
++
++#include "storage/paged/row_update.hpp"
++
++namespace glifistore::storage::paged {
++
++/// A split that reaches the maximum height must stop before growing the root.
++inline constexpr std::size_t kMaxRowDirectoryAppendImages = 2 * kMaxRowDirectoryHeight;
++
++struct RowDirectoryAppendPlan {
++    PageRef directory_root;
++    std::vector<PageImage> images;
++    std::vector<PageRef> displaced_directory;
++};
++
++/// Append one increasing RowId to a checked snapshot directory or a null empty root.
++/// The caller binds the entry to a fresh successor row page outside the destination pool.
++/// Images occupy the increasing destination prefix from the leaf toward the root.
++/// Displaced directory references are ordered from the old root toward the old leaf.
++[[nodiscard]] Result<RowDirectoryAppendPlan> plan_row_directory_append(const Anchor& base, PageRef directory,
++                                                                       std::uint64_t table,
++                                                                       const RowDirectoryEntry& entry,
++                                                                       std::span<const PageRef> destinations,
++                                                                       const RowUpdatePageReader& reader);
++
++} // namespace glifistore::storage::paged
+diff --git a/src/storage/snapshot_file.cpp b/src/storage/snapshot_file.cpp
+--- a/src/storage/snapshot_file.cpp
++++ b/src/storage/snapshot_file.cpp
+@@ -7,6 +7,7 @@
+ #include "glifistore/concurrency/parallel_executor.hpp"
+ #include "glifistore/core/codec.hpp"
+ #include "storage/snapshot_checksum.hpp"
++#include "storage/snapshot_limits.hpp"
+ #include "vfs/native_file.hpp"
+ 
+ #include <algorithm>
+@@ -27,9 +28,10 @@
+ 
+ constexpr std::uint64_t kPageBytes = kSnapshotPageBytes;
+ constexpr std::uint64_t kDataOffset = 2 * kPageBytes;
+-constexpr std::uint64_t kMaxPayloadBytes = 64 * 1024 * 1024;
+ constexpr std::uint64_t kMaxFileBytes = 1024 * 1024 * 1024;
+-constexpr std::uint64_t kMaxPages = kMaxPayloadBytes / kPageBytes;
++constexpr std::uint64_t kMaxPages = kMaxSnapshotImageBytes / kPageBytes;
++static_assert(kMaxSnapshotImageBytes % kPageBytes == 0);
++static_assert(kDataOffset + kMaxPages * kPageBytes <= kMaxFileBytes);
+ constexpr std::size_t kMaxFixedPatches = 2;
+ constexpr std::size_t kMaxFixedPatchPages = 2 * kMaxFixedPatches;
+ constexpr std::size_t kWalHeaderBytes = 128;
+@@ -108,7 +110,7 @@
+ 
+ /// Round an admitted logical extent up to complete pages.
+ std::uint64_t page_count(std::uint64_t length) {
+-    // All callers first admit length <= kMaxPayloadBytes.
++    // All callers first admit length <= kMaxSnapshotImageBytes.
+     return (length + kPageBytes - 1) / kPageBytes;
+ }
+ 
+@@ -122,7 +124,8 @@
+ 
+ /// Bound the extent and require canonical generation-zero and empty payload fields.
+ bool valid_descriptor(const Header& header) {
+-    return header.length <= kMaxPayloadBytes && (header.identity_low != 0 || header.identity_high != 0) &&
++    return header.length <= kMaxSnapshotImageBytes &&
++           (header.identity_low != 0 || header.identity_high != 0) &&
+            (header.generation != 0 || (header.length == 0 && header.payload_crc == 0)) &&
+            (header.length != 0 || header.payload_crc == 0);
+ }
+@@ -748,8 +751,8 @@
+     if (poisoned) {
+         return poisoned_snapshot();
+     }
+-    if (size > kMaxPayloadBytes) {
+-        return std::unexpected(error(ErrorCode::limit, "snapshot payload exceeds 64 MiB"));
++    if (size > kMaxSnapshotImageBytes) {
++        return std::unexpected(error(ErrorCode::limit, "snapshot payload exceeds 320 MiB"));
+     }
+     if (header.generation == std::numeric_limits<std::uint64_t>::max() ||
+         next_generation != header.generation + 1) {
+diff --git a/src/storage/snapshot_limits.hpp b/src/storage/snapshot_limits.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/storage/snapshot_limits.hpp
+@@ -0,0 +1,13 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#pragma once
++
++#include <cstddef>
++
++namespace glifistore::storage {
++
++/// Maximum logical image admitted by the v2 snapshot container and its catalog codec.
++inline constexpr std::size_t kMaxSnapshotImageBytes = 320 * 1024 * 1024;
++
++} // namespace glifistore::storage
+diff --git a/tests/capacity_tests.cpp b/tests/capacity_tests.cpp
+--- a/tests/capacity_tests.cpp
++++ b/tests/capacity_tests.cpp
+@@ -408,7 +408,7 @@
+         wide_insert_shape_boundary();
+         catalog_capacity_roundtrip();
+         sql_capacity_and_reopen(scratch);
+-        std::cout << "Wide-column capacity tests passed (10000 columns; unchanged cell/byte budgets)\n";
++        std::cout << "SQL capacity tests passed (10000 columns; 30000000 catalog cells; 320 MiB catalog)\n";
+         return 0;
+     } catch (const std::exception& error) {
+         std::cerr << error.what() << '\n';
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -628,19 +628,21 @@
+     keys.tables.at("keys").delta.mutable_at(0)[0] = std::string(256, 'a');
+     require_rejection_parity(keys, "duplicate persisted PRIMARY KEY");
+ 
+-    // Fixed format accounting for 64 tables with four-byte names and one one-byte column name.
++    // Account for 64 tables with four-byte names, one one-byte column name and five TEXT rows each.
+     constexpr std::size_t header_bytes = 8 + 8 + 4;
+-    constexpr std::size_t table_bytes = (4 + 4) + (1 + 4) + (4 + 1 + 1 + 1 + 4) + 8 + (1 + 4) + 8;
++    constexpr std::size_t table_metadata = (4 + 4) + (1 + 4) + (4 + 1 + 1 + 1 + 4) + 8 + 8;
+     constexpr std::size_t table_count = 64;
+-    constexpr std::size_t last_text_bytes =
+-        kMaxSnapshotBytes - header_bytes - table_count * table_bytes - (table_count - 1) * kMaxTextBytes;
++    constexpr std::size_t text_rows = 5;
++    constexpr std::size_t table_bytes = table_metadata + text_rows * (1 + 4);
++    constexpr std::size_t last_text_bytes = kMaxSnapshotBytes - header_bytes - table_count * table_bytes -
++                                            (table_count * text_rows - 1) * kMaxTextBytes;
+     static_assert(last_text_bytes > 0 && last_text_bytes < kMaxTextBytes);
+     auto full = std::make_shared<ColumnSegment>();
+-    full->row_count = 1;
+-    full->columns = {{std::string(kMaxTextBytes, 'x')}};
+-    auto last = std::make_shared<ColumnSegment>();
+-    last->row_count = 1;
+-    last->columns = {{std::string(last_text_bytes, 'x')}};
++    full->row_count = text_rows;
++    full->columns.emplace_back(text_rows, std::string(kMaxTextBytes, 'x'));
++    auto last = std::make_shared<ColumnSegment>(*full);
++    auto& last_text = std::get<std::string>(last->columns.front().back());
++    last_text.resize(last_text_bytes);
+     CatalogState bounded;
+     for (std::size_t index = 0; index < table_count; ++index) {
+         Table entry;
+@@ -649,17 +651,17 @@
+         bounded.tables.emplace("t" + std::to_string(100 + index), std::move(entry));
+     }
+     const auto full_extent = validate_catalog(bounded);
+-    require(full_extent && *full_extent == kMaxSnapshotBytes, "count-only accepts the exact 64 MiB cap");
+-    std::get<std::string>(last->columns[0][0]).push_back('x');
++    require(full_extent && *full_extent == kMaxSnapshotBytes, "count-only accepts the exact 320 MiB cap");
++    last_text.push_back('x');
+     const auto oversized = validate_catalog(bounded);
+     require(!oversized && oversized.error().code == ErrorCode::limit &&
+-                oversized.error().message == "catalog snapshot exceeds 64 MiB limit",
++                oversized.error().message == "catalog snapshot exceeds 320 MiB limit",
+             "count-only rejects one byte beyond the cap using shared input storage");
+ 
+     constexpr std::size_t native_rows = 64;
+-    constexpr auto native_extent = table_bytes - (1 + 4) + native_rows * kCatalogBigintCellBytes;
++    constexpr auto native_extent = table_metadata + native_rows * kCatalogBigintCellBytes;
+     static_assert(last_text_bytes > native_extent);
+-    std::get<std::string>(last->columns[0][0]).resize(last_text_bytes - native_extent + 1);
++    last_text.resize(last_text_bytes - native_extent + 1);
+     Table native;
+     native.columns = {{"v", SqlType::bigint, false, false}};
+     native.delta = DeltaRows(DeltaRows::Format::bigints);
+@@ -669,8 +671,39 @@
+     bounded.tables.emplace("t200", std::move(native));
+     const auto rejected_span = encode_catalog(bounded, kMaxSnapshotBytes);
+     require(!rejected_span && rejected_span.error().code == ErrorCode::limit &&
+-                rejected_span.error().message == "catalog snapshot exceeds 64 MiB limit",
++                rejected_span.error().message == "catalog snapshot exceeds 320 MiB limit",
+             "native BIGINT emission retains the canonical rejection one byte over the cap");
++}
++
++/// Count identical physical cells once for each table that encodes them.
++void catalog_cell_limit_across_tables() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++
++    constexpr auto table_count = kMaxCells / kMaxRows;
++    static_assert(table_count > 1 && table_count < kMaxTables && kMaxCells % kMaxRows == 0);
++    Table table;
++    table.columns = {{"v", SqlType::bigint, false, false}};
++    auto shared = std::make_shared<ColumnSegment>();
++    shared->row_count = kMaxRows;
++    shared->prepare_columns(table.columns);
++    shared->dense_bigints.front().resize(kMaxRows, 7);
++    table.base = std::move(shared);
++
++    CatalogState catalog;
++    for (std::size_t index = 0; index < table_count; ++index) {
++        catalog.tables.emplace("t" + std::to_string(index), table);
++    }
++    auto& excess = catalog.tables["z"];
++    excess.columns = table.columns;
++    const auto exact = validate_catalog(catalog);
++    require(exact && *exact < kMaxSnapshotBytes,
++            "the exact global cell allowance fits below the independent snapshot byte cap");
++
++    excess.delta.push_back(Row{{std::int64_t{1}}});
++    const auto rejected = validate_catalog(catalog);
++    require(!rejected && rejected.error().code == ErrorCode::limit,
++            "one additional cell in a separate table exhausts the global cell allowance");
+ }
+ 
+ /// Parses and applies one statement directly to the fixture catalog.
+@@ -1787,6 +1820,91 @@
+     require(disordered_table.base && !disordered_table.base->ordered_bigint_primary &&
+                 take(encode_catalog(reopened_disordered)) == disordered,
+             "decoder keeps the ordinary path for an out-of-order consolidated key column");
++}
++
++/// Checks compact base ownership, wire equivalence and ordered diagnostics.
++void dense_bigint_catalog_base() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++
++    constexpr std::size_t rows = 4'096;
++    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
++    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
++    CatalogState source;
++    auto& table = source.tables["mixed"];
++    table.columns = {{"value", SqlType::bigint, false, false},
++                     {"key", SqlType::bigint, true, false},
++                     {"nullable", SqlType::bigint, false, true}};
++    auto base = std::make_shared<ColumnSegment>();
++    base->row_count = rows;
++    base->columns.resize(table.columns.size());
++    std::vector<std::int64_t> expected;
++    std::uint64_t sum = 0;
++    for (std::size_t row = 0; row < rows; ++row) {
++        const auto value = row == 0 ? minimum : row + 1 == rows ? maximum : -static_cast<std::int64_t>(row);
++        expected.push_back(value);
++        sum += static_cast<std::uint64_t>(value);
++        base->columns[0].emplace_back(value);
++        base->columns[1].emplace_back(static_cast<std::int64_t>(row < 2 ? 1 - row : row));
++        base->columns[2].emplace_back(std::monostate{});
++    }
++    table.base = std::move(base);
++    table.delta.push_back(Row{{std::int64_t{17}, static_cast<std::int64_t>(rows), std::monostate{}}});
++
++    const auto payload = take(encode_catalog(source));
++    auto decoded = take(decode_catalog(payload));
++    const auto& segment = *decoded.tables.at("mixed").base;
++    const auto& bounds = segment.bigint_bounds[0];
++    require(segment.columns[0].empty() && std::ranges::equal(segment.bigint_cells(0), expected) &&
++                segment.bigint_cells(1).empty() && segment.columns[1].size() == rows &&
++                segment.bigint_cells(2).empty() && segment.columns[2].size() == rows &&
++                !segment.ordered_bigint_primary,
++            "only the non-key, non-nullable column uses signed-word storage");
++    require(bounds.has_value && !bounds.has_null && bounds.minimum == minimum && bounds.maximum == maximum &&
++                bounds.modular_sum == sum && segment.bigint_bounds[2].has_null &&
++                !segment.bigint_bounds[2].has_value,
++            "dense and nullable columns retain their reference statistics");
++    require(take(validate_catalog(decoded)) == payload.size() && take(encode_catalog(decoded)) == payload &&
++                take(encode_indexed_catalog(decoded, payload.size())) == payload,
++            "both encoders and count-only validation preserve the canonical catalog");
++
++    const auto reject_shape = [&](const auto& corrupt, std::string_view message) {
++        auto candidate = decoded;
++        auto invalid = std::make_shared<ColumnSegment>(segment);
++        corrupt(*invalid);
++        candidate.tables.at("mixed").base = std::move(invalid);
++        const auto rejected = encode_catalog(candidate);
++        require(!rejected && rejected.error().code == ErrorCode::corruption &&
++                    rejected.error().message == message,
++                "encoding rejects mismatched compact dimensions and ownership");
++    };
++    reject_shape([](auto& invalid) { invalid.dense_bigints.pop_back(); },
++                 "invalid column segment dimensions");
++    reject_shape([](auto& invalid) { invalid.dense_bigints[0].pop_back(); },
++                 "invalid dense BIGINT column segment");
++    reject_shape([](auto& invalid) { invalid.dense_bigints[1].push_back(0); },
++                 "invalid dense BIGINT column segment");
++    reject_shape([](auto& invalid) { invalid.columns[0].push_back(std::int64_t{0}); },
++                 "invalid dense BIGINT column segment");
++
++    constexpr std::size_t row_bytes = 2 * kCatalogBigintCellBytes + 1;
++    constexpr std::size_t delta_suffix = 8 + row_bytes;
++    const auto base_begin = payload.size() - delta_suffix - rows * row_bytes;
++    const auto key_begin = base_begin + rows * kCatalogBigintCellBytes;
++    auto damaged = payload;
++    auto damaged_keys = std::span{damaged}.subspan(key_begin);
++    std::ranges::copy(damaged_keys.first(kCatalogBigintCellBytes),
++                      damaged_keys.begin() + kCatalogBigintCellBytes);
++    damaged[key_begin + rows * kCatalogBigintCellBytes] = std::byte{0xff};
++    const auto duplicate = decode_catalog(damaged);
++    require(!duplicate && duplicate.error().code == ErrorCode::corruption &&
++                duplicate.error().message == "duplicate persisted PRIMARY KEY",
++            "duplicate base keys precede a later malformed column");
++    damaged[base_begin] = std::byte{0};
++    const auto bad_tag = decode_catalog(damaged);
++    require(!bad_tag && bad_tag.error().code == ErrorCode::corruption &&
++                bad_tag.error().message == "persisted NULL violates schema",
++            "malformed dense cells precede a later duplicate key");
+ }
+ 
+ /// Checks that catalog replay retains primary encounter order.
+@@ -2306,6 +2424,7 @@
+         shared_table_columns();
+         malformed_state();
+         count_only_validation();
++        catalog_cell_limit_across_tables();
+         typed_row_access();
+         typed_inline_row_record();
+         durable_paged_catalog_codec();
+@@ -2325,6 +2444,7 @@
+         bounded_catalog_key_probe();
+         disordered_decimal_and_temporal_catalog_keys();
+         consolidated_primary_key_order_is_derived();
++        dense_bigint_catalog_base();
+         ordered_bigint_catalog_keys();
+         blocked_value_catalog_reopen();
+         decoded_delta_directory_boundary();
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -533,6 +533,19 @@
+         require(result.rows.size() == 1 &&
+                     result.rows.front().values == std::vector<Value>{expected, Value{}},
+                 "consolidated SUM preserves signed, nullable and all-NULL values");
++        const auto grouped =
++            take(reader.query("SELECT edge, SUM(edge), COUNT(*) FROM column_sums WHERE edge <> 0 "
++                              "GROUP BY edge ORDER BY edge"));
++        constexpr std::array keys{std::int64_t{-1}, std::int64_t{1},
++                                  std::numeric_limits<std::int64_t>::max()};
++        require(grouped.rows.size() == keys.size(), "filtered BIGINT grouping keeps each distinct key");
++        for (std::size_t row = 0; row < keys.size(); ++row) {
++            require(grouped.rows[row].values == std::vector<Value>{keys[row], keys[row], std::int64_t{1}},
++                    "filtered BIGINT grouping, SUM and counts agree across layouts");
++        }
++        const auto overflowing = reader.query("SELECT SUM(edge) FROM column_sums WHERE edge <> 0");
++        require(!overflowing && overflowing.error().message == "BIGINT overflow",
++                "filtered BIGINT SUM rejects the earlier overflowing prefix before cancellation");
+     };
+     std::int64_t expected = 0;
+     {
+@@ -1622,6 +1635,16 @@
+                 borrowed.rows.front().values == std::vector<Value>{text, text} &&
+                 borrowed.rows.back().values == std::vector<Value>{std::monostate{}, std::monostate{}},
+             "borrowed DISTINCT retains independent binary TEXT and NULLs across base and delta");
++
++    take(database.execute("CREATE TABLE distinct_dense (id BIGINT PRIMARY KEY, b BIGINT NOT NULL, "
++                          "c BIGINT NOT NULL)"));
++    take(database.execute("INSERT INTO distinct_dense VALUES (1, 1, 2), (2, 3, 2), (3, 1, 2)"));
++    success(database.consolidate());
++    const auto dense = take(database.query("SELECT DISTINCT b, c FROM distinct_dense ORDER BY b, c"));
++    require(dense.rows.size() == 2 &&
++                dense.rows.front().values == std::vector<Value>{std::int64_t{1}, std::int64_t{2}} &&
++                dense.rows.back().values == std::vector<Value>{std::int64_t{3}, std::int64_t{2}},
++            "borrowed DISTINCT keeps a separate value for each projected compact column");
+ }
+ 
+ /// Checks that invalid scope rejects before SELECT execution.
+@@ -4103,8 +4126,8 @@
+     using namespace glifistore;
+     auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+ 
+-    constexpr std::size_t wide_columns = 1024;
+-    constexpr std::size_t wide_row_limit = 1'000'000 / wide_columns;
++    constexpr std::size_t wide_columns = 10'000;
++    constexpr std::size_t wide_row_limit = 30'000'000 / wide_columns;
+     std::string schema = "CREATE TABLE wide_write (id BIGINT PRIMARY KEY";
+     for (std::size_t column = 1; column < wide_columns; ++column) {
+         schema += ", c" + std::to_string(column) + " BIGINT";
+@@ -4140,15 +4163,15 @@
+     writer = take(db.begin_transaction());
+     const std::string payload(1024 * 1024, 'x');
+     require(take(writer.execute("UPDATE text_write SET body = ? WHERE id = 0", payload)).affected_rows == 1,
+-            "selected 1 MiB replacement fits the catalog allowance");
++            "selected 1 MiB replacement fits the statement staging allowance");
+     const auto earlier_error = writer.execute("UPDATE text_write SET body = ?, score = 1 / id", payload);
+     require(!earlier_error && earlier_error.error().message == "invalid BIGINT division",
+             "assignment evaluation errors retain precedence before TEXT exhaustion");
+     const auto rejected_update =
+         writer.execute("UPDATE text_write SET body = ?, score = 1 / (65 - id)", payload);
+     require(!rejected_update && rejected_update.error().code == ErrorCode::limit &&
+-                rejected_update.error().message == "catalog snapshot exceeds 64 MiB limit",
+-            "retained TEXT bytes prove an UPDATE will exceed the catalog bound before its last row");
++                rejected_update.error().message == "statement TEXT staging exceeds 64 MiB limit",
++            "retained TEXT bytes exhaust the statement staging bound before the last row");
+     const auto changed = take(writer.query("SELECT id, body, score FROM text_write WHERE body IS NOT NULL"));
+     require(changed.rows.size() == 1 && take(changed.rows.front().get<std::int64_t>(0)).get() == 0 &&
+                 take(changed.rows.front().get<std::string>(1)).get() == payload &&
+@@ -4156,6 +4179,97 @@
+                 take(db.query("SELECT id FROM text_write WHERE body IS NOT NULL")).rows.empty(),
+             "rejected TEXT UPDATE preserves the exact earlier private row and published snapshot");
+     success(writer.commit());
++}
++
++/// Verify wide base-and-delta mutations under a cap that excludes whole-row staging.
++void wide_base_mutation_rebuild() {
++    using namespace glifistore;
++    constexpr std::size_t width = 30;
++    constexpr std::int64_t base_rows = 1536;
++    constexpr std::int64_t batch_rows = 32;
++    constexpr auto rows = base_rows + batch_rows;
++    constexpr std::size_t block_limit = 512 * sizeof(Value);
++    static_assert(static_cast<std::size_t>(base_rows) * sizeof(Row) > block_limit);
++
++    std::string pattern = "(?";
++    for (std::size_t column = 1; column < width; ++column) {
++        pattern += ", ?";
++    }
++    pattern += ')';
++    std::string insert = "INSERT INTO wide_rebuild VALUES " + pattern;
++    for (std::int64_t row = 1; row < batch_rows; ++row) {
++        insert += ", " + pattern;
++    }
++    const auto parameters = [](std::int64_t first) {
++        std::vector<Value> values;
++        values.reserve(static_cast<std::size_t>(batch_rows) * width);
++        for (auto row = first; row < first + batch_rows; ++row) {
++            for (std::size_t column = 0; column < width; ++column) {
++                values.emplace_back(row + static_cast<std::int64_t>(column));
++            }
++        }
++        return values;
++    };
++    constexpr auto boundary_rows = "SELECT id, v1, v2 FROM wide_rebuild WHERE id IN (1, ?) ORDER BY id";
++    constexpr auto update = "UPDATE wide_rebuild SET v1 = v2, v2 = v1 WHERE id IN (1, ?)";
++    const auto same_rows = [](std::span<const Row> left, std::span<const Row> right) {
++        return std::ranges::equal(left, right, {}, &Row::values, &Row::values);
++    };
++    for (const bool keyed : {false, true}) {
++        auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
++        std::string schema = keyed ? "CREATE TABLE wide_rebuild (id BIGINT PRIMARY KEY NOT NULL"
++                                   : "CREATE TABLE wide_rebuild (id BIGINT NOT NULL";
++        for (std::size_t column = 1; column < width; ++column) {
++            schema += ", v" + std::to_string(column) + " BIGINT NOT NULL";
++        }
++        take(db.execute(schema + ')'));
++        auto seed = take(db.begin_transaction());
++        for (std::int64_t first = 0; first < base_rows; first += batch_rows) {
++            const auto bound = parameters(first);
++            take(seed.execute(insert, std::span<const Value>{bound}));
++        }
++        success(seed.commit());
++        success(db.consolidate());
++        const auto bound = parameters(base_rows);
++        take(db.execute(insert, std::span<const Value>{bound}));
++
++        constexpr auto last = rows - 1;
++        const std::array<Value, 1> boundary{last};
++        auto pinned = take(db.begin_transaction());
++        auto writer = take(db.begin_transaction());
++        const auto initial = take(pinned.query(boundary_rows, boundary));
++        const auto rejected =
++            writer.execute("UPDATE wide_rebuild SET v1 = 1 / (id - ?) WHERE id >= ?", last, last - 1);
++        require(!rejected && rejected.error().message == "invalid BIGINT division" &&
++                    same_rows(take(writer.query(boundary_rows, boundary)).rows, initial.rows),
++                "failure on a later delta row preserves the base and delta values");
++
++        Result<QueryResult> changed;
++        {
++            const test::AllocationFailure cut(test::AllocationLimits{.maximum_bytes = block_limit});
++            changed = writer.execute(update, last);
++        }
++        require(take(std::move(changed)).affected_rows == 2,
++                "wide UPDATE builds final blocks without a full temporary row vector");
++        auto expected = initial.rows;
++        for (auto& row : expected) {
++            std::swap(row.values[1], row.values[2]);
++        }
++        require(same_rows(take(writer.query(boundary_rows, boundary)).rows, expected) &&
++                    same_rows(take(pinned.query(boundary_rows, boundary)).rows, initial.rows),
++                "wide UPDATE uses original RHS cells across both layouts and keeps the pinned reader");
++        success(writer.commit());
++        success(db.consolidate());
++        {
++            const test::AllocationFailure cut(test::AllocationLimits{.maximum_bytes = block_limit});
++            changed = db.execute("DELETE FROM wide_rebuild WHERE id < 0");
++        }
++        require(take(std::move(changed)).affected_rows == 0 &&
++                    same_rows(take(db.query(boundary_rows, boundary)).rows, expected) &&
++                    take(db.query("SELECT COUNT(*) FROM wide_rebuild")).rows.front().values ==
++                        std::vector<Value>{rows},
++                "no-match DELETE rebuilds the base through final blocks and preserves every row");
++    }
+ }
+ 
+ /// Check the detached and ordinary INSERT paths at the retained TEXT boundary.
+@@ -4196,7 +4310,7 @@
+     for (const auto& prefix : {staged, insert_prefix("fallback_text")}) {
+         const auto rejected = writer.execute(prefix + "(66, ?, 0), (67, NULL, 1 / 0)", bound);
+         require(!rejected && rejected.error().code == ErrorCode::limit &&
+-                    rejected.error().message == "catalog snapshot exceeds 64 MiB limit",
++                    rejected.error().message == "statement TEXT staging exceeds 64 MiB limit",
+                 "INSERT rejects the first impossible complete row before evaluating later rows");
+     }
+ 
+@@ -5011,14 +5125,38 @@
+     const auto clean = take(transaction.query("SELECT k FROM join_input WHERE k=316"));
+     require(clean.rows.size() == 1 && take(clean.rows[0].get<std::int64_t>(0)).get() == 316,
+             "join rejection preserves the live transaction");
+-    std::string sources = "SELECT a0.k FROM join_input a0";
+-    for (std::size_t source = 1; source <= 16; ++source) {
+-        sources += " CROSS JOIN join_input a" + std::to_string(source);
+-    }
+-    const auto excess = transaction.query(sources);
++    take(transaction.execute("CREATE TABLE join_singleton (k BIGINT NOT NULL)"));
++    take(transaction.execute("INSERT INTO join_singleton VALUES (7)"));
++    std::string sources = "SELECT a0.k, a63.k FROM join_singleton a0";
++    for (std::size_t source = 1; source < 64; ++source) {
++        sources += " CROSS JOIN join_singleton a" + std::to_string(source);
++    }
++    const auto boundary = take(transaction.query(sources));
++    require(boundary.rows.size() == 1 &&
++                boundary.rows.front().values == std::vector<Value>{std::int64_t{7}, std::int64_t{7}},
++            "admit 64 independently qualified sources of the same table");
++    const auto excess = transaction.query(sources + " CROSS JOIN missing_join_source a64");
+     require(!excess && excess.error().code == ErrorCode::limit &&
+-                excess.error().message == "JOIN exceeds 16 sources",
++                excess.error().message == "JOIN exceeds 64 sources",
+             "reject excess source before binding or materializing");
++
++    std::string nested;
++    for (std::size_t block = 0; block != 5; ++block) {
++        std::string qualified = "SELECT a0.k AS k FROM " + std::string(16, '(') + "join_singleton a0";
++        for (std::size_t source = 1; source < 63; ++source) {
++            qualified += " JOIN join_singleton a" + std::to_string(source);
++        }
++        qualified += nested.empty() ? " JOIN join_singleton a63" : " JOIN (" + nested + ") a63";
++        for (std::size_t right = 63; right > 0; --right) {
++            qualified += " ON a" + std::to_string(right - 1) + ".k=a" + std::to_string(right) + ".k";
++        }
++        qualified += std::string(16, ')');
++        nested = std::move(qualified);
++    }
++    const auto nested_result = take(transaction.query(nested));
++    require(nested_result.rows.size() == 1 &&
++                nested_result.rows.front().values == std::vector<Value>{std::int64_t{7}},
++            "admit 64 qualified sources and 16 table parentheses at each allowed SELECT depth");
+ }
+ 
+ } // namespace
+@@ -5092,6 +5230,7 @@
+         bound_select_ranges();
+         text_predicate_comparison_budget();
+         mutation_staging_bounds();
++        wide_base_mutation_rebuild();
+         insert_retained_text_bounds();
+         temporal_overlaps_predicates();
+         temporal_arithmetic_contract();
+diff --git a/tests/paged_primary_index_tests.cpp b/tests/paged_primary_index_tests.cpp
+--- a/tests/paged_primary_index_tests.cpp
++++ b/tests/paged_primary_index_tests.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "storage/paged/overflow.hpp"
+ #include "storage/paged/primary_index.hpp"
++#include "storage/paged/primary_insert.hpp"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -569,6 +570,135 @@
+             ErrorCode::corruption, "the last child of a branch must still honor its ancestor's upper fence");
+ }
+ 
++/// Stage the first key from an empty index and retain unused destinations.
++void insert_empty_index() {
++    constexpr paged::Anchor base{0, 0, kDatabase, {}};
++    constexpr std::array destinations{paged::PageRef{1, 1}, paged::PageRef{2, 1}};
++    const paged::PrimaryIndexPageReader unused = [](paged::PageRef, paged::PageKind,
++                                                    std::span<std::byte>) -> Result<void> {
++        return std::unexpected(Error{ErrorCode::io, "empty index must not read"});
++    };
++    const auto plan =
++        take(paged::plan_bigint_primary_insert(base, {}, kBigint, -42, 17, destinations, unused));
++    require(plan.index_root == destinations.front() && plan.images.size() == 1 &&
++                plan.displaced_index.empty(),
++            "an empty index consumes one new leaf");
++    const auto node =
++        take(paged::PrimaryIndexView::open(plan.images.front(), plan.index_root, base.identity, kBigint));
++    require(node.height() == 0 && node.size() == 1 && node.row_id(0) == 17 &&
++                take(paged::decode_primary_key(SqlType::bigint, node.key(0).inline_bytes)) ==
++                    Value{std::int64_t{-42}},
++            "the first private leaf owns the exact signed key and row");
++    rejects(paged::plan_bigint_primary_insert(base, {}, kBigint, -42, 17, {}, unused), ErrorCode::limit,
++            "the first insert requires a reserved destination");
++}
++
++/// Split a full leaf and parent, verifying immutable lookups and signed propagation to a new root.
++void insert_split_root() {
++    constexpr std::size_t leaf_count = paged::kMaxBigintPrimaryIndexLeafEntries;
++    constexpr std::size_t branch_count = paged::kMaxBigintPrimaryIndexBranchEntries;
++    constexpr std::int64_t minimum = -1000;
++    constexpr auto inserted = std::numeric_limits<std::int64_t>::min();
++    constexpr paged::PageRef first_child{1, 7};
++    constexpr paged::PageRef index_root{900, 8};
++    constexpr paged::Anchor base{9, 1000, kDatabase, {1000, 9}};
++    constexpr std::array destinations{paged::PageRef{1001, 10}, paged::PageRef{1002, 10},
++                                      paged::PageRef{1003, 10}, paged::PageRef{1004, 10},
++                                      paged::PageRef{1005, 10}, paged::PageRef{1006, 10}};
++    std::vector<Value> keys;
++    std::vector<paged::PrimaryIndexEntry> entries;
++    keys.reserve(leaf_count);
++    entries.reserve(leaf_count);
++    for (std::size_t ordinal = 0; ordinal < leaf_count; ++ordinal) {
++        keys.emplace_back(minimum + static_cast<std::int64_t>(ordinal));
++        entries.push_back({std::cref(keys.back()), ordinal + 1});
++    }
++    const auto leaf = take(paged::encode_primary_index_leaf(first_child, base.identity, kBigint, entries));
++    std::vector<Value> minima;
++    std::vector<paged::PrimaryIndexChild> children;
++    minima.reserve(branch_count);
++    children.reserve(branch_count);
++    for (std::size_t ordinal = 0; ordinal < branch_count; ++ordinal) {
++        minima.emplace_back(ordinal == 0 ? minimum : static_cast<std::int64_t>(ordinal) * 1000);
++        children.push_back({std::cref(minima.back()), {ordinal + 1, first_child.birth}});
++    }
++    const auto original =
++        take(paged::encode_primary_index_branch(index_root, base.identity, kBigint, 1, children));
++    const paged::PageImage* root_page = &original;
++    std::size_t reads = 0;
++    const paged::PrimaryIndexPageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
++                                                     std::span<std::byte> output) -> Result<void> {
++        require(kind == paged::PageKind::index && output.size() == paged::kPageBytes,
++                "read a full base index image only");
++        ++reads;
++        if (ref == index_root) {
++            std::ranges::copy(*root_page, output.begin());
++        } else if (ref == first_child) {
++            std::ranges::copy(leaf, output.begin());
++        } else {
++            return std::unexpected(Error{ErrorCode::io, "unexpected index child read"});
++        }
++        return {};
++    };
++    const auto plan = take(
++        paged::plan_bigint_primary_insert(base, index_root, kBigint, inserted, 900, destinations, reader));
++    require(reads == 2 && plan.images.size() == 5 && plan.index_root == destinations[4] &&
++                plan.displaced_index == std::vector{first_child, index_root},
++            "full leaf and root split with one read each and five ordered after-images");
++    for (std::size_t index = 0; index < plan.images.size(); ++index) {
++        require(take(paged::decode_page(plan.images[index])).ref == destinations[index],
++                "private images consume the exact reserved prefix");
++    }
++    const auto successor =
++        take(paged::PrimaryIndexView::open(plan.images.back(), plan.index_root, base.identity, kBigint));
++    require(successor.height() == 2 && successor.size() == 2 &&
++                take(paged::decode_primary_key(SqlType::bigint, successor.key(0).inline_bytes)) ==
++                    Value{inserted},
++            "root growth propagates the new signed minimum");
++    const paged::PrimaryIndexPageReader overlay = [&](paged::PageRef ref, paged::PageKind kind,
++                                                      std::span<std::byte> output) -> Result<void> {
++        const auto emitted = std::span(destinations).first(plan.images.size());
++        if (auto match = std::ranges::find(emitted, ref); match != emitted.end()) {
++            const auto index = static_cast<std::size_t>(match - emitted.begin());
++            std::ranges::copy(plan.images[index], output.begin());
++            return {};
++        }
++        return reader(ref, kind, output);
++    };
++    require(!take(paged::lookup_primary_index(index_root, base.identity, kBigint, Value{inserted}, reader)),
++            "the old root still proves absence");
++    require(take(paged::lookup_primary_index(plan.index_root, base.identity, kBigint, Value{inserted},
++                                             overlay)) == 900,
++            "the new root finds the inserted key");
++    require(take(paged::lookup_primary_index(plan.index_root, base.identity, kBigint, keys.back(),
++                                             overlay)) == leaf_count,
++            "the upper half still resolves every retained route boundary");
++    rejects(paged::plan_bigint_primary_insert(base, index_root, kBigint, inserted, 900,
++                                              std::span(destinations).first<4>(), reader),
++            ErrorCode::limit, "a root split needs all five destinations");
++    rejects(paged::plan_bigint_primary_insert(base, index_root, kBigint, minimum, 900, {}, reader),
++            ErrorCode::constraint, "the duplicate key precedes the destination exhaustion");
++    const auto wrong_height =
++        take(paged::encode_primary_index_branch(index_root, base.identity, kBigint, 2, children));
++    root_page = &wrong_height;
++    rejects(paged::plan_bigint_primary_insert(base, index_root, kBigint, inserted, 900, destinations, reader),
++            ErrorCode::corruption, "wrong child level is rejected before planning");
++    const Value stale_minimum{minimum + 1};
++    children.front().minimum = std::cref(stale_minimum);
++    const auto wrong_minimum =
++        take(paged::encode_primary_index_branch(index_root, base.identity, kBigint, 1, children));
++    root_page = &wrong_minimum;
++    rejects(paged::plan_bigint_primary_insert(base, index_root, kBigint, inserted, 900, destinations, reader),
++            ErrorCode::corruption, "wrong inherited lower fence is rejected before planning");
++    children.front().minimum = std::cref(minima.front());
++    children[1].page = first_child;
++    const auto alias =
++        take(paged::encode_primary_index_branch(index_root, base.identity, kBigint, 1, children));
++    root_page = &alias;
++    rejects(paged::plan_bigint_primary_insert(base, index_root, kBigint, inserted, 900, destinations, reader),
++            ErrorCode::corruption, "copied branch edges cannot alias the same child");
++}
++
+ } // namespace
+ 
+ /// Runs typed primary-key comparisons, lookup and malformed page cases.
+@@ -581,6 +711,8 @@
+         capacity_and_node_checks();
+         full_width_text();
+         point_lookup();
++        insert_empty_index();
++        insert_split_root();
+         std::cout << "paged primary index tests passed\n";
+     } catch (const std::exception& error) {
+         std::cerr << "paged primary index tests failed: " << error.what() << '\n';
+diff --git a/tests/paged_row_update_tests.cpp b/tests/paged_row_update_tests.cpp
+--- a/tests/paged_row_update_tests.cpp
++++ b/tests/paged_row_update_tests.cpp
+@@ -3,6 +3,8 @@
+ 
+ #include "storage/paged/catalog_tree.hpp"
+ #include "storage/paged/file.hpp"
++#include "storage/paged/primary_insert.hpp"
++#include "storage/paged/row_append.hpp"
+ #include "storage/paged/row_update.hpp"
+ #include "storage/paged/row_values.hpp"
+ #include "storage/paged/schema.hpp"
+@@ -13,9 +15,11 @@
+ #include <array>
+ #include <filesystem>
+ #include <iostream>
++#include <limits>
+ #include <stdexcept>
+ #include <string>
+ #include <string_view>
++#include <vector>
+ 
+ namespace {
+ 
+@@ -198,12 +202,172 @@
+     }
+ }
+ 
++/// Composes a fresh record, checked directory and index changes, and a single catalog publication.
++void publishes_primary_insert() {
++    const Scratch scratch;
++    const auto path = scratch.directory / "insert.gsdb";
++    auto file = take(paged::File::create(path, kDatabase));
++    const std::array columns{Column{"id", SqlType::bigint, true, false}, Column{"measure", SqlType::real}};
++    const auto schema = take(paged::encode_schema_definition("tracked", columns, 1024));
++    const paged::Anchor empty{1, 4, kDatabase, {4, 1}};
++    const paged::TableDescriptor empty_table{kTable, kSchema, 1, 0, StorageMode::hybrid, {1, 1}, {}, {}, {}};
++    const std::array names{paged::CatalogNameEntry{"tracked", kTable, {2, 1}}};
++    const std::array initial{
++        take(paged::encode_schema_chunk({1, 1}, kDatabase, {kTable, kSchema}, schema.size(), 0, {}, schema)),
++        take(paged::encode_table_descriptor({2, 1}, kDatabase, empty_table)),
++        take(paged::encode_catalog_name_leaf({3, 1}, kDatabase, names)),
++        take(paged::encode_root_set(empty, {1, 4, {3, 1}, {}, {}})),
++    };
++    success(file->commit(empty, initial));
++
++    std::size_t reads = 0;
++    const paged::RowUpdatePageReader read = [&](paged::PageRef ref, paged::PageKind kind,
++                                                std::span<std::byte> bytes) {
++        ++reads;
++        return file->read_page(ref, kind, bytes);
++    };
++    const paged::PrimaryIndexBinding binding{kTable, kSchema, SqlType::bigint};
++    auto insert = [&](const paged::Anchor& base, paged::PageRef catalog, paged::PageRef descriptor_ref,
++                      const paged::TableDescriptor& table, std::int64_t key, double measure) {
++        const auto generation = base.generation + 1;
++        const auto row_id = table.row_id_high_water + 1;
++        std::vector<paged::PageImage> images;
++        auto reserve = [&](std::size_t count) {
++            std::vector<paged::PageRef> refs;
++            refs.reserve(count);
++            for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
++                refs.push_back({base.high_water + images.size() + ordinal + 1, generation});
++            }
++            return refs;
++        };
++        auto append = [&](std::vector<paged::PageImage>& tail) {
++            for (auto& image : tail) {
++                images.push_back(std::move(image));
++            }
++        };
++        const auto row_page = reserve(1).front();
++        const std::array values{Value{key}, Value{measure}};
++        const auto encoded =
++            take(paged::encode_row_values(values, columns, row_page, {}, std::nullopt, 1024));
++        const paged::RowRecordImage record{row_id, generation, encoded.record};
++        images.push_back(
++            take(paged::encode_row_page(row_page, kDatabase, kTable, kSchema, std::span(&record, 1))));
++        const paged::RowDirectoryEntry entry{row_id, generation, paged::RowRecordLocation{row_page, 1}};
++        auto directory = take(paged::plan_row_directory_append(
++            base, table.row_directory, kTable, entry, reserve(paged::kMaxRowDirectoryAppendImages), read));
++        append(directory.images);
++        auto primary =
++            take(paged::plan_bigint_primary_insert(base, table.primary_index, binding, key, row_id,
++                                                   reserve(paged::kMaxPrimaryIndexInsertImages), read));
++        append(primary.images);
++
++        const paged::CatalogNameBinding previous{kTable, descriptor_ref};
++        const auto destinations = reserve(2);
++        const paged::CatalogPrimaryInsert prepared{row_id, directory.directory_root, primary.index_root};
++        const auto before_rejection = reads;
++        rejects(paged::plan_catalog_primary_insert(base, catalog, "tracked", previous,
++                                                   {row_id, prepared.row_directory, prepared.row_directory},
++                                                   destinations, read),
++                ErrorCode::invalid_argument);
++        rejects(paged::plan_catalog_primary_insert(base, catalog, "tracked", previous,
++                                                   {row_id, prepared.row_directory, destinations.front()},
++                                                   destinations, read),
++                ErrorCode::invalid_argument);
++        rejects(paged::plan_catalog_primary_insert(base, catalog, "tracked", previous,
++                                                   {0, prepared.row_directory, prepared.primary_index},
++                                                   destinations, read),
++                ErrorCode::invalid_argument);
++        require(reads == before_rejection, "aliasing successor roots are rejected before catalog reads");
++        rejects(paged::plan_catalog_primary_insert(base, catalog, "tracked", {kTable + 1, descriptor_ref},
++                                                   prepared, destinations, read),
++                ErrorCode::conflict);
++        rejects(paged::plan_catalog_primary_insert(
++                    base, catalog, "tracked", previous,
++                    {row_id + 1, prepared.row_directory, prepared.primary_index}, destinations, read),
++                ErrorCode::conflict);
++        if (table.row_id_high_water != 0) {
++            rejects(paged::plan_catalog_primary_insert(
++                        base, catalog, "tracked", previous,
++                        {table.row_id_high_water, prepared.row_directory, prepared.primary_index},
++                        destinations, read),
++                    ErrorCode::conflict);
++        } else {
++            auto exhausted = table;
++            exhausted.row_id_high_water = std::numeric_limits<std::uint64_t>::max();
++            const auto sealed = take(paged::encode_table_descriptor(descriptor_ref, kDatabase, exhausted));
++            auto read_exhausted = [&](paged::PageRef ref, paged::PageKind kind,
++                                      std::span<std::byte> out) -> Result<void> {
++                if (ref == descriptor_ref && kind == paged::PageKind::catalog) {
++                    std::ranges::copy(sealed, out.begin());
++                    return {};
++                }
++                return read(ref, kind, out);
++            };
++            rejects(paged::plan_catalog_primary_insert(base, catalog, "tracked", previous, prepared,
++                                                       destinations, read_exhausted),
++                    ErrorCode::limit);
++        }
++        auto revised = take(paged::plan_catalog_primary_insert(base, catalog, "tracked", previous, prepared,
++                                                               destinations, read));
++        append(revised.images);
++        const auto root = reserve(1).front();
++        const paged::Anchor target{generation, root.id, kDatabase, root};
++        images.push_back(
++            take(paged::encode_root_set(target, {generation, root.id, revised.catalog, {}, {}})));
++        require(take(file->anchor()) == base, "prepared names, directory and keys are private before commit");
++        success(file->commit(target, images));
++        return destinations.front();
++    };
++
++    const auto first_descriptor = insert(empty, {3, 1}, {2, 1}, empty_table, 27, -6.5);
++    const auto first = take(file->anchor());
++    const auto first_root = take(file->root_set()).catalog;
++    const auto first_table = take(paged::lookup_catalog_table(first, first_root, "tracked", read));
++    require(first_table && first_table->row_id_high_water == 1, "first insert advances the durable RowId");
++    insert(first, first_root, first_descriptor, *first_table, -12, 35.25);
++    file.reset();
++    file = take(paged::File::open(path));
++    const auto latest = take(file->anchor());
++    const auto latest_root = take(file->root_set()).catalog;
++    const auto latest_table = take(paged::lookup_catalog_table(latest, latest_root, "tracked", read));
++    require(latest_table && latest_table->row_id_high_water == 2 &&
++                latest_table->schema == empty_table.schema &&
++                latest_table->requested_layout == StorageMode::hybrid,
++            "reopened descriptor binds both prepared roots, original schema and new high water");
++    require(!take(paged::lookup_primary_index(first_table->primary_index, kDatabase, binding,
++                                              Value{std::int64_t{-12}}, read)),
++            "old snapshot does not contain the new signed key");
++    require(take(paged::lookup_catalog_table(first, first_root, "tracked", read)) == first_table &&
++                take(paged::lookup_catalog_table(empty, {3, 1}, "tracked", read)) == empty_table,
++            "previous named descriptors survive both commits and reopen");
++
++    paged::PageImage scratch_page;
++    auto read_value = [&](std::int64_t key, std::uint64_t expected_id) {
++        const auto row_id = take(
++            paged::lookup_primary_index(latest_table->primary_index, kDatabase, binding, Value{key}, read));
++        require(row_id == expected_id, "primary order is independent of monotone RowIds");
++        const auto location =
++            take(paged::lookup_row_directory(latest_table->row_directory, kDatabase, kTable, *row_id, read));
++        require(location.has_value(), "indexed RowId resolves in the same successor directory");
++        const auto row =
++            take(paged::resolve_row_record(*location, kDatabase, kTable, kSchema, scratch_page, read));
++        const auto page = std::get<paged::RowRecordLocation>(location->location).page;
++        const auto values =
++            take(paged::decode_row_values(row.bytes, columns, page, kTable, *row_id, 1024, {}));
++        require(values.values[0] == Value{key}, "index and record carry the exact same key");
++        return std::get<double>(values.values[1]);
++    };
++    require(read_value(27, 1) == -6.5 && read_value(-12, 2) == 35.25,
++            "both committed rows preserve their exact typed values");
++}
++
+ } // namespace
+ 
+ /// Runs atomic composition and reopen of copied row and catalog paths.
+ int main() {
+     try {
+         publishes_two_level_update();
++        publishes_primary_insert();
+         std::cout << "paged row update tests passed\n";
+     } catch (const std::exception& error) {
+         std::cerr << "paged row update tests failed: " << error.what() << '\n';
+diff --git a/tests/paged_rows_tests.cpp b/tests/paged_rows_tests.cpp
+--- a/tests/paged_rows_tests.cpp
++++ b/tests/paged_rows_tests.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: 2026 GlifiStore contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
++#include "storage/paged/row_append.hpp"
+ #include "storage/paged/rows.hpp"
+ 
+ #include <algorithm>
+@@ -250,6 +251,168 @@
+             "incorrect child minimum rejects during traversal");
+ }
+ 
++/// Verify an empty append performs no reads and non-full appends copy only the right edge.
++void directory_append() {
++    constexpr paged::Anchor base{7, 83, kIdentity, {82, 7}};
++    constexpr paged::RowDirectoryEntry added{71, 8, paged::RowRecordLocation{{84, 8}, 1}};
++    constexpr std::array<paged::PageRef, 3> destinations{{{85, 8}, {86, 8}, {87, 8}}};
++    const auto empty = take(paged::plan_row_directory_append(base, {}, kTable, added, destinations, {}));
++    require(empty.directory_root == destinations[0] && empty.images.size() == 1 &&
++                empty.displaced_directory.empty() &&
++                take(paged::RowDirectoryView::open(empty.images[0], destinations[0], kIdentity, kTable))
++                        .find(71) == added,
++            "an empty append uses one prefix address and no reader");
++
++    constexpr std::array old_right{paged::RowDirectoryEntry{50, 6, paged::RowTombstone{}}};
++    auto right = take(paged::encode_row_directory_leaf(kRight, kIdentity, kTable, old_right));
++    const auto branch = take(paged::encode_row_directory_branch(kRoot, kIdentity, kTable, 1, kChildren));
++    std::size_t reads = 0;
++    const paged::RowUpdatePageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
++                                                  std::span<std::byte> output) -> Result<void> {
++        ++reads;
++        if (kind == paged::PageKind::row_directory && (ref == kRoot || ref == kRight)) {
++            std::ranges::copy(ref == kRoot ? branch : right, output.begin());
++            return {};
++        }
++        return std::unexpected(Error{ErrorCode::io, "unexpected directory append read"});
++    };
++    auto other = destinations;
++    other[0] = {84, 8};
++    rejects(paged::plan_row_directory_append(base, kRoot, kTable, added, other, reader),
++            ErrorCode::invalid_argument, "destination cannot alias the supplied row page");
++    require(reads == 0, "bad destinations reject before touching the directory");
++    const auto plan =
++        take(paged::plan_row_directory_append(base, kRoot, kTable, added, destinations, reader));
++    require(reads == 2 && plan.images.size() == 2 && plan.directory_root == destinations[1] &&
++                plan.displaced_directory == std::vector<paged::PageRef>{kRoot, kRight},
++            "non-full append reads each page once and reports just its displaced path");
++    const auto leaf = take(paged::RowDirectoryView::open(plan.images[0], destinations[0], kIdentity, kTable));
++    const auto parent =
++        take(paged::RowDirectoryView::open(plan.images[1], destinations[1], kIdentity, kTable));
++    require(leaf.find(50) == old_right.front() && leaf.find(71) == added && parent.child(0) == kChildren[0] &&
++                parent.child(1) == paged::RowDirectoryChild{50, destinations[0]},
++            "copied path preserves the old tombstone and the untouched child");
++    auto backdated = added;
++    backdated.row_id = 50;
++    rejects(paged::plan_row_directory_append(base, kRoot, kTable, backdated, destinations, reader),
++            ErrorCode::conflict, "a tombstoned terminal RowId cannot be appended again");
++    rejects(paged::plan_row_directory_append(base, kRoot, kTable, added, std::span(destinations).first(1),
++                                             reader),
++            ErrorCode::limit, "a partial destination prefix cannot describe a complete path");
++    right = take(paged::encode_row_directory_leaf(
++        kRight, kIdentity, kTable, std::array{paged::RowDirectoryEntry{51, 6, paged::RowTombstone{}}}));
++    rejects(paged::plan_row_directory_append(base, kRoot, kTable, added, destinations, reader),
++            ErrorCode::corruption, "an admitted leaf with a wrong inherited minimum rejects");
++    rejects(paged::plan_row_directory_append(base, kLeft, kTable, added, destinations, reader), ErrorCode::io,
++            "reader failure keeps its checked code");
++}
++
++/// Grow the root by splitting a full branch while sharing the unchanged full leaf.
++void directory_append_split() {
++    constexpr paged::Anchor base{7, 902, kIdentity, {902, 7}};
++    constexpr paged::PageRef directory{900, 7};
++    constexpr paged::PageRef old_leaf{901, 7};
++    constexpr paged::PageRef record{850, 7};
++    constexpr std::array<paged::PageRef, 5> destinations{{{904, 8}, {905, 8}, {906, 8}, {907, 8}, {908, 8}}};
++    std::vector<paged::RowDirectoryChild> children(paged::kMaxRowDirectoryBranchEntries);
++    for (std::size_t index = 0; index < children.size(); ++index) {
++        children[index] = {static_cast<std::uint64_t>(10 + index),
++                           {static_cast<std::uint64_t>(index + 1), 7}};
++    }
++    children.back().page = old_leaf;
++    std::vector<paged::RowDirectoryEntry> entries(paged::kMaxRowDirectoryLeafEntries);
++    for (std::size_t index = 0; index < entries.size(); ++index) {
++        entries[index] = {children.back().minimum + index, 7, paged::RowRecordLocation{record, 1}};
++    }
++    const auto branch = take(paged::encode_row_directory_branch(directory, kIdentity, kTable, 1, children));
++    const auto leaf = take(paged::encode_row_directory_leaf(old_leaf, kIdentity, kTable, entries));
++    const paged::RowDirectoryEntry added{entries.back().row_id + 1, 8, paged::RowRecordLocation{{903, 8}, 1}};
++    std::size_t reads = 0;
++    const paged::RowUpdatePageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
++                                                  std::span<std::byte> output) -> Result<void> {
++        ++reads;
++        if (kind == paged::PageKind::row_directory && (ref == directory || ref == old_leaf)) {
++            std::ranges::copy(ref == directory ? branch : leaf, output.begin());
++            return {};
++        }
++        return std::unexpected(Error{ErrorCode::io, "append split read outside the right edge"});
++    };
++    const auto plan =
++        take(paged::plan_row_directory_append(base, directory, kTable, added, destinations, reader));
++    require(reads == 2 && plan.images.size() == 4 && plan.directory_root == destinations[3] &&
++                plan.displaced_directory == std::vector<paged::PageRef>{directory},
++            "unchanged full leaf stays shared when the parent overflows and root grows");
++    const auto singleton =
++        take(paged::RowDirectoryView::open(plan.images[0], destinations[0], kIdentity, kTable));
++    const auto left = take(paged::RowDirectoryView::open(plan.images[1], destinations[1], kIdentity, kTable));
++    const auto right =
++        take(paged::RowDirectoryView::open(plan.images[2], destinations[2], kIdentity, kTable));
++    const auto grown =
++        take(paged::RowDirectoryView::open(plan.images[3], destinations[3], kIdentity, kTable));
++    require(singleton.find(added.row_id) == added && left.size() == children.size() - 1 &&
++                left.child(left.size() - 1) == children[children.size() - 2] && right.size() == 2 &&
++                right.child(0) == children.back() &&
++                right.child(1) == paged::RowDirectoryChild{added.row_id, destinations[0]} &&
++                grown.height() == 2 && grown.child(0) == paged::RowDirectoryChild{10, destinations[1]} &&
++                grown.child(1) == paged::RowDirectoryChild{children.back().minimum, destinations[2]},
++            "split outputs preserve the exact sibling fences and add a single newly visible RowId");
++}
++
++/// Check the maximum branch depth with one generated page per visited spine address.
++void directory_append_height_limit() {
++    constexpr paged::Anchor base{7, 40001, kIdentity, {40001, 7}};
++    constexpr paged::PageRef directory{39000, 7};
++    constexpr auto height = static_cast<std::size_t>(paged::kMaxRowDirectoryHeight);
++    constexpr auto fanout = paged::kMaxRowDirectoryBranchEntries;
++    constexpr auto leaf_count = paged::kMaxRowDirectoryLeafEntries;
++    std::array<paged::PageRef, paged::kMaxRowDirectoryAppendImages> destinations;
++    for (std::size_t index = 0; index < destinations.size(); ++index) {
++        destinations[index] = {base.high_water + index + 2, 8};
++    }
++    bool full_root = true;
++    std::size_t reads = 0;
++    const paged::RowUpdatePageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
++                                                  std::span<std::byte> output) -> Result<void> {
++        const auto depth = reads++;
++        require(depth <= height && kind == paged::PageKind::row_directory &&
++                    ref == paged::PageRef{directory.id + depth, 7},
++                "the bounded planner reads only the rightmost spine in order");
++        const auto minimum = 1 + depth * (fanout - 1) - static_cast<std::size_t>(depth > 0 && !full_root);
++        if (depth == height) {
++            std::array<paged::RowDirectoryEntry, leaf_count> entries;
++            for (std::size_t index = 0; index < entries.size(); ++index) {
++                entries[index] = {minimum + index, 7, paged::RowTombstone{}};
++            }
++            std::ranges::copy(take(paged::encode_row_directory_leaf(ref, kIdentity, kTable, entries)),
++                              output.begin());
++        } else {
++            std::array<paged::RowDirectoryChild, fanout> children;
++            const auto used = fanout - static_cast<std::size_t>(depth == 0 && !full_root);
++            for (std::size_t index = 0; index < used; ++index) {
++                children[index] = {minimum + index, {1 + depth * fanout + index, 7}};
++            }
++            children[used - 1].page = {ref.id + 1, 7};
++            const auto branch = take(paged::encode_row_directory_branch(
++                ref, kIdentity, kTable, static_cast<std::uint8_t>(height - depth),
++                std::span(children).first(used)));
++            std::ranges::copy(branch, output.begin());
++        }
++        return {};
++    };
++    constexpr paged::RowDirectoryEntry added{1 + height * (fanout - 1) + leaf_count, 8,
++                                             paged::RowRecordLocation{{base.high_water + 1, 8}, 1}};
++    rejects(paged::plan_row_directory_append(base, directory, kTable, added, destinations, reader),
++            ErrorCode::limit, "a split above the maximum height is rejected");
++    require(reads == height + 1, "maximum-height rejection visits just the checked spine");
++    full_root = false;
++    reads = 0;
++    const auto plan =
++        take(paged::plan_row_directory_append(base, directory, kTable, added, destinations, reader));
++    require(reads == height + 1 && plan.images.size() == destinations.size() &&
++                plan.directory_root == destinations.back() && plan.displaced_directory.size() == height,
++            "the maximum successful append uses exactly the bounded image count");
++}
++
+ } // namespace
+ 
+ /// Runs row-directory routing, version checks and slot decoding cases.
+@@ -258,6 +421,9 @@
+         row_pages();
+         directory_pages();
+         lookup_and_resolution();
++        directory_append();
++        directory_append_split();
++        directory_append_height_limit();
+         std::cout << "paged row page and directory checks passed\n";
+         return 0;
+     } catch (const std::exception& error) {
+diff --git a/tests/parallel_tests.cpp b/tests/parallel_tests.cpp
+--- a/tests/parallel_tests.cpp
++++ b/tests/parallel_tests.cpp
+@@ -4,6 +4,7 @@
+ #include "allocation_failure.hpp"
+ #include "glifistore/concurrency/parallel_executor.hpp"
+ #include "glifistore/database.hpp"
++#include "glifistore/storage/snapshot_file.hpp"
+ #include "scratch_directory.hpp"
+ 
+ #include <algorithm>
+@@ -494,6 +495,50 @@
+     }
+ }
+ 
++/// A durable consolidation uses an exact output allocation and preserves row ownership.
++void durable_consolidation_exact_extent() {
++    using glifistore::Database;
++    using glifistore::storage::SnapshotFile;
++    const glifistore::DatabaseOptions options{.max_workers = 1};
++    const glifistore::test::ScratchDirectory scratch;
++    const auto path = scratch.path() / "consolidation-extent.gsdb";
++    constexpr std::string_view select = "SELECT id, label FROM samples ORDER BY id";
++    {
++        const auto database = take(Database::open(path, options));
++        take(database.execute("CREATE TABLE samples (id BIGINT PRIMARY KEY, label TEXT) STORAGE HYBRID"));
++        take(database.execute("INSERT INTO samples VALUES (1, NULL), (2, 'base row')"));
++        success(database.consolidate());
++        auto delta = take(database.begin_transaction());
++        const std::string label(2048, 'x');
++        for (std::int64_t id = 3; id <= 51; ++id) {
++            take(delta.execute("INSERT INTO samples VALUES (?, ?)", id,
++                               std::string_view{label}.substr(static_cast<std::size_t>(id % 3))));
++        }
++        success(delta.commit());
++    }
++    const auto before = take(take(SnapshotFile::open(path))->layout());
++    require(before.payload_bytes > 64 * 1024, "fixture admits the direct indexed encoder");
++    glifistore::QueryResult expected;
++    {
++        const auto database = take(Database::open(path, options));
++        auto pinned = take(database.begin_transaction());
++        expected = take(pinned.query(select));
++        const auto consolidated = [&] {
++            const glifistore::test::AllocationFailure bounded{
++                glifistore::test::AllocationLimits{.maximum_bytes = before.payload_bytes}};
++            return database.consolidate();
++        }();
++        require(consolidated.has_value(), "consolidation fits one exact-size encoded allocation");
++        require_same_rows(expected, take(database.query(select)));
++        require_same_rows(expected, take(pinned.query(select)));
++    }
++    const auto after = take(take(SnapshotFile::open(path))->layout());
++    require(after.generation == before.generation + 1 && after.payload_bytes == before.payload_bytes,
++            "consolidation advances the generation and preserves the exact payload extent");
++    const auto reopened = take(Database::open(path, options));
++    require_same_rows(expected, take(reopened.query(select)));
++}
++
+ /// Checks that catalog-wide consolidation admits success or a losing generation conflict.
+ void catalog_wide_consolidation() {
+     using glifistore::Database;
+@@ -783,6 +828,7 @@
+         exceptions_quiesce_and_executor_reuses();
+         checked_executor_diagnostics();
+         consolidation_allocation_cuts();
++        durable_consolidation_exact_extent();
+         catalog_wide_consolidation();
+         row_range_consolidation();
+         default_range_consolidation();
+diff --git a/tests/storage_tests.cpp b/tests/storage_tests.cpp
+--- a/tests/storage_tests.cpp
++++ b/tests/storage_tests.cpp
+@@ -13,6 +13,7 @@
+ #include <fstream>
+ #include <iostream>
+ #include <limits>
++#include <memory>
+ #include <span>
+ #include <stdexcept>
+ #include <string>
+@@ -30,6 +31,7 @@
+ constexpr std::uint64_t kPageBytes = 16384;
+ constexpr std::size_t kWalHeaderBytes = 128;
+ constexpr std::size_t kFrameBytes = 16400;
++constexpr std::size_t kMaximumPayloadBytes = 320 * 1024 * 1024;
+ 
+ /// Raises the test diagnostic when the checked invariant fails.
+ void require(bool condition, std::string_view message) {
+@@ -431,9 +433,16 @@
+             "preexisting empty file is not initialized");
+     std::filesystem::remove(path);
+     auto database = take(SnapshotFile::open(path));
+-    std::vector<std::byte> oversized(64 * 1024 * 1024 + 1);
+-    const auto rejected = database->commit(oversized, 1);
+-    require(!rejected && rejected.error().code == ErrorCode::limit, "oversized payload rejected before I/O");
++    const auto baseline = read_file(path);
++    {
++        // The rejected size must be checked before accessing any payload byte.
++        const auto oversized = std::make_unique_for_overwrite<std::byte[]>(kMaximumPayloadBytes + 1);
++        const auto rejected = database->commit(std::span(oversized.get(), kMaximumPayloadBytes + 1), 2);
++        require(!rejected && rejected.error().code == ErrorCode::limit,
++                "oversized payload is rejected before checking generation or starting I/O");
++    }
++    require(read_file(path) == baseline && std::filesystem::file_size(wal_path(path)) == 0,
++            "payload rejection preserves the main file and WAL");
+     success(database->commit(bytes("x"), 1));
+     database.reset();
+     std::filesystem::resize_file(path, 2 * kPageBytes);
+@@ -470,14 +479,13 @@
+     }
+     const auto baseline = read_file(path);
+     constexpr std::uint64_t maximum_file = 1024 * 1024 * 1024;
+-    constexpr std::uint64_t maximum_payload = 64 * 1024 * 1024;
+     const std::array<std::pair<std::uint64_t, std::uint64_t>, 9> invalid_extents{
+         {{0, 15},
+          {2 * kPageBytes - 1, 15},
+          {2 * kPageBytes + 1, 15},
+          {maximum_file + kPageBytes, 15},
+          {std::numeric_limits<std::uint64_t>::max() - (kPageBytes - 1), 15},
+-         {2 * kPageBytes, maximum_payload + 1},
++         {2 * kPageBytes, kMaximumPayloadBytes + 1},
+          {maximum_file, 1},
+          {2 * kPageBytes, std::numeric_limits<std::uint64_t>::max()},
+          {3 * kPageBytes, 15}}};
+@@ -497,6 +505,58 @@
+         require(read_file(path) == malformed && std::filesystem::file_size(wal_path(path)) == 0,
+                 "rejected extent preserves main evidence and the empty WAL");
+     }
++}
++
++/// Checks the highest admitted WAL extent before reading frames or allocating a target.
++void checksum_valid_wal_extent_boundaries(const Scratch& scratch) {
++    const auto path = scratch.path("wal-extent-boundaries");
++    const auto sidecar = wal_path(path);
++    const auto payload = bytes("committed base");
++    {
++        auto file = take(SnapshotFile::open(path));
++        success(file->commit(payload, 1));
++    }
++    const auto baseline = read_file(path);
++    constexpr auto maximum_pages = kMaximumPayloadBytes / kPageBytes;
++    constexpr auto maximum_wal_bytes = kWalHeaderBytes + maximum_pages * kFrameBytes + 32;
++    auto wal = make_wal(baseline, 2, bytes("pending target"));
++    store(wal, 40, kMaximumPayloadBytes);
++    store(wal, 56, maximum_pages);
++    reseal_wal(wal);
++    write_file(sidecar, std::span{wal}.first(kWalHeaderBytes));
++    std::filesystem::resize_file(sidecar, maximum_wal_bytes - 1);
++    {
++        auto file = take(SnapshotFile::open(path));
++        const auto recovered = take(file->read());
++        require(recovered.generation == 1 && recovered.payload == payload,
++                "the maximum-sized descriptor with an incomplete WAL retains the base");
++    }
++    require(read_file(path) == baseline && std::filesystem::file_size(sidecar) == 0,
++            "the admitted incomplete WAL retires without changing the main file");
++
++    constexpr std::array invalid_fields{std::pair<std::size_t, std::uint64_t>{40, kMaximumPayloadBytes + 1},
++                                        std::pair<std::size_t, std::uint64_t>{56, maximum_pages + 1}};
++    for (const auto& [offset, oversized] : invalid_fields) {
++        auto malformed = wal;
++        store(malformed, offset, oversized);
++        reseal_wal(malformed);
++        malformed.resize(kWalHeaderBytes);
++        write_file(sidecar, malformed);
++        const auto opened = SnapshotFile::open(path);
++        require(!opened && opened.error().code == ErrorCode::corruption,
++                "a checksummed WAL header beyond the payload or frame bound is rejected");
++        require(read_file(path) == baseline && read_file(sidecar) == malformed,
++                "the rejected WAL descriptor preserves both files");
++    }
++
++    write_file(sidecar, std::span{wal}.first(kWalHeaderBytes));
++    std::filesystem::resize_file(sidecar, maximum_wal_bytes + 1);
++    const auto opened = SnapshotFile::open(path);
++    require(!opened && opened.error().code == ErrorCode::corruption &&
++                opened.error().message == "WAL exceeds the page format limit",
++            "a WAL one byte above its physical bound is rejected before reading the header");
++    require(read_file(path) == baseline && std::filesystem::file_size(sidecar) == maximum_wal_bytes + 1,
++            "the oversized WAL is preserved");
+ }
+ 
+ /// Checks new all-zero logical page never inherits stale retained tail bytes.
+@@ -988,6 +1048,7 @@
+         malformed_main_files_and_limits(scratch);
+         generation_overflow_is_rejected(scratch);
+         checksum_valid_extent_boundaries(scratch);
++        checksum_valid_wal_extent_boundaries(scratch);
+         incremental_pages_and_retained_tail(scratch);
+         owned_commit_preserves_input_and_canonical_padding(scratch);
+         fixed_commit_matches_full_payload(scratch);

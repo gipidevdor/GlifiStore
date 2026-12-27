@@ -1,0 +1,26 @@
+{
+  "binaries": {
+    "prior": {
+      "path": "/private/var/tmp/glifistore-deferred.WPEkmf/mixed-probe/prior-probe",
+      "sha256": "4dcc3982996be2b953545795f5db6f167b2fc940df3d85c7f76638430192b162",
+      "arch": "arm64"
+    },
+    "candidate": {
+      "path": "/private/var/tmp/glifistore-deferred.WPEkmf/mixed-probe/candidate-probe",
+      "sha256": "b6b4be1cb8e85f4de5ee8b269babe09ce2585156a89094fcf8760cef71ca7f70",
+      "arch": "arm64"
+    }
+  },
+  "profiles": [
+    7199,
+    10000,
+    100000,
+    1000000
+  ],
+  "repeats": 3,
+  "width": 8,
+  "appended_rows": 32,
+  "workers": 4,
+  "probe_sha256": "dc2b3ca5272237fea874f90072fcf9f10c3c9e23584e512971d5af6439dc9cc3",
+  "runner_sha256": "619cc173bc5f77389c31aabc90924ad8544b58ab3aad2eed171e51e9a4027ffc"
+}

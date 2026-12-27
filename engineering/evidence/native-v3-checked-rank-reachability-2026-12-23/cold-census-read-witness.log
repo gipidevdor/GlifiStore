@@ -1,0 +1,2 @@
+ordered-census: index pages 4, ordinary requested reads 4100, measured requested reads 4, cold SQL requested reads 6
+reverse-census: index pages 4, ordinary requested reads 4100, measured requested reads 8, cold SQL requested reads 10

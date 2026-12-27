@@ -1,0 +1,76 @@
+Apple Clang 21.0.0, C++23, native Darwin backend da70e11.
+Selected snapshot file compiled with -O0 -fprofile-instr-generate -fcoverage-mapping and the private pread hook.
+Probe ran four ordered fault cases followed by a successful reopen.
+Excerpt from llvm-cov show --show-branches=count for selected snapshot_file.cpp.
+  |  Branch (442:39): [True: 7, False: 1]
+  ------------------
+  443|      7|            const auto count = static_cast<std::size_t>(
+  444|      7|                std::min<std::uint64_t>(kReplayFramesPerRead, transaction.frame_count - index));
+  445|      7|            const auto batch = std::span{frame_storage}.first(count * kFrameBytes);
+  446|      7|            const auto offset = kWalHeaderBytes + index * kFrameBytes;
+  447|      7|            auto batch_read = wal.read(offset, batch);
+  448|      7|            if (!batch_read && count == 1) {
+  ------------------
+  |  Branch (448:17): [True: 4, False: 3]
+  |  Branch (448:32): [True: 1, False: 3]
+  ------------------
+  449|      1|                return batch_read;
+  450|      1|            }
+  451|     21|            for (std::size_t position = 0; position < batch.size(); position += kFrameBytes) {
+  ------------------
+  |  Branch (451:44): [True: 17, False: 4]
+  ------------------
+  452|     17|                const auto frame = batch.subspan(position).first<kFrameBytes>();
+  453|       |                // Preserve sequential error precedence when the bulk transfer cannot complete.
+  454|     17|                if (!batch_read) {
+  ------------------
+  |  Branch (454:21): [True: 8, False: 9]
+  ------------------
+  455|      8|                    if (auto read = wal.read(offset + position, frame); !read) {
+  ------------------
+  |  Branch (455:73): [True: 1, False: 7]
+  ------------------
+  456|      1|                        return read;
+  457|      1|                    }
+  458|      8|                }
+  459|     16|                const auto page = core::read_le<std::uint64_t>(frame.first<8>());
+  460|     16|                if (page >= target_pages || (!pages.empty() && page <= pages.back()) ||
+  ------------------
+  |  Branch (460:21): [True: 0, False: 16]
+  |  Branch (460:21): [True: 1, False: 15]
+  |  Branch (460:46): [True: 11, False: 5]
+  |  Branch (460:64): [True: 0, False: 11]
+  ------------------
+  461|     16|                    core::read_le<std::uint32_t>(frame.subspan<12, 4>()) != 0 || !checksum_valid(frame, 8)) {
+  ------------------
+  |  Branch (461:21): [True: 0, False: 16]
+  |  Branch (461:82): [True: 1, False: 15]
+  ------------------
+  462|      1|                    return std::unexpected(
+  463|      1|                        error(ErrorCode::corruption, "invalid or unordered WAL page frame"));
+  464|      1|                }
+  465|     15|                const auto payload_offset = static_cast<std::size_t>(page * kPageBytes);
+  466|     15|                const auto length =
+  467|     15|                    std::min(static_cast<std::size_t>(kPageBytes), candidate.payload.size() - payload_offset);
+  468|     15|                const auto image = frame.subspan<kFrameHeaderBytes>();
+  469|     15|                if (!padding_is_zero(image.subspan(length))) {
+  ------------------
+  |  Branch (469:21): [True: 0, False: 15]
+  ------------------
+  470|      0|                    return std::unexpected(error(ErrorCode::corruption, "WAL page padding is nonzero"));
+  471|      0|                }
+  472|     15|                std::copy_n(image.begin(), length,
+  473|     15|                            candidate.payload.begin() + static_cast<std::ptrdiff_t>(payload_offset));
+  474|     15|                pages.push_back(page);
+  475|     15|            }
+  476|      4|            if (!batch_read) {
+  ------------------
+  |  Branch (476:17): [True: 1, False: 3]
+  ------------------
+  477|      1|                return batch_read;
+  478|      1|            }
+  479|      3|            index += count;
+  480|      3|        }
+  481|      1|        const auto main_bytes = main.size();
+  482|      1|        if (!main_bytes) {
+  ------------------

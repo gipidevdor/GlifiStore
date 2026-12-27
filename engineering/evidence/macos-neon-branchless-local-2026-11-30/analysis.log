@@ -1,0 +1,72 @@
+cli/main.cpp: 0
+src/catalog/catalog_codec.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp.
+src/catalog/paged_catalog.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_catalog.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_catalog.cpp.
+src/catalog/paged_row_replacements.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_row_replacements.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_row_replacements.cpp.
+src/catalog/paged_rows.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_rows.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_rows.cpp.
+src/concurrency/parallel_executor.cpp: 0
+src/core/database.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/core/database.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/core/database.cpp.
+src/execution/executor.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/execution/executor.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/execution/executor.cpp.
+src/lexer/lexer.cpp: 0
+src/memory/arena.cpp: 0
+src/parser/parser.cpp: 0
+src/platform/byte_delta_selection.cpp: 0
+src/platform/metal_bigint_count.mm: 0
+src/platform/metal_bigint_filter.mm: 0
+src/platform/metal_bigint_order.mm: 0
+src/platform/snapshot_checksum.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/platform/snapshot_checksum.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/platform/snapshot_checksum.cpp.
+src/platform/sql_quote_scan.cpp: 0
+src/storage/buffer/buffer_pool.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/buffer/buffer_pool.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/buffer/buffer_pool.cpp.
+src/storage/column/bigint_column_block.cpp: 0
+src/storage/index/branch_page.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/index/branch_page.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/index/branch_page.cpp.
+src/storage/index/leaf_page.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/index/leaf_page.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/index/leaf_page.cpp.
+src/storage/index/tree_insert.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/index/tree_insert.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/index/tree_insert.cpp.
+src/storage/index/tree_lookup.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/index/tree_lookup.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/index/tree_lookup.cpp.
+src/storage/pager/page_file.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/pager/page_file.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/pager/page_file.cpp.
+src/storage/record/row_record_page.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/record/row_record_page.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/record/row_record_page.cpp.
+src/storage/snapshot_file.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/snapshot_file.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/snapshot_file.cpp.
+src/storage/v3/file.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/v3/file.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/v3/file.cpp.
+src/storage/v3/replay.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/v3/replay.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/v3/replay.cpp.
+src/storage/v3/wire.cpp: 0
+[1/1] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/v3/wire.cpp.
+[1/1] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/v3/wire.cpp.
+src/types/scalars.cpp: 0
+tools/assurance/main.cpp: 0
+tools/cpp23_policy/main.cpp: 0
+tools/grammar_compiler/main.cpp: 0
+tools/sql_grammar_audit/main.cpp: 0
+tools/sqllogictest/main.cpp: 0
+35 owned translation units, 0 failures

@@ -1,0 +1,45 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph runtime {
+    graph [bgcolor="#f8fafc", pad=0.24, nodesep=0.38, ranksep=0.52,
+           ordering=out, outputorder=edgesfirst];
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12,
+          fontcolor="#0f172a", color="#1d4ed8", fillcolor="#eff6ff",
+          penwidth=1.3, margin="0.16,0.11"];
+    edge [fontname="Helvetica", fontsize=10, fontcolor="#334155",
+          color="#64748b", arrowsize=0.72];
+
+    caller [label="Application or CLI\nDatabase call or explicit transaction"];
+    syntax [label="Owning SQL syntax\nParse or use exact cache hit"];
+    visible [label="Visible SQL view\nPinned catalog or V3 epoch + private writes",
+             color="#0f766e", fillcolor="#f0fdfa"];
+    current [label="Current published generation\nMemory catalog or checked V3 epoch",
+             color="#0f766e", fillcolor="#f0fdfa", group="writer"];
+    execute [label="Bind and evaluate\nBorrow memory rows or reach checked file pages"];
+    batch [label="Admitted synchronous batch\nDisjoint tasks join before return",
+           color="#0f766e", fillcolor="#f0fdfa"];
+    result [label="Completed statement result\nOwned rows, page reader or mutation count",
+            color="#0f766e", fillcolor="#f0fdfa"];
+    candidate [label="Private write candidate\nMemory catalog or V3 overlay and staged pages",
+               color="#a16207", fillcolor="#fffbeb", group="writer"];
+    commit [label="Serialized write commit\nCheck dependencies and prepare publication\nFile mode: admit V3 transfer, reacquire gate to publish",
+            color="#a16207", fillcolor="#fffbeb", group="writer"];
+
+    caller -> syntax [label=" SQL bytes"];
+    caller -> visible [label=" acquire or reuse view"];
+    current -> visible [label=" shared pin", color="#0f766e"];
+    syntax -> execute;
+    visible -> execute [label=" borrow"];
+    execute -> batch [label=" if eligible"];
+    execute -> result [label=" SELECT completes"];
+    execute -> candidate [label=" stage successful write"];
+    candidate -> result [label=" explicit statement"];
+    candidate -> commit [label=" explicit or implicit commit"];
+    commit -> result [label=" implicit commit succeeds", constraint=false];
+    commit:e -> current:e [label=" next generation", style=dashed,
+                           color="#0f766e", constraint=false];
+
+    { rank=same; syntax; visible; current; }
+    { rank=same; batch; result; candidate; }
+}

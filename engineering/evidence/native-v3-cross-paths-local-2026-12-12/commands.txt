@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# From the checkout matching SOURCE_SHA256SUMS on native macOS.
+set -eu
+root=$PWD
+evidence="$root/engineering/evidence/native-v3-cross-paths-local-2026-12-12"
+prior_revision=89f8ddea58384963805b9d1832d886095faa1375
+reference_prefix=/opt/homebrew/opt/sqlite
+export CLANG_FORMAT="$root/.tools/venv/bin/clang-format"
+stage=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-cross-paths.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+
+mkdir "$stage/prior" "$stage/results"
+git archive "$prior_revision" | tar -xf - -C "$stage/prior"
+(cd "$stage/prior" && shasum -a 256 -c "$evidence/PRIOR_SOURCE_SHA256SUMS")
+shasum -a 256 -c "$evidence/SOURCE_SHA256SUMS"
+
+configure_release() {
+  cmake -S "$1" -B "$2" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+    -DSQLite3_INCLUDE_DIR="$reference_prefix/include" -DSQLite3_LIBRARY="$reference_prefix/lib/libsqlite3.dylib"
+  cmake --build "$2" --parallel 5 --target glifistore_reference_scale glifistore_sqlite_comparison
+}
+configure_release "$stage/prior" "$stage/prior-build"
+configure_release "$root" "$root/build"
+python3 "$evidence/serial_control.py" "$stage/prior-build" "$stage/prior-serial"
+python3 "$evidence/serial_control.py" "$root/build" "$stage/revised-serial"
+
+# Run the timed processes serially outside verification profiles.
+sh "$evidence/join/run.sh" "$root" "$stage/prior" "$stage/prior-build" "$stage/join"
+sh "$evidence/diagnostic/run.sh" "$stage/prior" "$stage/prior-build" \
+  "$stage/join/candidate-executor.o" "$stage/diagnostic"
+python3 "$evidence/diagnostic/inspect_codegen.py" \
+  "$stage/diagnostic/prior-executable" "$stage/diagnostic/revised-executable"
+python3 "$evidence/measure.py" \
+  --prior "$stage/prior-build/glifistore_reference_scale" --revised "$root/build/glifistore_reference_scale" \
+  --prior-point "$stage/prior-build/glifistore_sqlite_comparison" --revised-point "$root/build/glifistore_sqlite_comparison" \
+  --prior-serial "$stage/prior-serial/glifistore_scale_serial" --revised-serial "$stage/revised-serial/glifistore_scale_serial" \
+  --prior-revision "$prior_revision" --scratch "$stage" --output "$stage/results"
+sh "$evidence/writer/run.sh" "$root" "$stage/prior" "$stage/prior-build" "$root/build" "$stage"
+
+xcrun clang++ -O3 -DNDEBUG -std=c++23 -arch arm64 -Rpass=loop-vectorize \
+  -I "$stage/prior/src" -I "$stage/prior/include" -c "$root/src/core/database.cpp" -o "$stage/inspect.o"
+
+# The historical contract stops on the changed pinned RSS input.
+python3 engineering/qualify_native_performance.py --prior-build "$stage/prior-build" \
+  --candidate-build "$root/build" --candidate-revision "$prior_revision" \
+  --output "$stage/protected" || test "$?" -eq 2
+
+cmake --build "$root/build" --parallel 6
+ctest --test-dir "$root/build" -j 3 --output-on-failure --no-tests=error
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake -P scripts/check-documentation.cmake
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze

@@ -1,0 +1,33 @@
+Use native Apple Clang with a private temporary directory follow_scratch and
+the absolute evidence directory follow_evidence. Run from the repository root.
+
+Metal ordering
+
+c++ -std=c++23 -O3 -DNDEBUG -fobjc-arc -Iinclude -Isrc \
+    "$follow_evidence/metal-ordered-probe.cpp" src/platform/metal_bigint_order.mm \
+    -framework Metal -framework Foundation -o "$follow_scratch/metal-order"
+for sample in 1 2 3 4; do
+    order=gpu-first
+    if [ $((sample % 2)) -eq 0 ]; then order=automatic-first; fi
+    "$follow_scratch/metal-order" "$order" > "$follow_scratch/metal-$sample.csv"
+done
+
+Each process scores six alternating pairs per shape after one warm-up pair.
+All sorts compare with a stable signed-value reference.
+
+Sparse v2 reopen
+
+mkdir -p "$follow_scratch/reference/src/storage" "$follow_scratch/fixture"
+cp src/storage/snapshot_file.cpp "$follow_scratch/reference/src/storage/"
+(cd "$follow_scratch/reference" && git apply --unidiff-zero "$follow_evidence/v2-reference.patch")
+for route in before after; do
+    source=src/storage/snapshot_file.cpp
+    if [ "$route" = before ]; then source="$follow_scratch/reference/$source"; fi
+    c++ -std=c++23 -O3 -DNDEBUG -DGLIFISTORE_VFS_FAULT_TESTING=1 -Iinclude -Isrc \
+        "$follow_evidence/v2-reopen-probe.cpp" "$source" src/platform/snapshot_checksum.cpp \
+        -o "$follow_scratch/v2-$route"
+done
+
+Run eight process pairs and alternate order. Supply the empty fixture
+directory to each invocation. Two timed reopens follow a warm-up in each
+shape. Fixture generation and exact result check are outside timing.

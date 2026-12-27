@@ -1,0 +1,10 @@
+{
+  "before": {
+    "path": "/private/tmp/glifistore-keyed-delete.VsEHqyqB/probe/final/keyed-delete-before",
+    "sha256": "e4ce728fc05272ba33ba2801b9cff553cccc46cdad990aee0a3fff5b3ebf27e7"
+  },
+  "after": {
+    "path": "/private/tmp/glifistore-keyed-delete.VsEHqyqB/probe/final/keyed-delete-after",
+    "sha256": "ba4e57be64805bad65245bef939091afdd01255cd1a25cab23d310fca786f541"
+  }
+}

@@ -1,0 +1,20 @@
+Apple M4 arm64, macOS 27.2.1 (26B131), macOS SDK 27.2, Apple Clang 21.0.0. No custom architecture or CPU flags. Nine alternating, fresh-process reference/selected pairs. All 18 processes verified every fixture shape. Run storage-byte-checks.csv fields with elapsed_ns divided by iterations before computing each median. Actual persistent inputs: one allocated pager record for each logical size (4, 16 and 32 KiB); one 3-byte snapshot. File opens were warm. Process benchmark emits seven scenario rows. The prior scheduler may affect system latency.
+
+From repository root with a new owned workspace $scratch, use:
+  baseline=79ea44a1b7cc48178c057f9717cd7346242dddf8
+  files='storage/pager/page_file.cpp storage/snapshot_file.cpp storage/index/leaf_page.cpp storage/index/branch_page.cpp platform/snapshot_checksum.cpp'
+  mkdir -p "$scratch/ref/storage/pager" "$scratch/ref/storage/index" "$scratch/ref/platform" "$scratch/fixtures"
+  for path in $files storage/snapshot_checksum.hpp; do
+    git show "$baseline:src/$path" > "$scratch/ref/$path"
+  done
+
+Compile both variants with the identical benchmark source and options:
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result \
+    -I include -I "$scratch/ref" -I src benchmarks/storage_byte_checks.cpp \
+    "$scratch/ref/storage/pager/page_file.cpp" "$scratch/ref/storage/snapshot_file.cpp" \
+    "$scratch/ref/storage/index/leaf_page.cpp" "$scratch/ref/storage/index/branch_page.cpp" \
+    "$scratch/ref/platform/snapshot_checksum.cpp" -o "$scratch/before"
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result \
+    -I include -I src benchmarks/storage_byte_checks.cpp src/storage/pager/page_file.cpp src/storage/snapshot_file.cpp \
+    src/storage/index/leaf_page.cpp src/storage/index/branch_page.cpp src/platform/snapshot_checksum.cpp -o "$scratch/after"
+Use sh or another POSIX shell for splitting the source list. Repeat commands "$scratch/before" "$scratch/fixtures" and "$scratch/after" "$scratch/fixtures" in alternating order, nine pairs. Selected target is also available as glifistore_storage_byte_checks_benchmark in a Release CMake build with GLIFISTORE_BENCHMARKS=ON.

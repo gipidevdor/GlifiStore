@@ -1,0 +1,26 @@
+[0/2] Re-checking globbed directories...
+[1/25] Checking mandatory pinned native formatting
+-- Checked 191 native source files with clang-format 21.1.8 (check)
+[2/25] Building CXX object CMakeFiles/glifistore_sql_quote_benchmark.dir/benchmarks/sql_quote.cpp.o
+[3/25] Building CXX object CMakeFiles/glifistore_column_delta_selection_benchmark.dir/benchmarks/column_delta_selection.cpp.o
+[4/25] Building CXX object CMakeFiles/glifistore_buffer_index_benchmark.dir/benchmarks/buffer_index.cpp.o
+[5/25] Building CXX object CMakeFiles/glifistore_parallel_benchmark.dir/benchmarks/parallel_engine.cpp.o
+[6/25] Building CXX object CMakeFiles/glifistore_metal_bigint_benchmark.dir/benchmarks/metal_bigint_filter.cpp.o
+[7/25] Building CXX object CMakeFiles/glifistore_sql_parse_benchmark.dir/benchmarks/sql_parse.cpp.o
+[8/25] Building CXX object CMakeFiles/glifistore_storage_byte_checks_benchmark.dir/benchmarks/storage_byte_checks.cpp.o
+[9/25] Linking CXX executable glifistore_column_delta_selection_benchmark
+[10/25] Linking CXX executable glifistore_buffer_index_benchmark
+[11/25] Linking CXX executable glifistore_parallel_benchmark
+[12/25] Building CXX object CMakeFiles/glifistore_commit_benchmark.dir/benchmarks/commit_cost.cpp.o
+[13/25] Linking CXX executable glifistore_sql_quote_benchmark
+[14/25] Linking CXX executable glifistore_sql_parse_benchmark
+[15/25] Linking CXX executable glifistore_commit_benchmark
+[16/25] Linking CXX executable glifistore_storage_byte_checks_benchmark
+[17/25] Linking CXX executable glifistore_metal_bigint_benchmark
+[18/25] Building CXX object CMakeFiles/glifistore_metal_bigint_count_benchmark.dir/benchmarks/bigint_count_cpu.cpp.o
+[19/25] Building CXX object CMakeFiles/glifistore_metal_bigint_count_benchmark.dir/benchmarks/metal_bigint_count_batch.cpp.o
+[20/25] Building CXX object CMakeFiles/glifistore_metal_bigint_order_benchmark.dir/benchmarks/metal_bigint_order.cpp.o
+[21/25] Linking CXX executable glifistore_metal_bigint_count_benchmark
+[22/25] Linking CXX executable glifistore_metal_bigint_order_benchmark
+[23/25] Building CXX object CMakeFiles/glifistore_select_rss_benchmark.dir/benchmarks/select_rss.cpp.o
+[24/25] Linking CXX executable glifistore_select_rss_benchmark

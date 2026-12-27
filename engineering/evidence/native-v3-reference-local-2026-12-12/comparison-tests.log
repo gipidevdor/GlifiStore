@@ -1,0 +1,18 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+    Start 83: native_format
+1/4 Test #83: native_format ....................   Passed    2.62 sec
+    Start 75: sqlite_comparison_smoke
+2/4 Test #75: sqlite_comparison_smoke ..........   Passed    0.01 sec
+    Start 76: sqlite_point_update_memory
+3/4 Test #76: sqlite_point_update_memory .......   Passed    0.01 sec
+    Start 77: sqlite_point_update_file
+4/4 Test #77: sqlite_point_update_file .........   Passed    0.10 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+comparison    =   0.11 sec*proc (3 tests)
+quick         =   2.62 sec*proc (1 test)
+tooling       =   2.73 sec*proc (4 tests)
+
+Total Test time (real) =   2.74 sec

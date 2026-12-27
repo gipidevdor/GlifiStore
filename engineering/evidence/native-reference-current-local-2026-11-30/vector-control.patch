@@ -1,0 +1,201 @@
+--- a/src/core/delta_rows.hpp
++++ b/src/core/delta_rows.hpp
+@@ -90,6 +90,16 @@
+     [[nodiscard]] std::span<const std::int64_t> bigints_at(std::size_t index) const noexcept {
+         assert(stores_bigints() && index < size());
+         return directory_->row_at<std::int64_t>(index);
++    }
++
++    /// Borrow the remaining logical rows in the integer block that contains index.
++    [[nodiscard]] std::span<const std::int64_t> bigint_block_at(std::size_t index) const noexcept {
++        assert(stores_bigints() && index < size());
++        const auto& layout = directory_->layout;
++        const auto& cells =
++            std::get<std::vector<std::int64_t>>(directory_->block_at(layout.block(index)).cells);
++        const auto available = std::min(layout.rows() - layout.slot(index), size() - index);
++        return std::span{cells}.subspan(layout.offset(index), available * layout.width);
+     }
+ 
+     /// In integer mode, the returned reference is valid until the caller reuses scratch.
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <bit>
+ #include <cassert>
+ #include <cmath>
+ #include <concepts>
+@@ -547,6 +548,56 @@
+         }));
+ }
+ 
++constexpr std::size_t kSumWorkPerRow = 2;
++
++template <std::size_t Stride>
++    requires(Stride == 1 || Stride == 2)
++std::int64_t sum_bigint_blocks(const DeltaRows& delta, std::size_t row_count, std::size_t column,
++                               std::size_t* work_budget) {
++    static_assert(DeltaRows::kRowsPerBlock <= std::numeric_limits<std::size_t>::max() / kSumWorkPerRow);
++    constexpr auto lowest = std::numeric_limits<std::int64_t>::min();
++    constexpr auto highest = std::numeric_limits<std::int64_t>::max();
++    assert(column < Stride);
++    std::int64_t total = 0;
++    for (std::size_t row = 0; row < row_count;) {
++        const auto cells = delta.bigint_block_at(row);
++        const auto count = std::min(row_count - row, cells.size() / Stride);
++        assert(count != 0 && count <= DeltaRows::kRowsPerBlock);
++        const auto work = count * kSumWorkPerRow;
++        if (!work_budget || work <= *work_budget) {
++            std::uint64_t modular_sum = 0;
++            std::uint64_t magnitudes = 0;
++            for (std::size_t index = 0; index < count; ++index) {
++                const auto value = cells[index * Stride + column];
++                const auto bits = std::bit_cast<std::uint64_t>(value);
++                modular_sum += bits;
++                magnitudes |= value < 0 ? std::uint64_t{0} - bits : bits;
++            }
++            // Every ordered prefix lies within this absolute bound, including the full block sum.
++            if (magnitudes <= static_cast<std::uint64_t>(highest) / count) {
++                const auto bound = static_cast<std::int64_t>(magnitudes * count);
++                if (total >= lowest + bound && total <= highest - bound) {
++                    if (work_budget) {
++                        *work_budget -= work;
++                    }
++                    total += std::bit_cast<std::int64_t>(modular_sum);
++                    row += count;
++                    continue;
++                }
++            }
++        }
++        // Charge rows individually so either the budget or an earlier overflowing prefix can fail.
++        for (std::size_t index = 0; index < count; ++index) {
++            if (work_budget) {
++                consume_work(*work_budget, kSumWorkPerRow);
++            }
++            total = checked_add(total, cells[index * Stride + column]);
++        }
++        row += count;
++    }
++    return total;
++}
++
+ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std::size_t depth) {
+     using Kind = sql::Expression::Kind;
+     if (node.kind == Kind::call) {
+@@ -571,14 +622,24 @@
+             context.group->count != 0 && context.rows && context.rows->base_size() == 0 &&
+             context.rows->delta && context.rows->delta->stores_bigints()) {
+             const auto column = find_column(*context.table, operand.name, context.column_bindings);
++            const auto& delta = *context.rows->delta;
++            const auto& group = *context.group;
++            if (group.members.empty()) {
++                const auto width = context.table->columns.size();
++                if (width == 1) {
++                    return sum_bigint_blocks<1>(delta, group.count, column, context.work_budget);
++                }
++                if (width == 2) {
++                    return sum_bigint_blocks<2>(delta, group.count, column, context.work_budget);
++                }
++            }
+             std::int64_t total = 0;
+-            for (std::size_t position = 0; position < context.group->count; ++position) {
++            for (std::size_t position = 0; position < group.count; ++position) {
+                 // The aggregate visit and its bound column expression each charge one unit.
+                 if (context.work_budget) {
+-                    consume_work(*context.work_budget, 2);
++                    consume_work(*context.work_budget, kSumWorkPerRow);
+                 }
+-                const auto row = context.group->row(position);
+-                total = checked_add(total, context.rows->delta->bigints_at(row)[column]);
++                total = checked_add(total, delta.bigints_at(group.row(position))[column]);
+             }
+             return total;
+         }
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -232,6 +232,75 @@
+     require(!overflowing && overflowing.error().code == ErrorCode::invalid_argument &&
+                 overflowing.error().message == "BIGINT overflow",
+             "native SUM reports prefix overflow before a compensating value");
++}
++
++void dense_native_bigint_sum() {
++    using namespace glifistore;
++    auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
++    take(database.execute("CREATE TABLE dense_one (a BIGINT NOT NULL) STORAGE ROW"));
++    take(database.execute("CREATE TABLE dense_two (a BIGINT NOT NULL, b BIGINT NOT NULL) STORAGE ROW"));
++    std::string insert_one = "INSERT INTO dense_one VALUES ";
++    std::string insert_two = "INSERT INTO dense_two VALUES ";
++    // Two full 64-row windows and a three-row tail with different expected sums in the two columns.
++    for (std::int64_t row = 0; row < 131; ++row) {
++        if (row != 0) {
++            insert_one += ", ";
++            insert_two += ", ";
++        }
++        const auto a = std::to_string(row % 7 - 3);
++        const auto b = std::to_string(2 * (row % 5) - 4);
++        insert_one += "(" + a + ")";
++        insert_two += "(" + a + ", " + b + ")";
++    }
++    take(database.execute(insert_one));
++    take(database.execute(insert_two));
++    const auto expect = [&](const std::string& sql, const std::vector<Value>& expected) {
++        for (const auto suffix : {"", " WHERE TRUE"}) {
++            const auto result = take(database.query(sql + suffix));
++            require(result.rows.size() == 1 && result.rows.front().values == expected,
++                    "dense and ordinal-list BIGINT sums match the exact expected values");
++        }
++    };
++    expect("SELECT SUM(a) FROM dense_one", {std::int64_t{-5}});
++    expect("SELECT SUM(a), SUM(b) FROM dense_two", {std::int64_t{-5}, std::int64_t{-4}});
++
++    constexpr auto upper = std::numeric_limits<std::int64_t>::max();
++    constexpr auto lower = std::numeric_limits<std::int64_t>::min();
++    const std::array<Value, 6> boundaries{upper, lower + 4, std::int64_t{5}, std::int64_t{1}, -upper, upper};
++    take(database.execute("INSERT INTO dense_two VALUES (?, ?), (?, ?), (?, ?)",
++                          std::span<const Value>{boundaries}));
++    expect("SELECT SUM(a), SUM(b) FROM dense_two", {std::int64_t{0}, std::int64_t{0}});
++    take(database.execute("UPDATE dense_two SET a = 6, b = -1 WHERE a = 5 AND b = 1"));
++    for (const auto sql : {"SELECT SUM(a) FROM dense_two", "SELECT SUM(b) FROM dense_two"}) {
++        for (const auto suffix : {"", " WHERE TRUE"}) {
++            const auto result = database.query(std::string(sql) + suffix);
++            require(!result && result.error().code == ErrorCode::invalid_argument &&
++                        result.error().message == "BIGINT overflow",
++                    "dense and ordinal-list SUM report signed prefix overflow before compensation");
++        }
++    }
++
++    take(database.execute("CREATE TABLE dense_budget (n BIGINT NOT NULL, edge BIGINT NOT NULL) STORAGE ROW"));
++    std::string budget_rows = "INSERT INTO dense_budget VALUES (0, 9223372036854775807), (0, 1), (0, -1)";
++    for (std::size_t row = 3; row < 1252; ++row) {
++        budget_rows += ", (0, 0)";
++    }
++    take(database.execute(budget_rows));
++    std::string preceding = "SELECT SUM(n)";
++    for (std::size_t projection = 1; projection < 3992; ++projection) {
++        preceding += ", SUM(n)";
++    }
++    // The 3992 preceding sums cost 2505 units each, leaving 39 after the final call's own charge.
++    for (const auto final_sum : {", SUM(n)", ", SUM(n + 0)"}) {
++        const auto limit = database.query(preceding + final_sum + " FROM dense_budget");
++        require(!limit && limit.error().code == ErrorCode::limit &&
++                    limit.error().message == "statement exceeds 10 million execution steps",
++                "budget fallback preserves the execution-step diagnostic");
++    }
++    const auto overflow = database.query(preceding + ", SUM(edge) FROM dense_budget");
++    require(!overflow && overflow.error().code == ErrorCode::invalid_argument &&
++                overflow.error().message == "BIGINT overflow",
++            "budget fallback reports an admitted prefix overflow before exhausting work");
+ }
+ 
+ void durable_paged_point_queries(const Scratch& scratch) {
+@@ -1683,6 +1752,7 @@
+         relational_and_transactions();
+         persistence(scratch);
+         native_bigint_delta(scratch);
++        dense_native_bigint_sum();
+         durable_paged_point_queries(scratch);
+         multipage_catalog_point_queries(scratch);
+         concurrent_snapshots();

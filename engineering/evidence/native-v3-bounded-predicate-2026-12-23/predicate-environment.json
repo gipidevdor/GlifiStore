@@ -1,0 +1,85 @@
+{
+  "runner_sha256": "b3e3e4a7ab46c8a4ad38ffbaa6c35f4c89f44cba9ec3f52508efb8c34702dc33",
+  "probe_sha256": "25e72a6c2ea5e033813a6db10dc10f0dfb59603a2e9ba75f62f0062302946a7f",
+  "binaries": {
+    "prior": {
+      "path": "/private/var/tmp/glifistore-predicate.7oVtYm/prior-predicate-probe",
+      "sha256": "4c7ba4d7c579d203c7ee39e27e7276bac831fb62ffa576dff6fab39a5b5ab00b",
+      "dependencies": "/private/var/tmp/glifistore-predicate.7oVtYm/prior-predicate-probe:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    "candidate": {
+      "path": "/private/var/tmp/glifistore-predicate.7oVtYm/candidate-predicate-probe",
+      "sha256": "c55bf79fa4b259fea4938fa41b0d742777a67a399c0919a245c57e06bb3ddbce",
+      "dependencies": "/private/var/tmp/glifistore-predicate.7oVtYm/candidate-predicate-probe:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    }
+  },
+  "system": {
+    "system": "Darwin",
+    "node": "iMac-di-GIACOMO",
+    "release": "27.3.0",
+    "version": "Darwin Kernel Version 27.3.0: Sat Nov 14 16:56:10 PST 2026; root:xnu-13432.61.2~6/RELEASE_ARM64_T8132",
+    "machine": "arm64"
+  },
+  "os": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91",
+  "cpu": "Apple M4",
+  "memory_bytes": 17179869184,
+  "compiler": "Apple clang version 21.0.0 (clang-2100.5.3.3)\nTarget: arm64-apple-darwin27.3.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "reference_version": "3.54.1 2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76 (64-bit)",
+  "profiles": [
+    [
+      10000,
+      32,
+      1,
+      "steady"
+    ],
+    [
+      10000,
+      32,
+      1,
+      "stale"
+    ],
+    [
+      10000,
+      32,
+      8,
+      "steady"
+    ],
+    [
+      10000,
+      32,
+      8,
+      "stale"
+    ],
+    [
+      100000,
+      32,
+      1,
+      "steady"
+    ],
+    [
+      100000,
+      32,
+      1,
+      "stale"
+    ],
+    [
+      100000,
+      32,
+      8,
+      "steady"
+    ],
+    [
+      100000,
+      32,
+      8,
+      "stale"
+    ]
+  ],
+  "repeats": 3,
+  "arms": [
+    "prior-group-cow",
+    "candidate-group-cow",
+    "candidate-group-deferred",
+    "reference"
+  ]
+}

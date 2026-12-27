@@ -1,0 +1,3 @@
+-- Collecting fresh profiles from 64 native tests (two jobs, 60 seconds per test)
+-- Coverage retained 45 separate executable reports in /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-quality.RWjKnAAp/work/build/verification/coverage
+-- No global percentage, summed metrics, acceptance threshold or MC/DC claim is established

@@ -1,0 +1,9 @@
+Temporary iteration footprint and available filesystem space before cleanup:
+2665388	/Users/gpicchiarelli/Documents/GlifiStore/build/durable-concurrent-iteration.M5zOtVe7
+Filesystem   1024-blocks      Used Available Capacity iused      ifree %iused  Mounted on
+/dev/disk3s5   482797652 185603124 272357456    41% 2673004 2723574560    0%   /System/Volumes/Data
+After removal of the temporary native Release, sanitizer, race and static-analysis build trees, detached prior source, scratch logs and cache:
+Filesystem   1024-blocks      Used Available Capacity iused      ifree %iused  Mounted on
+/dev/disk3s5   482797652 185603356 272357224    41% 2666602 2723572240    0%   /System/Volumes/Data
+/Users/gpicchiarelli/Documents/GlifiStore 93773cc [main]
+Archived prior raw and summary: 598754 logical bytes, 602112 allocated bytes (verified before retirement). No paired-system or glifistore-private scratch fixtures remain. Local generated documentation is retained.

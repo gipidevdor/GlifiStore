@@ -1,0 +1,38 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph book_build {
+    graph [bgcolor="#f8fafc", pad=0.22, nodesep=0.25, ranksep=0.47];
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12,
+          fillcolor="#eff6ff", color="#1d4ed8", fontcolor="#0f172a", margin="0.13,0.1"];
+    edge [fontname="Helvetica", fontsize=10, color="#64748b", fontcolor="#334155"];
+    ebnf [label="Local SQL EBNF"];
+    compiler [label="Grammar compiler\nNative tool"];
+    tables [label="Generated C++ grammar tables"];
+    official [label="Pinned official SQL BNF XML + manifest"];
+    auditor [label="SQL grammar auditor\nNative tool"];
+    report [label="Grammar audit + IR\nProvenance evidence", color="#a16207", fillcolor="#fffbeb"];
+    foundation [label="Foundation\nValues, memory, worker primitives"];
+    grammar [label="Grammar\nLexer and handwritten parser"];
+    storage [label="Storage\nV3 pages and WAL"];
+    engine [label="Engine\nCatalog, execution, transactions", color="#0f766e", fillcolor="#ccfbf1"];
+    cli [label="CLI"];
+    app [label="Embedded C++ application"];
+    native [label="Native tests, SQL logic, fuzz and benchmarks", color="#a16207", fillcolor="#fffbeb"];
+
+    ebnf -> compiler -> tables -> grammar;
+    official -> auditor -> report;
+    foundation -> grammar;
+    foundation -> storage;
+    grammar -> engine;
+    storage -> engine;
+    engine -> cli;
+    engine -> app;
+    engine -> native [label=" exercised by"];
+    report -> native [label=" provenance", style=dotted];
+    {rank=same; ebnf; official;}
+    {rank=same; compiler; auditor;}
+    {rank=same; tables; foundation; report;}
+    {rank=same; grammar; storage;}
+    {rank=same; cli; app; native;}
+}

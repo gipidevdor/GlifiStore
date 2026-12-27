@@ -1,0 +1,75 @@
+{
+  "binaries": {
+    "prior": {
+      "path": "/private/var/tmp/glifistore-durable-refinement.TDf5kf/prior-probe",
+      "sha256": "33a7d06149c118a31dbde65393804a451b4595403812628b5afeac2b57945143",
+      "linkage": "/private/var/tmp/glifistore-durable-refinement.TDf5kf/prior-probe:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    "ordinary": {
+      "path": "/private/var/tmp/glifistore-durable-refinement.TDf5kf/candidate-probe",
+      "sha256": "9e35e729530aeeb198659fd79ad9729ac24543c5ae3dd9323ba2cc5bf7372332",
+      "linkage": "/private/var/tmp/glifistore-durable-refinement.TDf5kf/candidate-probe:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    "retained": {
+      "path": "/private/var/tmp/glifistore-durable-refinement.TDf5kf/candidate-probe",
+      "sha256": "9e35e729530aeeb198659fd79ad9729ac24543c5ae3dd9323ba2cc5bf7372332",
+      "linkage": "/private/var/tmp/glifistore-durable-refinement.TDf5kf/candidate-probe:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    "intent": {
+      "path": "/private/var/tmp/glifistore-durable-refinement.TDf5kf/candidate-probe",
+      "sha256": "9e35e729530aeeb198659fd79ad9729ac24543c5ae3dd9323ba2cc5bf7372332",
+      "linkage": "/private/var/tmp/glifistore-durable-refinement.TDf5kf/candidate-probe:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    "reference": {
+      "path": "/private/var/tmp/glifistore-durable-refinement.TDf5kf/candidate-probe",
+      "sha256": "9e35e729530aeeb198659fd79ad9729ac24543c5ae3dd9323ba2cc5bf7372332",
+      "linkage": "/private/var/tmp/glifistore-durable-refinement.TDf5kf/candidate-probe:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    }
+  },
+  "profiles": [
+    [
+      128,
+      8
+    ],
+    [
+      10000,
+      64
+    ],
+    [
+      100000,
+      64
+    ]
+  ],
+  "prepared_profiles": [
+    [
+      10000,
+      64
+    ],
+    [
+      100000,
+      64
+    ]
+  ],
+  "bulk_profiles": [
+    [
+      128,
+      3
+    ],
+    [
+      100000,
+      30
+    ],
+    [
+      1000000,
+      30
+    ]
+  ],
+  "repeats": 5,
+  "probe_sha256": "9c1e707860922792f36f32ee2310cd2eab0be00d17cf06eef864755e32f6069d",
+  "runner_sha256": "6c7392cc053d6c508e806f7eb9f872b234b6f8b29f19067f3e9f09704727eafc",
+  "macos": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91",
+  "host": "Mac16,3",
+  "memory_bytes": 17179869184,
+  "logical_processors": 10,
+  "compiler": "Apple clang version 21.0.0 (clang-2100.5.3.3)\nTarget: arm64-apple-darwin27.3.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin"
+}

@@ -1,0 +1,45 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph sql_join {
+    graph [bgcolor="#f8fafc", pad=0.24, nodesep=0.44, ranksep=0.58,
+           ordering=out, outputorder=edgesfirst];
+    node [shape=plain, fontname="Helvetica", fontsize=12, fontcolor="#0f172a"];
+    edge [fontname="Helvetica", fontsize=10, fontcolor="#334155", color="#64748b", arrowsize=0.72];
+
+    left [label=<
+        <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="7" COLOR="#1d4ed8" BGCOLOR="#eff6ff">
+            <TR><TD COLSPAN="2" BGCOLOR="#dbeafe"><B>Left source L (encounter order)</B></TD></TR>
+            <TR><TD><B>Ordinal</B></TD><TD><B>Key</B></TD></TR>
+            <TR><TD PORT="l0">0</TD><TD>7</TD></TR>
+            <TR><TD PORT="l1">1</TD><TD>9</TD></TR>
+        </TABLE>>];
+    right [label=<
+        <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="7" COLOR="#1d4ed8" BGCOLOR="#eff6ff">
+            <TR><TD COLSPAN="2" BGCOLOR="#dbeafe"><B>Right source R (encounter order)</B></TD></TR>
+            <TR><TD><B>Ordinal</B></TD><TD><B>Key</B></TD></TR>
+            <TR><TD>0</TD><TD>7</TD></TR>
+            <TR><TD>1</TD><TD>8</TD></TR>
+            <TR><TD>2</TD><TD>7</TD></TR>
+        </TABLE>>];
+    index [label=<
+        <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="7" COLOR="#0f766e" BGCOLOR="#f0fdfa">
+            <TR><TD COLSPAN="2" BGCOLOR="#ccfbf1"><B>Sorted right ordinals</B></TD></TR>
+            <TR><TD><B>Ordinal</B></TD><TD><B>Key</B></TD></TR>
+            <TR><TD>0</TD><TD>7</TD></TR>
+            <TR><TD>2</TD><TD>7</TD></TR>
+            <TR><TD>1</TD><TD>8</TD></TR>
+        </TABLE>>];
+    output [label=<
+        <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="7" COLOR="#0f766e" BGCOLOR="#f0fdfa">
+            <TR><TD COLSPAN="3" BGCOLOR="#ccfbf1"><B>LEFT JOIN stage</B></TD></TR>
+            <TR><TD><B>Left ordinal</B></TD><TD><B>Right ordinal</B></TD><TD><B>Reason</B></TD></TR>
+            <TR><TD>0</TD><TD>0</TD><TD>Equal key</TD></TR>
+            <TR><TD>0</TD><TD>2</TD><TD>Equal key</TD></TR>
+            <TR><TD>1</TD><TD>absent</TD><TD>NULL extension</TD></TR>
+        </TABLE>>];
+    right -> index [label=" sort by (key, ordinal)"];
+    left -> output [label=" visit left in order"];
+    index -> output [label=" seek equal range; emit every match"];
+    { rank=same; left; right; }
+}

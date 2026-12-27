@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# From the source matching SOURCE_SHA256SUMS on native macOS.
+set -eu
+root=$PWD
+evidence="$root/engineering/evidence/native-v3-critical-review-local-2026-12-12"
+prior_revision=9f53a2d284f6dd60db5d911b4b5f6c9a29647252
+reference_prefix=/opt/homebrew/opt/sqlite
+export CLANG_FORMAT="$root/.tools/venv/bin/clang-format"
+stage=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-critical.XXXXXXXX")
+mkdir "$stage/prior"
+
+git archive "$prior_revision" | tar -xf - -C "$stage/prior"
+(cd "$stage/prior" && shasum -a 256 -c "$evidence/PRIOR_SOURCE_SHA256SUMS")
+shasum -a 256 -c "$evidence/SOURCE_SHA256SUMS"
+
+configure_release() {
+  cmake -S "$1" -B "$2" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+    -DSQLite3_INCLUDE_DIR="$reference_prefix/include" -DSQLite3_LIBRARY="$reference_prefix/lib/libsqlite3.dylib"
+  cmake --build "$2" --parallel 5 --target glifistore_reference_scale glifistore_sqlite_comparison
+}
+configure_release "$stage/prior" "$stage/prior/build"
+configure_release "$root" "$root/build"
+
+# Run the processes serially. A rerun writes fresh observations into scratch.
+python3 "$evidence/measure.py" \
+  --prior "$stage/prior/build/glifistore_reference_scale" --revised "$root/build/glifistore_reference_scale" \
+  --prior-point "$stage/prior/build/glifistore_sqlite_comparison" --revised-point "$root/build/glifistore_sqlite_comparison" \
+  --scratch "$stage" --output "$stage"
+
+sh "$evidence/directory-oracle/run.sh" "$root" "$stage/prior" "$root/build" > "$stage/byte-equivalence.log"
+
+# The historical contract reports the incompatible pinned RSS fixture at admission.
+python3 engineering/qualify_native_performance.py --prior-build "$stage/prior/build" \
+  --candidate-build "$root/build" --candidate-revision "$prior_revision" \
+  --output "$stage/protected" > "$stage/protected-profile.log" 2>&1 ||
+  test "$?" -eq 2
+
+# Correctness profiles run separately from timed observations.
+cmake --build "$root/build" --parallel 6
+ctest --test-dir "$root/build" -j 3 --output-on-failure --no-tests=error
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake -P scripts/check-documentation.cmake
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze

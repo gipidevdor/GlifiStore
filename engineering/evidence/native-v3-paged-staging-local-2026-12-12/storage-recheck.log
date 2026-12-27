@@ -1,0 +1,8 @@
+Paged WAL ownership admission preserves a shared empty sidecar
+Paged create, append commit, root-only open, lazy checks, redo and rejection passed
+Paged WAL ownership admission preserves a shared empty sidecar
+Paged create directory retry and allocation failure witnesses passed
+Paged exact old or target recovery passed at 16 native failure points
+Paged credit consumption recovery passed at 4 native failure points
+Paged create, append commit, root-only open, lazy checks, redo and rejection passed
+paged wire address, page, anchor, RootSet and WAL codec checks passed

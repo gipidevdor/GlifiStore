@@ -1,0 +1,2 @@
+cmake --build "$scratch/prior-build" --parallel 2 --target all glifistore_reference_scale
+cmake -DBUILD_DIR="$scratch/prior-build" -P scripts/coverage.cmake

@@ -1,0 +1,13 @@
+native-v3-architectural-refinements-2026-12-22: all 60 pre-retirement checksums validated
+native-v3-durable-prefix-2026-12-22: all 132 pre-retirement checksums validated
+Immutable remote archive b8a1b470f6a4288131d9521fc84cdfb6b6864d5b
+File | logical bytes | allocated bytes | SHA-256 | Git blob
+paired-raw.jsonl.gz | 354537 | 356352 | fc29bf6c2c8fa1e46365d44a31de011e3444d60cee032479d1507c21f2a137ed | 123901c4412e1843579b5c0503c1b8d0dd735b51
+paired-summary.csv | 451911 | 454656 | 69d87212f7ca897a7e6d5258a9889fd60435a65e2e3407eae1aed785f60be86e | ae708b0713d2c857eb22faf0dab79ace56f88f7c
+reclamation-raw.jsonl | 17668 | 20480 | d124dcc29e9d73ac8350813c12356ba595d7c9600adc21333c739017040b0bbe | a3128ebdfb57cbe4927751ad09cdc0de2ee3bb8f
+reclamation-summary.csv | 852 | 4096 | 73205d5a727809af741e63ad2be12b3cd311a78118e48f298696672a2901948c | bccc34b5ccfa3e9313263080473bebf35ad5ef3b
+Pre-retirement archive verified: 824968 logical B, 835584 allocated B.
+Removed 824968 logical bytes, 835584 allocated bytes.
+Updated only archival README/report and old manifest; 56 retained old checksums validated.
+All 132 retained durable-prefix checksums still pass; correctness/source artifacts unchanged.
+Historical direct report and probe links are immutable. Registry/project metadata unchanged by retirement.

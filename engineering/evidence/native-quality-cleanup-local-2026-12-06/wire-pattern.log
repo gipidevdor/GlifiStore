@@ -1,0 +1,4 @@
+paged wire address, page, anchor, RootSet and WAL codec checks passed
+Pattern-initialized wire fixtures passed
+paged row page and directory checks passed
+Pattern-initialized rows fixtures passed

@@ -1,0 +1,11 @@
+-- Documentation policy passed: 258 source files checked
+-- Preparing Pages output in /tmp/glifistore-architecture.0xp8zY7U/pages-source/build/pages-stage-f47ba9a26ac3
+1.18.0
+dot - graphviz version 16.1.2 (20261121.0218)
+-- Apple product site, runtime guide and C++ API generated in /tmp/glifistore-architecture.0xp8zY7U/pages-source/build/pages
+runtime.svg generated
+commit.svg generated
+catalog.svg generated
+snapshot-layout.svg generated
+build/pages/api/runtime_architecture.html
+build/pages/api/storage_format.html

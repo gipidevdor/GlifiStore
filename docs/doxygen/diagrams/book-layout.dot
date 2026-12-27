@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph book_layout {
+    graph [bgcolor="#f8fafc", pad=0.2, nodesep=0.38, ranksep=0.45,
+           fontname="Helvetica", fontcolor="#0f172a"];
+    node [fontname="Helvetica", fontsize=12, fontcolor="#0f172a", shape=plain];
+    edge [fontname="Helvetica", fontsize=10, color="#64748b", fontcolor="#334155"];
+
+    old [shape=box, style="rounded,filled", color="#0f766e", fillcolor="#f0fdfa",
+         label="Pinned generation g\nReader retains its owner"];
+    next [shape=box, style="rounded,filled", color="#0f766e", fillcolor="#ccfbf1",
+          label="Published generation g+1\nSame logical live rows"];
+    delta [label=<
+      <TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="8" COLOR="#1d4ed8">
+        <TR><TD COLSPAN="2" BGCOLOR="#dbeafe"><B>Row delta</B></TD></TR>
+        <TR><TD>id</TD><TD>reading</TD></TR>
+        <TR><TD>1</TD><TD>42</TD></TR>
+        <TR><TD>2</TD><TD BGCOLOR="#f1f5f9">NULL</TD></TR>
+        <TR><TD>3</TD><TD>58</TD></TR>
+      </TABLE>
+    >];
+    col [label=<
+      <TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="8" COLOR="#a16207">
+        <TR><TD COLSPAN="4" BGCOLOR="#fef3c7"><B>Conceptual consolidated base</B></TD></TR>
+        <TR><TD>ordinal</TD><TD>0</TD><TD>1</TD><TD>2</TD></TR>
+        <TR><TD>id</TD><TD>1</TD><TD>2</TD><TD>3</TD></TR>
+        <TR><TD>reading</TD><TD>42</TD><TD BGCOLOR="#f1f5f9">NULL</TD><TD>58</TD></TR>
+        <TR><TD>reading valid</TD><TD>1</TD><TD>0</TD><TD>1</TD></TR>
+      </TABLE>
+    >];
+    relation [shape=box, style="rounded,filled", color="#0f766e", fillcolor="#f0fdfa",
+              label="Logical relation\n(1, 42), (2, NULL), (3, 58)\nCOUNT(*) = 3 · COUNT(reading) = 2 · SUM = 100"];
+    old -> delta [label=" owns"];
+    next -> col [label=" owns"];
+    delta -> col [label=" prepare and consolidate", style=dashed, constraint=false];
+    delta -> relation [label=" resolve"];
+    col -> relation [label=" resolve"];
+    {rank=same; old; next;}
+    {rank=same; delta; col;}
+}

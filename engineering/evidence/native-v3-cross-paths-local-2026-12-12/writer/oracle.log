@@ -1,0 +1,30 @@
+CMAKE_BUILD_TYPE:STRING=Release
+CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/c++
+CMAKE_CXX_FLAGS_RELEASE:STRING=-O3 -DNDEBUG
+CMAKE_OSX_ARCHITECTURES:STRING=
+CMAKE_OSX_DEPLOYMENT_TARGET:STRING=
+CMAKE_OSX_SYSROOT:STRING=
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+ee040d2dcad6fd40a74838c987f33b829a6f927d4b56b83160e6aa607a827b70  /Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-algorithm-review-local-2026-12-12/index-oracle/primary_index_oracle.cpp
+9f781aa065590122cb47fe6fe3ca33e03fa47fe89069a7a272a9c5dad0dd4cf7  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-all-aspects-kwvy3vcb/writer-evidence/mixed_record_oracle.cpp
+617c2e8fd0b837da95577e688f458bf2e21d7056ffcba7e8459ff855c56af4b1  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-all-aspects-kwvy3vcb/prior-build/libglifistore_engine.a
+0183156291da5774ce158b2caf9664e1da3b3ea9e38c6fe87c2a7b2f21b457d7  /Users/gpicchiarelli/Documents/GlifiStore/build/libglifistore_engine.a
+e7c9f96ce7324dc84a23c6aea58fa076036acd4dcd1260b41e6bf4fc34a609d1  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-all-aspects-kwvy3vcb/prior-build/libglifistore_storage.a
+571076a1fbdd1a9c14b9608963643bd412120d529401e6c1c1ef4191250db997  /Users/gpicchiarelli/Documents/GlifiStore/build/libglifistore_storage.a
+b281aefd0f93bd67dc71365a0ceac083485fc4ed6a6f51ffb7043e7660f4e9c2  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-all-aspects-kwvy3vcb/prior-build/libglifistore_grammar.a
+c0c852e01026be496cbaed07f0673844219401d671cb1772d969d8bd0e82ce6a  /Users/gpicchiarelli/Documents/GlifiStore/build/libglifistore_grammar.a
+bc2db32a4d3f97a22b8318b40b85c5002668f18a8999ccab93445f4e3f047447  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-all-aspects-kwvy3vcb/prior-build/libglifistore_foundation.a
+e058ddbed24cdebb154c78536e3e5e377f77fd51d74d92361208744c3d2c3c03  /Users/gpicchiarelli/Documents/GlifiStore/build/libglifistore_foundation.a
+generation 1 pages 96 live rows 3527 unary keys 2844
+409300b17bbc5e20ee778db76abda4ac32c6ddad4aa856f86ab4a4a161bab494  index-prior.gsdb
+409300b17bbc5e20ee778db76abda4ac32c6ddad4aa856f86ab4a4a161bab494  index-candidate.gsdb
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  index-prior.gsdb.wal
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  index-candidate.gsdb.wal
+mixed 735 rows, prefix 179
+9e96e07e9c37f2d22c4f3a103d793956443c73c68d0943c10895cd9f4d85bf7d  mixed-prior.gsdb
+9e96e07e9c37f2d22c4f3a103d793956443c73c68d0943c10895cd9f4d85bf7d  mixed-candidate.gsdb
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  mixed-prior.gsdb.wal
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  mixed-candidate.gsdb.wal

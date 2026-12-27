@@ -1,0 +1,19 @@
+CMake Error at cmake/CheckCliSession.cmake:21 (message):
+  roundtrip_double failed (0).  Retained fixtures at
+  <scratch>/scratch/cli-session-3d013d23ff42
+
+  stdout=[1	1
+
+  2	1
+
+  3	-0
+
+  4	0.1
+
+  ]
+
+  stderr=[]
+Call Stack (most recent call first):
+  cmake/CheckCliSession.cmake:73 (check_session)
+
+

@@ -1,0 +1,4 @@
+-- races: configure (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/races-configure.log)
+-- races: build (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/races-build.log)
+-- races: tests (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/races-tests.log)
+-- races: all selected checks passed; logs: /Users/gpicchiarelli/Documents/GlifiStore/build/verification

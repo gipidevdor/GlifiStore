@@ -1,0 +1,17 @@
+src/parser/parser.cpp
+  expression: 16 / 17 both directions
+    1001:16 true only  while (true) {
+  case_expression_ahead: 7 / 11 both directions
+    1143:20 false only  return next.text == "(" || next.text == "?" || next.text == "+" || next.text == "-";
+    1143:60 false only  return next.text == "(" || next.text == "?" || next.text == "+" || next.text == "-";
+    1150:54 true only  return !matches(predicate, "between") && !matches(predicate, "in") && !matches(predicate, "like");
+    1150:83 true only  return !matches(predicate, "between") && !matches(predicate, "in") && !matches(predicate, "like");
+  word_prefix: 32 / 36 both directions
+    1204:51 true only  if (next.kind == TokenKind::string && matches("date")) {
+    1216:71 true only  if (next.kind == TokenKind::string && (matches("time") || matches("timestamp"))) {
+    1231:21 true only  if (matches("max")) {
+    1248:71 true only  if (next.kind == TokenKind::symbol && next.text == "(" && matches("round")) {
+src/execution/executor.cpp
+  decode_like_pattern: 10 / 10 both directions
+  find_like_literal: 4 / 4 both directions
+  evaluate_like: 11 / 11 both directions

@@ -1,0 +1,28 @@
+Native target Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2 and Apple Clang 21.0.0.
+The two Release parser binaries differ only in src/parser/parser.cpp.
+The baseline is Git revision 86fe0f316a6b3726fe29f76c21ce71899ea038f6.
+The baseline parser SHA256 is 4ddd84bd263af011d165eb3839376d0989cfdc358f6d364d87f53c2f41fef4b3.
+The candidate parser SHA256 is 592751d6985e58c2787f88064eb78d4915cb28c41ce8651c9cab3a7e0f4c578e.
+
+Create a disposable SCRATCH directory and copy the source controls:
+  git show 86fe0f3:src/parser/parser.cpp > SCRATCH/parser-base.cpp
+  mkdir -p SCRATCH/generated/glifistore/sql
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG tools/grammar_compiler/main.cpp -o SCRATCH/grammar
+  SCRATCH/grammar grammar/sql.ebnf SCRATCH/generated/glifistore/sql/generated_grammar.hpp
+
+Compile bench.cpp twice, setting PARSER to either SCRATCH/parser-base.cpp or
+src/parser/parser.cpp. Name the executables SCRATCH/parser-base and
+SCRATCH/parser-candidate, and retain the same lexer/scalars/platform sources:
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc -ISCRATCH/generated     -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result     bench.cpp PARSER src/lexer/lexer.cpp src/types/scalars.cpp src/platform/sql_quote_scan.cpp     src/platform/sql_space_scan.cpp -o OUTPUT
+
+Run python3 measure.py SCRATCH. Each fixture alternates first variant over 13
+process pairs. Both executables check their AST fixture before measurements,
+including every byte of the string with one escape after a 32,768-byte run.
+The median baseline and candidate times for that fixture are 60.374 µs and
+3.614 µs per complete parse. The median paired ratio is 0.0594.
+
+Compile tests/sql_tests.cpp with the same candidate source and include paths
+using -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer. The native SQL
+test checks exact long opaque literal and identifier prefixes plus their final
+doubled delimiter. The separately tested infix and capacity speculations did
+not produce a clear broad improvement and do not enter the measured candidate.

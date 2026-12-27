@@ -1,0 +1,246 @@
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -11,6 +11,7 @@
+ #include "execution/memory_point_update.hpp"
+ #include "execution/named_zone.hpp"
+ #include "execution/ordered_sort_work.hpp"
++#include "execution/packed_bigint_match.hpp"
+ #include "execution/temporal_arithmetic.hpp"
+ #include "glifistore/core/codec.hpp"
+ #include "types/temporal_precision.hpp"
+@@ -33,6 +34,7 @@
+ #include <new>
+ #include <numeric>
+ #include <optional>
++#include <ranges>
+ #include <set>
+ #include <span>
+ #include <string>
+@@ -3306,7 +3308,8 @@
+ 
+ // Ordinary predicate binding has already verified every operand and parameter.
+ [[nodiscard]] std::optional<BoundBigintWhere>
+-bind_bigint_where(const Table& table, const sql::Expr& predicate, std::span<const Value> parameters) {
++bind_bigint_where(const Table& table, const sql::Expr& predicate, std::span<const Value> parameters,
++                  const ExpressionBindings* bindings = nullptr) {
+     using Kind = sql::Expression::Kind;
+     if (!predicate || predicate->kind != Kind::binary) {
+         return std::nullopt;
+@@ -3316,15 +3319,19 @@
+     const bool reversed = left.kind != Kind::column;
+     const auto& column = reversed ? right : left;
+     const auto& constant = reversed ? left : right;
+-    if (column.kind != Kind::column || (constant.kind != Kind::literal && constant.kind != Kind::parameter)) {
++    const bool captured = constant.kind == Kind::correlated_column && bindings;
++    if (column.kind != Kind::column ||
++        (!captured && constant.kind != Kind::literal && constant.kind != Kind::parameter)) {
+         return std::nullopt;
+     }
+     const auto index = find_column(table, column.name);
+     if (table.columns[index].type != SqlType::bigint) {
+         return std::nullopt;
+     }
+-    const auto& value =
+-        constant.kind == Kind::literal ? constant.literal : parameters[constant.parameter_index];
++    Value scratch;
++    const auto& value = captured ? correlated_value(*bindings, constant.parameter_index, scratch)
++                        : constant.kind == Kind::literal ? constant.literal
++                                                         : parameters[constant.parameter_index];
+     const bool is_null = std::holds_alternative<std::monostate>(value);
+     if (!reversed && constant.kind == Kind::literal && is_null) {
+         if (predicate->name == "is") {
+@@ -4591,7 +4598,8 @@
+ 
+ /// Admit equality on the primary-key column in either operand order.
+ const Value* memory_point_key(const Table& table, const sql::Expr& predicate,
+-                              std::span<const Value> parameters) {
++                              std::span<const Value> parameters, const ExpressionBindings* bindings = nullptr,
++                              Value* capture_scratch = nullptr) {
+     using Kind = sql::Expression::Kind;
+     const auto& witness = table.memory_primary_key;
+     if (!witness || table.base || witness->column >= table.columns.size() ||
+@@ -4610,7 +4618,9 @@
+         column.name != primary.name) {
+         return nullptr;
+     }
+-    const auto* key = borrow_constant_operand(constant, parameters);
++    const auto* key = constant.kind == Kind::correlated_column && bindings && capture_scratch
++                          ? &correlated_value(*bindings, constant.parameter_index, *capture_scratch)
++                          : borrow_constant_operand(constant, parameters);
+     if (!key || key->valueless_by_exception() ||
+         (!std::holds_alternative<std::monostate>(*key) && value_type(*key) != column_type(primary.type))) {
+         return nullptr;
+@@ -4745,6 +4755,68 @@
+     const auto start = candidates.begin + skip;
+     return OrderedPrimaryWindow{{start, start + size}, (count - size) * projections.size(), *sort_work};
+ }
++
++/// A checked order belongs to one immutable one-column packed delta in a prepared block.
++struct PackedKeyOrder {
++    const DeltaRows* owner = nullptr;
++    std::size_t extent = 0;
++    bool monotone = false;
++    std::vector<std::pair<std::int64_t, std::size_t>> ordered;
++
++    [[nodiscard]] bool admit(const DeltaRows& delta, std::size_t count) {
++        if (owner) {
++            return owner == &delta && extent == count && (monotone || !ordered.empty());
++        }
++        owner = &delta;
++        extent = count;
++        monotone = true;
++        std::optional<std::int64_t> previous;
++        for (std::size_t ordinal = 0; ordinal < count && monotone;) {
++            const auto block = delta.bigint_block_at(ordinal);
++            for (const auto key : block) {
++                if (previous && *previous > key) {
++                    monotone = false;
++                    break;
++                }
++                previous = key;
++            }
++            ordinal += block.size();
++        }
++        if (monotone) {
++            return true;
++        }
++        try {
++            ordered.reserve(count);
++        } catch (const std::bad_alloc&) {
++            // Optional setup has no SQL effects. Preserve the ordinary scan if it cannot be retained.
++            return false;
++        }
++        for (std::size_t ordinal = 0; ordinal < count;) {
++            for (const auto key : delta.bigint_block_at(ordinal)) {
++                ordered.emplace_back(key, ordinal++);
++            }
++        }
++        std::ranges::sort(ordered);
++        return true;
++    }
++
++    template <typename Visit>
++        requires std::invocable<Visit&, std::size_t>
++    void matches(std::int64_t key, Visit&& visit) const {
++        if (monotone) {
++            const auto rows = std::views::iota(std::size_t{0}, extent);
++            const auto key_at = [&](std::size_t ordinal) { return owner->bigints_at(ordinal).front(); };
++            for (const auto row : std::ranges::equal_range(rows, key, {}, key_at)) {
++                visit(row);
++            }
++        } else {
++            for (const auto& match :
++                 std::ranges::equal_range(ordered, key, {}, &decltype(ordered)::value_type::first)) {
++                visit(match.second);
++            }
++        }
++    }
++};
+ 
+ /// Own bound metadata in the statement's prepared source tree and borrow its syntax and schemas.
+ struct PreparedSelect {
+@@ -4759,6 +4831,8 @@
+     bool existence = false;
+     bool streaming = false;
+     bool group_query = false;
++    std::size_t estimated_invocations = 1;
++    PackedKeyOrder packed_order;
+ };
+ 
+ /// Bind SELECT metadata before materializing any rows, including for a skipped SELECT.
+@@ -4954,7 +5028,7 @@
+     const bool has_bounds = table.base && !table.base->bigint_bounds.empty();
+     const auto bigint_where =
+         (ordinary_rows && statement.where) || filtered_count || (!materialize && has_bounds)
+-            ? bind_bigint_where(table, statement.where, parameters)
++            ? bind_bigint_where(table, statement.where, parameters, bindings)
+             : std::nullopt;
+     auto residual = bigint_where ? ResidualWhere{} : bind_residual_where(table, statement.where, parameters);
+     // Choose the residual once at the scan boundary, not for each reached row.
+@@ -5020,7 +5094,8 @@
+     if (statement.where &&
+         ((ordinary_rows && streaming && (!statement.distinct || offset == 0)) || filtered_count)) {
+         if (table.memory_primary_key) {
+-            if (const auto* key = memory_point_key(table, statement.where, parameters)) {
++            Value scratch;
++            if (const auto* key = memory_point_key(table, statement.where, parameters, bindings, &scratch)) {
+                 key_point = probe_nullable_memory_primary_key(table, *key);
+             }
+         } else if (((published_file && !table.base) || read_ordered_base) && bigint_where &&
+@@ -5244,7 +5319,51 @@
+                 }
+             }
+         };
+-        if (bigint_where) {
++        constexpr std::size_t minimum_packed_match_rows = 16;
++        constexpr std::size_t minimum_order_rows = 256;
++        constexpr std::size_t minimum_order_probes = 16;
++        const bool packed_lateral = bindings->correlation_rows && bigint_where &&
++                                    bigint_where->match == BigintMatch::equal && bigint_where->column == 0 &&
++                                    table.columns.size() == 1 && !input.base && input.delta &&
++                                    input.delta->stores_bigints();
++        if (packed_lateral && !remaining && first_row == 0 && *row_count >= minimum_order_rows &&
++            prepared.estimated_invocations >= minimum_order_probes &&
++            *row_count <= work_budget / bigint_where->work() &&
++            prepared.packed_order.admit(*input.delta, *row_count)) {
++            std::size_t settled = 0;
++            prepared.packed_order.matches(bigint_where->key, [&](std::size_t row) {
++                consume_bigint_predicate_work(work_budget, row + 1 - settled, *bigint_where);
++                settled = row + 1;
++                append(Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings});
++            });
++            consume_bigint_predicate_work(work_budget, *row_count - settled, *bigint_where);
++        } else if (packed_lateral && *row_count - first_row >= minimum_packed_match_rows &&
++                   platform::packed_bigint_match_neon_available()) {
++            const auto charge = bigint_where->work();
++            for (auto block_start = first_row; block_start < *row_count;) {
++                const auto block = input.delta->bigint_block_at(block_start);
++                const auto extent =
++                    std::min({block.size(), *row_count - block_start, platform::kPackedBigintMatchRows});
++                assert(extent != 0);
++                auto mask = platform::packed_bigint_equal_mask(block.first(extent), bigint_where->key);
++                std::size_t settled = 0;
++                for (; mask != 0; mask &= mask - 1) {
++                    const auto match = static_cast<std::size_t>(std::countr_zero(mask));
++                    consume_work(work_budget, (match + 1 - settled) * charge);
++                    settled = match + 1;
++                    append(Evaluation{&table, &input, parameters, nullptr, &work_budget, block_start + match,
++                                      bindings});
++                    if (remaining == std::uint64_t{0}) {
++                        break;
++                    }
++                }
++                if (remaining == std::uint64_t{0}) {
++                    break;
++                }
++                consume_work(work_budget, (extent - settled) * charge);
++                block_start += extent;
++            }
++        } else if (bigint_where) {
+             const auto charge = bigint_where->work();
+             const auto column = bigint_where->column;
+             // A short streaming request can terminate before an optional scan batch pays off.
+@@ -6295,11 +6414,21 @@
+     const auto row_limit = std::min(kMaxRows, kMaxCells / width);
+     JoinOutput output{stage, left.columns.size() + right.columns.size(), row_limit, query.work};
+     const bool preserve_left = stage.source.join.kind == sql::Join::Kind::left;
++    if (stage.right->derived) {
++        stage.right->derived->prepared.estimated_invocations = first_count;
++    }
+     for (std::size_t row = 0; row < first_count; ++row) {
+         consume_work(query.work, 1);
+         const CorrelationRow supplied{stage.left.get(), first, row, rows};
+-        materialize_relation(*stage.right, query, &supplied);
+-        const InputRows second{right.base.get(), right.delta};
++        std::vector<Row> current_rows;
++        const auto second = [&] {
++            if (stage.right->derived) {
++                current_rows = execute_query(*stage.right->derived, query, &supplied).rows;
++                return InputRows{current_rows};
++            }
++            materialize_relation(*stage.right, query, &supplied);
++            return InputRows{right.base.get(), right.delta};
++        }();
+         const auto second_count = checked_result(core::checked_add(second.base_size(), second.delta_size()));
+         bool matched = false;
+         JoinPair pair{first, second, left.columns.size(), row, kNoRow};

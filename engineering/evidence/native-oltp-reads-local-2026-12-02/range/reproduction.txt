@@ -1,0 +1,24 @@
+The accepted range adapter uses a portable declaration in
+src/execution/ordered_sort_work.hpp and isolates the native library
+guards and exact work count in src/platform/ordered_sort_work.cpp.
+Use the integrated source manifest and parent reproduction to time the
+accepted adapter across sizes and storage modes. The 1,000-row controls
+and unindexed top-16 values are in the integrated raw and summary files.
+
+Run the exact comparator witness through the existing foundation target
+in the native Release tree. Repeat the test under the sanitizer profile.
+
+  ctest --test-dir "$BUILD" -R '^(foundation|engine)$' --output-on-failure
+  scripts/dev.sh verify
+
+The test compares the qualified count to the actual libc++ comparator
+visits on ordered Row inputs around the small-sort and ninther
+thresholds and at the full admitted row count. The engine regression
+covers ordered range results and ordinary fallbacks, including rejected
+projection and work/shape limits.
+
+The SDK and libc++ header digests in native-environment.txt identify
+the reviewed sort implementation. point-range.patch and
+SOURCE_SHA256SUMS describe the earlier isolated boundary witness.
+The retained scoped test logs record that witness. The integrated
+measurements and sanitizer logs exercise the final platform boundary.

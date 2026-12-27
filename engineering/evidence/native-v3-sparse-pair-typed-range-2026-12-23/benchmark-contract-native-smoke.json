@@ -1,0 +1,155 @@
+{
+  "source_manifest_sha256": "297cc4a108455078b89fb259212ce25342cca2f5e17f910aa25864ab80859a8c",
+  "native_contract": "explicit-checkpoint-v1",
+  "observations": [
+    {
+      "workload": "recovery",
+      "engine": "delta",
+      "coordinates": [
+        "1000",
+        "1",
+        "1"
+      ],
+      "argv": [
+        "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/glifistore_reference_concurrency",
+        "delta",
+        "recovery",
+        "1000",
+        "1",
+        "1",
+        "/private/var/tmp/glifistore-sparse.8OtT4A/benchmark-contract-smoke-_ppqyedr/trial"
+      ],
+      "binary_sha256": "4539e9ad59a4ec69e20a830c7a71687e0e2254d2515db6944876a1389461d270",
+      "verified": true,
+      "oracle": "live and independent offline exact",
+      "contract": "explicit-checkpoint-v1",
+      "retained_wal_before_reopen_bytes": 32768,
+      "wal_after_reopen_bytes": 0,
+      "separate_checkpoint_absent": true
+    },
+    {
+      "workload": "recovery",
+      "engine": "consolidated",
+      "coordinates": [
+        "1000",
+        "1",
+        "1"
+      ],
+      "argv": [
+        "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/glifistore_reference_concurrency",
+        "consolidated",
+        "recovery",
+        "1000",
+        "1",
+        "1",
+        "/private/var/tmp/glifistore-sparse.8OtT4A/benchmark-contract-smoke-wkb8dcz3/trial"
+      ],
+      "binary_sha256": "4539e9ad59a4ec69e20a830c7a71687e0e2254d2515db6944876a1389461d270",
+      "verified": true,
+      "oracle": "live and independent offline exact",
+      "contract": "explicit-checkpoint-v1",
+      "retained_wal_before_reopen_bytes": 32768,
+      "wal_after_reopen_bytes": 0,
+      "separate_checkpoint_absent": true
+    },
+    {
+      "workload": "recovery",
+      "engine": "delta",
+      "coordinates": [
+        "10000",
+        "1",
+        "1"
+      ],
+      "argv": [
+        "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/glifistore_reference_concurrency",
+        "delta",
+        "recovery",
+        "10000",
+        "1",
+        "1",
+        "/private/var/tmp/glifistore-sparse.8OtT4A/benchmark-contract-smoke-n1tv8nfm/trial"
+      ],
+      "binary_sha256": "4539e9ad59a4ec69e20a830c7a71687e0e2254d2515db6944876a1389461d270",
+      "verified": true,
+      "oracle": "live and independent offline exact",
+      "contract": "explicit-checkpoint-v1",
+      "retained_wal_before_reopen_bytes": 32768,
+      "wal_after_reopen_bytes": 0,
+      "separate_checkpoint_absent": true
+    },
+    {
+      "workload": "recovery",
+      "engine": "consolidated",
+      "coordinates": [
+        "10000",
+        "1",
+        "1"
+      ],
+      "argv": [
+        "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/glifistore_reference_concurrency",
+        "consolidated",
+        "recovery",
+        "10000",
+        "1",
+        "1",
+        "/private/var/tmp/glifistore-sparse.8OtT4A/benchmark-contract-smoke-pnpfacxe/trial"
+      ],
+      "binary_sha256": "4539e9ad59a4ec69e20a830c7a71687e0e2254d2515db6944876a1389461d270",
+      "verified": true,
+      "oracle": "live and independent offline exact",
+      "contract": "explicit-checkpoint-v1",
+      "retained_wal_before_reopen_bytes": 32768,
+      "wal_after_reopen_bytes": 0,
+      "separate_checkpoint_absent": true
+    },
+    {
+      "workload": "scale",
+      "engine": "delta",
+      "coordinates": [
+        "1000",
+        "3"
+      ],
+      "argv": [
+        "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/glifistore_reference_scale",
+        "delta",
+        "durable",
+        "single",
+        "1000",
+        "3",
+        "/private/var/tmp/glifistore-sparse.8OtT4A/benchmark-contract-smoke-vfcdyshn/trial"
+      ],
+      "binary_sha256": "ae34264942493e9a96328215a3df8554096a6f2d71cd8f9fbb3f4e05cbdb22b2",
+      "verified": true,
+      "oracle": "live and independent offline exact",
+      "committed_rows": 1000,
+      "native_commit_boundary_present": true,
+      "separate_checkpoint_absent": true,
+      "wal_retired_bytes": 0
+    },
+    {
+      "workload": "scale",
+      "engine": "consolidated",
+      "coordinates": [
+        "1000",
+        "3"
+      ],
+      "argv": [
+        "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/glifistore_reference_scale",
+        "consolidated",
+        "durable",
+        "single",
+        "1000",
+        "3",
+        "/private/var/tmp/glifistore-sparse.8OtT4A/benchmark-contract-smoke-9feppo_s/trial"
+      ],
+      "binary_sha256": "ae34264942493e9a96328215a3df8554096a6f2d71cd8f9fbb3f4e05cbdb22b2",
+      "verified": true,
+      "oracle": "live and independent offline exact",
+      "committed_rows": 1000,
+      "native_commit_boundary_present": true,
+      "separate_checkpoint_absent": true,
+      "wal_retired_bytes": 0
+    }
+  ],
+  "scope": "Correctness only; timings and process metrics discarded."
+}

@@ -1,0 +1,103 @@
+{
+  "prior": {
+    "command": [
+      "/usr/bin/c++",
+      "-O3",
+      "-DNDEBUG",
+      "-std=c++23",
+      "-arch",
+      "arm64",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-Wconversion",
+      "-Wshadow",
+      "-Wold-style-cast",
+      "-Wimplicit-fallthrough",
+      "-Werror=unused-result",
+      "-I/private/var/tmp/glifistore-next-mb3h7tmr/prior/include",
+      "-I/private/var/tmp/glifistore-next-mb3h7tmr/prior/src",
+      "-I/private/var/tmp/glifistore-next-mb3h7tmr/prior/benchmarks",
+      "-isystem",
+      "/opt/homebrew/opt/sqlite/include",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/bulk-consumption-probe.cpp",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/prior-build/libglifistore_engine.a",
+      "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/prior-build/libglifistore_storage.a",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/prior-build/libglifistore_grammar.a",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/prior-build/libglifistore_foundation.a",
+      "-framework",
+      "CoreFoundation",
+      "-o",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/bulk-consumption-prior"
+    ],
+    "binary_sha256": "27b20022661646620ac19a211b7ff382fb07ac05f674e7c731e3475bddf9e153",
+    "archive_sha256": {
+      "/private/var/tmp/glifistore-next-mb3h7tmr/prior-build/libglifistore_engine.a": "0401023b028dce84edb1daa790e9f1433bc039574462b0543e0d7967dfdbbabd",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/prior-build/libglifistore_storage.a": "abda6c7bf996200bd14d54d9e5c9c4fafe01b946f776ca8e0c75304ab17088a2",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/prior-build/libglifistore_grammar.a": "628baff7587b67d551440d032c488633fa3fbb6d60d90105149f96cc686dc40d",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/prior-build/libglifistore_foundation.a": "00b6f459dbedeefa5d4d155205735ce0065f20dc6124c41396e79408264518ce"
+    },
+    "production_source_manifest": {
+      "name": "prior-source-sha256.txt",
+      "sha256": "f1f7b5b0ccaff973bc458acdda2ec828328689e54597be949cbe8123133c1f53"
+    },
+    "included_header_sha256": {
+      "benchmarks/reference_measurement.hpp": "913629d7167b3d322d036ce170bce8aee572a10927e4422d3f54163fb69802bc",
+      "benchmarks/reference_scale_sql.hpp": "c6a6d54617661d03061b0c268d48b1315435e65714fa5f63d06d0a9d044d2fe5",
+      "include/glifistore/database.hpp": "e3765d777427204c640e40524b8f674d573f724a7fceea02a81f932d4ee008c7"
+    }
+  },
+  "candidate": {
+    "command": [
+      "/usr/bin/c++",
+      "-O3",
+      "-DNDEBUG",
+      "-std=c++23",
+      "-arch",
+      "arm64",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-Wconversion",
+      "-Wshadow",
+      "-Wold-style-cast",
+      "-Wimplicit-fallthrough",
+      "-Werror=unused-result",
+      "-I/private/var/tmp/glifistore-next-mb3h7tmr/candidate/include",
+      "-I/private/var/tmp/glifistore-next-mb3h7tmr/candidate/src",
+      "-I/private/var/tmp/glifistore-next-mb3h7tmr/candidate/benchmarks",
+      "-isystem",
+      "/opt/homebrew/opt/sqlite/include",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/bulk-consumption-probe.cpp",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/candidate-build/libglifistore_engine.a",
+      "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/candidate-build/libglifistore_storage.a",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/candidate-build/libglifistore_grammar.a",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/candidate-build/libglifistore_foundation.a",
+      "-framework",
+      "CoreFoundation",
+      "-o",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/bulk-consumption-candidate"
+    ],
+    "binary_sha256": "d17e815fc098f8b503671e79532a50fc1e7d413d9d6c6e19931046d7b3cbbad3",
+    "archive_sha256": {
+      "/private/var/tmp/glifistore-next-mb3h7tmr/candidate-build/libglifistore_engine.a": "d446f4a5aa366dea977796bbb058b9c3c627a7ba01a863cbccf6f8226a5f9ccb",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/candidate-build/libglifistore_storage.a": "abeec2c287a792a3b3c512e2e9a8d047d5ce561d737bbfd3681efb97e3367773",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/candidate-build/libglifistore_grammar.a": "4b9a6d68d5a7f7715e969b46e54f2bd67988dd2d3aef41ded920ec4c6887ff32",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/candidate-build/libglifistore_foundation.a": "e5110d7742f83e6334db4ff1a9e866cc668e38aebc0b793e905e965d31e388c1"
+    },
+    "production_source_manifest": {
+      "name": "candidate-source-sha256.txt",
+      "sha256": "b2c47858800001c14113baaeab484471267455723078d84a5657310186d4fb89"
+    },
+    "included_header_sha256": {
+      "benchmarks/reference_measurement.hpp": "913629d7167b3d322d036ce170bce8aee572a10927e4422d3f54163fb69802bc",
+      "benchmarks/reference_scale_sql.hpp": "c6a6d54617661d03061b0c268d48b1315435e65714fa5f63d06d0a9d044d2fe5",
+      "include/glifistore/database.hpp": "bc3c9b7c327aff5879c23f911efb3aedae1ff41cc4fd8f38d4890f1b25668324"
+    }
+  },
+  "probe_source_sha256": "1b9847b8214056bf43f1d75ebd132f3453c9b2122966b244a11f19ab653396e4"
+}

@@ -1,0 +1,2863 @@
+diff --git a/docs/adr/0047-composite-primary-keys.md b/docs/adr/0047-composite-primary-keys.md
+new file mode 100644
+index 0000000..124b87a
+--- /dev/null
++++ b/docs/adr/0047-composite-primary-keys.md
+@@ -0,0 +1,41 @@
++# ADR 0047 Composite primary keys in the ordinary catalog
++
++## Status
++
++Accepted for implementation.
++
++## Context
++
++The catalog associates an existing unary primary key with a flag on its
++column. SQL table constraints can declare an ordered list of column names.
++A composite requires uniqueness on their complete tuple, visible to both
++transactions and recovery. The ordinary catalog already owns boxed and
++native row layouts and supplies the durability boundary for both.
++
++## Decision
++
++An ordinary catalog table whose storage byte sets bit 7 carries an ordered
++primary-key descriptor after its column definitions and before the base row
++count. The lower seven bits retain the storage mode. The descriptor contains
++a little-endian 16-bit count followed by that many little-endian 16-bit
++column ordinals. Admit at least two distinct non-null ordinals in the
++declared schema and reject any unary flag in a tagged table. A table without
++the tag keeps its existing encoding, including unary key flags, generation
++position and row bytes. The previous decoder rejects the tagged storage byte.
++
++Key identities follow the SQL scalar comparison rules and the order in
++the table constraint. The ordinary catalog persists and revalidates the
++complete key with the existing WAL and publication authority. The
++experimental scalar paged SQL path continues to require a unary BIGINT
++key. A composite uses the ordinary durable path. Offline conversion into
++the current paged schema checks admission before creating its destination.
++
++## Consequences
++
++New readers can open existing untagged catalogs. A catalog with a composite
++requires a reader that understands its descriptor. No new file or
++transaction authority is introduced. A future paged tuple index requires
++its own checked ordering and reference refinement before changing that
++admission boundary.
++
++[Composite key operational model](../spec/models/composite-primary-key.md)
+diff --git a/docs/spec/client-semantics-v1.md b/docs/spec/client-semantics-v1.md
+index a0f5fc0..c175330 100644
+--- a/docs/spec/client-semantics-v1.md
++++ b/docs/spec/client-semantics-v1.md
+@@ -333,8 +333,13 @@ rows to resolve identities and can stop once its distinct FETCH is complete. See
+ Scalar types include BIGINT/INTEGER, DOUBLE PRECISION/DOUBLE/REAL, TEXT/VARCHAR,
+ BOOLEAN, DATE, TIME, TIMESTAMP, INTERVAL and DECIMAL/DEC/NUMERIC. The native API
+ accepts and returns owning typed values. NULL uses the existing three-valued expression
+-rules. Primary keys are non-null and unique. Explicit `NULL` conflicts with
+-`PRIMARY KEY` in either declaration order.
++rules. A table can declare one primary key inline for a single column or with
++`PRIMARY KEY (column, ...)` as a table constraint. All components become
++non-nullable. A repeated component value is admitted when its complete key
++tuple is distinct. Explicit `NULL` conflicts with `PRIMARY KEY` in either
++declaration order. The constraint uses the admitted types and declared key
++order in memory and after reopening a durable table. See the
++[operational model](models/composite-primary-key.md).
+ 
+ - DATE uses the proleptic Gregorian calendar in years 0001–9999. A typed
+   literal uses `DATE '2000-02-29'`.
+diff --git a/docs/spec/models/borrowed-select-input.md b/docs/spec/models/borrowed-select-input.md
+index d0b57cd..2d3d3d4 100644
+--- a/docs/spec/models/borrowed-select-input.md
++++ b/docs/spec/models/borrowed-select-input.md
+@@ -275,7 +275,7 @@ FETCH after binding.
+ | From and guard | Action and successor |
+ | --- | --- |
+ | `Scan → Group`, reviewed native library configuration and one key column in a native row delta without a base or a dense signed base column without delta rows | Select a signed map key. Bind its ordinal once; shape admission is enforced by the retained owner. Empty inputs have no key reads. |
+-| `Group`, predicate selects a logical row | Read that row's signed key once through the retained column or the delta's gap-aware row address. Insert through the existing map lookup and append the ordinal to the selected membership vector. Each comparison charges one unit at its existing position. |
++| `Group`, an unfiltered input or a predicate selects a logical row | Read that row's signed key once. An unfiltered native input visits the dense key column or walks consecutive live delta runs in logical order. Other shapes use per-row addressing after the predicate. Insert through the existing map lookup and append the ordinal to the selected membership vector. Each comparison charges one unit at its existing position. |
+ | `Group → Emit`, grouping completed | Iterate keys in signed order. Use the first surviving member as the representative and retain every member in encounter order. |
+ | `Group → Error`, incomplete comparison budget or allocation | Discard the private groups and borrowed access. Preserve the checked diagnostic and immutable input. |
+ 
+@@ -291,9 +291,11 @@ the first comparison. Other library configurations, mixed segments, nullable
+ or boxed keys, materialized rows, and multiple key columns retain the
+ ordinal-key map.
+ 
+-For `M` matching rows, `G` groups and `H` gap intervals, a packed input
+-resolves `M` keys in `O(M (1 + log(1 + H)))` worst-case work. A dense input
+-reads keys in `O(M)` work. The native map carries out `O(M log(1 + G))`
++For `M` matching rows, `G` groups, `B` live runs and `H` gap intervals, a
++filtered packed input resolves `M` keys in `O(M (1 + log(1 + H)))` worst-case
++work. An unfiltered packed input reads all `M` keys in
++`O(M + B * (1 + log(1 + H)))` work. A dense input reads keys in `O(M)` work.
++The native map carries out `O(M log(1 + G))`
+ constant-size signed comparisons. The ordinary map may resolve both row
+ locations at each comparison. Both maps retain `O(G)` keys. Ordinary membership
+ retains `O(M)` ordinals with amortized geometric storage. There is no extra input
+@@ -323,6 +325,31 @@ the `O(M log(1 + G))` comparison bound are unchanged. Output storage, I/O and
+ participant counts are unchanged. Verify skew, nullable and signed keys,
+ mixed input owners, offset and fetch, and work rejection against ordinary grouping.
+ 
++### Repeated native group keys
++
++| From and guard | Action and successor |
++| --- | --- |
++| `Bound → Scan`, an unfiltered native key scan with cardinality-only membership, at least one full native row block, and qualified comparison work | Create a fixed direct-mapped lookup cache of sixteen slots. Its entries borrow the private grouping map. |
++| `Scan`, key and tree generation hit | Charge the exact comparator count recorded by an ordinary lookup for this key in this generation. Update the same node. |
++| `Scan`, cache miss | Perform the qualified map lookup. A newly inserted node changes the generation and invalidates earlier entries. An existing node leaves the tree unchanged and can record its lookup comparison count in an unoccupied slot for this generation. |
++| `Scan`, the tree exceeds sixteen distinct keys | Stop trying cached lookups and use the ordinary map for the rest of the scan. Collision alone is an ordinary miss. |
++| `Scan → Rejected`, charge unavailable | Keep the same work diagnostic at the same input ordinal before changing its membership. Failure discards the private map and cache. |
++
++A qualified lookup of an existing signed key traverses the same comparator
++operands on an unchanged libc++ tree. Each comparison costs one work unit
++and has no other checked effect. Replacing those charges with one debit thus
++preserves acceptance and the first diagnostic even when an individual
++comparison would exhaust the counter. Only insertions can change this private
++tree shape. Old nodes remain alive until emit, and no cache entry can be reused
++after a new insertion or outside the current query. Verified full-key equality keeps
++collisions benign even at signed extrema. Cardinalities, first
++representatives, output order, and all later checks keep the ordinary map
++contract. The cache uses `O(1)` auxiliary space. Hits take constant time and
++misses have the existing map bound. The worst-case comparison bound remains
++`O(M log(1 + G))` with no extra traversal, I/O, or participant. Verify the
++exact charged total at the work boundary and check cache miss, insertion,
++collision, fragmented native runs, dense columns, and high-cardinality fallback.
++
+ ### A single global group after a filter
+ 
+ An aggregate without grouping columns has exactly one group, including an
+diff --git a/docs/spec/models/catalog-codec-bounds.md b/docs/spec/models/catalog-codec-bounds.md
+index c6ff1a0..5ecf19e 100644
+--- a/docs/spec/models/catalog-codec-bounds.md
++++ b/docs/spec/models/catalog-codec-bounds.md
+@@ -234,6 +234,24 @@ prepared cells belong to the private candidate, remain live across later
+ block appends, and contain no committed rows before their individual
+ decodes. Short deltas keep the ordinary one-row preparation.
+ 
++When every declared column is BIGINT and nullable columns require boxed
++storage, the private decoder can write a complete tagged BIGINT directly
++into its owned `Value` slot. Schema admission has established the column
++type and excluded nullable keys. A present tag needs the exact nine-byte
++extent. An admitted NULL needs its one tag byte and a nullable descriptor.
++Each accepted cell advances by the same extent as the ordinary reader.
++The next cell is reached only after the current key check. Other tags or
++an incomplete extent go through the ordinary scalar reader and schema check
++at the same cursor. This preserves first diagnostics for malformed values,
++disallowed NULLs and repeated keys.
++
++Mode selection visits the schema once. Decode still visits each admitted
++cell once in row order, with constant extra scratch and the same retained
++row storage. Mixed schemas retain the ordinary reader. Verify nullable
++cells, signed extremes, short and partial blocks, malformed tags after key
++visits, and exact re-encoding. Compare matched native wide and short boxed
++decodes.
++
+ Each row within the tail applies the existing row-major cell transitions.
+ A schema of non-nullable BIGINT columns can take the direct BIGINT
+ transition when its Value representation is required for key ownership.
+diff --git a/docs/spec/models/composite-primary-key.md b/docs/spec/models/composite-primary-key.md
+new file mode 100644
+index 0000000..e8be196
+--- /dev/null
++++ b/docs/spec/models/composite-primary-key.md
+@@ -0,0 +1,104 @@
++# Composite primary keys
++
++The table schema owns the ordered column ordinals of its composite primary
++key. A composite has at least two distinct members. Each member is a declared
++non-nullable scalar column. A schema without a composite uses the existing
++column flag for its optional unary key. Scalar point and paged SQL witnesses
++require that flag. Composite and unary declarations are exclusive.
++
++## Owners and states
++
++The SQL parser owns column names through binding. The admitted AST and table
++carry the key ordinals in constraint order. A table candidate owns its schema
++and row sequence. An immutable generation retains both for its readers.
++Key validation borrows components from that candidate until validation
++finishes. Its state holds the length of an admitted ascending prefix or a
++private ordered membership structure of logical row ordinals.
++
++| From and guard | Action and successor |
++| --- | --- |
++| `Declared`, column references are distinct, present and non-nullable | Bind in constraint order and install the descriptor in the private schema. A column with default nullability becomes non-nullable. Reject an explicit NULL declaration. |
++| `Prefix`, next tuple compares greater than the admitted predecessor or there is no predecessor | Admit its ordinal and extend the prefix. |
++| `Prefix`, next tuple compares equal to the predecessor | Reject the duplicate at its encounter position and discard private work. |
++| `Prefix`, next tuple compares less than the predecessor | Replay the admitted prefix into bounded membership and check the new tuple. The new state is `Indexed`. |
++| `Indexed`, next tuple is absent | Admit its ordinal. Equality on all key components rejects the row. |
++| `Prepared`, a delta-only owner has an admitted strict key sequence | Retain a witness on that owner. A fresh append can compare its first tuple to the checked tail, then check only the appended range. |
++| `Prepared`, a row key can change | Invalidate the witness before any later append can borrow it. Revalidate through the ordinary candidate path before publication. |
++| `Prepared`, all rows and constraints fit the admitted extents | Publish under the existing transaction authority. A failure before publication leaves the previous candidate or generation visible. |
++| `Open`, a tagged schema and its rows pass extent, shape, scalar and uniqueness checks | Admit the exact key order in the recovered generation. Reject malformed descriptors and duplicate keys before exposing the new catalog. |
++
++Tuple order is lexicographic in declaration order. A component uses the
++existing scalar equality and ordering after type and domain checks. This
++includes canonical DECIMAL and temporal values, finite DOUBLE with either
++sign of zero, and byte-wise TEXT. Only equality of every component is a
++duplicate. Composite diagnostics arise at the first complete tuple in
++logical encounter order. The ordinary catalog reads its base column by
++column, then admits the base tuples before decoding delta rows. Delta
++checks the tuple after the complete row, or at the last component when the
++reader can establish its validity in that row. Unary diagnostics retain
++their established physical cell order.
++
++Memory and ordinary durable tables can use the same schema with either
++boxed or native BIGINT storage and with a consolidated base. Rejected
++parsing, preparation and recovery discard private state. WAL outcomes,
++revision checks and publication follow the owning transaction model.
++No retry, new worker or shared mutable index is required by the constraint.
++Copying a table and its unchanged row sequence transfers the order fact.
++Reopen derives it from the visited rows. A checked append can transfer the
++witness to the appended owner after validating the exact new tail.
++The experimental scalar paged SQL path uses the ordinary catalog route for
++composite tables. Offline paged conversion rejects an unsupported composite
++before staging a destination.
++
++## Ordered point predicates
++
++The point route borrows the witnessed delta owner. An equality between a
++row of all key columns and a row of direct literal or parameter values can
++bind at most the ordinary inline row degree. Each column occurs once and
++its opposite value has the same scalar domain or is NULL. A bound TEXT
++operand must prove a zero extra comparison debit through its actual length
++or the column's declared limit. Other predicates keep the ordinary scan.
++
++Bind values in constraint order, including for a permuted predicate.
++An admitted NULL produces a miss. Otherwise lower-bound the lexicographic
++sequence and check the candidate at that position. The result is a checked
++miss or exactly one ordinal. Each visited row of the reference predicate
++charges three expression visits and two visits per component. Charge the
++prefix through the hit before projection or replacement, and the remaining
++suffix when the reference operation would visit it. Offset, fetch, result
++errors and work rejection retain their ordinary order. A point UPDATE of
++non-key columns and an admitted point DELETE preserve the order fact. A
++key-changing update uses the ordinary constraint validator.
++
++For `K` admitted components, binding uses bounded stack storage and
++`O(K²)` upper-bound name comparisons within the inline degree. A probe takes
++`O(log(1 + R))` tuple comparisons and no extra I/O. The reference work debit
++remains proportional to the rows logically visited. Extent calculation,
++copy-on-write and durable checkpoint work follow their existing contracts.
++
++## Bounds and refinement
++
++Let `K` be key width, `R` the visible row count and `B` the total bytes in
++corresponding TEXT prefixes read during a tuple comparison. Admission bounds
++`K` by the schema width, checks unique ordinals in bounded schema space and
++checks row geometry before visiting keys. Tuple comparison stops at the
++first unequal component and takes at most `O(K + B)` work. A strictly ordered
++sequence takes one comparison per row and constant membership space. On the
++first inversion, the already validated rows are replayed once. Ordered
++membership bounds the worst case by `O(R log(1 + R) (K + B))` time and
++`O(R)` retained ordinals, with no copied TEXT or full row keys. Appending
++`A` ascending tuples to a witnessed delta takes at most `A` comparisons
++including the checked tail. Ordinary fallback retains its full candidate
++bound. Comparison
++scratch and intermediate work stay private to the operation. Descriptor
++storage is `O(K)` per owning schema and wire overhead is two bytes per member
++plus the count. The check adds no independent I/O.
++
++Refinement witnesses cover prefix and inversion, duplicate mixed tuples,
++each scalar's normalization, explicit NULL, duplicate names and references,
++malformed descriptor counts and ordinals, rollback, pinned readers,
++consolidation and cold reopen. Validation checks accepted state and the
++first error. Benchmark ordered and disordered fixed-width and mixed keys,
++including small inputs and existing unary controls. This model records
++the assumptions for the implementation under GFS-SQL-001, GFS-TX-001 and
++GFS-STORAGE-001. The witnesses do not constitute a formal proof.
+diff --git a/docs/spec/models/consolidated-bigint-columns.md b/docs/spec/models/consolidated-bigint-columns.md
+index 25ca220..0aec412 100644
+--- a/docs/spec/models/consolidated-bigint-columns.md
++++ b/docs/spec/models/consolidated-bigint-columns.md
+@@ -35,6 +35,46 @@ immutable columns and preserves each BIGINT summary, including its modular
+ sum and NULL flag. The layouts share one logical catalog and one persistence
+ format.
+ 
++## Page-backed large dense columns
++
++The immutable segment still owns one independently sized contiguous vector
++per dense column. A capacity request from 16,384 through 1,048,576 signed
++cells admits a private native mapping. Size the mapping to the least
++power-of-two cell count covering the request. Start the lifetime of a
++typed array for that extent without initializing its words. The vector
++initializes its admitted elements with the existing resize, append or
++copy operations. Smaller requests, wider allocator requests outside the
++admitted range and rebindings to other object types retain ordinary
++allocation. A refused mapping raises the ordinary allocation failure.
++
++| State and guard | Transition and outcome |
++| --- | --- |
++| Preparing, bounded capacity admitted | Allocate the private array. Retain the requested capacity as determined by the ordinary vector operation. The unused mapping tail holds no accessible cells. |
++| Building, serial or independent range writer | Populate the exact elements of the private vector with the existing cell and summary rules. Each native writer receives only its existing disjoint range. |
++| Live, snapshot borrowed or privately copied | Keep the vector's complete address range live with its column owner. A moved vector transfers the allocation. A copied vector owns its independently initialized cells. |
++| Last owner releases the vector | Destroy its elements through the existing trivial destruction contract and unmap the extent implied by the capacity request, or return an ordinary allocation to its original allocator. A pinned catalog retains ownership. |
++| Preparation or decode fails | Release the private vector with the same rule and preserve the original error and publication boundary. |
++
++For `R` rows and `D` large dense columns, the logical resident payload
++remains `R D sizeof(BIGINT)`. The unpopulated virtual reserve per admitted
++column is bounded by the next power of two, within the absolute extent
++cap. Only pages touched through initialized cells contribute resident
++payload. Each large column uses one mapping and one release. An append
++or vector growth copies only the elements required by the existing
++vector contract. The allocator keeps no mutable bookkeeping or inactive
++pool, so all private pages become releasable when that vector's last
++owner ends. Process RSS still includes allocator metadata, ordinary
++columns and other live owners. Native allocator-zone counters do not
++measure the mapped cell payload.
++
++Verify exact signed values at the threshold and last initialized cell,
++ordinary-to-mapped growth, an independent copy, a moved vector, a pinned
++earlier generation and byte-equivalent codec roundtrip. Measure peak and
++current RSS with wide durable consolidation followed by a same-process
++close and reopen. Keep a fresh reopen and small column fixture as
++controls, and distinguish logically freed allocations from the native
++resident set.
++
+ ## Bounds and verification
+ 
+ For `R` rows, `D` dense columns and `G` ordinary columns a new segment owns
+diff --git a/docs/spec/models/sql-shape-admission.md b/docs/spec/models/sql-shape-admission.md
+index d5fa5a9..6eb52d2 100644
+--- a/docs/spec/models/sql-shape-admission.md
++++ b/docs/spec/models/sql-shape-admission.md
+@@ -46,3 +46,31 @@ Witnesses cover the exact left-associated height limit, excessive left and mixed
+ precedence trees, repeated stars above the expanded width limit, exact-boundary
+ star SELECT, and mixed star/explicit ordering, grouping and diagnostics.
+ [SQL parser tests](../../../tests/sql_tests.cpp) · [Capacity tests](../../../tests/capacity_tests.cpp)
++
++## Table-level primary-key admission
++
++The [pinned SQL:2023 grammar](../../../grammar/iso/sql-foundation-2023.bnf.xml)
++uses a column-name list for a table constraint. This frontend admits a
++bare `PRIMARY KEY (column[, ...])` among the column declarations. The schema
++is assembled privately before binding references, allowing references to
++later declarations and retaining the order written in the constraint.
++
++| Transition | Guard and effect |
++| --- | --- |
++| `ParseColumn → Collect` | Read a column using ordinary identifier folding and quoting. Record an explicit `NULL` separately from the nullable default. Permit at most 10,000 column declarations. |
++| `ParseKey → Collect` | Collect one to 10,000 names and their token offsets. A repeated table key or a combination of table and inline key declarations rejects with the duplicate-clause diagnostic. Inline-only declarations keep their current route. |
++| `Collect → Bind` | The table contains at least one column, and the complete table key has been parsed. Build a private sorted name lookup for the listed key columns. Reject repeated names under the same identifier rules. |
++| `Bind → Admit` | Resolve every listed name to a unique in-scope column. Visit references in key order for unresolved names and explicit `NULL`. Valid components become non-nullable. A unary constraint uses the existing column flag. A composite constraint owns its ordered, distinct schema ordinals and leaves every unary flag clear. |
++| `Bind → Reject` | An ambiguous column declaration, duplicate key name, missing column or conflicting explicit `NULL` returns the checked diagnostic before any AST is handed to execution. The affected key token supplies its original byte offset. |
++
++With `C` columns, `K` key names, `A` explicit `NULL` declarations and
++maximum identifier length `L` in bytes, tree membership and name binding take
++`O((C + K) (1 + log(K + 1)) (1 + L))` worst-case work. Explicit-null
++metadata follows column order, supporting bounded binary search by
++ordinal in `O(K (1 + log(A + 1)))` work. Auxiliary storage is linear in
++the key list and the explicit nullability declarations, including owned
++key spelling. The owning AST
++retains at most `K` additional ordinal words. Statements without a table
++key skip its deferred binding. The parser performs no catalog access or
++I/O. Witnesses cover mixed scalar types, forward and quoted references,
++key order, unary lowering, exact limits and error precedence.
+diff --git a/docs/spec/operational-model-v1.md b/docs/spec/operational-model-v1.md
+index 816360f..c3f4d87 100644
+--- a/docs/spec/operational-model-v1.md
++++ b/docs/spec/operational-model-v1.md
+@@ -88,6 +88,7 @@ source line, allocation failure or memory-model interleaving has been verified.
+ | Default V2 catalog and query capacity | [Default V2 capacity](models/default-v2-capacity.md); `src/core/state.hpp`, `src/catalog/catalog_codec.cpp`, `src/storage/snapshot_file.cpp` |
+ | Delta row directory and visible ordinal ownership | [Copy-on-write delta directory](models/delta-row-directory.md); `src/core/delta_rows.hpp` |
+ | Immutable column definitions shared across catalog generations | [Shared table columns](models/shared-table-columns.md); `src/core/table_columns.hpp` |
++| Composite primary-key schema, tuple identity and ordered points | [Composite primary keys](models/composite-primary-key.md); `src/core/composite_primary_key.hpp`, `src/catalog/catalog_codec.cpp`, `src/execution/executor.cpp` |
+ | Result rows and borrowed typed access | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/types.hpp` |
+ | Bounded temporal and exact numeric SQL types | [SQL scalar types](models/sql-scalar-types.md); `src/types/scalars.cpp` |
+ | Fixed-offset time, intervals and rounded decimal arithmetic | [Fixed-offset and interval model](models/sql-scalar-completion.md); `src/types/scalars.cpp`, `src/parser/parser.cpp`, `src/execution/executor.cpp` |
+diff --git a/docs/spec/sql-conformance.md b/docs/spec/sql-conformance.md
+index 91f83f8..57b5e67 100644
+--- a/docs/spec/sql-conformance.md
++++ b/docs/spec/sql-conformance.md
+@@ -38,7 +38,7 @@ the normative feature taxonomy and makes no verified clause-level claim.
+ | Character values | Character lengths, padding, comparison and versioned collations | Current VARCHAR byte limits need normative audit |
+ | Expressions and predicates | NULL, three-valued logic, type inference and defined evaluation semantics | Typed arithmetic, scalar CASE, scalar and row comparison, IN value lists and BETWEEN, row NULL tests, null-safe comparison, Boolean tests, temporal OVERLAPS, character LIKE and bounded SIMILAR TO with ESCAPE, strict JSON member/index existence and JSON syntax tests. GlifiStore extensions include quantified comparisons on enumerated arrays of scalars or rows and whole-term text search. |
+ | Queries | Duplicates, grouping, ordering, joins, subqueries, windows and diagnostics | Named and derived sources, lateral SELECT operands, parenthesized joined operands, inner and outer joins with ON, USING or NATURAL, cross joins and comma-separated references, uncorrelated scalar and predicate subqueries, ALL/DISTINCT, WHERE, grouping, HAVING, COUNT/SUM/MIN/MAX, inline ranking windows and ordered pagination |
+-| Schema and constraints | Catalog visibility, DDL, keys, constraints and information schemas | Prototype CREATE and single-column primary keys |
++| Schema and constraints | Catalog visibility, DDL, keys, constraints and information schemas | Prototype CREATE and unary or composite primary keys |
+ | Transactions | Isolation levels, statement/transaction outcomes and diagnostics | Coarse snapshot prototype; scalable MVCC and Serializable pending |
+ | Diagnostics | SQLSTATE, conditions, warnings and native-API mapping | Custom ErrorCode today; SQLSTATE implementation pending |
+ | Optional features and parts | Explicit scope, dependencies and independent acceptance | Selection and normative inventory pending |
+diff --git a/docs/spec/storage-v2.md b/docs/spec/storage-v2.md
+index 4e4099e..2c99d51 100644
+--- a/docs/spec/storage-v2.md
++++ b/docs/spec/storage-v2.md
+@@ -18,6 +18,8 @@ clock time, normalized fixed offsets and both interval families.
+ precision and interval qualifier attributes.
+ [ADR 0042](../adr/0042-default-v2-catalog-capacity.md) raises the default
+ logical image bound within the existing page and WAL layouts.
++[ADR 0047](../adr/0047-composite-primary-keys.md) defines the ordered composite
++primary-key descriptor in the ordinary catalog payload.
+ 
+ The [original v2 campaign](../../engineering/evidence/page-wal-v2-local-2026-11-29/README.md)
+ retains source `54b5bbdc78adc8ba04bdbf7135ca17991240a1f7`, tests and declared limits.
+diff --git a/grammar/sql.ebnf b/grammar/sql.ebnf
+index 65e8dde..cddaded 100644
+--- a/grammar/sql.ebnf
++++ b/grammar/sql.ebnf
+@@ -4,7 +4,10 @@
+ (* GlifiStore SQL subset. Expressions are lowered by the owning Pratt AST parser.
+    identifier, number and string are lexer categories, not reserved SQL words. *)
+ statement = (create_table | insert | select | update | delete) [";"] ;
+-create_table = "create" "table" "identifier" "(" column_definition {"," column_definition} ")" ["storage" storage_mode] ;
++create_table = "create" "table" "identifier" "(" table_element {"," table_element} ")" ["storage" storage_mode] ;
++(* The runtime requires at least one column and permits one primary-key constraint. *)
++table_element = column_definition | table_primary_key ;
++table_primary_key = "primary" "key" "(" identifier_list ")" ;
+ column_definition = "identifier" sql_type {column_constraint} ;
+ sql_type = "bigint" | "integer" | "int" | "double" ["precision"] | "real" | "text" | "boolean" | "bool" | "varchar" "(" "number" ")" | "date" | datetime_type | interval_type | decimal_type ;
+ datetime_type = ("time" | "timestamp") [type_precision] [("with" | "without") "time" "zone"] ;
+diff --git a/include/glifistore/sql/ast.hpp b/include/glifistore/sql/ast.hpp
+index 676f8dc..61cab34 100644
+--- a/include/glifistore/sql/ast.hpp
++++ b/include/glifistore/sql/ast.hpp
+@@ -81,9 +81,10 @@ using Expr = std::shared_ptr<Expression>;
+ /// @brief CREATE TABLE with column declarations and storage intent.
+ /// @ingroup api_sql
+ struct CreateTable {
+-    std::string table;                         ///< New table name.
+-    std::vector<Column> columns;               ///< Declarations in table-column order.
+-    StorageMode storage = StorageMode::hybrid; ///< Declared storage intent, HYBRID by default.
++    std::string table;                              ///< New table name.
++    std::vector<Column> columns;                    ///< Declarations in table-column order.
++    StorageMode storage = StorageMode::hybrid;      ///< Declared storage intent, HYBRID by default.
++    std::vector<std::size_t> primary_key_columns{}; ///< Declared ordinals for a composite primary key.
+ };
+ 
+ /// @brief INSERT with one or more VALUES rows.
+diff --git a/include/glifistore/types.hpp b/include/glifistore/types.hpp
+index e2dd141..ee3fb49 100644
+--- a/include/glifistore/types.hpp
++++ b/include/glifistore/types.hpp
+@@ -80,7 +80,7 @@ concept TypedScalar =
+ struct Column {
+     std::string name;             ///< Column identifier.
+     SqlType type;                 ///< Logical column type.
+-    bool primary_key = false;     ///< Whether the column is the table's primary key.
++    bool primary_key = false;     ///< Whether this column is the table's unary primary key.
+     bool nullable = true;         ///< Whether the declared column admits SQL NULL.
+     std::uint32_t max_length = 0; ///< Maximum TEXT bytes for VARCHAR. Zero leaves the column unqualified.
+     std::uint8_t decimal_precision = 0;            ///< Declared DECIMAL precision.
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index d8adaeb..05feeb6 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -4,6 +4,7 @@
+ #include "catalog/native_bigint_block.hpp"
+ #include "catalog/row_record_codec.hpp"
+ #include "core/bounded_borrowed_keys.hpp"
++#include "core/composite_primary_key.hpp"
+ #include "core/memory_primary_key.hpp"
+ #include "core/state.hpp"
+ #include "glifistore/core/codec.hpp"
+@@ -37,6 +38,10 @@ namespace {
+ constexpr std::array<std::byte, 8> kMagic = {std::byte{'G'}, std::byte{'S'}, std::byte{'C'}, std::byte{'A'},
+                                              std::byte{'T'}, std::byte{'0'}, std::byte{'0'}, std::byte{'1'}};
+ static_assert(kCatalogGenerationOffset == kMagic.size());
++constexpr std::uint8_t kCompositeKeyTag = 0x80;
++constexpr auto kKeyOrdinalBytes = sizeof(std::uint16_t);
++static_assert(kMaxColumns <= std::numeric_limits<std::uint16_t>::max());
++
+ enum class CellTag : std::uint8_t {
+     null = 0,
+     bigint = 1,
+@@ -394,6 +399,8 @@ class Reader {
+ 
+     std::int64_t native_bigint(const Column& column);
+ 
++    void boxed_bigint(Value& slot, const Column& column);
++
+     /// Decodes the leading valid BIGINT cells and stops at the first differing tag.
+     [[nodiscard]] std::size_t native_bigint_prefix(std::span<std::int64_t> cells) noexcept {
+         if (cells.size() > remaining() / kCatalogBigintCellBytes) {
+@@ -417,6 +424,17 @@ class Reader {
+     }
+ 
+   private:
++    /// Admit a complete native BIGINT while leaving every other cell at its original cursor.
++    [[nodiscard]] std::optional<std::int64_t> admit_bigint() noexcept {
++        if (remaining() >= kCatalogBigintCellBytes &&
++            input_[cursor_] == static_cast<std::byte>(CellTag::bigint)) {
++            const auto payload = input_.subspan(cursor_ + kCatalogValueTagBytes).first<kCatalogBigintBytes>();
++            cursor_ += kCatalogBigintCellBytes;
++            return std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(payload));
++        }
++        return std::nullopt;
++    }
++
+     /// Decodes a signed coordinate through the scalar type's checked factory.
+     template <typename Scalar>
+         requires requires(std::int64_t value) { Scalar::from_coordinate(value); }
+@@ -472,11 +490,8 @@ void check_value(const Value& value, const Column& column) {
+ /// Reads one BIGINT cell and reports a schema error through the ordinary decoder.
+ std::int64_t Reader::native_bigint(const Column& column) {
+     static_assert(kCatalogBigintBytes == sizeof(std::uint64_t) && kCatalogValueTagBytes == 1);
+-    if (remaining() >= kCatalogBigintCellBytes &&
+-        input_[cursor_] == static_cast<std::byte>(CellTag::bigint)) {
+-        const auto payload = input_.subspan(cursor_ + kCatalogValueTagBytes).first<kCatalogBigintBytes>();
+-        cursor_ += kCatalogBigintCellBytes;
+-        return std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(payload));
++    if (const auto integer = admit_bigint()) {
++        return *integer;
+     }
+     // The ordinary reader keeps the checked failure for a malformed or mismatched tag.
+     const auto decoded = value();
+@@ -484,6 +499,22 @@ std::int64_t Reader::native_bigint(const Column& column) {
+     return std::get<std::int64_t>(decoded);
+ }
+ 
++/// Decode a checked BIGINT directly into its boxed slot, preserving ordinary fallback diagnostics.
++void Reader::boxed_bigint(Value& slot, const Column& column) {
++    if (const auto integer = admit_bigint()) {
++        slot = *integer;
++        return;
++    }
++    if (column.nullable && remaining() != 0 && input_[cursor_] == static_cast<std::byte>(CellTag::null)) {
++        ++cursor_;
++        slot = std::monostate{};
++        return;
++    }
++    auto decoded = value();
++    check_value(decoded, column);
++    slot = std::move(decoded);
++}
++
+ /// Validates column definitions and returns the primary column when present.
+ std::optional<std::size_t> check_schema(const Table& table) {
+     if (table.columns.empty() || table.columns.size() > kMaxColumns ||
+@@ -508,6 +539,27 @@ std::optional<std::size_t> check_schema(const Table& table) {
+     return primary;
+ }
+ 
++/// A durable tuple occupies one ordered list of distinct non-null ordinals.
++void check_composite_schema(const Table& table, std::optional<std::size_t> unary_primary) {
++    if (!table.primary_key_columns.empty() &&
++        (unary_primary || !valid_composite_primary_key(table.columns, table.primary_key_columns))) {
++        fail("invalid persisted composite PRIMARY KEY");
++    }
++}
++
++/// Read a tagged table's descriptor after the existing column definitions.
++void decode_composite_schema(Reader& reader, Table& table, std::optional<std::size_t> unary_primary) {
++    const auto count = reader.integer(kKeyOrdinalBytes);
++    if (count < 2 || count > table.columns.size() || count > reader.remaining() / kKeyOrdinalBytes) {
++        fail("invalid persisted composite PRIMARY KEY");
++    }
++    table.primary_key_columns.reserve(static_cast<std::size_t>(count));
++    for (std::size_t member = 0; member < count; ++member) {
++        table.primary_key_columns.push_back(static_cast<std::size_t>(reader.integer(kKeyOrdinalBytes)));
++    }
++    check_composite_schema(table, unary_primary);
++}
++
+ /// Bounds the minimum bytes needed for one row of the schema.
+ std::size_t minimum_row_bytes(std::span<const Column> columns) {
+     // Schema admission has bounded the column count and validated each type index.
+@@ -650,6 +702,13 @@ class PrimaryKeys {
+     std::size_t prefix_size_ = 0;
+ };
+ 
++/// Borrow complete, admitted rows when checking their tuple identities.
++void check_composite_row(auto& keys, std::size_t row) {
++    if (!keys.insert(row)) {
++        fail("duplicate persisted PRIMARY KEY");
++    }
++}
++
+ /// Derives fixed-width row offsets for an eligible durable point layout.
+ std::optional<FixedPointLayout> point_layout(const Table& table, std::optional<std::size_t> primary,
+                                              std::size_t row_begin) {
+@@ -728,6 +787,10 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+     }
+     // The private table outlives every reference in the key set.
+     PrimaryKeys keys(table, primary);
++    const bool composite = !table.primary_key_columns.empty();
++    CompositePrimaryKeys composite_keys{[&table](std::size_t left, std::size_t right) {
++        return compare_composite_table_keys(table, left, right);
++    }};
+     const auto base_rows = reader.integer(8);
+     if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
+         fail("invalid base column segment size");
+@@ -769,6 +832,11 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+                 }
+             }
+         }
++        if (composite) {
++            for (std::size_t row = 0; row < base_rows; ++row) {
++                check_composite_row(composite_keys, row);
++            }
++        }
+     }
+     const auto delta_rows = reader.integer(delta_count_bytes);
+     if (delta_rows > kMaxRows - base_rows) {
+@@ -785,11 +853,17 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+     const bool block_decode = delta_rows >= kMinimumBlockDecodeRows;
+     if (table.delta.stores_bigints()) {
+         for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
++            const auto first_row = static_cast<std::size_t>(base_rows + delta_rows) - remaining;
+             const auto cells = block_decode ? table.delta.append_bigints_block(remaining, width)
+                                             : table.delta.append_bigints_row(width);
+             const auto valid = block_decode ? reader.native_bigint_prefix(cells) : 0;
+             if (primary && *primary < valid) {
+                 keys.check_bigint_span(cells.first(valid), *primary, width, table);
++            } else if (composite) {
++                // A partial tile admits only complete tuples before its first malformed cell.
++                for (std::size_t row = 0; row < valid / width; ++row) {
++                    check_composite_row(composite_keys, first_row + row);
++                }
+             }
+             // Report the earlier admitted key even when a later tag leaves a partial row.
+             for (auto cell = valid; cell < cells.size(); ++cell) {
+@@ -797,24 +871,36 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+                 cells[cell] = reader.native_bigint(table.columns[column]);
+                 if (primary == column) {
+                     keys.check_bigint(cells[cell], table);
++                } else if (composite && column + 1 == width) {
++                    check_composite_row(composite_keys, first_row + cell / width);
+                 }
+             }
+             remaining -= cells.size() / width;
+         }
+     } else {
++        const bool all_bigints = std::ranges::all_of(
++            table.columns, [](const Column& column) { return column.type == SqlType::bigint; });
+         for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
++            auto ordinal = static_cast<std::size_t>(base_rows + delta_rows) - remaining;
+             auto cells = block_decode ? table.delta.append_empty_block(remaining, width)
+                                       : table.delta.append_empty_row(width);
+             remaining -= cells.size() / width;
+             while (!cells.empty()) {
+                 for (std::size_t column = 0; column < width; ++column) {
+-                    auto value = reader.value();
+-                    check_value(value, table.columns[column]);
+-                    cells[column] = std::move(value);
++                    if (all_bigints) {
++                        reader.boxed_bigint(cells[column], table.columns[column]);
++                    } else {
++                        auto value = reader.value();
++                        check_value(value, table.columns[column]);
++                        cells[column] = std::move(value);
++                    }
+                     if (primary == column) {
+                         keys.check(cells[column], table);
+                     }
+                 }
++                if (composite) {
++                    check_composite_row(composite_keys, ordinal++);
++                }
+                 cells = cells.subspan(width);
+             }
+         }
+@@ -825,16 +911,19 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+             record_ordered_memory_primary_key(table);
+         }
+     }
++    table.ordered_composite_primary_key = composite && !table.base && composite_keys.ordered();
+ }
+ 
+ struct EncodedTableWitness {
+     std::optional<FixedPointLayout> fixed_point_layout;
+     bool ordered_delta_key = false;
++    bool ordered_composite_primary_key = false;
+ };
+ 
+ struct MemoryKeyValidation {
+     const Table* table;
+     std::optional<MemoryPrimaryKeyLookup> successor{};
++    bool ordered_composite_primary_key = false;
+ };
+ 
+ /// Traverses catalog entries in canonical order for encoding or validation.
+@@ -856,6 +945,10 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
+                 fail("empty table name");
+             }
+             const auto primary = check_schema(table);
++            const bool composite = !table.primary_key_columns.empty();
++            if (composite) {
++                check_composite_schema(table, primary);
++            }
+             const bool stores_bigints = table.delta.stores_bigints();
+             if (stores_bigints && DeltaRows::format_for_schema(table.columns) != DeltaRows::Format::bigints) {
+                 fail("invalid schema for BIGINT delta");
+@@ -871,7 +964,7 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
+             account_cells(base_rows + table.delta.size(), table.columns.size(), total_cells,
+                           ErrorCode::limit);
+             writer.text(name);
+-            writer.integer(static_cast<std::uint8_t>(table.storage), 1);
++            writer.integer(static_cast<std::uint8_t>(table.storage) | (composite ? kCompositeKeyTag : 0U), 1);
+             writer.integer(table.columns.size(), 4);
+             for (const auto& column : table.columns) {
+                 writer.text(column.name);
+@@ -879,11 +972,20 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
+                 writer.integer((column.primary_key ? 1 : 0) | (column.nullable ? 2 : 0), 1);
+                 writer.integer(storage::detail::encoded_column_attribute(column), 4);
+             }
++            if (composite) {
++                writer.integer(table.primary_key_columns.size(), kKeyOrdinalBytes);
++                for (const auto ordinal : table.primary_key_columns) {
++                    writer.integer(ordinal, kKeyOrdinalBytes);
++                }
++            }
+             // Any fallback membership borrows from the stable catalog for this traversal.
+             PrimaryKeys keys(table, primary);
+-            const auto checked_memory = PrepareMemory && memory_keys &&
+-                                        memory_keys->table == std::addressof(table) && primary.has_value() &&
+-                                        !table.base;
++            CompositePrimaryKeys composite_keys{[&table](std::size_t left, std::size_t right) {
++                return compare_composite_table_keys(table, left, right);
++            }};
++            const auto prepare_memory =
++                PrepareMemory && memory_keys && memory_keys->table == std::addressof(table);
++            const auto checked_memory = prepare_memory && primary.has_value() && !table.base;
+             const Value* previous_key = nullptr;
+             bool ordered_memory_keys = true;
+             writer.integer(base_rows, 8);
+@@ -935,6 +1037,11 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
+                         writer.value(value);
+                     }
+                 }
++                if (composite) {
++                    for (std::size_t row = 0; row < base_rows; ++row) {
++                        check_composite_row(composite_keys, row);
++                    }
++                }
+             }
+             writer.integer(table.delta.size(), 8);
+             const auto row_begin = writer.size();
+@@ -944,11 +1051,11 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
+                     fail("invalid delta record dimensions");
+                 }
+                 if constexpr (!Emit) {
+-                    if (!primary) {
++                    if (!primary && !composite) {
+                         writer.account_native_bigints(table.delta.size() * width);
+                     }
+                 }
+-                if (primary || Emit) {
++                if (primary || composite || Emit) {
+                     const std::int64_t* previous_native_key = nullptr;
+                     const auto admit_key = [&](const std::int64_t& key) {
+                         if (!checked_memory) {
+@@ -964,15 +1071,19 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
+                         }
+                     };
+                     for (std::size_t ordinal = 0; ordinal < table.delta.size();) {
++                        const auto first_row = base_rows + ordinal;
+                         const auto block = table.delta.bigint_block_at(ordinal);
+                         ordinal += block.size() / width;
+-                        if (primary && !writer.fits_native_bigints(block.size())) {
++                        if ((primary || composite) && !writer.fits_native_bigints(block.size())) {
+                             // Preserve the key versus byte-bound order on the first nonfitting cell.
+                             for (std::size_t column = 0; column < block.size(); ++column) {
+-                                if (column % width == *primary) {
++                                if (primary == column % width) {
+                                     admit_key(block[column]);
+                                 }
+                                 writer.bigint(block[column]);
++                                if (composite && column % width + 1 == width) {
++                                    check_composite_row(composite_keys, first_row + column / width);
++                                }
+                             }
+                             continue;
+                         }
+@@ -980,6 +1091,10 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
+                             for (auto cell = *primary; cell < block.size(); cell += width) {
+                                 admit_key(block[cell]);
+                             }
++                        } else if (composite) {
++                            for (std::size_t row = first_row; row < base_rows + ordinal; ++row) {
++                                check_composite_row(composite_keys, row);
++                            }
+                         }
+                         if constexpr (Emit) {
+                             writer.native_bigints(block);
+@@ -989,6 +1104,7 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
+                     }
+                 }
+             } else {
++                auto ordinal = base_rows;
+                 for (const auto row : table.delta.view()) {
+                     if (row.size() != table.columns.size()) {
+                         fail("invalid delta record dimensions");
+@@ -1011,6 +1127,9 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
+                         }
+                         writer.value(row[index]);
+                     }
++                    if (composite) {
++                        check_composite_row(composite_keys, ordinal++);
++                    }
+                 }
+             }
+             if (checked_memory) {
+@@ -1020,10 +1139,16 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
+                 }
+                 memory_keys->successor = std::move(*lookup);
+             }
++            const bool ordered_composite_primary_key = composite && !table.base && composite_keys.ordered();
++            if (prepare_memory) {
++                memory_keys->ordered_composite_primary_key = ordered_composite_primary_key;
++            }
+             if (!witnesses.empty()) {
+                 auto& witness = witnesses[table_index++];
++                witness.ordered_composite_primary_key = ordered_composite_primary_key;
+                 if (!table.base && keys.ordered_bigint()) {
+-                    witness = {point_layout(table, primary, row_begin), true};
++                    witness.fixed_point_layout = point_layout(table, primary, row_begin);
++                    witness.ordered_delta_key = true;
+                 }
+             }
+         }
+@@ -1087,6 +1212,7 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
+         for (auto& [name, table] : state.tables) {
+             const auto& witness = witnesses[table_index++];
+             table.fixed_point_layout = witness.fixed_point_layout;
++            table.ordered_composite_primary_key = witness.ordered_composite_primary_key;
+             if (witness.ordered_delta_key) {
+                 record_ordered_memory_primary_key(table);
+             } else {
+@@ -1127,6 +1253,7 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
+         return std::unexpected(std::move(validated.error()));
+     }
+     table.memory_primary_key = std::move(keys.successor);
++    table.ordered_composite_primary_key = keys.ordered_composite_primary_key;
+     return writer.size();
+ } catch (const std::bad_alloc&) {
+ 
+@@ -1240,7 +1367,8 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
+         for (std::size_t table_index = 0; table_index < tables; ++table_index) {
+             auto name = reader.text(true);
+             Table table;
+-            table.storage = static_cast<StorageMode>(reader.integer(1));
++            const auto storage_mode = static_cast<std::uint8_t>(reader.integer(1));
++            table.storage = static_cast<StorageMode>(storage_mode & (kCompositeKeyTag - 1U));
+             const auto column_count = reader.integer(4);
+             if (column_count == 0 || column_count > kMaxColumns) {
+                 fail("catalog column limit exceeded");
+@@ -1268,6 +1396,9 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
+             }
+             table.columns = std::move(columns);
+             const auto primary = check_schema(table);
++            if ((storage_mode & kCompositeKeyTag) != 0U) {
++                decode_composite_schema(reader, table, primary);
++            }
+             table.delta = DeltaRows(DeltaRows::format_for_schema(table.columns));
+             decode_table_rows(reader, table, primary, total_cells);
+             if (!state.tables.emplace(std::move(name), std::move(table)).second) {
+diff --git a/src/catalog/offline_catalog_import.cpp b/src/catalog/offline_catalog_import.cpp
+index 94f4739..24df5b6 100644
+--- a/src/catalog/offline_catalog_import.cpp
++++ b/src/catalog/offline_catalog_import.cpp
+@@ -765,17 +765,23 @@ bool equal_values(const Value& left, const Value& right) {
+     if (!admitted) {
+         return std::unexpected(admitted.error());
+     }
++    const auto& catalog = (*admitted)->catalog();
++    if (std::ranges::any_of(catalog.tables,
++                            [](const auto& entry) { return !entry.second.primary_key_columns.empty(); })) {
++        return std::unexpected(
++            Error{ErrorCode::unsupported, "composite PRIMARY KEY is unsupported by paged import"});
++    }
+     auto reserved = vfs::detail::create_private_scratch(parent);
+     if (!reserved) {
+         return std::unexpected(reserved.error());
+     }
+     const StageDirectory directory(std::move(*reserved));
+     const auto path = directory.main();
+-    const auto anchor = stage_catalog(path, (*admitted)->catalog(), identity, limits.stage.main_bytes);
++    const auto anchor = stage_catalog(path, catalog, identity, limits.stage.main_bytes);
+     if (!anchor) {
+         return anchor;
+     }
+-    if (auto verified = verify_stage(path, (*admitted)->catalog(), *anchor, limits.stage); !verified) {
++    if (auto verified = verify_stage(path, catalog, *anchor, limits.stage); !verified) {
+         return std::unexpected(std::move(verified.error()));
+     }
+     if (auto installed = paged::publish_verified_import_stage(path, destination, *anchor); !installed) {
+diff --git a/src/catalog/paged_catalog.cpp b/src/catalog/paged_catalog.cpp
+index 97c66cc..679b47a 100644
+--- a/src/catalog/paged_catalog.cpp
++++ b/src/catalog/paged_catalog.cpp
+@@ -161,6 +161,9 @@ Result<std::optional<EncodedPagedCatalog>> encode_paged_catalog(const CatalogSta
+         table.delta.size() > kMaximumRows || table.columns.size() > kMaxColumns) {
+         return std::nullopt;
+     }
++    if (!table.primary_key_columns.empty()) {
++        return std::nullopt;
++    }
+     const auto primary = bigint_primary(table.columns);
+     if (!primary) {
+         return std::nullopt;
+diff --git a/src/core/composite_primary_key.hpp b/src/core/composite_primary_key.hpp
+new file mode 100644
+index 0000000..2772f24
+--- /dev/null
++++ b/src/core/composite_primary_key.hpp
+@@ -0,0 +1,171 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#pragma once
++
++#include "core/state.hpp"
++
++#include <algorithm>
++#include <bitset>
++#include <cassert>
++#include <compare>
++#include <concepts>
++#include <cstddef>
++#include <cstdint>
++#include <functional>
++#include <limits>
++#include <set>
++#include <span>
++#include <type_traits>
++#include <utility>
++
++namespace glifistore::detail {
++
++/// Check ordered members before they can address the schema or a row.
++[[nodiscard]] inline bool valid_composite_primary_key(std::span<const Column> schema,
++                                                      std::span<const std::size_t> key) noexcept {
++    if (key.size() < 2 || key.size() > schema.size() || schema.size() > kMaxColumns ||
++        std::ranges::any_of(schema, &Column::primary_key)) {
++        return false;
++    }
++    std::bitset<kMaxColumns> members;
++    for (const auto column : key) {
++        if (column >= schema.size() || schema[column].nullable || members[column]) {
++            return false;
++        }
++        members[column] = true;
++    }
++    return true;
++}
++
++/// Compare admitted components in constraint order, stopping at the first difference.
++template <typename Compare>
++    requires std::invocable<Compare&, std::size_t> &&
++             std::same_as<std::invoke_result_t<Compare&, std::size_t>, std::partial_ordering>
++[[nodiscard]] std::partial_ordering compare_composite_key_members(std::span<const std::size_t> key,
++                                                                  Compare&& compare) {
++    for (const auto column : key) {
++        if (const auto order = compare(column); order != 0) {
++            return order;
++        }
++    }
++    return std::partial_ordering::equivalent;
++}
++
++/// Borrow two typed components independently, including while either reader uses scratch.
++template <typename Left, typename Right>
++    requires std::same_as<std::invoke_result_t<Left&, std::size_t, Value&>, const Value&> &&
++             std::same_as<std::invoke_result_t<Right&, std::size_t, Value&>, const Value&>
++[[nodiscard]] std::partial_ordering compare_composite_primary_keys(std::span<const std::size_t> key,
++                                                                   Left&& left, Right&& right) {
++    Value left_scratch;
++    Value right_scratch;
++    return compare_composite_key_members(key, [&](std::size_t column) {
++        const auto& first = left(column, left_scratch);
++        const auto& second = right(column, right_scratch);
++        return first <=> second;
++    });
++}
++
++/// Compare base and delta rows directly, using signed cells for fixed-width BIGINT components.
++[[nodiscard]] inline std::partial_ordering compare_composite_row_keys(std::span<const Column> schema,
++                                                                      std::span<const std::size_t> key,
++                                                                      const ColumnSegment* base,
++                                                                      const DeltaRows& delta,
++                                                                      std::size_t left, std::size_t right) {
++    const auto base_rows = base ? base->row_count : 0;
++    if (left >= base_rows && right >= base_rows) {
++        // Resolve logical ordinals once, even when the directory has gaps.
++        if (delta.stores_bigints()) {
++            const auto first = delta.bigints_at(left - base_rows);
++            const auto second = delta.bigints_at(right - base_rows);
++            return compare_composite_key_members(key, [&](std::size_t column) -> std::partial_ordering {
++                return first[column] <=> second[column];
++            });
++        }
++        const auto first = delta[left - base_rows];
++        const auto second = delta[right - base_rows];
++        return compare_composite_key_members(
++            key, [&](std::size_t column) { return first[column] <=> second[column]; });
++    }
++    return compare_composite_key_members(key, [&](std::size_t column) -> std::partial_ordering {
++        if (schema[column].type == SqlType::bigint) {
++            const auto bigint = [&](std::size_t row) -> const std::int64_t& {
++                return row < base_rows ? base->bigint_cell_at(row, column)
++                                       : delta.bigint_cell_at(row - base_rows, column);
++            };
++            return bigint(left) <=> bigint(right);
++        }
++        const auto scalar = [&](std::size_t row) -> const Value& {
++            return row < base_rows ? base->columns[column][row] : delta[row - base_rows][column];
++        };
++        return scalar(left) <=> scalar(right);
++    });
++}
++
++/// Borrow the original schema and row owners without building a key value.
++[[nodiscard]] inline std::partial_ordering compare_composite_table_keys(const Table& table, std::size_t left,
++                                                                        std::size_t right) {
++    return compare_composite_row_keys(table.columns, table.primary_key_columns, table.base.get(), table.delta,
++                                      left, right);
++}
++
++/// Admit consecutive logical rows while borrowing their checked key cells from a stable owner.
++template <typename Compare>
++    requires std::same_as<std::invoke_result_t<const Compare&, std::size_t, std::size_t>,
++                          std::partial_ordering>
++class CompositePrimaryKeys {
++  public:
++    explicit CompositePrimaryKeys(Compare compare) : members_(Less{std::move(compare)}) {}
++
++    /// Keep a strict prefix without allocations and replay it only on an inversion.
++    [[nodiscard]] bool insert(std::size_t row) {
++        assert(row == accepted_ && row < kMaxRows);
++        const auto ordinal = static_cast<std::uint32_t>(row);
++        if (ordered_) {
++            if (row == 0) {
++                ++accepted_;
++                return true;
++            }
++            const auto order = members_.key_comp().compare(row - 1, row);
++            if (order < 0) {
++                ++accepted_;
++                return true;
++            }
++            if (order == 0) {
++                return false;
++            }
++            // The checked prefix is already increasing in key order.
++            for (std::uint32_t prior = 0; prior < ordinal; ++prior) {
++                members_.emplace_hint(members_.end(), prior);
++            }
++            ordered_ = false;
++        }
++        const auto inserted = members_.insert(ordinal).second;
++        accepted_ += inserted;
++        return inserted;
++    }
++
++    /// Report whether encounter order already witnesses the complete key order.
++    [[nodiscard]] bool ordered() const noexcept {
++        return ordered_;
++    }
++
++  private:
++    static_assert(kMaxRows <= std::numeric_limits<std::uint32_t>::max());
++
++    struct Less {
++        Compare compare;
++
++        /// Both keys belong to the same admitted schema and have total scalar order.
++        bool operator()(std::uint32_t left, std::uint32_t right) const {
++            return compare(left, right) < 0;
++        }
++    };
++
++    std::set<std::uint32_t, Less> members_;
++    std::size_t accepted_ = 0;
++    bool ordered_ = true;
++};
++
++} // namespace glifistore::detail
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index deb9078..34be385 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -446,9 +446,11 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     }
+     const auto& table = found->second;
+     const bool ordered_prefix = table.delta.empty() || (working && working->append_order_table == &table) ||
++                                table.ordered_composite_primary_key ||
+                                 detail::has_ordered_memory_primary_key(table);
+     // An unchecked published prefix might need two scans if speculation fails.
+-    if (!working && !ordered_prefix && std::ranges::any_of(table.columns, &Column::primary_key)) {
++    if (!working && !ordered_prefix &&
++        (!table.primary_key_columns.empty() || std::ranges::any_of(table.columns, &Column::primary_key))) {
+         return std::nullopt;
+     }
+     auto staged = detail::prepare_catalog_append(table, insert, parameters, ordered_prefix);
+@@ -505,6 +507,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     }
+     target.fixed_point_layout.reset();
+     detail::record_ordered_memory_primary_key(target);
++    target.ordered_composite_primary_key = !target.primary_key_columns.empty();
+     transaction.working.emplace(detail::TransactionState::WorkingCatalog{
+         .catalog = std::move(candidate),
+         .validated_extent = *extent,
+@@ -665,11 +668,13 @@ constexpr std::size_t kMaximumPointEdits = 16;
+         if (!found->second.delta.can_erase_one()) {
+             return std::nullopt;
+         }
+-        auto lookup = detail::prepare_primary_key_after_delete(found->second, *row);
+-        if (!lookup) {
+-            return std::unexpected(std::move(lookup.error()));
++        if (found->second.primary_key_columns.empty()) {
++            auto lookup = detail::prepare_primary_key_after_delete(found->second, *row);
++            if (!lookup) {
++                return std::unexpected(std::move(lookup.error()));
++            }
++            successor.emplace(std::move(*lookup));
+         }
+-        successor.emplace(std::move(*lookup));
+     }
+     const auto next_extent = replace_catalog_bytes(*extent, deletion.removed_bytes, 0);
+     if (!next_extent) {
+@@ -1221,6 +1226,7 @@ namespace {
+                 }
+             }
+             table.base = std::move(segment);
++            table.ordered_composite_primary_key = false;
+             table.delta.clear();
+             table.memory_primary_key.reset();
+         }
+diff --git a/src/core/dense_bigint_column.hpp b/src/core/dense_bigint_column.hpp
+new file mode 100644
+index 0000000..2a066b9
+--- /dev/null
++++ b/src/core/dense_bigint_column.hpp
+@@ -0,0 +1,68 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#pragma once
++
++#include "core/packed_bigint_storage.hpp"
++
++#include <concepts>
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++#include <new>
++#include <type_traits>
++#include <vector>
++
++namespace glifistore::detail {
++
++template <typename T>
++    requires std::is_object_v<T> && (!std::is_const_v<T> && !std::is_volatile_v<T>)
++class DenseColumnAllocator {
++  public:
++    using value_type = T;
++    using is_always_equal = std::true_type;
++
++    constexpr DenseColumnAllocator() noexcept = default;
++
++    /// Rebound allocators have no private identity or owner state.
++    template <typename U> constexpr DenseColumnAllocator(const DenseColumnAllocator<U>&) noexcept {}
++
++    /// Map an admitted large signed capacity; keep the exact ordinary allocation for other requests.
++    [[nodiscard]] T* allocate(std::size_t capacity) {
++        if constexpr (std::same_as<T, std::int64_t>) {
++            if (maps(capacity)) {
++                if (auto* cells = platform::map_dense_bigint_cells(capacity)) {
++                    return cells;
++                }
++                throw std::bad_alloc{};
++            }
++        }
++        return std::allocator<T>{}.allocate(capacity);
++    }
++
++    /// The vector supplies the same capacity on release, so no allocation registry is needed.
++    void deallocate(T* cells, std::size_t capacity) noexcept {
++        if constexpr (std::same_as<T, std::int64_t>) {
++            if (maps(capacity)) {
++                platform::unmap_dense_bigint_cells(cells, capacity);
++                return;
++            }
++        }
++        std::allocator<T>{}.deallocate(cells, capacity);
++    }
++
++    template <typename U> constexpr bool operator==(const DenseColumnAllocator<U>&) const noexcept {
++        return true;
++    }
++
++  private:
++    /// Apply identical admission on allocation and release.
++    [[nodiscard]] static constexpr bool maps(std::size_t capacity) noexcept {
++        return capacity >= platform::kMinimumDenseBigintMapping &&
++               capacity <= platform::kMaximumDenseBigintMapping;
++    }
++};
++
++using DenseBigintColumn = std::vector<std::int64_t, DenseColumnAllocator<std::int64_t>>;
++
++} // namespace glifistore::detail
+diff --git a/src/core/packed_bigint_storage.hpp b/src/core/packed_bigint_storage.hpp
+index b27d301..c2128f5 100644
+--- a/src/core/packed_bigint_storage.hpp
++++ b/src/core/packed_bigint_storage.hpp
+@@ -10,8 +10,16 @@
+ namespace glifistore::platform {
+ 
+ inline constexpr std::size_t kPackedBigintSlabCells = 64 * 1024 / sizeof(std::int64_t);
++inline constexpr std::size_t kMinimumDenseBigintMapping = 128 * 1024 / sizeof(std::int64_t);
++inline constexpr std::size_t kMaximumDenseBigintMapping = 1024 * 1024;
+ 
+ /// Own one bounded private, writable extent. An unavailable mapping returns an empty owner.
+ [[nodiscard]] std::shared_ptr<std::int64_t[]> map_packed_bigint_cells(std::size_t count);
+ 
++/// Own an admitted dense column capacity. A refused mapping yields a null pointer.
++[[nodiscard]] std::int64_t* map_dense_bigint_cells(std::size_t capacity) noexcept;
++
++/// Release a dense column mapping using the exact capacity supplied at allocation.
++void unmap_dense_bigint_cells(std::int64_t* cells, std::size_t capacity) noexcept;
++
+ } // namespace glifistore::platform
+diff --git a/src/core/state.hpp b/src/core/state.hpp
+index 9d81131..ad47894 100644
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -4,6 +4,7 @@
+ #pragma once
+ 
+ #include "core/delta_rows.hpp"
++#include "core/dense_bigint_column.hpp"
+ #include "core/memory_primary_key.hpp"
+ #include "core/table_columns.hpp"
+ #include "glifistore/concurrency/immutable_publication.hpp"
+@@ -86,7 +87,7 @@ struct BigintColumnBounds {
+ struct ColumnSegment {
+     std::vector<std::vector<Value>> columns;
+     // Dense ordinals leave their ordinary column empty.
+-    std::vector<std::vector<std::int64_t>> dense_bigints;
++    std::vector<DenseBigintColumn> dense_bigints;
+     std::size_t row_count = 0;
+     std::vector<BigintColumnBounds> bigint_bounds;
+     // Strict signed order of the validated BIGINT primary column in this segment.
+@@ -168,6 +169,10 @@ struct Table {
+     std::optional<FixedPointLayout> fixed_point_layout{};
+     // Borrow key bytes from this validated in-memory row sequence.
+     std::optional<MemoryPrimaryKeyLookup> memory_primary_key{};
++    // Constraint order for a composite. An empty list leaves unary authority with Column::primary_key.
++    std::vector<std::size_t> primary_key_columns{};
++    // Strict encounter order of this delta-only composite after validation or checked append.
++    bool ordered_composite_primary_key = false;
+ };
+ 
+ struct CatalogState {
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index ade971e..5af9901 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -4,6 +4,7 @@
+ #include "catalog/paged_rows.hpp"
+ #include "concurrency/work_ranges.hpp"
+ #include "core/bounded_borrowed_keys.hpp"
++#include "core/composite_primary_key.hpp"
+ #include "core/memory_primary_key.hpp"
+ #include "core/state.hpp"
+ #include "execution/fulltext_word.hpp"
+@@ -3751,20 +3752,14 @@ void validate_primary_keys(std::size_t row_count, const ValidateRow& validate_ro
+     }
+ }
+ 
+-/// Validate row geometry and cells in base-then-delta order before checking their keys.
+-void validate_rows(const Table& table, const InputRows& rows) {
++/// Validate cells and keys in encounter order and report a delta-only composite order.
++[[nodiscard]] bool validate_rows(const Table& table, const InputRows& rows) {
+     const auto base_rows = rows.base_size();
+     const auto row_count = core::checked_add(base_rows, rows.delta_size());
+     const auto width = table.columns.size();
+     if (!row_count || *row_count > kMaxRows || (width != 0 && *row_count > kMaxCells / width)) {
+         fail("table exceeds row or cell limit", ErrorCode::limit);
+     }
+-    std::optional<std::size_t> primary;
+-    for (std::size_t index = 0; index < width; ++index) {
+-        if (table.columns[index].primary_key) {
+-            primary = index;
+-        }
+-    }
+     const bool native = rows.delta && rows.delta->stores_bigints();
+     if (native && DeltaRows::format_for_schema(table.columns) != DeltaRows::Format::bigints) {
+         fail("invalid schema for BIGINT delta", ErrorCode::corruption);
+@@ -3787,6 +3782,27 @@ void validate_rows(const Table& table, const InputRows& rows) {
+             validate_column_value(rows.value(row, index, scratch), table.columns[index]);
+         }
+     };
++    if (!table.primary_key_columns.empty()) {
++        assert(rows.delta);
++        CompositePrimaryKeys keys{[&](std::size_t left, std::size_t right) {
++            return compare_composite_row_keys(table.columns, table.primary_key_columns, rows.base,
++                                              *rows.delta, left, right);
++        }};
++        for (std::size_t row = 0; row < *row_count; ++row) {
++            validate_row(row);
++            if (!keys.insert(row)) {
++                fail("duplicate PRIMARY KEY", ErrorCode::constraint);
++            }
++        }
++        return !rows.base && keys.ordered();
++    }
++
++    std::optional<std::size_t> primary;
++    for (std::size_t index = 0; index < width; ++index) {
++        if (table.columns[index].primary_key) {
++            primary = index;
++        }
++    }
+     if (!primary) {
+         const auto ordinary_end = native ? base_rows : *row_count;
+         for (std::size_t row = 0; row < ordinary_end; ++row) {
+@@ -3808,6 +3824,7 @@ void validate_rows(const Table& table, const InputRows& rows) {
+             *row_count, validate_row,
+             [&](std::size_t row) -> const Value& { return rows.value(row, *primary, scratch); });
+     }
++    return false;
+ }
+ 
+ /// Require every nonaggregate column reference to belong to the group key.
+@@ -4821,6 +4838,102 @@ MemoryPrimaryKeyProbe probe_nullable_memory_primary_key(const Table& table, cons
+                                                        : probe_memory_primary_key(table, key);
+ }
+ 
++struct CompositePointKey {
++    static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / (3 + 2 * kInlineRowDegree));
++    std::array<const Value*, kInlineRowDegree> components{};
++    std::size_t degree;
++
++    /// Direct row leaves cost one visit each, in addition to the comparison and its two rows.
++    [[nodiscard]] std::size_t work() const noexcept {
++        return 3 + 2 * degree;
++    }
++
++    /// Search a checked delta by its complete tuple without visiting unrelated rows.
++    [[nodiscard]] MemoryPrimaryKeyProbe probe(const Table& table) const {
++        const auto bound = std::span{components}.first(degree);
++        if (std::ranges::any_of(
++                bound, [](const Value* value) { return std::holds_alternative<std::monostate>(*value); })) {
++            return {true, {}};
++        }
++        const auto compare_at = [&](std::size_t row) {
++            // Both the native and boxed layouts borrow one complete live row for the probe.
++            const auto packed =
++                table.delta.stores_bigints() ? table.delta.bigints_at(row) : std::span<const std::int64_t>{};
++            const auto boxed = packed.empty() ? table.delta[row] : std::span<const Value>{};
++            for (std::size_t part = 0; part < degree; ++part) {
++                const auto column = table.primary_key_columns[part];
++                const auto& wanted = *components[part];
++                const std::partial_ordering order = packed.empty()
++                                                        ? boxed[column] <=> wanted
++                                                        : packed[column] <=> std::get<std::int64_t>(wanted);
++                if (order != 0) {
++                    return order;
++                }
++            }
++            return std::partial_ordering::equivalent;
++        };
++        const auto rows = table.delta.size();
++        const auto ordinals = std::views::iota(std::size_t{0}, rows);
++        const auto position =
++            std::ranges::partition_point(ordinals, [&](std::size_t row) { return compare_at(row) < 0; });
++        if (position != ordinals.end() && compare_at(*position) == 0) {
++            return {true, *position};
++        }
++        return {true, {}};
++    }
++};
++
++/// Bind exactly the key members and prove the ordinary predicate has a fixed work charge.
++std::optional<CompositePointKey> bind_composite_point_key(const Table& table, const sql::Expr& predicate,
++                                                          std::span<const Value> parameters) {
++    using Kind = sql::Expression::Kind;
++    const auto& key = table.primary_key_columns;
++    if (!table.ordered_composite_primary_key || table.base || key.size() < 2 ||
++        key.size() > kInlineRowDegree || !predicate || predicate->kind != Kind::binary ||
++        predicate->name != "=" || predicate->children.size() != 2 ||
++        !row_constructor(predicate->children.front()) || !row_constructor(predicate->children.back())) {
++        return std::nullopt;
++    }
++    const auto& left = predicate->children.front()->children;
++    const auto& right = predicate->children.back()->children;
++    if (left.size() != key.size() || right.size() != key.size() || !left.front()) {
++        return std::nullopt;
++    }
++    const bool reversed = left.front()->kind != Kind::column;
++    const auto& columns = reversed ? right : left;
++    const auto& constants = reversed ? left : right;
++    CompositePointKey bound{.degree = key.size()};
++    for (std::size_t part = 0; part < key.size(); ++part) {
++        if (!columns[part] || !constants[part]) {
++            return std::nullopt;
++        }
++        const auto& column = *columns[part];
++        if (column.kind != Kind::column) {
++            return std::nullopt;
++        }
++        const auto member = std::ranges::find_if(
++            key, [&](std::size_t ordinal) { return table.columns[ordinal].name == column.name; });
++        if (member == key.end()) {
++            return std::nullopt;
++        }
++        const auto position = static_cast<std::size_t>(member - key.begin());
++        const auto* value = borrow_constant_operand(*constants[part], parameters);
++        const auto& definition = table.columns[*member];
++        if (bound.components[position] || !value || value->valueless_by_exception() ||
++            (!std::holds_alternative<std::monostate>(*value) &&
++             value_type(*value) != column_type(definition.type))) {
++            return std::nullopt;
++        }
++        if (const auto* text = std::get_if<std::string>(value);
++            text && text->size() >= kTextBytesPerWorkUnit &&
++            (definition.max_length == 0 || definition.max_length >= kTextBytesPerWorkUnit)) {
++            return std::nullopt;
++        }
++        bound.components[position] = value;
++    }
++    return bound;
++}
++
+ /// Admit an ordered BIGINT key only from the active data and generation witness.
+ std::optional<std::size_t> ordered_bigint_primary_column(const Table& table, bool published_file) noexcept {
+     if (table.base) {
+@@ -5398,6 +5511,7 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+     // The witness addresses the original column cells. A pruned base already paid its predicate work.
+     const bool read_ordered_base = table.base && !materialize_input && first_row == 0;
+     MemoryPrimaryKeyProbe key_point;
++    auto key_point_work = kComparisonPredicateWork;
+     if (statement.where &&
+         ((ordinary_rows && streaming && (!statement.distinct || offset == 0)) || filtered_count)) {
+         if (table.memory_primary_key) {
+@@ -5405,6 +5519,9 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+             if (const auto* key = memory_point_key(table, statement.where, parameters, bindings, &scratch)) {
+                 key_point = probe_nullable_memory_primary_key(table, *key);
+             }
++        } else if (const auto key = bind_composite_point_key(table, statement.where, parameters)) {
++            key_point = key->probe(table);
++            key_point_work = key->work();
+         } else if (((published_file && !table.base) || read_ordered_base) && bigint_where &&
+                    bigint_where->match == BigintMatch::equal &&
+                    ordered_bigint_primary_column(table, published_file) == bigint_where->column) {
+@@ -5619,12 +5736,12 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+         }
+         if (key_point.admitted) {
+             const auto prefix = key_point.row ? *key_point.row + 1 : *row_count;
+-            consume_work(work_budget, prefix * kComparisonPredicateWork);
++            consume_work(work_budget, prefix * key_point_work);
+             if (key_point.row) {
+                 append(
+                     Evaluation{&table, &input, parameters, nullptr, &work_budget, *key_point.row, bindings});
+                 if (remaining != std::uint64_t{0}) {
+-                    consume_work(work_budget, (*row_count - prefix) * kComparisonPredicateWork);
++                    consume_work(work_budget, (*row_count - prefix) * key_point_work);
+                 }
+             }
+             return result;
+@@ -5732,7 +5849,7 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+     } else if (filtered_count) {
+         const auto count = [&] {
+             if (key_point.admitted) {
+-                consume_work(work_budget, *row_count * kComparisonPredicateWork);
++                consume_work(work_budget, *row_count * key_point_work);
+                 return std::size_t{key_point.row.has_value()};
+             }
+             if (bigint_where) {
+@@ -5803,26 +5920,35 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+                 const auto* operand = direct_count_operand(*projection.expression);
+                 return operand && operand->kind == Kind::star;
+             });
+-        // Both membership representations use the same charged key lookup and encounter order.
+-        const auto collect = [&]<class Membership>(std::type_identity<Membership>, const auto& group_key,
+-                                                   const auto& key_less) {
+-            using Key = std::remove_cvref_t<std::invoke_result_t<decltype(group_key), std::size_t>>;
+-            using Less = std::remove_cvref_t<decltype(key_less)>;
+-            std::map<Key, Membership, Less> groups(key_less);
++        const auto scan_selected = [&](const auto& accept) {
++            if (!statement.where) {
++                for (std::size_t row = first_row; row < *row_count; ++row) {
++                    accept(row);
++                }
++                return;
++            }
+             with_residual([&](const auto& matches) {
+                 for (std::size_t row = first_row; row < *row_count; ++row) {
+                     if (matches(
+                             Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings})) {
+-                        const auto key = group_key(row);
+-                        auto& members = groups[key];
+-                        if constexpr (std::same_as<Membership, GroupCardinality>) {
+-                            if (members.count++ == 0) {
+-                                members.representative = row;
+-                            }
+-                        } else {
+-                            members.push_back(row);
+-                        }
++                        accept(row);
++                    }
++                }
++            });
++        };
++        // Share membership updates and sorted emission between key scans.
++        const auto collect = [&]<class Key, class Membership>(std::type_identity<Key>,
++                                                              std::type_identity<Membership>,
++                                                              const auto& key_less, const auto& scan) {
++            using Less = std::remove_cvref_t<decltype(key_less)>;
++            std::map<Key, Membership, Less> groups(key_less);
++            scan(groups, [](std::size_t row, Membership& members) {
++                if constexpr (std::same_as<Membership, GroupCardinality>) {
++                    if (members.count++ == 0) {
++                        members.representative = row;
+                     }
++                } else {
++                    members.push_back(row);
+                 }
+             });
+             for (auto& [key, members] : groups) {
+@@ -5839,11 +5965,11 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+                 }
+             }
+         };
+-        const auto collect_groups = [&](const auto& group_key, const auto& key_less) {
++        const auto collect_groups = [&](auto key_type, const auto& key_less, const auto& scan) {
+             if (summarize_groups) {
+-                collect(std::type_identity<GroupCardinality>{}, group_key, key_less);
++                collect(key_type, std::type_identity<GroupCardinality>{}, key_less, scan);
+             } else {
+-                collect(std::type_identity<std::vector<std::size_t>>{}, group_key, key_less);
++                collect(key_type, std::type_identity<std::vector<std::size_t>>{}, key_less, scan);
+             }
+         };
+         const bool single_group_key = group_indices.size() == 1;
+@@ -5854,19 +5980,72 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+             single_group_key && !input.base && input.delta && input.delta->stores_bigints() ? input.delta
+                                                                                             : nullptr;
+         if ((packed_groups || !dense_group_key.empty()) && qualified_comparisons) {
+-            // Read each selected key once instead of resolving both row ordinals at every comparison.
+             const auto group_column = group_indices.front();
+-            collect_groups(
+-                [&](std::size_t row) {
+-                    return packed_groups ? packed_groups->bigints_at(row)[group_column]
+-                                         : dense_group_key[row];
+-                },
+-                [&](std::int64_t left, std::int64_t right) {
+-                    charge_key_comparison(work_budget, nullptr, nullptr);
+-                    return left < right;
+-                });
++            // Read signed keys once, borrowing complete live block runs for unfiltered input.
++            const auto scan_keys = [&](const auto& accept) {
++                if (statement.where) {
++                    scan_selected([&](std::size_t row) {
++                        accept(row, packed_groups ? packed_groups->bigints_at(row)[group_column]
++                                                  : dense_group_key[row]);
++                    });
++                } else if (packed_groups) {
++                    const auto width = table.columns.size();
++                    for (std::size_t row = 0; row < *row_count;) {
++                        const auto cells = packed_groups->bigint_block_at(row);
++                        for (auto cell = group_column; cell < cells.size(); cell += width) {
++                            accept(row++, cells[cell]);
++                        }
++                    }
++                } else {
++                    for (std::size_t row = 0; row < dense_group_key.size(); ++row) {
++                        accept(row, dense_group_key[row]);
++                    }
++                }
++            };
++            const auto key_less = [&](std::int64_t left, std::int64_t right) {
++                charge_key_comparison(work_budget, nullptr, nullptr);
++                return left < right;
++            };
++            collect_groups(std::type_identity<std::int64_t>{}, key_less, [&](auto& groups, const auto& add) {
++                using Map = std::remove_reference_t<decltype(groups)>;
++                if constexpr (std::same_as<typename Map::mapped_type, GroupCardinality>) {
++                    if (!statement.where && *row_count >= DeltaRows::kRowsPerBlock) {
++                        struct Lookup {
++                            GroupCardinality* group = nullptr;
++                            std::int64_t key = 0;
++                            std::size_t work = 0;
++                            std::size_t generation = 0;
++                        };
++                        std::array<Lookup, 16> recent{};
++                        std::size_t generation = 1;
++                        scan_keys([&](std::size_t row, const std::int64_t& key) {
++                            if (generation > recent.size() + 1) {
++                                add(row, groups[key]);
++                                return;
++                            }
++                            auto& slot = recent[static_cast<std::uint64_t>(key) % recent.size()];
++                            if (slot.generation == generation && slot.key == key) {
++                                consume_work(work_budget, slot.work);
++                                add(row, *slot.group);
++                                return;
++                            }
++                            const auto before = work_budget;
++                            auto& group = groups[key];
++                            // Insertion can rebalance the tree. Only existing lookups certify a reusable charge.
++                            if (group.count == 0) {
++                                ++generation;
++                            } else if (slot.generation != generation) {
++                                slot = {&group, key, before - work_budget, generation};
++                            }
++                            add(row, group);
++                        });
++                        return;
++                    }
++                }
++                scan_keys([&](std::size_t row, const std::int64_t& key) { add(row, groups[key]); });
++            });
+         } else {
+-            collect_groups(std::identity{}, [&](std::size_t left, std::size_t right) {
++            const auto key_less = [&](std::size_t left, std::size_t right) {
+                 if (!dense_group_key.empty()) {
+                     charge_key_comparison(work_budget, nullptr, nullptr);
+                     return dense_group_key[left] < dense_group_key[right];
+@@ -5884,6 +6063,9 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+                     }
+                 }
+                 return false;
++            };
++            collect_groups(std::type_identity<std::size_t>{}, key_less, [&](auto& groups, const auto& add) {
++                scan_selected([&](const std::size_t row) { add(row, groups[row]); });
+             });
+         }
+     }
+@@ -7049,12 +7231,17 @@ QueryResult create(CatalogState& state, const sql::CreateTable& statement) {
+         }
+     }
+     if (primary_count > 1) {
+-        fail("composite PRIMARY KEY is not implemented", ErrorCode::unsupported);
++        fail("multiple PRIMARY KEY declarations", ErrorCode::constraint);
++    }
++    if (!statement.primary_key_columns.empty() &&
++        !valid_composite_primary_key(statement.columns, statement.primary_key_columns)) {
++        fail("invalid composite PRIMARY KEY", ErrorCode::constraint);
+     }
+     Table table;
+     table.columns = statement.columns;
+     table.storage = statement.storage;
+     table.delta = DeltaRows(DeltaRows::format_for_schema(statement.columns));
++    table.primary_key_columns = statement.primary_key_columns;
+     state.tables.emplace(statement.table, std::move(table));
+     return {};
+ }
+@@ -7142,7 +7329,7 @@ QueryResult insert(const sql::Insert& statement, Table& table, std::span<const V
+                    std::size_t& parameter_count) {
+     evaluate_insert_rows(statement, table, parameters, parameter_count,
+                          [&table](Row&& row) { table.delta.push_back(std::move(row)); });
+-    validate_rows(table, {table.base.get(), table.delta});
++    table.ordered_composite_primary_key = validate_rows(table, {table.base.get(), table.delta});
+     QueryResult result;
+     result.affected_rows = statement.rows.size();
+     return result;
+@@ -7289,7 +7476,7 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
+         }
+         result.affected_rows += matches;
+     }
+-    validate_rows(table, InputRows{nullptr, output});
++    table.ordered_composite_primary_key = validate_rows(table, InputRows{nullptr, output});
+     if (has_base) {
+         table.delta = std::move(rebuilt);
+         table.base.reset();
+@@ -7457,7 +7644,8 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
+ prepare_memory_point(const Table& table, const sql::Update& statement,
+                      std::span<const Value> parameters) try {
+     const auto* key = memory_point_key(table, statement.where, parameters);
+-    if (!key || statement.assignments.empty()) {
++    const auto composite = key ? std::nullopt : bind_composite_point_key(table, statement.where, parameters);
++    if ((!key && !composite) || statement.assignments.empty()) {
+         return std::nullopt;
+     }
+     for (const auto& parameter : parameters) {
+@@ -7470,9 +7658,12 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
+     bool writes_key = false;
+     std::size_t parameter_count = 0;
+     ExpressionBindings bindings;
+-    const auto primary = table.memory_primary_key->column;
++    const auto primary = key ? table.memory_primary_key->column : kMaxColumns;
+     bind_update(statement, table, parameters, parameter_count, bindings, [&](std::size_t column) {
+-        writes_key |= column == primary;
++        // A key write must validate the completed tuple against the entire successor.
++        writes_key = writes_key || column == primary ||
++                     (composite && std::ranges::find(table.primary_key_columns, column) !=
++                                       table.primary_key_columns.end());
+         if (multiple) {
+             multiple->push_back(MemoryPointCell{.column = column});
+         } else {
+@@ -7482,19 +7673,21 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
+     if (writes_key) {
+         return std::nullopt;
+     }
+-    const auto probe = probe_nullable_memory_primary_key(table, *key);
++    const auto probe = composite ? composite->probe(table) : probe_nullable_memory_primary_key(table, *key);
+     if (!probe.admitted) {
+         return std::nullopt;
+     }
+ 
+     std::size_t work_budget = kStatementWorkBudget;
+     const auto row_count = table.delta.size();
++    const auto predicate_work = composite ? composite->work() : kComparisonPredicateWork;
+     plan.row = probe.row;
+     const auto edits = plan.edits();
+     std::size_t prefix = 0;
+     if (plan.row) {
+         prefix = *plan.row + 1;
+-        consume_work(work_budget, kComparisonPredicateWork * prefix);
++        // Settle all preceding predicates before evaluating the matched row's RHS.
++        consume_work(work_budget, predicate_work * prefix);
+         const InputRows input{nullptr, table.delta};
+         const Evaluation context{&table, &input, parameters, nullptr, &work_budget, *plan.row, &bindings};
+         auto replacement_text_budget = kMaxStatementTextBytes;
+@@ -7504,7 +7697,7 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
+                                                  context, replacement_text_budget);
+         }
+     }
+-    consume_work(work_budget, kComparisonPredicateWork * (row_count - prefix));
++    consume_work(work_budget, predicate_work * (row_count - prefix));
+     if (parameter_count != parameters.size()) {
+         fail("SQL parameter count mismatch");
+     }
+@@ -7536,7 +7729,8 @@ Result<std::optional<MemoryPointDelete>> prepare_memory_delete(const Table& tabl
+                                                                const sql::Delete& statement,
+                                                                std::span<const Value> parameters) try {
+     const auto* key = memory_point_key(table, statement.where, parameters);
+-    if (!key) {
++    const auto composite = key ? std::nullopt : bind_composite_point_key(table, statement.where, parameters);
++    if (!key && !composite) {
+         return std::nullopt;
+     }
+     for (const auto& parameter : parameters) {
+@@ -7545,12 +7739,13 @@ Result<std::optional<MemoryPointDelete>> prepare_memory_delete(const Table& tabl
+     std::size_t parameter_count = 0;
+     ExpressionBindings bindings;
+     bind_predicate(statement.where, table, parameters, parameter_count, bindings);
+-    const auto probe = probe_nullable_memory_primary_key(table, *key);
++    const auto probe = composite ? composite->probe(table) : probe_nullable_memory_primary_key(table, *key);
+     if (!probe.admitted) {
+         return std::nullopt;
+     }
+     std::size_t work_budget = kStatementWorkBudget;
+-    consume_work(work_budget, kComparisonPredicateWork * table.delta.size());
++    const auto predicate_work = composite ? composite->work() : kComparisonPredicateWork;
++    consume_work(work_budget, predicate_work * table.delta.size());
+     if (parameter_count != parameters.size()) {
+         fail("SQL parameter count mismatch");
+     }
+@@ -7602,6 +7797,33 @@ bool admit_bigint_append(const sql::Insert& statement, std::span<const Value> pa
+     return true;
+ }
+ 
++/// Prove each staged tuple strictly extends a checked private prefix in declaration order.
++template <typename ReadCell>
++    requires std::is_invocable_r_v<const Value&, const ReadCell&, std::size_t, std::size_t>
++bool extends_composite_append(const Table& table, std::size_t row_count, const ReadCell& read_cell) {
++    assert(!table.base && !table.primary_key_columns.empty());
++    const auto incoming = [&read_cell](std::size_t row) {
++        return
++            [&read_cell, row](std::size_t column, Value&) -> const Value& { return read_cell(row, column); };
++    };
++    const auto& key = table.primary_key_columns;
++    if (!table.delta.empty() && row_count != 0) {
++        const auto last_row = table.delta.size() - 1;
++        const auto last = [&](std::size_t column, Value& scratch) -> const Value& {
++            return table.delta.read_cell(last_row, column, scratch);
++        };
++        if (!(compare_composite_primary_keys(key, last, incoming(0)) < 0)) {
++            return false;
++        }
++    }
++    for (std::size_t row = 1; row < row_count; ++row) {
++        if (!(compare_composite_primary_keys(key, incoming(row - 1), incoming(row)) < 0)) {
++            return false;
++        }
++    }
++    return true;
++}
++
+ } // namespace
+ 
+ /// Stage an append and borrow positional BIGINT values when admissible.
+@@ -7609,7 +7831,12 @@ bool admit_bigint_append(const sql::Insert& statement, std::span<const Value> pa
+                                                                         const sql::Insert& statement,
+                                                                         std::span<const Value> parameters,
+                                                                         bool ordered_prefix) {
+-    const auto primary = std::ranges::find(table.columns, true, &Column::primary_key);
++    const bool composite = !table.primary_key_columns.empty();
++    if (composite && (table.base || !ordered_prefix)) {
++        return std::nullopt;
++    }
++    const auto primary =
++        composite ? table.columns.end() : std::ranges::find(table.columns, true, &Column::primary_key);
+     const bool keyed = primary != table.columns.end();
+     if (table.columns.empty() || (keyed && (table.base || primary->type != SqlType::bigint))) {
+         return std::nullopt;
+@@ -7660,6 +7887,12 @@ bool admit_bigint_append(const sql::Insert& statement, std::span<const Value> pa
+                 }
+             }
+         }
++        if (composite && !extends_composite_append(table, statement.rows.size(),
++                                                   [&](std::size_t row, std::size_t column) -> const Value& {
++                                                       return parameters[row * width + column];
++                                                   })) {
++            return std::nullopt;
++        }
+         return AppendBatch{parameters};
+     }
+ 
+@@ -7675,6 +7908,12 @@ bool admit_bigint_append(const sql::Insert& statement, std::span<const Value> pa
+         if (keyed && !std::ranges::all_of(rows, extends_order, &Row::values)) {
+             return std::nullopt;
+         }
++        if (composite && !extends_composite_append(table, rows.size(),
++                                                   [&](std::size_t row, std::size_t column) -> const Value& {
++                                                       return rows[row].values[column];
++                                                   })) {
++            return std::nullopt;
++        }
+         if (parameter_count != parameters.size()) {
+             fail("SQL parameter count mismatch");
+         }
+diff --git a/src/parser/parser.cpp b/src/parser/parser.cpp
+index 963d5aa..f158e35 100644
+--- a/src/parser/parser.cpp
++++ b/src/parser/parser.cpp
+@@ -15,7 +15,9 @@
+ #include <cstdint>
+ #include <cstring>
+ #include <limits>
++#include <map>
+ #include <new>
++#include <span>
+ #include <string>
+ #include <string_view>
+ #include <utility>
+@@ -53,6 +55,7 @@ constexpr std::size_t kMaxExpressionDepth = 128;
+ constexpr std::size_t kMaxJoinSources = 64;
+ constexpr std::size_t kMaxJoinParentheses = 16;
+ constexpr std::size_t kMaxJoinColumnNames = 10'000;
++constexpr std::size_t kMaxTableColumns = 10'000;
+ constexpr std::uint8_t kMaxDecimalPrecision = 18;
+ 
+ constexpr std::array<std::string_view, 6> kIntervalFields{"year", "month", "day", "hour", "minute", "second"};
+@@ -78,6 +81,11 @@ struct ScopedName {
+     std::string qualifier;
+ };
+ 
++struct TableKeyColumn {
++    std::size_t offset;
++    std::string name;
++};
++
+ struct InfixOperation {
+     std::string_view name;
+     int power = 0;
+@@ -209,7 +217,13 @@ class Parser {
+ 
+     /// Attach the current token's original byte offset to the diagnostic.
+     [[noreturn]] void fail(std::string message, ErrorCode code = ErrorCode::syntax) const {
+-        throw ParseFailure{Error{code, std::move(message), current().offset}};
++        fail_at(std::move(message), current().offset, code);
++    }
++
++    /// Report a failure at a token retained for deferred binding.
++    [[noreturn]] static void fail_at(std::string message, std::size_t offset,
++                                     ErrorCode code = ErrorCode::syntax) {
++        throw ParseFailure{Error{code, std::move(message), offset}};
+     }
+ 
+     /// Compare equal-length unquoted tokens in ASCII without allocating a folded copy.
+@@ -399,13 +413,79 @@ class Parser {
+         }
+     }
+ 
+-    /// Build columns in declaration order and check the table's optional storage clause.
++    /// Collect a bounded table key before the schema ordinals are available.
++    std::vector<TableKeyColumn> table_primary_key() {
++        expect("key");
++        expect("(");
++        std::vector<TableKeyColumn> names;
++        do {
++            if (names.size() == kMaxTableColumns) {
++                fail("PRIMARY KEY exceeds 10000 columns", ErrorCode::limit);
++            }
++            names.push_back({current().offset, identifier()});
++        } while (take(","));
++        expect(")");
++        return names;
++    }
++
++    /// Bind listed names in the complete schema and emit ordinals in written key order.
++    static void bind_table_primary_key(CreateTable& table, std::span<const TableKeyColumn> names,
++                                       std::span<const std::size_t> explicit_nulls) {
++        const auto missing = table.columns.size();
++        std::map<std::string_view, std::size_t> key_slots;
++        for (std::size_t part = 0; part < names.size(); ++part) {
++            const auto& key = names[part];
++            if (!key_slots.try_emplace(key.name, part).second) {
++                fail_at("duplicate PRIMARY KEY column", key.offset);
++            }
++        }
++        std::vector<std::size_t> ordinals(names.size(), missing);
++        for (std::size_t column = 0; column < table.columns.size(); ++column) {
++            const auto key = key_slots.find(table.columns[column].name);
++            if (key == key_slots.end()) {
++                continue;
++            }
++            auto& ordinal = ordinals[key->second];
++            if (ordinal != missing) {
++                fail_at("duplicate column name", names[key->second].offset, ErrorCode::constraint);
++            }
++            ordinal = column;
++        }
++        for (std::size_t part = 0; part < names.size(); ++part) {
++            const auto ordinal = ordinals[part];
++            if (ordinal == missing) {
++                fail_at("unknown PRIMARY KEY column", names[part].offset);
++            }
++            if (std::ranges::binary_search(explicit_nulls, ordinal)) {
++                fail_at("PRIMARY KEY cannot be nullable", names[part].offset);
++            }
++            table.columns[ordinal].nullable = false;
++        }
++        if (ordinals.size() == 1) {
++            table.columns[ordinals.front()].primary_key = true;
++        } else {
++            table.primary_key_columns = std::move(ordinals);
++        }
++    }
++
++    /// Build the complete schema before binding table-level constraints.
+     CreateTable create_table() {
+         expect("table");
+         CreateTable result;
+         result.table = identifier();
+         expect("(");
++        std::vector<TableKeyColumn> key_names;
++        std::vector<std::size_t> explicit_nulls;
++        bool has_inline_primary_key = false;
+         do {
++            const auto element_offset = current().offset;
++            if (take("primary")) {
++                if (has_inline_primary_key || !key_names.empty()) {
++                    fail_at("duplicate PRIMARY KEY clause", element_offset);
++                }
++                key_names = table_primary_key();
++                continue;
++            }
+             Column column;
+             column.name = identifier();
+             if (take("bigint") || take("integer") || take("int")) {
+@@ -455,7 +535,7 @@ class Parser {
+             while (matches("primary") || matches("not") || matches("null")) {
+                 if (take("primary")) {
+                     expect("key");
+-                    if (column.primary_key) {
++                    if (column.primary_key || !key_names.empty()) {
+                         fail("duplicate PRIMARY KEY clause");
+                     }
+                     if (has_nullability && column.nullable) {
+@@ -463,6 +543,7 @@ class Parser {
+                     }
+                     column.primary_key = true;
+                     column.nullable = false;
++                    has_inline_primary_key = true;
+                 } else {
+                     if (has_nullability) {
+                         fail("duplicate nullability clause");
+@@ -476,12 +557,21 @@ class Parser {
+                     column.nullable = !not_null;
+                 }
+             }
++            if (has_nullability && column.nullable) {
++                explicit_nulls.push_back(result.columns.size());
++            }
+             result.columns.push_back(std::move(column));
+-            if (result.columns.size() > 10000) {
++            if (result.columns.size() > kMaxTableColumns) {
+                 fail("table exceeds 10000 columns", ErrorCode::limit);
+             }
+         } while (take(","));
+         expect(")");
++        if (result.columns.empty()) {
++            fail("CREATE TABLE requires a column declaration");
++        }
++        if (!key_names.empty()) {
++            bind_table_primary_key(result, key_names, explicit_nulls);
++        }
+         if (take("storage")) {
+             if (take("row")) {
+                 result.storage = StorageMode::row;
+diff --git a/src/platform/packed_bigint_storage.cpp b/src/platform/packed_bigint_storage.cpp
+index cde1151..183bc3a 100644
+--- a/src/platform/packed_bigint_storage.cpp
++++ b/src/platform/packed_bigint_storage.cpp
+@@ -4,6 +4,8 @@
+ #include "core/packed_bigint_storage.hpp"
+ 
+ #include <array>
++#include <bit>
++#include <cassert>
+ #include <cstddef>
+ #include <cstdint>
+ #include <memory>
+@@ -13,14 +15,39 @@ namespace glifistore::platform {
+ 
+ namespace {
+ 
+-struct PackedBigintExtent {
+-    std::array<std::int64_t, kPackedBigintSlabCells> cells;
++template <std::size_t CellCount> struct PackedBigintExtent {
++    std::array<std::int64_t, CellCount> cells;
+ 
+     /// Begin the array lifetime without touching unassigned pages.
+     PackedBigintExtent() noexcept {}
+ };
+ 
+-static_assert(sizeof(PackedBigintExtent) == 64 * 1024);
++/// Create a typed array without committing its unused pages.
++template <std::size_t CellCount> [[nodiscard]] auto* map_extent() noexcept {
++    using Extent = PackedBigintExtent<CellCount>;
++    constexpr auto bytes = sizeof(Extent);
++    static_assert(bytes == CellCount * sizeof(std::int64_t));
++    void* const backing = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
++    if (backing == MAP_FAILED) {
++        return static_cast<Extent*>(nullptr);
++    }
++    if (backing == nullptr) {
++        static_cast<void>(::munmap(backing, bytes));
++        return static_cast<Extent*>(nullptr);
++    }
++    return std::construct_at(static_cast<Extent*>(backing));
++}
++
++/// Select the first bounded array shape that can hold the requested signed cells.
++template <std::size_t CellCount> [[nodiscard]] std::int64_t* map_dense_extent(std::size_t capacity) noexcept {
++    if constexpr (CellCount < kMaximumDenseBigintMapping) {
++        if (capacity > CellCount) {
++            return map_dense_extent<CellCount * 2>(capacity);
++        }
++    }
++    const auto extent = map_extent<CellCount>();
++    return extent ? extent->cells.data() : nullptr;
++}
+ 
+ } // namespace
+ 
+@@ -29,21 +56,29 @@ static_assert(sizeof(PackedBigintExtent) == 64 * 1024);
+     if (count == 0 || count > kPackedBigintSlabCells) {
+         return {};
+     }
+-    constexpr auto bytes = sizeof(PackedBigintExtent);
+-    void* const backing = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+-    if (backing == MAP_FAILED) {
+-        return {};
+-    }
+-    if (backing == nullptr) {
+-        static_cast<void>(::munmap(backing, bytes));
++    auto* const extent = map_extent<kPackedBigintSlabCells>();
++    if (!extent) {
+         return {};
+     }
+-    auto* const extent = std::construct_at(static_cast<PackedBigintExtent*>(backing));
+     // Each admitted block initializes its live objects before any read.
+     return {extent->cells.data(), [extent](std::int64_t*) noexcept {
+                 std::destroy_at(extent);
+-                static_cast<void>(::munmap(extent, sizeof(PackedBigintExtent)));
++                static_cast<void>(::munmap(extent, sizeof(*extent)));
+             }};
+ }
+ 
++/// Reserve a checked dense capacity with the same typed layout on all Darwin targets.
++[[nodiscard]] std::int64_t* map_dense_bigint_cells(std::size_t capacity) noexcept {
++    if (capacity < kMinimumDenseBigintMapping || capacity > kMaximumDenseBigintMapping) {
++        return nullptr;
++    }
++    return map_dense_extent<kMinimumDenseBigintMapping>(capacity);
++}
++
++/// The typed array occupies the mapping from its first word to its rounded boundary.
++void unmap_dense_bigint_cells(std::int64_t* cells, std::size_t capacity) noexcept {
++    assert(capacity >= kMinimumDenseBigintMapping && capacity <= kMaximumDenseBigintMapping);
++    static_cast<void>(::munmap(cells, std::bit_ceil(capacity) * sizeof(std::int64_t)));
++}
++
+ } // namespace glifistore::platform
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index 8bea5fc..1b76040 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -1870,6 +1870,51 @@ void consolidated_primary_key_order_is_derived() {
+             "decoder keeps the ordinary path for an out-of-order consolidated key column");
+ }
+ 
++/// Verify growth, ownership transfer and canonical roundtrip at the dense mapping threshold.
++void dense_bigint_mapping_lifetime() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++    constexpr auto threshold = platform::kMinimumDenseBigintMapping;
++    constexpr auto rows = threshold + 1;
++
++    CatalogState source;
++    auto& table = source.tables["dense"];
++    table.columns = {{"key", SqlType::bigint, true, false}};
++    auto base = std::make_shared<ColumnSegment>();
++    base->row_count = rows;
++    base->prepare_columns(table.columns);
++    auto& cells = base->dense_bigints.front();
++    cells.reserve(threshold - 1);
++    for (std::size_t row = 0; row + 1 < threshold; ++row) {
++        cells.push_back(static_cast<std::int64_t>(row) - 700);
++    }
++    const auto initial = reinterpret_cast<std::uintptr_t>(cells.data());
++    cells.reserve(rows);
++    require(reinterpret_cast<std::uintptr_t>(cells.data()) != initial && cells.front() == -700 &&
++                cells.back() == static_cast<std::int64_t>(threshold) - 702,
++            "growing from ordinary storage preserves every initialized word");
++    cells.push_back(static_cast<std::int64_t>(threshold) - 701);
++    cells.push_back(std::numeric_limits<std::int64_t>::max());
++    const auto* const mapped = cells.data();
++    const auto copied = cells;
++    DenseBigintColumn moved(std::move(cells));
++    require(moved.data() == mapped && copied.data() != mapped && std::ranges::equal(moved, copied),
++            "move transfers the large allocation while copy owns distinct signed words");
++    cells = std::move(moved);
++    table.base = base;
++    const auto payload = take(encode_catalog(source));
++    auto decoded = take(decode_catalog(payload));
++    const auto& confirmed = *decoded.tables.at("dense").base;
++    require(confirmed.bigint_cells(0).back() == std::numeric_limits<std::int64_t>::max() &&
++                confirmed.bigint_cells(0).data() != mapped &&
++                std::ranges::equal(confirmed.bigint_cells(0), copied) &&
++                confirmed.ordered_bigint_primary == 0 && take(encode_catalog(decoded)) == payload,
++            "decode owns the complete mapped column and preserves the exact wire image");
++    decoded.tables.clear();
++    require(cells.data() == mapped && std::ranges::equal(cells, copied),
++            "release of the independent decode does not discard the earlier pinned owner");
++}
++
+ /// Checks compact base ownership, wire equivalence and ordered diagnostics.
+ void dense_bigint_catalog_base() {
+     using namespace glifistore;
+@@ -2121,6 +2166,172 @@ void ordered_bigint_catalog_keys() {
+     duplicate(late_disorder, 5, 5);
+ }
+ 
++/// Checks the ordered tuple descriptor and uniqueness across boxed delta and dense base rows.
++void composite_catalog_keys() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++
++    CatalogState source;
++    source.generation = 8;
++    auto& table = source.tables["items"];
++    table.storage = StorageMode::hybrid;
++    table.columns = {{"a", SqlType::bigint, false, false},
++                     {"b", SqlType::text, false, false},
++                     {"c", SqlType::boolean, false, false}};
++    table.primary_key_columns = {1, 0};
++    auto base = std::make_shared<ColumnSegment>();
++    base->row_count = 2;
++    base->prepare_columns(table.columns);
++    base->dense_bigints[0] = {7, 7};
++    base->columns[1] = {std::string{"b"}, std::string{"c"}};
++    base->columns[2] = {false, true};
++    table.base = std::move(base);
++    table.delta.push_back(Row{{std::int64_t{7}, std::string{"a"}, true}});
++    table.delta.push_back(Row{{std::int64_t{6}, std::string{"a"}, false}});
++    table.delta.push_back(Row{{std::int64_t{7}, std::string{"d"}, true}});
++
++    const auto encoded = take(encode_indexed_catalog(source));
++    const auto decoded = take(decode_catalog(encoded));
++    const auto& confirmed = decoded.tables.at("items");
++    require(confirmed.primary_key_columns == table.primary_key_columns && confirmed.base &&
++                confirmed.base->row_count == 2 && confirmed.delta.size() == 3 &&
++                !confirmed.fixed_point_layout && !confirmed.memory_primary_key &&
++                !confirmed.ordered_composite_primary_key && take(encode_catalog(decoded)) == encoded &&
++                take(validate_catalog(source)) == encoded.size(),
++            "mixed tuples preserve declared order, both physical owners and exact durable bytes");
++
++    constexpr auto storage_offset = 20 + 4 + 5;
++    constexpr auto first_column = storage_offset + 1 + 4;
++    constexpr auto column_bytes = 4 + 1 + 1 + 1 + 4;
++    constexpr auto descriptor_offset = first_column + 3 * column_bytes;
++    constexpr std::array descriptor{std::byte{2}, std::byte{0}, std::byte{1},
++                                    std::byte{0}, std::byte{0}, std::byte{0}};
++    require(
++        encoded[storage_offset] == std::byte{0x82} &&
++            std::ranges::equal(std::span(encoded).subspan(descriptor_offset, descriptor.size()), descriptor),
++        "composite storage bit and little-endian count and ordinals have canonical bytes");
++    const auto rejects_descriptor = [&](std::size_t offset, std::byte byte) {
++        auto malformed = encoded;
++        malformed[offset] = byte;
++        const auto result = decode_catalog(malformed);
++        require(!result && result.error().code == ErrorCode::corruption &&
++                    result.error().message == "invalid persisted composite PRIMARY KEY",
++                "tagged catalog rejects the invalid key descriptor before reading any row");
++    };
++    rejects_descriptor(descriptor_offset, std::byte{0});
++    rejects_descriptor(descriptor_offset, std::byte{1});
++    rejects_descriptor(descriptor_offset, std::byte{4});
++    rejects_descriptor(descriptor_offset + 4, std::byte{1});
++    rejects_descriptor(descriptor_offset + 4, std::byte{3});
++    constexpr auto first_flags = first_column + 4 + 1 + 1;
++    rejects_descriptor(first_flags, std::byte{1});
++    rejects_descriptor(first_flags, std::byte{2});
++
++    auto malformed = encoded;
++    constexpr auto text_bytes = 1 + 4 + 1;
++    constexpr auto row_bytes = kCatalogBigintCellBytes + text_bytes + 2;
++    const auto first_delta_text =
++        malformed.size() - table.delta.size() * row_bytes + kCatalogBigintCellBytes + text_bytes - 1;
++    malformed[first_delta_text] = std::byte{'b'};
++    malformed.back() = std::byte{2};
++    const auto duplicate = [](const auto& result) {
++        return !result && result.error().code == ErrorCode::corruption &&
++               result.error().message == "duplicate persisted PRIMARY KEY";
++    };
++    require(duplicate(decode_catalog(malformed)), "a duplicate base/delta tuple precedes a later bad cell");
++    table.delta.mutable_at(0)[1] = std::string{"b"};
++    require(duplicate(validate_catalog(source)) && duplicate(encode_catalog(source)) &&
++                duplicate(validate_memory_catalog(source, "items")),
++            "encoding and count-only validation reject the same full mixed key");
++}
++
++/// Checks complete native tuples before a malformed remainder in a batched decode.
++void composite_native_catalog_keys() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++
++    CatalogState source;
++    auto& table = source.tables["native"];
++    table.columns = {{"a", SqlType::bigint, false, false},
++                     {"b", SqlType::bigint, false, false},
++                     {"c", SqlType::bigint, false, false}};
++    table.primary_key_columns = {1, 0};
++    table.delta = DeltaRows(DeltaRows::format_for_schema(table.columns));
++    constexpr std::size_t rows = 70;
++    for (std::size_t row = 0; row < rows; ++row) {
++        table.delta.push_back(
++            Row{{static_cast<std::int64_t>(row % 7), static_cast<std::int64_t>(row / 7), std::int64_t{-1}}});
++    }
++
++    auto encoded = take(encode_indexed_catalog(source));
++    require(table.ordered_composite_primary_key, "durable encode records the admitted tuple prefix");
++    const auto decoded = take(decode_catalog(encoded));
++    const auto& confirmed = decoded.tables.at("native");
++    require(confirmed.delta.stores_bigints() && confirmed.delta.size() == rows &&
++                confirmed.primary_key_columns == table.primary_key_columns &&
++                confirmed.ordered_composite_primary_key &&
++                take(validate_memory_catalog(source, "native")) == encoded.size() &&
++                table.ordered_composite_primary_key && take(encode_catalog(decoded)) == encoded,
++            "packed composite rows retain both the exact prefix and the canonical tuple descriptor");
++
++    constexpr auto row_bytes = 3 * kCatalogBigintCellBytes;
++    const auto first_delta = encoded.size() - rows * row_bytes;
++    const auto duplicate = first_delta + 60 * row_bytes;
++    require(core::write_le<std::uint64_t>(encoded, duplicate + 1, 1).has_value(),
++            "repeat row 57's tuple at row 60");
++    const auto bad_tag = first_delta + 65 * row_bytes + 2 * kCatalogBigintCellBytes;
++    encoded[bad_tag] = std::byte{0xff};
++    const auto result = decode_catalog(encoded);
++    require(!result && result.error().code == ErrorCode::corruption &&
++                result.error().message == "duplicate persisted PRIMARY KEY",
++            "the batched reader checks earlier complete tuples before its malformed remainder");
++    encoded[duplicate + 2 * kCatalogBigintCellBytes] = std::byte{0xff};
++    const auto incomplete = decode_catalog(encoded);
++    require(!incomplete && incomplete.error().code == ErrorCode::corruption &&
++                incomplete.error().message == "invalid persisted value tag",
++            "a malformed cell on the repeated row is admitted before comparing that row's tuple");
++}
++
++/// Checks direct boxed BIGINT decoding, admitted NULLs and precise fallback diagnostics.
++void nullable_bigint_delta_reopen() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++    constexpr auto count = DeltaRows::kRowsPerBlock + 3;
++    CatalogState source;
++    auto& table = source.tables["nullable"];
++    table.columns = {{"key", SqlType::bigint, true, false}, {"v", SqlType::bigint, false, true}};
++    for (std::size_t row = 0; row < count; ++row) {
++        const auto key = static_cast<std::int64_t>(row);
++        table.delta.push_back(Row{{key, row % 2 == 0 ? Value{key} : Value{std::monostate{}}}});
++    }
++    const auto encoded = take(encode_catalog(source));
++    const auto decoded = take(decode_catalog(encoded));
++    const auto& restored = decoded.tables.at("nullable").delta;
++    require(!restored.stores_bigints() && restored.size() == count &&
++                take(encode_catalog(decoded)) == encoded,
++            "nullable BIGINT slots preserve the boxed representation and canonical bytes");
++    for (std::size_t row = 0; row < count; ++row) {
++        require(std::ranges::equal(restored[row], table.delta[row]),
++                "the decoded key, value and NULL retain their original row ordinals");
++    }
++
++    auto malformed = encoded;
++    constexpr auto cell_bytes = kCatalogBigintCellBytes;
++    const auto value_tag = malformed.size() - cell_bytes;
++    malformed[value_tag] = std::byte{4};
++    malformed[value_tag + 1] = std::byte{2};
++    const auto invalid = decode_catalog(malformed);
++    require(!invalid && invalid.error().code == ErrorCode::corruption &&
++                invalid.error().message == "invalid persisted BOOLEAN",
++            "a non-BIGINT tag takes the precise ordinary decoder");
++    require(core::write_le<std::uint64_t>(malformed, value_tag - cell_bytes + 1, count - 2).has_value(),
++            "write a duplicate immediately before its malformed value");
++    const auto duplicate = decode_catalog(malformed);
++    require(!duplicate && duplicate.error().code == ErrorCode::corruption &&
++                duplicate.error().message == "duplicate persisted PRIMARY KEY",
++            "the earlier key check still precedes a later malformed boxed cell");
++}
++
+ /// Checks native keyed geometry, the key-order witness and canonical bytes across blocks.
+ void blocked_keyed_catalog_reopen() {
+     using namespace glifistore;
+@@ -2634,6 +2845,7 @@ int main() {
+         generic_dml_primary_key_validation();
+         round_trip();
+         codec_allocation_failure();
++        dense_bigint_mapping_lifetime();
+         packed_backing_allocation_cuts();
+         column_bounds_are_derived();
+         golden_catalog_bytes_and_segment_bounds();
+@@ -2669,6 +2881,9 @@ int main() {
+         consolidated_primary_key_order_is_derived();
+         dense_bigint_catalog_base();
+         ordered_bigint_catalog_keys();
++        composite_catalog_keys();
++        composite_native_catalog_keys();
++        nullable_bigint_delta_reopen();
+         blocked_keyed_catalog_reopen();
+         packed_catalog_base_delta_keys();
+         decoded_delta_directory_boundary();
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index a2cc265..4d3420b 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "allocation_failure.hpp"
++#include "execution/ordered_sort_work.hpp"
+ #include "glifistore/core/codec.hpp"
+ #include "glifistore/database.hpp"
+ #include "glifistore/sql/parser.hpp"
+@@ -2516,6 +2517,54 @@ void grouping_comparison_budget() {
+             "a later grouped query sees the same base and delta after work rejection");
+ }
+ 
++/// Checks the exact comparison charge when a group lookup can reuse its predecessor.
++void cached_grouping_comparison_budget() {
++    using namespace glifistore;
++    if (!platform::has_qualified_comparison_work()) {
++        return;
++    }
++    constexpr std::size_t kRows = 18'796;
++    constexpr std::size_t kProjections = 530;
++    constexpr std::size_t kBatch = 256;
++    // The first insert needs no comparison. Each duplicate compares both ways at the root.
++    static_assert(kProjections * (kRows + 1) + 2 * (kRows - 1) == 10'000'000);
++    const auto insert = [](std::size_t count) {
++        std::string sql = "INSERT INTO charged_groups VALUES (0)";
++        for (std::size_t row = 1; row < count; ++row) {
++            sql += ", (0)";
++        }
++        return sql;
++    };
++    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
++    take(db.execute("CREATE TABLE charged_groups (bucket BIGINT NOT NULL) STORAGE HYBRID"));
++    auto writer = take(db.begin_transaction());
++    const auto batch = insert(kBatch);
++    for (std::size_t row = 0; row < kRows / kBatch; ++row) {
++        take(writer.execute(batch));
++    }
++    take(writer.execute(insert(kRows % kBatch)));
++    success(writer.commit());
++
++    std::string projection = "SELECT COUNT(*)";
++    for (std::size_t column = 1; column < kProjections; ++column) {
++        projection += ", COUNT(*)";
++    }
++    constexpr auto suffix = " FROM charged_groups GROUP BY bucket";
++    const auto verify = [&] {
++        const auto result = take(db.query(projection + suffix));
++        require(result.rows.size() == 1 &&
++                    result.rows.front().values == std::vector<Value>(kProjections, std::int64_t{kRows}),
++                "the repeated grouping key preserves every lookup charge at the admitted limit");
++        const auto rejected = db.query(projection + ", bucket" + suffix);
++        require(!rejected && rejected.error().code == ErrorCode::limit &&
++                    rejected.error().message == "statement exceeds 10 million execution steps",
++                "one group-column visit beyond the same comparison work is rejected");
++    };
++    verify();
++    success(db.consolidate());
++    verify();
++}
++
+ /// Checks that HAVING preserves ordered-prefix overflow on BIGINT SUM.
+ void select_having_groups(const Scratch& scratch) {
+     using namespace glifistore;
+@@ -2949,6 +2998,237 @@ void memory_primary_key_updates() {
+         "REAL equality admits both zeros and preserves exact comparison with BIGINT");
+ }
+ 
++/// Checks complete key tuples across segments, private updates and pinned generations.
++void composite_primary_key_mutations() {
++    using namespace glifistore;
++    auto db = take(Database::open(":memory:"));
++    take(db.execute("CREATE TABLE scoped_keys (tenant BIGINT, code TEXT, payload BIGINT, "
++                    "PRIMARY KEY (code, tenant)) STORAGE HYBRID"));
++    require(take(db.execute("INSERT INTO scoped_keys VALUES (2, 'b', 20), (1, 'a', 10), (1, 'b', 11)"))
++                    .affected_rows == 3,
++            "complete tuples distinguish rows that share either component");
++    success(db.consolidate());
++    auto pinned = take(db.begin_transaction());
++    auto writer = take(db.begin_transaction());
++    constexpr auto count = "SELECT COUNT(*) FROM scoped_keys";
++    const auto size = [&](auto& owner) {
++        return std::get<std::int64_t>(take(owner.query(count)).rows.front().values.front());
++    };
++    const auto duplicate = [](const Result<QueryResult>& result) {
++        return !result && result.error().code == ErrorCode::constraint &&
++               result.error().message == "duplicate PRIMARY KEY";
++    };
++    require(
++        take(writer.execute("INSERT INTO scoped_keys VALUES (2, 'a', 200), (3, 'b', 300)")).affected_rows ==
++            2,
++        "disordered tuples cross the base and delta successfully");
++    const auto duplicate_batch = writer.execute("INSERT INTO scoped_keys VALUES (3, 'a', 301), (1, 'b', 99)");
++    const auto duplicate_update =
++        writer.execute("UPDATE scoped_keys SET tenant = 1 WHERE code = 'b' AND tenant = 2");
++    require(duplicate(duplicate_batch) && duplicate(duplicate_update) && size(writer) == 5 && size(db) == 3,
++            "duplicate insertion and update preserve the previous private and published rows");
++
++    const auto null_insert = writer.execute("INSERT INTO scoped_keys (tenant, payload) VALUES (9, 9)");
++    const auto null_update = writer.execute("UPDATE scoped_keys SET tenant = NULL WHERE code = 'a'");
++    require(!null_insert && null_insert.error().code == ErrorCode::constraint &&
++                null_insert.error().message == "NULL violates constraint on code" && !null_update &&
++                null_update.error().code == ErrorCode::constraint &&
++                null_update.error().message == "NULL violates constraint on tenant" && size(writer) == 5,
++            "each member of a composite key implicitly excludes NULL");
++
++    require(
++        take(writer.execute("UPDATE scoped_keys SET tenant = 3 - tenant WHERE code = 'a'")).affected_rows ==
++                2 &&
++            take(writer.execute("DELETE FROM scoped_keys WHERE code = 'b' AND tenant = 1")).affected_rows ==
++                1 &&
++            take(writer.execute("INSERT INTO scoped_keys VALUES (1, 'b', 111)")).affected_rows == 1,
++        "a statement can swap tuples and a later insert can reuse a deleted key");
++    success(writer.commit());
++    constexpr auto ordered = "SELECT tenant, code, payload FROM scoped_keys ORDER BY code, tenant";
++    const auto rows = take(db.query(ordered));
++    const auto old_rows = take(pinned.query(ordered));
++    const std::vector<std::vector<Value>> expected{{std::int64_t{1}, std::string{"a"}, std::int64_t{200}},
++                                                   {std::int64_t{2}, std::string{"a"}, std::int64_t{10}},
++                                                   {std::int64_t{1}, std::string{"b"}, std::int64_t{111}},
++                                                   {std::int64_t{2}, std::string{"b"}, std::int64_t{20}},
++                                                   {std::int64_t{3}, std::string{"b"}, std::int64_t{300}}};
++    const std::vector<std::vector<Value>> expected_old{{std::int64_t{1}, std::string{"a"}, std::int64_t{10}},
++                                                       {std::int64_t{1}, std::string{"b"}, std::int64_t{11}},
++                                                       {std::int64_t{2}, std::string{"b"}, std::int64_t{20}}};
++    require(std::ranges::equal(rows.rows, expected, {}, &Row::values) &&
++                std::ranges::equal(old_rows.rows, expected_old, {}, &Row::values),
++            "tuple publication retains exact payloads and leaves the pinned predecessor intact");
++}
++
++/// Exercises native ordered append and inverted borrowed TEXT and DOUBLE tuples.
++void composite_primary_key_append() {
++    using namespace glifistore;
++    auto db = take(Database::open(":memory:"));
++    take(db.execute("CREATE TABLE native_keys (a BIGINT, b BIGINT, v BIGINT NOT NULL, PRIMARY KEY (b, a))"));
++    auto writer = take(db.begin_transaction());
++    require(take(writer.execute("INSERT INTO native_keys VALUES (?, ?, ?), (?, ?, ?), (?, ?, ?)", 3, 1, 1, 1,
++                                2, 2, 2, 2, 3))
++                        .affected_rows == 3 &&
++                take(writer.execute("INSERT INTO native_keys VALUES (?, ?, ?)", 1, 3, 4)).affected_rows == 1,
++            "positional BIGINT batches extend private tuples in constraint order");
++    const auto duplicate = writer.execute("INSERT INTO native_keys VALUES (3, 3, 5), (1, 2, 6)");
++    const auto first_error = writer.execute("INSERT INTO native_keys VALUES (1, 2, 5), (8, 8, 1 / 0)");
++    require(!duplicate && duplicate.error().code == ErrorCode::constraint &&
++                duplicate.error().message == "duplicate PRIMARY KEY" && !first_error &&
++                first_error.error().message == "invalid BIGINT division" &&
++                take(writer.query("SELECT COUNT(*) FROM native_keys")).rows.front().values ==
++                    std::vector<Value>{std::int64_t{4}},
++            "speculative ordering falls back without changing duplicate and expression outcomes");
++    success(writer.commit());
++    success(db.consolidate());
++    const auto across_native = db.execute("INSERT INTO native_keys VALUES (2, 2, 8)");
++    require(!across_native && across_native.error().message == "duplicate PRIMARY KEY",
++            "native base and delta share one composite constraint");
++
++    take(db.execute(
++        "CREATE TABLE borrowed_keys (code TEXT, coordinate DOUBLE, PRIMARY KEY (code, coordinate))"));
++    const std::string long_key(128 * 1024, 'z');
++    take(db.execute("INSERT INTO borrowed_keys VALUES (?, 0.0)", long_key));
++    success(db.consolidate());
++    const std::string binary{"alpha\0x", 7};
++    const auto borrowed = [&] {
++        const test::AllocationFailure cut{test::AllocationLimits{.maximum_bytes = 64 * 1024}};
++        return db.execute("INSERT INTO borrowed_keys VALUES ('alpha', 0.0), (?, 0.0)", binary);
++    }();
++    require(borrowed && borrowed->affected_rows == 2,
++            "inversion borrows the long base key and compares embedded zero bytes");
++    const auto negative_zero = db.execute("INSERT INTO borrowed_keys VALUES (?, ?)", binary, -0.0);
++    require(!negative_zero && negative_zero.error().message == "duplicate PRIMARY KEY" &&
++                take(db.query("SELECT COUNT(*) FROM borrowed_keys")).rows.front().values ==
++                    std::vector<Value>{std::int64_t{3}},
++            "composite equality treats both signs of zero as one key component");
++}
++
++/// Checks optimized tuple hits, misses, key-changing fallback and snapshot ownership.
++void composite_primary_key_points() {
++    using namespace glifistore;
++    auto db = take(Database::open(":memory:"));
++    take(db.execute("CREATE TABLE tuple_points (tenant BIGINT, code TEXT, score BIGINT NOT NULL, "
++                    "peer BIGINT NOT NULL, PRIMARY KEY (code, tenant)) STORAGE ROW"));
++    take(db.execute(
++        "INSERT INTO tuple_points VALUES (2, 'a', 20, 200), (1, 'b', 10, 100), (3, 'b', 30, 300)"));
++    auto pinned = take(db.begin_transaction());
++    auto writer = take(db.begin_transaction());
++    auto competing = take(db.begin_transaction());
++    const auto point = [](auto& owner, std::int64_t tenant, std::string_view code) {
++        const std::array keys{Value{tenant}, Value{std::string{code}}};
++        return take(owner.query("SELECT score, peer FROM tuple_points WHERE (tenant, code) = (?, ?)", keys));
++    };
++    require(
++        take(competing.execute("DELETE FROM tuple_points WHERE (tenant, code) = (1, 'b')")).affected_rows ==
++            1,
++        "a competing writer can prepare against the same tuple generation");
++    const auto updated = writer.execute("UPDATE tuple_points SET score = peer + 1, peer = score + 2 "
++                                        "WHERE (?, ?) = (tenant, code)",
++                                        1, "b");
++    require(updated && updated->affected_rows == 1 &&
++                point(writer, 1, "b").rows.front().values ==
++                    std::vector<Value>{std::int64_t{101}, std::int64_t{12}} &&
++                point(db, 1, "b").rows.front().values ==
++                    std::vector<Value>{std::int64_t{10}, std::int64_t{100}},
++            "point assignments read the old tuple regardless of predicate component order");
++
++    const auto miss = writer.execute("UPDATE tuple_points SET score = 1 / (score - score) "
++                                     "WHERE (tenant, code) = (999, 'b')");
++    const auto null_miss = writer.execute("UPDATE tuple_points SET score = 1 / (score - score) "
++                                          "WHERE (tenant, code) = (NULL, 'b')");
++    const auto null_delete = writer.execute("DELETE FROM tuple_points WHERE (tenant, code) = (1, NULL)");
++    const auto unknown = writer.execute("UPDATE tuple_points SET score = absent "
++                                        "WHERE (tenant, code) = (999, 'b')");
++    const auto division = writer.execute("UPDATE tuple_points SET score = 1 / (score - score) "
++                                         "WHERE (tenant, code) = (1, 'b')");
++    const auto excess = writer.execute("DELETE FROM tuple_points WHERE (tenant, code) = (999, 'b')", 23);
++    require(miss && miss->affected_rows == 0 && null_miss && null_miss->affected_rows == 0 && null_delete &&
++                null_delete->affected_rows == 0 && !unknown &&
++                unknown.error().message == "unknown column: absent" && !division &&
++                division.error().message == "invalid BIGINT division" && !excess &&
++                excess.error().message == "SQL parameter count mismatch",
++            "tuple probes preserve binding and conditional evaluation for hits, misses and NULL");
++
++    const auto deleted = writer.execute("DELETE FROM tuple_points WHERE (code, tenant) = ('b', 3)");
++    const auto duplicate = writer.execute("UPDATE tuple_points SET code = 'a', tenant = 2 "
++                                          "WHERE (tenant, code) = (1, 'b')");
++    const auto changed = writer.execute("UPDATE tuple_points SET code = '0' WHERE (tenant, code) = (1, 'b')");
++    require(deleted && deleted->affected_rows == 1 && !duplicate &&
++                duplicate.error().code == ErrorCode::constraint &&
++                duplicate.error().message == "duplicate PRIMARY KEY" && changed &&
++                changed->affected_rows == 1 && point(writer, 1, "b").rows.empty() &&
++                point(writer, 1, "0").rows.front().values ==
++                    std::vector<Value>{std::int64_t{101}, std::int64_t{12}},
++            "key edits validate collisions and discard the ordered witness after inversion");
++    success(writer.commit());
++    const auto conflict = competing.commit();
++    require(!conflict && conflict.error().code == ErrorCode::conflict && point(db, 3, "b").rows.empty() &&
++                point(db, 2, "a").rows.front().values ==
++                    std::vector<Value>{std::int64_t{20}, std::int64_t{200}} &&
++                point(pinned, 3, "b").rows.front().values ==
++                    std::vector<Value>{std::int64_t{30}, std::int64_t{300}} &&
++                point(pinned, 1, "b").rows.front().values ==
++                    std::vector<Value>{std::int64_t{10}, std::int64_t{100}},
++            "a tuple deletion preserves adjacent and pinned rows and rejects a conflicting commit");
++}
++
++/// Reopens a consolidated tuple containing every scalar type and checks its normalized identity.
++void composite_primary_key_scalars(const Scratch& scratch) {
++    using namespace glifistore;
++    const auto path = scratch.path() / "scalar-primary-tuples.gsdb";
++    constexpr auto sql = "INSERT INTO scalar_keys VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
++    const std::array original{Value{std::int64_t{-1}},
++                              Value{0.0},
++                              Value{std::string{"mixed\0key", 9}},
++                              Value{true},
++                              Value{take(Date::parse("2000-02-29"))},
++                              Value{take(Timestamp::parse("1969-12-31T23:59:59.999999Z"))},
++                              Value{take(Decimal::parse("1.2"))},
++                              Value{take(Time::parse("23:59:59.999999"))},
++                              Value{take(TimeWithZone::parse("10:00:00-14:00"))},
++                              Value{take(TimestampWithZone::parse("1970-01-01 01:29:59.999999+01:30"))},
++                              Value{take(YearMonthInterval::from_coordinate(-14))},
++                              Value{take(DayTimeInterval::from_coordinate(90061000001))}};
++    {
++        auto db = take(Database::open(path, {.enable_paged_bigint_rows = true}));
++        auto writer = take(db.begin_transaction());
++        take(writer.execute("CREATE TABLE scalar_keys (id BIGINT, real_key DOUBLE, label TEXT, "
++                            "ready BOOLEAN, day DATE, local_stamp TIMESTAMP, amount DECIMAL(8,2), "
++                            "clock TIME, zoned_clock TIME WITH TIME ZONE, "
++                            "zoned_stamp TIMESTAMP WITH TIME ZONE, months INTERVAL YEAR TO MONTH, "
++                            "elapsed INTERVAL DAY TO SECOND, PRIMARY KEY (label, id, real_key, ready, day, "
++                            "local_stamp, amount, clock, zoned_clock, zoned_stamp, months, elapsed))"));
++        require(take(writer.execute(sql, std::span<const Value>{original})).affected_rows == 1,
++                "all scalar alternatives form one checked tuple");
++        success(writer.commit());
++        success(db.consolidate());
++    }
++    auto db = take(Database::open(path));
++    const auto stored = take(db.query("SELECT * FROM scalar_keys"));
++    require(stored.rows.size() == 1 && std::ranges::equal(stored.rows.front().values, original) &&
++                take(stored.rows.front().get<Decimal>(6)).get().to_string() == "1.20",
++            "the consolidated tuple reopens with exact typed cells and declared scale");
++
++    auto equivalent = original;
++    equivalent[1] = -0.0;
++    equivalent[6] = take(Decimal::parse("1.2000"));
++    equivalent[8] = take(TimeWithZone::parse("00:00:00+00:00"));
++    equivalent[9] = take(TimestampWithZone::parse("1969-12-31 23:59:59.999999+00:00"));
++    auto writer = take(db.begin_transaction());
++    const auto duplicate = writer.execute(sql, std::span<const Value>{equivalent});
++    require(!duplicate && duplicate.error().code == ErrorCode::constraint &&
++                duplicate.error().message == "duplicate PRIMARY KEY",
++            "equivalent numeric and zoned key components compare equal after reopen");
++    equivalent.back() = take(DayTimeInterval::from_coordinate(90061000002));
++    require(take(writer.execute(sql, std::span<const Value>{equivalent})).affected_rows == 1,
++            "the last component can distinguish every otherwise equal component");
++    writer.rollback();
++    require(take(db.query("SELECT COUNT(*) FROM scalar_keys")).rows.front().values ==
++                std::vector<Value>{std::int64_t{1}},
++            "the rolled back tuple leaves the original durable row visible");
++}
++
+ /// Compares keyed deletion with ordinary predicates and checks retained transaction snapshots.
+ void memory_primary_key_deletes() {
+     using namespace glifistore;
+@@ -3117,6 +3397,16 @@ void native_bigint_group_keys() {
+         require(actual.rows.size() == 4 &&
+                     std::ranges::equal(actual.rows, reference.rows, {}, &Row::values, &Row::values),
+                 "signed grouping retains exact keys, ordered groups and visible members");
++        for (const auto* key : {"category", "id"}) {
++            const auto select = std::string("SELECT ") + key + ", COUNT(*)";
++            const auto suffix =
++                std::string(" AS n FROM packed_groups GROUP BY ") + key + " FETCH FIRST 80 ROWS ONLY";
++            const auto counts = take(owner.query(select + suffix));
++            const auto members = take(owner.query(select + " + 0" + suffix));
++            require(counts.columns == members.columns &&
++                        std::ranges::equal(counts.rows, members.rows, {}, &Row::values, &Row::values),
++                    "native count grouping preserves the result when lookup slots collide or groups grow");
++        }
+         return actual;
+     };
+     const auto initial = compare_groups(pinned);
+@@ -5742,12 +6032,17 @@ int main() {
+         ordered_bigint_range_reads(scratch);
+         select_ordering_budget();
+         grouping_comparison_budget();
++        cached_grouping_comparison_budget();
+         select_having_groups(scratch);
+         borrowed_delete_input();
+         parallel_select_materialization(scratch);
+         result_value_ownership();
+         borrowed_expression_operands();
+         memory_primary_key_updates();
++        composite_primary_key_mutations();
++        composite_primary_key_append();
++        composite_primary_key_points();
++        composite_primary_key_scalars(scratch);
+         memory_primary_key_deletes();
+         packed_bigint_primary_key_mutations();
+         native_bigint_group_keys();
+diff --git a/tests/offline_import_tests.cpp b/tests/offline_import_tests.cpp
+index dfd2136..4b8c917 100644
+--- a/tests/offline_import_tests.cpp
++++ b/tests/offline_import_tests.cpp
+@@ -658,6 +658,30 @@ void convert_empty_and_failure_outcomes(const Scratch& scratch) {
+             "all errors preserve the authoritative Legacy source");
+ }
+ 
++/// Reject a composite source before writing a paged stage or publishing a destination.
++void reject_composite_paged_import(const Scratch& scratch) {
++    const auto source = scratch.root / "composite-import.gsdb";
++    const auto destination = scratch.root / "composite-converted.gsdb";
++    CatalogState state;
++    state.generation = 1;
++    auto& table = state.tables["paired"];
++    table.columns = {{"name", SqlType::text, false, false}, {"id", SqlType::bigint, false, false}};
++    table.primary_key_columns = {1, 0};
++    table.delta.push_back(Row{{std::string{"name"}, std::int64_t{1}}});
++    {
++        const auto snapshot = take(SnapshotFile::open(source));
++        success(snapshot->commit(take(detail::encode_catalog(state)), state.generation));
++    }
++    const auto original = bytes(source);
++    const auto original_wal = bytes(wal_name(source));
++    const auto result = detail::import_legacy_catalog(source, destination, {26, 23});
++    require(!result && result.error().code == ErrorCode::unsupported &&
++                !std::filesystem::exists(destination) && !std::filesystem::exists(wal_name(destination)),
++            "composite keys leave the destination namespace unoccupied");
++    require(bytes(source) == original && bytes(wal_name(source)) == original_wal,
++            "unsupported paged import preserves the ordinary source");
++}
++
+ } // namespace
+ 
+ /// Runs staged conversion, identity preservation and atomic installation cases.
+@@ -673,6 +697,7 @@ int main() try {
+     convert_full_extent_and_base_rows(scratch);
+     convert_temporal_and_decimal(scratch);
+     convert_empty_and_failure_outcomes(scratch);
++    reject_composite_paged_import(scratch);
+     std::cout << "Offline legacy source and paged publication tests passed\n";
+     return 0;
+ } catch (const std::exception& exception) {
+diff --git a/tests/sql_tests.cpp b/tests/sql_tests.cpp
+index 83347c9..fd25295 100644
+--- a/tests/sql_tests.cpp
++++ b/tests/sql_tests.cpp
+@@ -123,6 +123,77 @@ void test_schema() {
+             "explicit NOT NULL agrees with PRIMARY KEY in either order");
+ }
+ 
++/// Checks that a table constraint binds forward names and retains ordered, non-null key components.
++void test_table_primary_key() {
++    using glifistore::ErrorCode;
++    using glifistore::SqlType;
++    using glifistore::sql::CreateTable;
++    const auto composite =
++        parse("CREATE TABLE examples (tenant VARCHAR(12), PRIMARY KEY (VERSION, tenant, \"Created\"), "
++              "version BIGINT NOT NULL, \"Created\" DATE, active BOOLEAN NULL) STORAGE ROW");
++    const auto& table = std::get<CreateTable>(composite);
++    require(table.primary_key_columns == std::vector<std::size_t>{1, 0, 2} &&
++                std::ranges::none_of(table.columns, &glifistore::Column::primary_key) &&
++                table.columns[0].type == SqlType::text && table.columns[1].type == SqlType::bigint &&
++                table.columns[2].type == SqlType::date &&
++                std::ranges::none_of(std::span{table.columns}.first<3>(), &glifistore::Column::nullable) &&
++                table.columns[3].nullable && table.storage == glifistore::StorageMode::row,
++            "a composite key retains listed ordinals and makes only its components non-null");
++    const auto unary = parse("CREATE TABLE unary (PRIMARY KEY (item), item DECIMAL(8,2))");
++    const auto& lowered = std::get<CreateTable>(unary);
++    require(lowered.primary_key_columns.empty() && lowered.columns.front().primary_key &&
++                !lowered.columns.front().nullable,
++            "a single table key component lowers to the existing column constraint");
++
++    constexpr std::string_view duplicate = "CREATE TABLE t (id BIGINT, PRIMARY KEY (id, ID))";
++    const auto repeated = glifistore::sql::parse(duplicate);
++    require(!repeated && repeated.error().code == ErrorCode::syntax &&
++                repeated.error().offset == duplicate.find("ID") &&
++                repeated.error().message == "duplicate PRIMARY KEY column",
++            "duplicate folded names identify the repeated key token");
++    constexpr std::string_view unresolved = "CREATE TABLE t (id BIGINT, PRIMARY KEY (absent, missing))";
++    const auto unknown = glifistore::sql::parse(unresolved);
++    require(!unknown && unknown.error().code == ErrorCode::syntax &&
++                unknown.error().offset == unresolved.find("absent") &&
++                unknown.error().message == "unknown PRIMARY KEY column",
++            "unknown name errors use primary-key reference order");
++    constexpr std::string_view nullable = "CREATE TABLE t (PRIMARY KEY (b, a), a BIGINT, b TEXT NULL)";
++    const auto explicit_null = glifistore::sql::parse(nullable);
++    require(!explicit_null && explicit_null.error().code == ErrorCode::syntax &&
++                explicit_null.error().offset == nullable.find("(b") + 1 &&
++                explicit_null.error().message == "PRIMARY KEY cannot be nullable",
++            "the table key rejects explicit NULL on a forward reference");
++
++    rejects("CREATE TABLE t (id BIGINT, PRIMARY KEY ())");
++    rejects("CREATE TABLE t (id BIGINT, PRIMARY KEY (t.id))");
++    rejects("CREATE TABLE t (PRIMARY KEY (id))");
++    rejects("CREATE TABLE t (id BIGINT, id TEXT, PRIMARY KEY (id))", ErrorCode::constraint);
++    rejects("CREATE TABLE t (id BIGINT PRIMARY KEY, PRIMARY KEY (id))");
++    rejects("CREATE TABLE t (PRIMARY KEY (id), id BIGINT PRIMARY KEY)");
++    rejects("CREATE TABLE t (id BIGINT, PRIMARY KEY (id), PRIMARY KEY (id))");
++}
++
++/// Confirms the key-list limit before binding and the complete ordinal range at the bound.
++void test_table_primary_key_limit() {
++    constexpr std::size_t kColumns = 10'000;
++    std::string sql = "CREATE TABLE broad (PRIMARY KEY (c9999";
++    for (std::size_t index = 1; index < kColumns; ++index) {
++        sql += ",c" + std::to_string(kColumns - index - 1);
++    }
++    const auto last_key = sql.size();
++    sql += "),c0 BIGINT";
++    for (std::size_t index = 1; index < kColumns; ++index) {
++        sql += ",c" + std::to_string(index) + " BIGINT";
++    }
++    sql += ")";
++    const auto admitted = parse(sql);
++    const auto& ordinal = std::get<glifistore::sql::CreateTable>(admitted).primary_key_columns;
++    require(ordinal.size() == kColumns && ordinal.front() == kColumns - 1 && ordinal.back() == 0,
++            "the maximal table key retains its first and final declared component");
++    sql.insert(last_key, ",extra");
++    rejects(sql, glifistore::ErrorCode::limit);
++}
++
+ /// Checks that typed temporal literals retain exact Gregorian and signed microsecond values.
+ void test_scalar_types() {
+     using glifistore::Date;
+@@ -1686,6 +1757,9 @@ void test_generated_parser() {
+     constexpr auto create =
+         std::to_array<std::string_view>({"create", "table", "identifier", "(", "identifier", "integer",
+                                          "primary", "key", ")", "storage", "column"});
++    constexpr auto composite_key = std::to_array<std::string_view>(
++        {"create", "table", "identifier", "(", "primary", "key", "(", "identifier", ",", "identifier", ")",
++         ",", "identifier", "integer", ",", "identifier", "text", ")"});
+     constexpr auto insert =
+         std::to_array<std::string_view>({"insert", "into", "identifier", "(", "identifier", ")", "values",
+                                          "(", "?", ")", ",", "(", "number", ")"});
+@@ -1699,7 +1773,7 @@ void test_generated_parser() {
+     for (const std::span<const std::string_view> tokens :
+          {std::span<const std::string_view>{create}, std::span<const std::string_view>{insert},
+           std::span<const std::string_view>{update}, std::span<const std::string_view>{remove},
+-          std::span<const std::string_view>{conditional}}) {
++          std::span<const std::string_view>{conditional}, std::span<const std::string_view>{composite_key}}) {
+         require(glifistore::sql::generated::recognize(tokens) &&
+                     !glifistore::sql::generated::recognize(tokens.first(tokens.size() - 1)),
+                 "the generated grammar admits each complete form and rejects its missing final term");
+@@ -1742,6 +1816,8 @@ int main() {
+     try {
+         test_frontend_allocation_failures();
+         test_schema();
++        test_table_primary_key();
++        test_table_primary_key_limit();
+         test_scalar_types();
+         test_temporal_modifiers();
+         test_time_interval_and_round();
+diff --git a/docs/doxygen/database-schema.md b/docs/doxygen/database-schema.md
+index 5b8514aa4c0f0346cfc8929f246e5d0fd8da41a1..4318e6cbc7435c76d623d146183bd2e2171e9a32 100644
+--- a/docs/doxygen/database-schema.md
++++ b/docs/doxygen/database-schema.md
+@@ -13,15 +13,17 @@ transaction reads a pinned generation plus any accepted private changes.
+ | Component | What it contains |
+ | --- | --- |
+ | Catalog generation | Generation number and a map from table names to table owners. |
+-| Table | Ordered column schema, storage mode, current row delta and optional column base. |
+-| Column | Name, SQL type, nullability and primary-key flag. The type can also carry a byte limit, decimal precision and scale, or a temporal precision or interval qualifier. |
++| Table | Ordered column schema, optional ordered composite key, storage mode, current row delta and optional column base. |
++| Column | Name, SQL type, nullability and unary primary-key flag. The type can also carry a byte limit, decimal precision and scale, or a temporal precision or interval qualifier. |
+ | Row delta | Rows outside the column base, with cells in schema order. Unchanged blocks and directory sections can be shared by snapshots. A schema of non-null BIGINT columns uses native signed backing, including for its primary key. |
+ | Column base | An immutable set of columns sharing one row count. Explicit consolidation can build this representation for eligible tables. |
+ | Live metadata | Table revisions for writer dependencies and layout or key witnesses for eligible paths. These belong to their checked owners. |
+ 
+-A table supports at most one primary-key column. The primary key is non-null
+-and unique across its visible rows. Each logical row has one cell per schema
+-column, including any NULL cells. @ref glifistore::Column describes a field and
++A table can declare one primary key with one or more columns. The
++constraint `PRIMARY KEY (tenant, sensor)` requires each component to be
++present and their pair to be unique across visible rows. Components may
++use different supported scalar types. Each logical row has one cell per
++schema column, including any NULL cells. @ref glifistore::Column describes a field and
+ @ref glifistore::Value owns a cell returned through the public API.
+ 
+ The current engine caps a catalog at 128 tables and 30,000,000 cells. A table
+diff --git a/docs/doxygen/storage-format.md b/docs/doxygen/storage-format.md
+index d962d8ef15762bb452c43b0494aa2625f73113dd..eb5070be80f1ac1e2d1440284af4f4c37fd99c33 100644
+--- a/docs/doxygen/storage-format.md
++++ b/docs/doxygen/storage-format.md
+@@ -40,9 +40,10 @@ table count. It then encodes each table in name order.
+ | Order | Encoded content |
+ | --- | --- |
+ | 1 | Table name, storage mode and column count. |
+-| 2 | For each column, its name, type tag, nullability and primary-key bits, and a 4-byte type-specific attribute. |
+-| 3 | Base row count, then base cells grouped by column in schema order. |
+-| 4 | Delta row count, then delta cells grouped by row in schema order. |
++| 2 | For each column, its name, type tag, nullability and unary primary-key bits, and a 4-byte type-specific attribute. |
++| 3 | For a storage byte with bit 7 set, a 2-byte composite key count and ordered 2-byte column ordinals. |
++| 4 | Base row count, then base cells grouped by column in schema order. |
++| 5 | Delta row count, then delta cells grouped by row in schema order. |
+ 
+ Names and text use length-prefixed byte strings. Each cell has a type tag and
+ an explicitly encoded payload, with a tag for SQL NULL. The same canonical

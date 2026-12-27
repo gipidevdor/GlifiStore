@@ -1,0 +1,7 @@
+PASS recovery delta 1000x1x1
+PASS recovery consolidated 1000x1x1
+PASS recovery delta 10000x1x1
+PASS recovery consolidated 10000x1x1
+PASS scale delta 1000x3
+PASS scale consolidated 1000x3
+PASS: native checkpoint contract, complete recovery oracle, native scale combined boundary; no timing evidence retained.

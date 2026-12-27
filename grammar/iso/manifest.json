@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "standard": "ISO/IEC 9075-2:2023",
+  "edition": 6,
+  "artifact": {
+    "file": "sql-foundation-2023.bnf.xml",
+    "format": "ISO BNF XML",
+    "url": "https://standards.iso.org/iso-iec/9075/-2/ed-6/en/ISO_IEC_9075-2%28E%29_Foundation.bnf.xml",
+    "bytes": 596114,
+    "sha256": "e8f69aea3a3a300d710c9be8aaa35e0c14044ba4f4f471b9c3bf35b6a7309ff6",
+    "retrieved_on": "2026-11-29",
+    "modified": false,
+    "corrigendum_2026_application": "not_verified"
+  },
+  "expected_audit": {
+    "definitions_count": 1758,
+    "references_count": 4427,
+    "semantic_rule_markers_count": 38,
+    "external_references_count": 0,
+    "missing_references_count": 0
+  },
+  "expected_ir": {
+    "nodes_count": 15265,
+    "kinds": {
+      "grammar": 1,
+      "definition": 1758,
+      "body": 1758,
+      "alternative": 2814,
+      "reference": 4427,
+      "delegated_alternatives": 0,
+      "optional": 837,
+      "group": 178,
+      "repeat_marker": 185,
+      "terminal": 306,
+      "keyword": 2900,
+      "json_keyword": 63,
+      "bold_text": 0,
+      "syntax_rules": 38,
+      "opaque_text": 0
+    }
+  },
+  "authority": [
+    "https://www.iso.org/standard/76584.html",
+    "https://www.iso.org/standard/93691.html"
+  ],
+  "scope": "Official grammar artifact provenance, structural inventory and ordered BNF import. SQL conformance and parser generation remain open."
+}

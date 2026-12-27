@@ -1,0 +1,48 @@
+Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2 and Apple Clang 21.0.0.
+The direct codec comparison uses baseline revision
+2a9c8fac94ba20a0662a2275d5cdcc452989b3ec and the accepted
+src/catalog/catalog_codec.cpp in this campaign. The other translation
+units and headers remain the exact baseline in both executables.
+
+Use an accepted checkout, with EVIDENCE and a disposable SCRATCH set to
+absolute paths. The executable loads its own fixture, so the subsequent
+comparison of the files below is independent of the timing harness.
+
+  mkdir -p "$SCRATCH/control" "$SCRATCH/evidence"
+  git archive 2a9c8fac94ba20a0662a2275d5cdcc452989b3ec include src | tar -xf - -C "$SCRATCH/control"
+  cp "$EVIDENCE/value_delta_probe.cpp" "$SCRATCH/evidence/"
+  sh "$EVIDENCE/build_value_delta_probe.sh" "$SCRATCH" baseline
+  sh "$EVIDENCE/build_value_delta_probe.sh" "$SCRATCH" candidate
+  "$SCRATCH/baseline" "$SCRATCH/baseline-wire"
+  "$SCRATCH/candidate" "$SCRATCH/candidate-wire"
+  for shape in tiny nullable keyed2 keyed2-last keyed8 unordered mixed native; do
+      cmp "$SCRATCH/baseline-wire-$shape" "$SCRATCH/candidate-wire-$shape"
+  done
+
+The probe validates exact rows, canonical bytes, encoded extent and the
+checksum. The nine paired process inputs include a sorted 100,000-row file
+catalog with the key in either column. Tiny, nullable, wider, inverted and
+untouched native shapes provide controls. The isolated resident-memory
+control retains the original catalog and its reopened owner at the same
+time. Run benchmark programs sequentially on an idle host.
+
+  python3 "$EVIDENCE/run_value_delta_probe.py" "$SCRATCH"
+  python3 "$EVIDENCE/run_value_delta_peak.py" "$SCRATCH"
+
+The native catalog test includes sorted and inverted multi-block
+inputs with both key positions, partial tails, signed endpoints and
+a duplicate competing with an invalid cell in the same row.
+
+Code identity (SHA-256):
+5a339106f8a79f3c0cba5653ba41fe321f7ac8262525376f3178d3e3d0bdcedf  baseline src/catalog/catalog_codec.cpp
+95486d4993829a6062eda8dfa6846955b0914dffc8ef8f258397109b2619fd70  candidate src/catalog/catalog_codec.cpp
+8b8e9f78567d4e53a62e983d6c8bc1d960867fce2445347a52987d8b7a193c46  candidate tests/catalog_tests.cpp
+
+All eight paired canonical payloads matched directly. The first- and
+second-column primary keys at 100,000 rows improved from 1.503 to
+1.040 ms and from 1.524 to 1.042 ms, respectively. Both improved in
+all nine pairs. Wider, nullable, mixed, inverted and unkeyed native
+shapes stayed within 0.6% by median sample ratios. Median process peak
+RSS with both owners alive was 64,929,792 and 64,962,560 bytes across
+seven pairs. This measures the catalog codec and its two live owners;
+file reopen is measured separately.

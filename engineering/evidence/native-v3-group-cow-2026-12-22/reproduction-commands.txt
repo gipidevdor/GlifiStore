@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+# ROOT is the shared source checkout, ITERATION a new private directory,
+# EVIDENCE the retained campaign directory. The previous checkpoint is local Git history.
+git worktree add --detach "$ITERATION/prior" 09592a75dd59c50775326f46dcb464c738d22ab7
+git worktree add --detach "$ITERATION/candidate" 09592a75dd59c50775326f46dcb464c738d22ab7
+(cd "$ITERATION/candidate" && gzip -dc "$EVIDENCE/candidate-source.patch.gz" | git apply --binary)
+(cd "$ITERATION/prior" && shasum -c "$EVIDENCE/prior-source-sha256.txt")
+(cd "$ITERATION/candidate" && shasum -c "$EVIDENCE/candidate-source-sha256.txt" && shasum -c "$EVIDENCE/verification-source-sha256.txt")
+# Use the measured candidate documents and engineering metadata for the assurance/documentation tests.
+export CLANG_FORMAT="$ROOT/.tools/venv/bin/clang-format"
+# Configure each source with its respective BUILD location.
+cmake --preset release -G Ninja -B "$BUILD" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$PRIOR_BUILD" --parallel 5 --target glifistore_reference_scale glifistore_reference_workloads glifistore_reference_concurrency glifistore_reference_large
+cmake --build "$CANDIDATE_BUILD" --parallel 5 --target all glifistore_reference_scale
+ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 3
+# Compile the separately retained probes according to the accompanying exact commands and identities.
+# The following six fault-engine checks count requested I/O and independently validate reopened data.
+python3 -B "$EVIDENCE/cow_protocol_witness.py" run --binary "$ITERATION/cow-commit-final-probe" --engine "$CANDIDATE_BUILD/libglifistore_fault_engine.a" --grammar "$CANDIDATE_BUILD/libglifistore_grammar.a" --foundation "$CANDIDATE_BUILD/libglifistore_foundation.a" --scratch "$ITERATION" --output "$ITERATION/cow-protocol-witness.json"
+python3 -B "$EVIDENCE/cow_protocol_witness.py" verify "$ITERATION/cow-protocol-witness.json"
+# Execute all timing profiles sequentially with builds and other campaigns quiescent.
+python3 -B engineering/paired_system_campaign.py run --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" --candidate-build "$CANDIDATE_BUILD" --scratch "$ITERATION" --output "$ITERATION/paired-results" --mode full --large-mib 1024
+python3 -B engineering/paired_system_campaign.py verify "$ITERATION/paired-results" --prior-source "$PRIOR_SOURCE"
+python3 -B engineering/paired_system_report.py "$ITERATION/paired-results"
+python3 -B "$EVIDENCE/group_cow_campaign.py" run --prior "$ITERATION/prior-group-cow-probe" --candidate "$ITERATION/candidate-group-cow-probe" --scratch "$ITERATION" --output "$ITERATION/group-results"
+python3 -B "$EVIDENCE/group_cow_campaign.py" verify "$ITERATION/group-results"
+python3 -B "$EVIDENCE/incremental-campaign.py" run --prior "$ITERATION/prior-incremental-probe" --candidate "$ITERATION/candidate-incremental-probe" --scratch "$ITERATION" --output "$ITERATION/incremental-results" --repeats 5
+python3 -B "$EVIDENCE/incremental-campaign.py" verify "$ITERATION/incremental-results"
+PREVIOUS_EVIDENCE="$ROOT/engineering/evidence/native-v3-durable-prefix-2026-12-22"
+python3 -B "$PREVIOUS_EVIDENCE/compound_join_campaign.py" --prior "$ITERATION/prior-compound-probe" --candidate "$ITERATION/candidate-compound-probe" --scratch "$ITERATION" --output "$ITERATION/compound-results"
+python3 -B "$PREVIOUS_EVIDENCE/compound_join_campaign.py" --output "$ITERATION/compound-results" --verify-only
+# Generate dedicated readable reports from accepted data.
+python3 -B "$EVIDENCE/group_cow_report.py" --directory "$ITERATION/group-results"
+python3 -B "$EVIDENCE/incremental-report.py" --directory "$ITERATION/incremental-results"
+python3 -B "$PREVIOUS_EVIDENCE/compound_join_report.py" --directory "$ITERATION/compound-results"
+# After completing native timing, use the same source and reconfigure its build.
+cmake --preset sanitizers -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target all glifistore_reference_scale
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 2
+cmake --preset analyze -G Ninja -B "$ITERATION/analysis" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$ITERATION/analysis" --parallel 3 --target glifistore_static_checks
+cmake --preset tsan -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target glifistore_race_checks
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$CANDIDATE_BUILD" -L concurrency --output-on-failure --no-tests=error -j 1
+
+# Final test-only routing after two cumulative TSan timeout outcomes.
+(cd "$ITERATION/candidate" && git apply "$EVIDENCE/test-only-resident-join-split.patch" && git apply "$EVIDENCE/test-only-incremental-split.patch" && shasum -c "$EVIDENCE/verification-final-source-sha256.txt" && shasum -c "$EVIDENCE/candidate-final-production-check-sha256.txt")
+cmake --build "$ITERATION/analysis" --parallel 3 --target glifistore_static_checks
+cmake --build "$CANDIDATE_BUILD" --parallel 3 --target glifistore_race_checks
+ctest --test-dir "$CANDIDATE_BUILD" -N -L concurrency
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$CANDIDATE_BUILD" -R '^(paged_compound_keys|paged_resident_join_.*|paged_catalog_writer|paged_incremental_column_groups)$' --output-on-failure --no-tests=error -j 2
+# Repeat Release and ASan/UBSan with final registration and the installed consumer.
+cmake --preset release -B "$ITERATION/analysis" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$ITERATION/analysis" --parallel 3 --target all glifistore_reference_scale
+ctest --test-dir "$ITERATION/analysis" --output-on-failure --no-tests=error -j 2
+cmake -DBUILD_DIR="$ITERATION/analysis" -P scripts/verify-install.cmake
+cmake --preset sanitizers -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target all glifistore_reference_scale
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 2
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 cmake -DBUILD_DIR="$CANDIDATE_BUILD" -P scripts/verify-install.cmake

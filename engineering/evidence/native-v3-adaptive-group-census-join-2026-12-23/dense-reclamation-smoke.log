@@ -1,0 +1,7 @@
+{"argv": ["/private/var/tmp/glifistore-next.wne1hy2y/dense-reclamation-prior", "setup", "/private/var/tmp/glifistore-next.wne1hy2y/dense-reclamation-smoke-rydzktw8/seed.gsdb", "128"], "exit": 0, "diagnostic": ""}
+{"rows": 128, "columns": 30, "main_bytes": 6782976}
+{"argv": ["/private/var/tmp/glifistore-next.wne1hy2y/dense-reclamation-prior", "run", "/private/var/tmp/glifistore-next.wne1hy2y/dense-reclamation-smoke-rydzktw8/prior.gsdb", "128"], "exit": 0, "diagnostic": ""}
+{"rows": 128, "columns": 30, "first_reclaimed": 255, "same_reclaimed": 2, "disjoint_reclaimed": 72, "main_before_bytes": 6782976, "same_before_bytes": 6864896, "same_after_bytes": 6864896, "main_after_bytes": 6864896, "pinned_rejected": true}
+{"argv": ["/private/var/tmp/glifistore-next.wne1hy2y/dense-reclamation-candidate", "run", "/private/var/tmp/glifistore-next.wne1hy2y/dense-reclamation-smoke-rydzktw8/candidate.gsdb", "128"], "exit": 0, "diagnostic": ""}
+{"rows": 128, "columns": 30, "first_reclaimed": 255, "same_reclaimed": 2, "disjoint_reclaimed": 72, "main_before_bytes": 6782976, "same_before_bytes": 6864896, "same_after_bytes": 6864896, "main_after_bytes": 6864896, "pinned_rejected": true}
+PASS: identical semantic outcomes and exact file bytes; no timing samples retained.

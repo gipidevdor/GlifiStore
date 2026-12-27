@@ -1,0 +1,62 @@
+Test project /private/tmp/glifistore-iterate.LRfE7mKv/base/build
+      Start 75: native_format
+ 1/24 Test #75: native_format ..........................................   Passed    2.25 sec
+      Start  4: sql
+      Start 12: engine
+ 2/24 Test  #4: sql ....................................................   Passed    0.42 sec
+      Start 17: property
+ 3/24 Test #17: property ...............................................   Passed    0.59 sec
+      Start 54: sql_logic_runner
+ 4/24 Test #54: sql_logic_runner .......................................   Passed    0.23 sec
+      Start 55: sql_logic_provenance
+ 5/24 Test #55: sql_logic_provenance ...................................   Passed    0.04 sec
+      Start 56: sql_logic_common_conditional_relations_slt
+ 6/24 Test #56: sql_logic_common_conditional_relations_slt .............   Passed    0.02 sec
+      Start 57: sql_logic_common_glifistore_common_slt
+ 7/24 Test #57: sql_logic_common_glifistore_common_slt .................   Passed    0.02 sec
+      Start 58: sql_logic_common_mutation_predicates_slt
+ 8/24 Test #58: sql_logic_common_mutation_predicates_slt ...............   Passed    0.02 sec
+      Start 59: sql_logic_common_select_expressions_slt
+ 9/24 Test #59: sql_logic_common_select_expressions_slt ................   Passed    0.02 sec
+      Start 60: sql_logic_common_sqlite_expr_slt
+10/24 Test #60: sql_logic_common_sqlite_expr_slt .......................   Passed    0.02 sec
+      Start 61: sql_logic_common_sqlite_null_slt
+11/24 Test #61: sql_logic_common_sqlite_null_slt .......................   Passed    0.02 sec
+      Start 62: sql_logic_common_sqlite_select_slt
+12/24 Test #62: sql_logic_common_sqlite_select_slt .....................   Passed    0.02 sec
+      Start 63: sql_logic_common_sqlite_select2_slt
+13/24 Test #63: sql_logic_common_sqlite_select2_slt ....................   Passed    0.02 sec
+      Start 64: sql_logic_glifistore_contracts_slt
+14/24 Test #64: sql_logic_glifistore_contracts_slt .....................   Passed    0.02 sec
+      Start 65: sql_logic_glifistore_exact_scalars_windows_slt
+15/24 Test #65: sql_logic_glifistore_exact_scalars_windows_slt .........   Passed    0.02 sec
+      Start 66: sql_logic_reference_common_conditional_relations_slt
+16/24 Test #66: sql_logic_reference_common_conditional_relations_slt ...   Passed    0.02 sec
+      Start 67: sql_logic_reference_common_glifistore_common_slt
+17/24 Test #67: sql_logic_reference_common_glifistore_common_slt .......   Passed    0.02 sec
+      Start 68: sql_logic_reference_common_mutation_predicates_slt
+18/24 Test #68: sql_logic_reference_common_mutation_predicates_slt .....   Passed    0.02 sec
+      Start 69: sql_logic_reference_common_select_expressions_slt
+19/24 Test #69: sql_logic_reference_common_select_expressions_slt ......   Passed    0.02 sec
+      Start 70: sql_logic_reference_common_sqlite_expr_slt
+20/24 Test #70: sql_logic_reference_common_sqlite_expr_slt .............   Passed    0.03 sec
+      Start 71: sql_logic_reference_common_sqlite_null_slt
+21/24 Test #71: sql_logic_reference_common_sqlite_null_slt .............   Passed    0.02 sec
+      Start 72: sql_logic_reference_common_sqlite_select_slt
+22/24 Test #72: sql_logic_reference_common_sqlite_select_slt ...........   Passed    0.02 sec
+      Start 73: sql_logic_reference_common_sqlite_select2_slt
+23/24 Test #73: sql_logic_reference_common_sqlite_select2_slt ..........   Passed    0.02 sec
+24/24 Test #12: engine .................................................   Passed    7.22 sec
+
+100% tests passed out of 24
+
+Label Time Summary:
+concurrency     =   7.22 sec*proc (1 test)
+differential    =   0.16 sec*proc (8 tests)
+property        =   0.59 sec*proc (1 test)
+quick           =  10.50 sec*proc (23 tests)
+sql_logic       =   0.61 sec*proc (20 tests)
+tooling         =   2.53 sec*proc (3 tests)
+unit            =   0.42 sec*proc (1 test)
+
+Total Test time (real) =   9.48 sec

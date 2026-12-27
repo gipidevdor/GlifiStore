@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+# ROOT is the shared source checkout, ITERATION a new private directory,
+# EVIDENCE the retained campaign directory. Each build is native Release.
+for arm in prior candidate; do
+    if [ "$arm" = prior ]; then source="$ITERATION/prior"; else source="$ROOT"; fi
+    build="$ITERATION/$arm-build"
+    /usr/bin/c++ -O3 -DNDEBUG -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result -I"$source/src" -I"$source/include" -I"$source/benchmarks" -isystem /opt/homebrew/opt/sqlite/include "$EVIDENCE/rank_probe.cpp" "$build/libglifistore_engine.a" /opt/homebrew/opt/sqlite/lib/libsqlite3.dylib "$build/libglifistore_storage.a" "$build/libglifistore_grammar.a" "$build/libglifistore_foundation.a" -framework CoreFoundation -o "$ITERATION/rank-$arm-probe"
+done
+python3 -B "$EVIDENCE/rank_campaign.py" run --prior "$ITERATION/rank-prior-probe" --candidate "$ITERATION/rank-candidate-probe" --scratch "$ITERATION" --output "$ITERATION/rank-results" --repeats 5
+python3 -B "$EVIDENCE/rank_campaign.py" verify "$ITERATION/rank-results"

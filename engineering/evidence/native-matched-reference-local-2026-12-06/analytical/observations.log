@@ -1,0 +1,30 @@
+2026-12-06T14:19:06Z analytical control
+1x100000: collecting four rotations
+1x100000: verified rotation 1
+1x100000: verified rotation 2
+1x100000: verified rotation 3
+1x100000: verified rotation 4
+1x1000000: collecting four rotations
+1x1000000: verified rotation 1
+1x1000000: verified rotation 2
+1x1000000: verified rotation 3
+1x1000000: verified rotation 4
+10x1000000: collecting four rotations
+10x1000000: verified rotation 1
+10x1000000: verified rotation 2
+10x1000000: verified rotation 3
+10x1000000: verified rotation 4
+2026-12-06T14:21:26Z analytical control complete
+2026-12-06T14:21:39Z single-table confirmation
+1x100000: collecting four rotations
+1x100000: verified rotation 1
+1x100000: verified rotation 2
+1x100000: verified rotation 3
+1x100000: verified rotation 4
+1x1000000: collecting four rotations
+1x1000000: verified rotation 1
+1x1000000: verified rotation 2
+1x1000000: verified rotation 3
+1x1000000: verified rotation 4
+2026-12-06T14:21:54Z single-table confirmation complete
+The single-table populations were repeated after an auxiliary library identity read overlapped an early run. Only the repeated single-table observations and the unaffected 10-table observations are retained.

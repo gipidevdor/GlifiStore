@@ -1,0 +1,1 @@
+System qualification failed: Command '('lipo', '-archs', '/private/var/tmp/glifistore-deferred.WPEkmf/candidate-build/glifistore_reference_scale')' returned non-zero exit status 1.

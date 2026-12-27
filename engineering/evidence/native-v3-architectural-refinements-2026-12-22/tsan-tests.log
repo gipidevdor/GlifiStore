@@ -1,0 +1,79 @@
+Test project /private/var/tmp/glifistore-architecture.zOeNMd/candidate/build
+      Start 111: native_format
+ 1/32 Test #111: native_format .....................   Passed    3.72 sec
+      Start   1: darwin_scheduling
+ 2/32 Test   #1: darwin_scheduling .................   Passed    2.42 sec
+      Start   7: engine
+ 3/32 Test   #7: engine ............................   Passed   53.20 sec
+      Start   8: relational_integration
+ 4/32 Test   #8: relational_integration ............   Passed    9.05 sec
+      Start   9: catalog
+ 5/32 Test   #9: catalog ...........................   Passed    1.15 sec
+      Start  10: concurrency
+ 6/32 Test  #10: concurrency .......................   Passed    0.44 sec
+      Start  11: publication
+ 7/32 Test  #11: publication .......................   Passed    0.51 sec
+      Start  12: parallel
+ 8/32 Test  #12: parallel ..........................   Passed    6.76 sec
+      Start  16: adaptive_execution
+ 9/32 Test  #16: adaptive_execution ................   Passed    8.35 sec
+      Start  17: paged_filtered_sum
+10/32 Test  #17: paged_filtered_sum ................   Passed   40.57 sec
+      Start  18: paged_join_coordinates
+11/32 Test  #18: paged_join_coordinates ............   Passed   39.75 sec
+      Start  19: paged_membership_coordinates
+12/32 Test  #19: paged_membership_coordinates ......   Passed   19.41 sec
+      Start  20: v3_public_database
+13/32 Test  #20: v3_public_database ................   Passed   33.79 sec
+      Start  23: paged_epoch
+14/32 Test  #23: paged_epoch .......................   Passed    0.20 sec
+      Start  24: paged_rows
+15/32 Test  #24: paged_rows ........................   Passed    0.79 sec
+      Start  25: paged_row_cursor
+16/32 Test  #25: paged_row_cursor ..................   Passed    0.29 sec
+      Start  32: paged_primary_index
+17/32 Test  #32: paged_primary_index ...............   Passed    1.04 sec
+      Start  34: paged_storage
+18/32 Test  #34: paged_storage .....................   Passed    8.04 sec
+      Start  35: paged_catalog_reader
+19/32 Test  #35: paged_catalog_reader ..............   Passed    8.27 sec
+      Start  37: paged_catalog_writer
+20/32 Test  #37: paged_catalog_writer ..............   Passed   41.74 sec
+      Start  53: concurrent_writer
+21/32 Test  #53: concurrent_writer .................   Passed    5.23 sec
+      Start  55: consolidation_interleaving
+22/32 Test  #55: consolidation_interleaving ........   Passed    3.41 sec
+      Start  56: durable_read_overlap
+23/32 Test  #56: durable_read_overlap ..............   Passed    1.00 sec
+      Start  88: reference_delta_read
+24/32 Test  #88: reference_delta_read ..............   Passed    0.66 sec
+      Start  89: reference_delta_mixed
+25/32 Test  #89: reference_delta_mixed .............   Passed    0.19 sec
+      Start  90: reference_delta_recovery
+26/32 Test  #90: reference_delta_recovery ..........   Passed    0.26 sec
+      Start  95: reference_consolidated_read
+27/32 Test  #95: reference_consolidated_read .......   Passed    0.18 sec
+      Start  96: reference_consolidated_mixed
+28/32 Test  #96: reference_consolidated_mixed ......   Passed    0.23 sec
+      Start  97: reference_consolidated_recovery
+29/32 Test  #97: reference_consolidated_recovery ...   Passed    0.31 sec
+      Start 102: reference_reference_read
+30/32 Test #102: reference_reference_read ..........   Passed    0.11 sec
+      Start 103: reference_reference_mixed
+31/32 Test #103: reference_reference_mixed .........   Passed    0.13 sec
+      Start 104: reference_reference_recovery
+32/32 Test #104: reference_reference_recovery ......   Passed    0.20 sec
+
+100% tests passed out of 32
+
+Label Time Summary:
+comparison     =   2.27 sec*proc (9 tests)
+concurrency    = 287.68 sec*proc (31 tests)
+fault          =   1.00 sec*proc (1 test)
+integration    =  52.49 sec*proc (5 tests)
+quick          = 284.72 sec*proc (21 tests)
+storage        = 198.30 sec*proc (13 tests)
+tooling        =   8.41 sec*proc (11 tests)
+unit           =   1.15 sec*proc (1 test)
+
+Total Test time (real) = 291.43 sec

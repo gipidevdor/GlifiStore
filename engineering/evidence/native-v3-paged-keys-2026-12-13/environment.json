@@ -1,0 +1,54 @@
+{
+  "os": "ProductName:\t\tmacOS\nProductVersion:\t\t27.2.1\nBuildVersion:\t\t26B131",
+  "cpu": "Apple M4",
+  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "arch": "arm64",
+  "sdk": "27.2",
+  "at": "2026-12-13T16:19:14+00:00",
+  "sizes": [
+    {
+      "rows": 256,
+      "pairs": 5
+    },
+    {
+      "rows": 16384,
+      "pairs": 7
+    }
+  ],
+  "toolchain": {
+    "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+    "CMAKE_OSX_ARCHITECTURES": "",
+    "CMAKE_OSX_SYSROOT": "",
+    "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+  },
+  "arms": {
+    "baseline": {
+      "revision": "d939b8f53f7ac27f96dacf061f95ae361f2e1c5e",
+      "status": "",
+      "binary_sha256": "7a0b3d483dc587bf7d76b7d57b3fe40aff0408e9c2dbeff8bda57308f73788e6",
+      "native_source_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "archive_sha256": {
+        "libglifistore_engine.a": "c8479267d4af1ef6505634b7cb30e77d82574d95859861f2e2c52303628ce7ba",
+        "libglifistore_storage.a": "269c9b97a9ea77524654d9699aebe6a9496dd184600564219708596aabfc3ddb",
+        "libglifistore_grammar.a": "813e7791671c6de4b637b204f908df736e8759faa91c512872e6f172a5d2b5b6",
+        "libglifistore_foundation.a": "58a777aa91f82733672f523768a8b0a7051fbf75cbe2117827ddc8bb1da72781"
+      }
+    },
+    "candidate": {
+      "revision": "c646ef3a385bbe02a8b530c12a4b8a5999752a55",
+      "status": "?? docs/.DS_Store\n?? docs/doxygen/.DS_Store",
+      "binary_sha256": "649ed7fa65cc43546a548ea34dae6a90fbcacf5c0a250660b7ff1258d52441c9",
+      "native_source_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "archive_sha256": {
+        "libglifistore_engine.a": "eae2988d224cc0638dc42ac5d147bcc1c728e081a1bb37e1c66c78c577a15c96",
+        "libglifistore_storage.a": "429ac6b8c1b76a3748161d6f83b7f8f3f5e62c39ffd335db6faf98f3413a7a7d",
+        "libglifistore_grammar.a": "b011881e526ae5c63cb7f72670d663556a7f99891f79fc04cbe5cd17be116ca6",
+        "libglifistore_foundation.a": "6f79c5e745749fc1a98a3c2c38b4654160df6614aeb0682ecdad78d695d13fd1"
+      }
+    }
+  },
+  "source_sha256": {
+    "point_probe.cpp": "d4a59fa853e93d825095412fde1edf4baadc3cadf5a96bd96a734974bd4b6a59",
+    "pair.py": "342c5e8a5bdcd31dc63f08d8ccec32f2ec5980fea9b0fc27357168d9234917f5"
+  }
+}

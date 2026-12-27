@@ -1,0 +1,1310 @@
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index 342edf7..e03fb35 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -56,11 +56,15 @@ struct CodecFailure {
+     Error error;
+ };
+
++struct ExtentMismatch {};
++
+ [[noreturn]] void fail(std::string message, ErrorCode code = ErrorCode::corruption) {
+     throw CodecFailure{Error{code, std::move(message)}};
+ }
+
+-template <bool Emit> class Writer {
++template <bool Emit, bool Direct = false> class Writer {
++    static_assert(!Direct || Emit);
++
+   public:
+     Writer() = default;
+
+@@ -68,15 +72,24 @@ template <bool Emit> class Writer {
+         requires(!Emit)
+         : output_(counted_bytes) {}
+
++    explicit Writer(std::size_t candidate_bytes)
++        requires Direct
++        : output_(candidate_bytes) {}
++
+     void reserve(std::size_t capacity)
+-        requires Emit
++        requires(Emit && !Direct)
+     {
+         output_.reserve(capacity);
+     }
+
+     void integer(std::uint64_t value, std::size_t width) {
+         account(width);
+-        if constexpr (Emit) {
++        if constexpr (Direct) {
++            for (auto& byte : direct_bytes(width)) {
++                byte = static_cast<std::byte>(value & 0xffU);
++                value >>= 8;
++            }
++        } else if constexpr (Emit) {
+             for (std::size_t index = 0; index < width; ++index) {
+                 output_.push_back(static_cast<std::byte>((value >> (index * 8)) & 0xff));
+             }
+@@ -85,7 +98,12 @@ template <bool Emit> class Writer {
+
+     void bytes(std::span<const std::byte> value) {
+         account(value.size());
+-        if constexpr (Emit) {
++        if constexpr (Direct) {
++            const auto destination = direct_bytes(value.size());
++            if (!value.empty()) {
++                std::memcpy(destination.data(), value.data(), value.size());
++            }
++        } else if constexpr (Emit) {
+             output_.insert(output_.end(), value.begin(), value.end());
+         }
+     }
+@@ -94,13 +112,31 @@ template <bool Emit> class Writer {
+         if (value.size() > kMaxTextBytes) {
+             fail("catalog text exceeds 1 MiB limit", ErrorCode::limit);
+         }
+-        integer(value.size(), 4);
+-        bytes(std::as_bytes(std::span(value)));
++        if constexpr (Direct) {
++            constexpr auto kLengthBytes = sizeof(std::uint32_t);
++            const auto bytes = kLengthBytes + value.size();
++            account(bytes);
++            const auto destination = direct_bytes(bytes);
++            core::write_le<std::uint32_t>(destination.template first<kLengthBytes>(),
++                                          static_cast<std::uint32_t>(value.size()));
++            if (!value.empty()) {
++                std::memcpy(destination.data() + kLengthBytes, value.data(), value.size());
++            }
++        } else {
++            integer(value.size(), 4);
++            bytes(std::as_bytes(std::span(value)));
++        }
+     }
+
+     void bigint(std::int64_t value) {
+-        tag(CellTag::bigint);
+-        integer(std::bit_cast<std::uint64_t>(value), kCatalogBigintBytes);
++        if constexpr (Direct) {
++            account(kCatalogBigintCellBytes);
++            write_bigint(direct_bytes(kCatalogBigintCellBytes).template first<kCatalogBigintCellBytes>(),
++                         value);
++        } else {
++            tag(CellTag::bigint);
++            integer(std::bit_cast<std::uint64_t>(value), kCatalogBigintBytes);
++        }
+     }
+
+     void account_native_bigints(std::size_t cells)
+@@ -123,13 +159,17 @@ template <bool Emit> class Writer {
+         static_assert(kMaxCells <= std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
+         const auto bytes = cells.size() * kCatalogBigintCellBytes;
+         account(bytes);
+-        const auto previous = output_.size();
+-        output_.resize(previous + bytes);
+-        std::span<std::byte> output{output_.data() + previous, bytes};
++        std::span<std::byte> output = [&] {
++            if constexpr (Direct) {
++                return direct_bytes(bytes);
++            } else {
++                const auto previous = output_.size();
++                output_.resize(previous + bytes);
++                return std::span{output_}.subspan(previous, bytes);
++            }
++        }();
+         for (const auto cell : cells) {
+-            output.front() = static_cast<std::byte>(CellTag::bigint);
+-            core::write_le<std::uint64_t>(output.subspan<kCatalogValueTagBytes, kCatalogBigintBytes>(),
+-                                          std::bit_cast<std::uint64_t>(cell));
++            write_bigint(output.first<kCatalogBigintCellBytes>(), cell);
+             output = output.subspan(kCatalogBigintCellBytes);
+         }
+     }
+@@ -176,11 +216,18 @@ template <bool Emit> class Writer {
+     std::vector<std::byte> take()
+         requires Emit
+     {
++        if constexpr (Direct) {
++            if (written_ != output_.size()) {
++                throw ExtentMismatch{};
++            }
++        }
+         return std::move(output_);
+     }
+
+     std::size_t size() const {
+-        if constexpr (Emit) {
++        if constexpr (Direct) {
++            return written_;
++        } else if constexpr (Emit) {
+             return output_.size();
+         } else {
+             return output_;
+@@ -188,6 +235,24 @@ template <bool Emit> class Writer {
+     }
+
+   private:
++    static void write_bigint(std::span<std::byte, kCatalogBigintCellBytes> cell,
++                             std::int64_t value) noexcept {
++        cell.front() = static_cast<std::byte>(CellTag::bigint);
++        core::write_le<std::uint64_t>(cell.subspan<kCatalogValueTagBytes, kCatalogBigintBytes>(),
++                                      std::bit_cast<std::uint64_t>(value));
++    }
++
++    [[nodiscard]] std::span<std::byte> direct_bytes(std::size_t bytes)
++        requires Direct
++    {
++        if (bytes > output_.size() - written_) {
++            throw ExtentMismatch{};
++        }
++        const auto destination = std::span{output_}.subspan(written_, bytes);
++        written_ += bytes;
++        return destination;
++    }
++
+     void coordinate(CellTag cell_tag, std::int64_t value) {
+         tag(cell_tag);
+         integer(std::bit_cast<std::uint64_t>(value), 8);
+@@ -207,6 +272,7 @@ template <bool Emit> class Writer {
+     }
+
+     std::conditional_t<Emit, std::vector<std::byte>, std::size_t> output_{};
++    std::size_t written_ = 0;
+ };
+
+ class Reader {
+@@ -690,8 +756,8 @@ struct MemoryKeyValidation {
+     std::optional<MemoryPrimaryKeyLookup> successor{};
+ };
+
+-template <bool Emit, bool PrepareMemory = false>
+-[[nodiscard]] Result<void> traverse_catalog(const CatalogState& state, Writer<Emit>& writer,
++template <bool Emit, bool PrepareMemory = false, bool Direct = false>
++[[nodiscard]] Result<void> traverse_catalog(const CatalogState& state, Writer<Emit, Direct>& writer,
+                                             std::span<EncodedTableWitness> witnesses = {},
+                                             MemoryKeyValidation* memory_keys = nullptr) {
+     try {
+@@ -824,6 +890,25 @@ encode_catalog_bytes(const CatalogState& state, std::optional<std::size_t> capac
+     }
+     return writer.take();
+ }
++
++[[nodiscard]] Result<std::vector<std::byte>> encode_indexed_bytes(const CatalogState& state,
++                                                                  std::optional<std::size_t> capacity_hint,
++                                                                  std::span<EncodedTableWitness> witnesses) {
++    constexpr std::size_t kMinimumDirectExtent = 64 * 1024;
++    if (capacity_hint && *capacity_hint >= kMinimumDirectExtent && *capacity_hint <= kMaxSnapshotBytes) {
++        try {
++            Writer<true, true> writer(*capacity_hint);
++            if (auto encoded = traverse_catalog(state, writer, witnesses); !encoded) {
++                return std::unexpected(std::move(encoded.error()));
++            }
++            return writer.take();
++        } catch (const ExtentMismatch&) {
++            // Restart from the original owner after discarding the private output.
++            std::ranges::fill(witnesses, EncodedTableWitness{});
++        }
++    }
++    return encode_catalog_bytes(state, capacity_hint, witnesses);
++}
+ } // namespace
+
+ [[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state,
+@@ -834,7 +919,7 @@ encode_catalog_bytes(const CatalogState& state, std::optional<std::size_t> capac
+ [[nodiscard]] Result<std::vector<std::byte>>
+ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_hint) {
+     std::array<EncodedTableWitness, kMaxTables> witnesses{};
+-    auto payload = encode_catalog_bytes(state, capacity_hint, witnesses);
++    auto payload = encode_indexed_bytes(state, capacity_hint, witnesses);
+     if (payload) {
+         std::size_t table_index = 0;
+         for (auto& [name, table] : state.tables) {
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 1150f67..a90301e 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -892,6 +892,10 @@ void charge_like(std::size_t* work_budget, std::size_t units = 1) {
+     }
+ }
+
++constexpr std::size_t like_non_ascii_width(unsigned char first) noexcept {
++    return first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
++}
++
+ LikeScalar take_like_scalar(std::string_view& text, std::size_t* work_budget) {
+     assert(!text.empty());
+     charge_like(work_budget);
+@@ -900,7 +904,7 @@ LikeScalar take_like_scalar(std::string_view& text, std::size_t* work_budget) {
+         text.remove_prefix(1);
+         return first;
+     }
+-    const std::size_t width = first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
++    const auto width = like_non_ascii_width(first);
+     if (first < 0xc2 || first > 0xf4 || text.size() < width) {
+         fail("LIKE requires valid UTF-8");
+     }
+@@ -921,6 +925,27 @@ LikeScalar take_like_scalar(std::string_view& text, std::size_t* work_budget) {
+     return scalar;
+ }
+
++// Matching visits only scalar-aligned slices of a subject already validated in full.
++LikeScalar take_validated_like_scalar(std::string_view& text, std::size_t* work_budget) {
++    assert(!text.empty());
++    const auto first = static_cast<unsigned char>(text.front());
++    if (first < 0x80) {
++        charge_like(work_budget);
++        text.remove_prefix(1);
++        return first;
++    }
++    const auto width = like_non_ascii_width(first);
++    assert(width <= text.size());
++    charge_like(work_budget, width);
++    auto scalar = static_cast<LikeScalar>(first & (0x7fU >> width));
++    for (std::size_t index = 1; index < width; ++index) {
++        const auto continuation = static_cast<unsigned char>(text[index]);
++        scalar = (scalar << 6) | (continuation & 0x3fU);
++    }
++    text.remove_prefix(width);
++    return scalar;
++}
++
+ std::size_t like_ascii_prefix(std::string_view text) noexcept {
+     constexpr std::uint64_t high_bits = 0x8080'8080'8080'8080ULL;
+     std::size_t bytes = 0;
+@@ -938,6 +963,32 @@ std::size_t like_ascii_prefix(std::string_view text) noexcept {
+     return bytes;
+ }
+
++std::size_t like_one_and_two_byte_prefix(std::string_view admitted) noexcept {
++    constexpr std::uint64_t high_bits = 0x8080'8080'8080'8080ULL;
++    constexpr std::uint64_t payload_bits = 0x1e1e'1e1e'1e1e'1e1eULL;
++    constexpr std::uint64_t nonzero_bias = 0x7f7f'7f7f'7f7f'7f7fULL;
++    constexpr auto last_lane = std::uint64_t{1} << 63U;
++    std::size_t bytes = 0;
++    while (admitted.size() - bytes >= sizeof(std::uint64_t)) {
++        std::uint64_t word;
++        std::memcpy(&word, admitted.data() + bytes, sizeof(word));
++        if constexpr (std::endian::native == std::endian::big) {
++            word = std::byteswap(word);
++        }
++        const auto non_ascii = word & high_bits;
++        const auto leads = non_ascii & (word << 1U);
++        const auto continuations = non_ascii ^ leads;
++        // A lead must have bit five clear and a nonzero payload in bits one through four.
++        // Adding at most 0x1e to 0x7f cannot carry between byte lanes.
++        const auto invalid = (word << 2U) | ~((word & payload_bits) + nonzero_bias) | last_lane;
++        if ((leads & invalid) != 0 || (leads << 8U) != continuations) {
++            break;
++        }
++        bytes += sizeof(word);
++    }
++    return bytes;
++}
++
+ bool validate_like_subject(std::string_view subject, std::size_t* work_budget) {
+     if (subject.empty()) {
+         return true;
+@@ -949,6 +1000,9 @@ bool validate_like_subject(std::string_view subject, std::size_t* work_budget) {
+     if (subject.empty()) {
+         return true;
+     }
++    const auto word_bytes = like_one_and_two_byte_prefix(admitted.substr(ascii_bytes));
++    charge_like(work_budget, word_bytes);
++    subject.remove_prefix(word_bytes);
+     while (!subject.empty()) {
+         static_cast<void>(take_like_scalar(subject, work_budget));
+     }
+@@ -988,7 +1042,7 @@ bool like_atom_matches(LikeScalar atom, LikeScalar scalar) noexcept {
+
+ bool like_prefix(std::span<const LikeScalar> prefix, std::string_view& subject, std::size_t* work_budget) {
+     for (const auto atom : prefix) {
+-        if (subject.empty() || !like_atom_matches(atom, take_like_scalar(subject, work_budget))) {
++        if (subject.empty() || !like_atom_matches(atom, take_validated_like_scalar(subject, work_budget))) {
+             return false;
+         }
+     }
+@@ -1006,7 +1060,7 @@ bool like_suffix(std::span<const LikeScalar> suffix, std::string_view& subject,
+             --start;
+         }
+         auto character = subject.substr(start);
+-        if (!like_atom_matches(suffix[end - 1], take_like_scalar(character, work_budget))) {
++        if (!like_atom_matches(suffix[end - 1], take_validated_like_scalar(character, work_budget))) {
+             return false;
+         }
+         subject.remove_suffix(subject.size() - start);
+@@ -1060,8 +1114,8 @@ bool find_like_literal(std::span<const LikeScalar> pattern, std::string_view& su
+                 return false;
+             }
+         }
+-        matched = like_literal_transition(pattern, prefix, matched, take_like_scalar(subject, work_budget),
+-                                          work_budget);
++        const auto scalar = take_validated_like_scalar(subject, work_budget);
++        matched = like_literal_transition(pattern, prefix, matched, scalar, work_budget);
+         if (matched == pattern.size()) {
+             return true;
+         }
+@@ -1113,7 +1167,7 @@ bool find_like_mixed(std::span<const LikeScalar> pattern, std::string_view& subj
+     }
+     masks.resize(occupied);
+     while (!subject.empty()) {
+-        const auto scalar = take_like_scalar(subject, work_budget);
++        const auto scalar = take_validated_like_scalar(subject, work_budget);
+         auto literal = std::lower_bound(masks.begin(), masks.end(), scalar,
+                                         [&](const LikeLiteralMask& mask, LikeScalar sought) {
+                                             charge_like(work_budget);
+@@ -2624,6 +2678,136 @@ compact_bigint_order_window(const Table& table, const InputRows& input, std::siz
+     return result;
+ }
+
++std::optional<std::vector<Row>>
++compact_filtered_bigint_order_window(const Table& table, const InputRows& input, WorkRange rows,
++                                     std::span<const SelectProjection> projections,
++                                     std::span<const BoundSortKey> keys, const sql::Expr& predicate,
++                                     const std::optional<BoundBigintWhere>& bigint_where,
++                                     std::uint64_t offset, std::uint64_t fetch, std::size_t& work_budget) {
++    constexpr std::size_t kMinimumRows = 64;
++    constexpr std::size_t kMaxWindowRows = 64;
++    const auto row_count = rows.end - rows.begin;
++    if (predicate->kind == sql::Expression::Kind::literal &&
++        std::holds_alternative<bool>(predicate->literal) && std::get<bool>(predicate->literal)) {
++        // Literal TRUE cannot prune the base and consumes one unit per input row.
++        assert(rows.begin == 0);
++        if (row_count > work_budget) {
++            return std::nullopt;
++        }
++        auto available = work_budget - row_count;
++        auto window =
++            compact_bigint_order_window(table, input, row_count, projections, keys, offset, fetch, available);
++        if (window) {
++            work_budget = available;
++        }
++        return window;
++    }
++    if (row_count < kMinimumRows || keys.empty() || keys.size() > 2 || fetch > kMaxWindowRows ||
++        offset > kMaxWindowRows - fetch || row_count > kMaxRows ||
++        row_count > kMaxCells / projections.size() || !platform::has_qualified_row_sort()) {
++        return std::nullopt;
++    }
++    if (std::ranges::any_of(projections,
++                            [&](const SelectProjection& projection) {
++                                return projection.expression ||
++                                       table.columns[projection.column].type == SqlType::text;
++                            }) ||
++        std::ranges::any_of(keys, [&](const BoundSortKey& key) {
++            const auto& column = table.columns[projections[key.index].column];
++            return column.type != SqlType::bigint || column.nullable;
++        })) {
++        return std::nullopt;
++    }
++    static_assert(kMaxCells <= kMaxSnapshotBytes / kDecimalCellBytes);
++    const auto predicate_work = row_count * (bigint_where ? bigint_where->work() : 1U);
++    const auto cell_bound = row_count * projections.size();
++    if (predicate_work > work_budget || cell_bound > work_budget - predicate_work) {
++        return std::nullopt;
++    }
++    if (!bigint_where) {
++        // The remaining admitted literals are FALSE and NULL.
++        consume_work(work_budget, predicate_work);
++        return std::vector<Row>{};
++    }
++    const auto first_key = keys.front();
++    const bool two_keys = keys.size() == 2;
++    const auto second_key = keys.back();
++    const auto first_column = projections[first_key.index].column;
++    const auto second_column = projections[second_key.index].column;
++    const std::int64_t first_mask = first_key.descending ? -1 : 0;
++    const std::int64_t second_mask = second_key.descending ? -1 : 0;
++
++    std::vector<BigintOrderCandidate> candidates;
++    const auto collect = [&](std::size_t row, std::int64_t first, std::int64_t second) {
++        // Bitwise complement reverses the signed order, including both endpoints.
++        candidates.push_back({first ^ first_mask, second ^ second_mask, row});
++    };
++    const auto scan = [&](const auto& accepts) {
++        if (!input.base && input.delta && input.delta->stores_bigints()) {
++            const auto width = table.columns.size();
++            for (auto row = rows.begin; row < rows.end;) {
++                const auto block = input.delta->bigint_block_at(row);
++                for (std::size_t position = 0; position < block.size(); position += width, ++row) {
++                    if (accepts([&](std::size_t column) -> Value { return block[position + column]; })) {
++                        collect(row, block[position + first_column], block[position + second_column]);
++                    }
++                }
++            }
++            return;
++        }
++        for (auto row = rows.begin; row < rows.end; ++row) {
++            Value scratch;
++            const auto cell_at = [&](std::size_t column) -> const Value& {
++                return input.value(row, column, scratch);
++            };
++            if (accepts(cell_at)) {
++                const auto first = std::get<std::int64_t>(cell_at(first_column));
++                const auto second = std::get<std::int64_t>(cell_at(second_column));
++                collect(row, first, second);
++            }
++        }
++    };
++    const auto column = bigint_where->column;
++    with_bigint_matcher(
++        *bigint_where,
++        [&](const auto& matches) { scan([&](const auto& cell_at) { return matches(cell_at(column)); }); },
++        [] {});
++
++    // Admission bounds every presort prefix, so these charges can be combined.
++    consume_work(work_budget, predicate_work + candidates.size() * projections.size());
++    if (offset >= candidates.size()) {
++        return std::vector<Row>{};
++    }
++
++    // Both record types enter the same comparison-driven libc++ sort. Account
++    // for the original key prefix before returning its exact comparison.
++    std::ranges::sort(candidates, [&](const BigintOrderCandidate& left, const BigintOrderCandidate& right) {
++        consume_work(work_budget, 1);
++        if (left.first != right.first) {
++            return left.first < right.first;
++        }
++        if (two_keys) {
++            consume_work(work_budget, 1);
++            return left.second < right.second;
++        }
++        return false;
++    });
++
++    const auto begin = static_cast<std::size_t>(offset);
++    const auto end = std::min(static_cast<std::size_t>(offset + fetch), candidates.size());
++    std::vector<Row> result;
++    result.reserve(end - begin);
++    for (auto index = begin; index < end; ++index) {
++        auto& row = result.emplace_back();
++        row.values.reserve(projections.size());
++        for (const auto& projection : projections) {
++            Value scratch;
++            row.values.push_back(input.value(candidates[index].ordinal, projection.column, scratch));
++        }
++    }
++    return result;
++}
++
+ std::size_t result_cell_bytes(const Value& value) noexcept {
+     if (const auto* text = std::get_if<std::string>(&value)) {
+         return text->size() + kCatalogValueTagBytes + sizeof(std::uint32_t);
+@@ -3135,6 +3319,15 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+                 return result;
+             }
+         }
++        if (!statement.distinct && !streaming && remaining && statement.where &&
++            (bigint_where || statement.where->kind == Kind::literal)) {
++            if (auto window = compact_filtered_bigint_order_window(
++                    table, input, {first_row, *row_count}, projections, sort_keys, statement.where,
++                    bigint_where, offset, *remaining, work_budget)) {
++                result.rows = std::move(*window);
++                return result;
++            }
++        }
+         if (!statement.distinct && offset != 0 && streaming && !statement.where) {
+             // These rows would be discarded before any cell access or logical work.
+             first_row = offset < *row_count ? static_cast<std::size_t>(offset) : *row_count;
+diff --git a/src/storage/paged/catalog_tree.cpp b/src/storage/paged/catalog_tree.cpp
+index db6ed3b..d6e39ff 100644
+--- a/src/storage/paged/catalog_tree.cpp
++++ b/src/storage/paged/catalog_tree.cpp
+@@ -8,6 +8,7 @@
+
+ #include <algorithm>
+ #include <array>
++#include <limits>
+ #include <new>
+ #include <ranges>
+ #include <utility>
+@@ -603,8 +604,8 @@ class NameCursor {
+     return {};
+ }
+
+-[[nodiscard]] Result<std::optional<std::size_t>> seek_mixed(const Anchor& owner, const CatalogNameView& node,
+-                                                            CatalogNameKey query, PageReader reader) {
++[[nodiscard]] Result<std::optional<std::size_t>> seek_name(const Anchor& owner, const CatalogNameView& node,
++                                                           CatalogNameKey query, PageReader reader) {
+     std::size_t low = 0;
+     auto high = node.size();
+     while (low < high) {
+@@ -639,15 +640,76 @@ struct SavedFence {
+     }
+ };
+
+-[[nodiscard]] Result<std::optional<TableDescriptor>>
+-resolve_binding(const Anchor& owner, CatalogNameBinding binding, std::optional<CatalogNameOverflow> overflow,
+-                PageImage& scratch, PageReader reader) {
++[[nodiscard]] Result<TableDescriptor> resolve_binding(const Anchor& owner, CatalogNameBinding binding,
++                                                      std::optional<CatalogNameOverflow> overflow,
++                                                      PageImage& scratch, PageReader reader) {
+     if (auto read = reader(binding.descriptor, PageKind::catalog, scratch); !read) {
+         return std::unexpected(std::move(read.error()));
+     }
+     return decode_catalog_name_target(scratch, binding, overflow, owner);
+ }
+
++template <typename Visit>
++    requires requires(Visit& visit, PageRef ref, const CatalogNameView& node, std::size_t slot) {
++        { visit(ref, node, slot) } -> std::same_as<Result<void>>;
++    }
++[[nodiscard]] Result<std::optional<CatalogNameSlot>>
++walk_name_path(const Anchor& owner, PageRef root, std::string_view canonical_name, PageImage& scratch,
++               PageReader reader, Visit&& visit) {
++    SavedFence lower;
++    SavedFence upper;
++    auto current = root;
++    std::optional<std::uint8_t> expected_height;
++    const auto query = inline_key(canonical_name);
++    for (std::size_t depth = 0; depth <= kMaxCatalogNameHeight; ++depth) {
++        if (auto read = reader(current, PageKind::catalog, scratch); !read) {
++            return std::unexpected(std::move(read.error()));
++        }
++        auto node = CatalogNameView::open(scratch, current, owner);
++        if (!node) {
++            return std::unexpected(std::move(node.error()));
++        }
++        if (expected_height && node->height() != *expected_height) {
++            return std::unexpected(Error{ErrorCode::corruption, "paged catalog name height does not match"});
++        }
++        if (auto checked = check_node_edges(owner, *node, lower.key, upper.key, reader); !checked) {
++            return std::unexpected(std::move(checked.error()));
++        }
++        if (node->has_overflow()) {
++            if (auto checked = check_mixed_order(owner, *node, reader); !checked) {
++                return std::unexpected(std::move(checked.error()));
++            }
++        }
++        auto position = seek_name(owner, *node, query, reader);
++        if (!position) {
++            return std::unexpected(std::move(position.error()));
++        }
++        if (!*position) {
++            return std::nullopt;
++        }
++        const auto selected = **position;
++        if (auto captured = visit(current, *node, selected); !captured) {
++            return std::unexpected(std::move(captured.error()));
++        }
++        if (node->height() == 0) {
++            return node->entry(selected);
++        }
++        const auto child = *node->child(selected);
++        current = child.page;
++        lower.save(child.key);
++        if (const auto fence = node->key_at(selected + 1)) {
++            upper.save(*fence);
++        }
++        expected_height = static_cast<std::uint8_t>(node->height() - 1);
++    }
++    return std::unexpected(Error{ErrorCode::corruption, "paged catalog name height exceeded"});
++}
++
++struct CapturedSlot {
++    std::size_t reference_offset;
++    std::size_t payload_size;
++};
++
+ } // namespace
+
+ Result<std::strong_ordering> catalog_tree_detail::compare(const Anchor& owner, CatalogNameKey left,
+@@ -700,68 +762,116 @@ Result<std::optional<TableDescriptor>> catalog_tree_detail::lookup(const Anchor&
+     }
+
+     PageImage scratch{};
+-    SavedFence lower;
+-    SavedFence upper;
+-    auto current = root;
+-    std::optional<std::uint8_t> expected_height;
+-    const auto query = inline_key(canonical_name);
+-    for (std::size_t depth = 0; depth <= kMaxCatalogNameHeight; ++depth) {
+-        if (auto read = reader(current, PageKind::catalog, scratch); !read) {
+-            return std::unexpected(std::move(read.error()));
+-        }
+-        auto node = CatalogNameView::open(scratch, current, owner);
+-        if (!node) {
+-            return std::unexpected(std::move(node.error()));
+-        }
+-        if (expected_height && node->height() != *expected_height) {
+-            return std::unexpected(Error{ErrorCode::corruption, "paged catalog name height does not match"});
+-        }
+-        if (auto checked = check_node_edges(owner, *node, lower.key, upper.key, reader); !checked) {
+-            return std::unexpected(std::move(checked.error()));
++    auto ignore = [](PageRef, const CatalogNameView&, std::size_t) -> Result<void> { return {}; };
++    auto entry = walk_name_path(owner, root, canonical_name, scratch, reader, ignore);
++    if (!entry) {
++        return std::unexpected(std::move(entry.error()));
++    }
++    if (!*entry) {
++        return std::nullopt;
++    }
++    auto descriptor = resolve_binding(owner, {(*entry)->table_id, (*entry)->descriptor},
++                                      (*entry)->key.overflow, scratch, reader);
++    if (!descriptor) {
++        return std::unexpected(std::move(descriptor.error()));
++    }
++    return std::move(*descriptor);
++}
++
++Result<CatalogRowRevisionPlan>
++catalog_tree_detail::plan_row_revision(const Anchor& owner, PageRef root, std::string_view canonical_name,
++                                       CatalogNameBinding expected, PageRef row_directory,
++                                       std::span<const PageRef> destinations, PageReader reader) try {
++    constexpr auto kMaxImages = static_cast<std::size_t>(kMaxCatalogNameHeight) + 2;
++    if (canonical_name.empty() || !valid_catalog_name_root(owner, root) || expected.table_id == 0 ||
++        !valid_link(owner.root, expected.descriptor, owner.high_water)) {
++        return std::unexpected(
++            Error{ErrorCode::invalid_argument, "invalid paged catalog row revision input"});
++    }
++    if (canonical_name.size() > kMaxCatalogNameBytes ||
++        owner.generation == std::numeric_limits<std::uint64_t>::max() || destinations.size() < 2 ||
++        destinations.size() > kMaxImages) {
++        return std::unexpected(Error{ErrorCode::limit, "paged catalog revision exceeds its bounds"});
++    }
++    const auto generation = owner.generation + 1;
++    const auto fresh = [&](PageRef ref) {
++        return ref.id > owner.high_water && ref.id <= kMaxPageId && ref.birth == generation;
++    };
++    if (!fresh(row_directory)) {
++        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid successor row directory"});
++    }
++    auto previous = owner.high_water;
++    for (const auto destination : destinations) {
++        if (!fresh(destination) || destination.id <= previous || destination.id == row_directory.id) {
++            return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged catalog destination"});
+         }
+-        if (node->has_overflow()) {
+-            if (auto checked = check_mixed_order(owner, *node, reader); !checked) {
+-                return std::unexpected(std::move(checked.error()));
+-            }
+-            auto position = seek_mixed(owner, *node, query, reader);
+-            if (!position) {
+-                return std::unexpected(std::move(position.error()));
+-            }
+-            if (!*position) {
+-                return std::nullopt;
+-            }
+-            const auto selected = **position;
+-            if (node->height() == 0) {
+-                const auto entry = *node->entry(selected);
+-                return resolve_binding(owner, {entry.table_id, entry.descriptor}, entry.key.overflow, scratch,
+-                                       reader);
+-            }
+-            const auto child = *node->child(selected);
+-            current = child.page;
+-            lower.save(child.key);
+-            if (const auto fence = node->key_at(selected + 1)) {
+-                upper.save(*fence);
+-            }
+-        } else if (node->height() == 0) {
+-            const auto entry = node->find(canonical_name);
+-            if (!entry) {
+-                return std::nullopt;
+-            }
+-            return resolve_binding(owner, *entry, {}, scratch, reader);
+-        } else {
+-            const auto next = node->route(canonical_name);
+-            if (!next) {
+-                return std::nullopt;
+-            }
+-            current = next->child.page;
+-            lower.save(inline_key(next->child.minimum));
+-            if (!next->upper.empty()) {
+-                upper.save(inline_key(next->upper));
++        previous = destination.id;
++    }
++    if (root.is_null()) {
++        return std::unexpected(Error{ErrorCode::conflict, "paged catalog row revision has no table"});
++    }
++
++    PageImage scratch;
++    CatalogRowRevisionPlan plan{destinations[1], {}, {}};
++    std::array<CapturedSlot, kMaxImages - 1> slots;
++    const auto capture = [&](PageRef ref, const CatalogNameView& node, std::size_t slot) -> Result<void> {
++        if (plan.images.empty()) {
++            const auto needed = static_cast<std::size_t>(node.height()) + 2;
++            if (destinations.size() != needed) {
++                const auto code =
++                    destinations.size() < needed ? ErrorCode::limit : ErrorCode::invalid_argument;
++                return std::unexpected(Error{code, "paged catalog destination count does not match height"});
+             }
+-        }
+-        expected_height = static_cast<std::uint8_t>(node->height() - 1);
++            plan.images.reserve(needed);
++            plan.displaced.reserve(needed);
++            plan.images.emplace_back();
++            plan.displaced.push_back(expected.descriptor);
++        }
++        slots[plan.images.size() - 1] = {kHeaderBytes + slot * cell_size(node.height()) +
++                                             reference_offset(node.height()),
++                                         node.payload_size()};
++        plan.images.push_back(scratch);
++        plan.displaced.push_back(ref);
++        return {};
++    };
++    const auto entry = walk_name_path(owner, root, canonical_name, scratch, reader, capture);
++    if (!entry) {
++        return std::unexpected(entry.error());
+     }
+-    return std::unexpected(Error{ErrorCode::corruption, "paged catalog name height exceeded"});
++    if (!*entry || CatalogNameBinding{(*entry)->table_id, (*entry)->descriptor} != expected) {
++        return std::unexpected(Error{ErrorCode::conflict, "paged catalog table binding changed"});
++    }
++    auto descriptor = resolve_binding(owner, expected, (*entry)->key.overflow, scratch, reader);
++    if (!descriptor) {
++        return std::unexpected(std::move(descriptor.error()));
++    }
++    if (descriptor->row_directory.is_null()) {
++        return std::unexpected(Error{ErrorCode::conflict, "paged catalog table has no row directory"});
++    }
++    descriptor->revision = generation;
++    descriptor->row_directory = row_directory;
++    auto encoded = encode_table_descriptor(destinations.front(), owner.identity, *descriptor);
++    if (!encoded) {
++        return std::unexpected(std::move(encoded.error()));
++    }
++    plan.images.front() = std::move(*encoded);
++    for (std::size_t index = 1; index < plan.images.size(); ++index) {
++        const auto [offset, bytes] = slots[index - 1];
++        auto body = std::span{plan.images[index]}.subspan(kPageHeaderBytes, bytes);
++        const auto successor =
++            index + 1 < destinations.size() ? destinations[index + 1] : destinations.front();
++        put(body, offset, successor.id);
++        put(body, offset + 8, successor.birth);
++        auto page = encode_page(PageKind::catalog, destinations[index], owner.identity, body);
++        if (!page) {
++            return std::unexpected(std::move(page.error()));
++        }
++        plan.images[index] = std::move(*page);
++    }
++    return plan;
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, "cannot allocate paged catalog row revision plan"});
+ }
+
+ } // namespace glifistore::storage::paged
+diff --git a/src/storage/paged/catalog_tree.hpp b/src/storage/paged/catalog_tree.hpp
+index 6e2daa9..d87bc34 100644
+--- a/src/storage/paged/catalog_tree.hpp
++++ b/src/storage/paged/catalog_tree.hpp
+@@ -14,6 +14,7 @@
+ #include <span>
+ #include <string>
+ #include <string_view>
++#include <vector>
+
+ namespace glifistore::storage::paged {
+
+@@ -47,6 +48,13 @@ struct CatalogNameEntry {
+ struct CatalogNameBinding {
+     std::uint64_t table_id;
+     PageRef descriptor;
++    bool operator==(const CatalogNameBinding&) const = default;
++};
++
++struct CatalogRowRevisionPlan {
++    PageRef catalog;
++    std::vector<PageImage> images;
++    std::vector<PageRef> displaced;
+ };
+
+ struct CatalogNameChild {
+@@ -85,6 +93,10 @@ class CatalogNameView {
+         return count_;
+     }
+
++    [[nodiscard]] std::size_t payload_size() const noexcept {
++        return body_.size();
++    }
++
+     [[nodiscard]] bool has_overflow() const noexcept {
+         return has_overflow_;
+     }
+@@ -151,6 +163,10 @@ template <CatalogPageReader Reader> PageReader borrow_reader(Reader& reader) noe
+
+ [[nodiscard]] Result<std::optional<TableDescriptor>>
+ lookup(const Anchor& owner, PageRef root, std::string_view canonical_name, PageReader reader);
++[[nodiscard]] Result<CatalogRowRevisionPlan>
++plan_row_revision(const Anchor& owner, PageRef root, std::string_view canonical_name,
++                  CatalogNameBinding expected, PageRef row_directory, std::span<const PageRef> destinations,
++                  PageReader reader);
+ [[nodiscard]] Result<std::strong_ordering> compare(const Anchor& owner, CatalogNameKey left,
+                                                    CatalogNameKey right, PageReader reader);
+ [[nodiscard]] Result<std::string> read_name(const Anchor& owner, CatalogNameKey key, std::size_t byte_budget,
+@@ -168,6 +184,21 @@ lookup_catalog_table(const Anchor& owner, PageRef root, std::string_view canonic
+                                        catalog_tree_detail::borrow_reader(callback));
+ }
+
++/// Prepare the descriptor and name path for a checked successor row directory.
++/// The destinations are fresh increasing tail IDs for the descriptor, then the path from root to leaf.
++/// The caller binds the replacement row directory and retains the old catalog owner and its reader.
++template <CatalogPageReader Reader>
++[[nodiscard]] Result<CatalogRowRevisionPlan>
++plan_catalog_row_revision(const Anchor& owner, PageRef root, std::string_view canonical_name,
++                          CatalogNameBinding expected, PageRef row_directory,
++                          std::span<const PageRef> destinations, Reader&& read_page) {
++    auto callback = [&read_page](PageRef ref, PageKind kind, std::span<std::byte> scratch) {
++        return read_page(ref, kind, scratch);
++    };
++    return catalog_tree_detail::plan_row_revision(owner, root, canonical_name, expected, row_directory,
++                                                  destinations, catalog_tree_detail::borrow_reader(callback));
++}
++
+ template <CatalogPageReader Reader>
+ [[nodiscard]] Result<std::strong_ordering> compare_catalog_names(const Anchor& owner, CatalogNameKey left,
+                                                                  CatalogNameKey right, Reader&& read_page) {
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index ac093ba..4c672a0 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -1292,6 +1292,69 @@ void working_extent_publication() {
+             "failed mixed INSERTs retain the previous accepted base and delta rows");
+ }
+
++void direct_indexed_catalog_extent() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++
++    constexpr std::size_t rows = 4'097;
++    CatalogState state;
++    state.generation = 135;
++    auto& lookup = state.tables["lookup"];
++    lookup.columns = {{"id", SqlType::bigint, true, false}};
++    lookup.delta.push_back(Row{{std::numeric_limits<std::int64_t>::min()}});
++    auto& typed = state.tables["native"];
++    typed.columns = {{"value", SqlType::bigint, false, false}};
++    typed.delta = DeltaRows(DeltaRows::Format::bigints);
++    std::vector<std::int64_t> integers(2 * DeltaRows::kRowsPerBlock + 1,
++                                       std::numeric_limits<std::int64_t>::min());
++    integers.back() = std::numeric_limits<std::int64_t>::max();
++    typed.delta.append_bigints(integers, 1);
++    auto& keyed = state.tables["text"];
++    keyed.columns = {{"id", SqlType::bigint, true, false}, {"value", SqlType::text, false, false}};
++    std::vector<Row> records;
++    records.reserve(rows);
++    for (std::size_t row = 0; row < rows; ++row) {
++        std::string value(25 + row % 7, 'a');
++        value[4] = '\0';
++        records.push_back(Row{{static_cast<std::int64_t>(row) - 200, std::move(value)}});
++    }
++    keyed.delta.append(records);
++    const auto growing = take(encode_catalog(state));
++    const auto extent = take(validate_catalog(state));
++    constexpr std::size_t direct_threshold = 64 * 1024;
++    require(extent == growing.size() && extent > direct_threshold,
++            "fixture extends past the minimum direct extent");
++    for (const auto hint : {std::size_t{1}, direct_threshold, extent - 1, extent, extent + 23,
++                            std::numeric_limits<std::size_t>::max()}) {
++        require(take(encode_indexed_catalog(state, hint)) == growing && lookup.fixed_point_layout &&
++                    keyed.memory_primary_key && !keyed.fixed_point_layout,
++                "candidate extent preserves bytes and derives the same key witness");
++    }
++    const auto decoded = take(decode_catalog(growing));
++    require(take(encode_catalog(decoded)) == growing, "canonical output reopens exactly");
++    for (const auto row : {std::size_t{1}, rows - 1}) {
++        auto invalid = state;
++        auto& preceding = invalid.tables.at("lookup");
++        preceding.fixed_point_layout.reset();
++        auto& table = invalid.tables.at("text");
++        table.memory_primary_key.reset();
++        const auto cells = table.delta.mutable_at(row);
++        cells[0] = Value{std::int64_t{-200}};
++        cells[1] = Value{false};
++        const auto ordinary = encode_catalog(invalid);
++        require(!ordinary && ordinary.error().message == "duplicate persisted PRIMARY KEY",
++                "first invalid key preempts the wrong type in the same row");
++        for (const auto hint : {direct_threshold, extent, extent + 23}) {
++            const auto checked = encode_indexed_catalog(invalid, hint);
++            require(!checked && checked.error().code == ordinary.error().code &&
++                        checked.error().message == ordinary.error().message &&
++                        checked.error().offset == ordinary.error().offset && !table.memory_primary_key &&
++                        !preceding.fixed_point_layout,
++                    "direct extent and ordinary fallback reject without installing witnesses");
++        }
++    }
++}
++
+ void fixed_point_catalog_coordinates() {
+     using namespace glifistore;
+     detail::CatalogState state;
+@@ -1948,6 +2011,7 @@ int main() {
+         select_worker_admission();
+         narrow_updates();
+         working_extent_publication();
++        direct_indexed_catalog_extent();
+         fixed_point_catalog_coordinates();
+         borrowed_text_catalog_keys();
+         ordered_double_catalog_keys();
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index 8053ffd..1752aca 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -1313,13 +1313,22 @@ void compact_bigint_order_windows() {
+     }
+     take(database.execute(insert, std::span<const Value>{values}));
+
+-    const auto verify = [&](auto& source, std::string_view order, std::int64_t offset, std::int64_t fetch) {
+-        const auto full_sql =
+-            std::string{"SELECT id, score AS ranking FROM ordering_rows ORDER BY "} + std::string{order};
+-        const auto full = take(source.query(full_sql));
+-        const std::array<Value, 2> window{offset, fetch};
+-        const auto page = take(source.query(full_sql + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY", window));
+-        const auto begin = static_cast<std::size_t>(offset);
++    const auto verify = [&](auto& source, std::string_view order, std::int64_t offset, std::int64_t fetch,
++                            std::string_view predicate = {}, std::span<const Value> parameters = {}) {
++        std::string full_sql = "SELECT id, score AS ranking FROM ordering_rows";
++        if (!predicate.empty()) {
++            full_sql += " WHERE ";
++            full_sql += predicate;
++        }
++        full_sql += " ORDER BY ";
++        full_sql += order;
++        const auto full = take(source.query(full_sql, parameters));
++        std::vector<Value> window(parameters.begin(), parameters.end());
++        window.emplace_back(offset);
++        window.emplace_back(fetch);
++        const auto page = take(
++            source.query(full_sql + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY", std::span<const Value>{window}));
++        const auto begin = std::min(static_cast<std::size_t>(offset), full.rows.size());
+         const auto end = std::min(full.rows.size(), begin + static_cast<std::size_t>(fetch));
+         require(page.columns == full.columns && page.rows.size() == end - begin,
+                 "compact ordering owns the same metadata and bounded slice");
+@@ -1333,6 +1342,15 @@ void compact_bigint_order_windows() {
+     verify(database, "id DESC", 0, 4);
+     verify(database, "ranking", 0, 16);
+     verify(database, "ranking, id", 1, 64);
++    verify(database, "ranking DESC NULLS FIRST, id DESC", 1, 16, "TRUE");
++    verify(database, "ranking, id", 1, 2, "FALSE");
++    verify(database, "ranking DESC, id", 0, 16, "NULL");
++    const std::array<Value, 1> threshold{std::int64_t{3}};
++    const std::array<Value, 1> absent{Value{}};
++    verify(database, "ranking DESC, id", 1, 16, "? <= score", threshold);
++    verify(database, "ranking DESC, id", 0, 16, "score >= ?", absent);
++    verify(database, "ranking DESC, id", 3, 16, "id = 3");
++    verify(database, "ranking DESC, id", 0, 16, "score IS NOT NULL");
+
+     auto pinned = take(database.begin_transaction());
+     success(database.consolidate());
+@@ -1347,6 +1365,10 @@ void compact_bigint_order_windows() {
+         database.query("SELECT id, 1/id FROM ordering_rows ORDER BY id DESC FETCH FIRST ROW ONLY");
+     require(!error && error.error().message == "invalid BIGINT division",
+             "an unreturned failing projection remains observable");
++    const auto predicate = database.query(
++        "SELECT id, score FROM ordering_rows WHERE 1/id > 0 ORDER BY score FETCH FIRST ROW ONLY");
++    require(!predicate && predicate.error().message == "invalid BIGINT division",
++            "an unsupported failing predicate remains observable");
+
+     std::string wide = "SELECT id AS projected_id";
+     for (std::size_t column = 0; column < 8'000; ++column) {
+@@ -1356,6 +1378,43 @@ void compact_bigint_order_windows() {
+         database.query(wide + " FROM ordering_rows ORDER BY projected_id FETCH FIRST ROW ONLY");
+     require(!cells && cells.error().message == "query result exceeds row or cell limit",
+             "candidate cell limit precedes a small ordered window");
++    const auto sparse_wide = take(database.query(
++        wide + " FROM ordering_rows WHERE id = 128 ORDER BY projected_id FETCH FIRST ROW ONLY"));
++    require(sparse_wide.rows.size() == 1 && sparse_wide.rows.front().values.size() == 8'001,
++            "a conservative compact admission decline leaves selective wide queries to ordinary execution");
++
++    take(database.execute("CREATE TABLE ordering_nullable (id BIGINT NOT NULL, score BIGINT NOT NULL, "
++                          "selector BIGINT)"));
++    std::string nullable_seed = "INSERT INTO ordering_nullable VALUES (?, ?, ?)";
++    std::vector<Value> nullable_values;
++    for (std::int64_t id = 0; id < 128; ++id) {
++        if (id > 0) {
++            nullable_seed += ", (?, ?, ?)";
++        }
++        nullable_values.emplace_back(id);
++        nullable_values.emplace_back(id % 5);
++        nullable_values.push_back(id % 2 == 0 ? Value{} : Value{id});
++        values[static_cast<std::size_t>(id * 2)] = id + 256;
++        values[static_cast<std::size_t>(id * 2 + 1)] = id + 1024;
++    }
++    take(database.execute(nullable_seed, std::span<const Value>{nullable_values}));
++    const auto nulls = take(database.query(
++        "SELECT id, score FROM ordering_nullable WHERE selector IS NULL ORDER BY score DESC, id "
++        "FETCH FIRST 2 ROWS ONLY"));
++    require(nulls.rows.size() == 2 &&
++                nulls.rows[0].values == std::vector<Value>{std::int64_t{4}, std::int64_t{4}} &&
++                nulls.rows[1].values == std::vector<Value>{std::int64_t{14}, std::int64_t{4}},
++            "a nullable BIGINT predicate can select exact matches on ordinary rows");
++    const auto nullable_order = take(database.query(
++        "SELECT id, selector FROM ordering_nullable WHERE TRUE ORDER BY selector NULLS FIRST, id DESC "
++        "FETCH FIRST 2 ROWS ONLY"));
++    require(nullable_order.rows.size() == 2 &&
++                nullable_order.rows[0].values == std::vector<Value>{std::int64_t{126}, Value{}} &&
++                nullable_order.rows[1].values == std::vector<Value>{std::int64_t{124}, Value{}},
++            "a nullable sort key retains its ordinary placement and secondary key");
++    take(database.execute(insert, std::span<const Value>{values}));
++    verify(database, "ranking DESC, id", 0, 16, "score >= 1024");
++    verify(pinned, "ranking DESC, id", 0, 16, "score >= 1024");
+ }
+
+ void ordered_bigint_range_reads(const Scratch& scratch) {
+diff --git a/tests/paged_catalog_tree_tests.cpp b/tests/paged_catalog_tree_tests.cpp
+index fbe45b3..eabeea9 100644
+--- a/tests/paged_catalog_tree_tests.cpp
++++ b/tests/paged_catalog_tree_tests.cpp
+@@ -4,6 +4,8 @@
+ #include "platform/private_scratch.hpp"
+ #include "storage/paged/catalog_tree.hpp"
+ #include "storage/paged/file.hpp"
++#include "storage/paged/row_update.hpp"
++#include "storage/paged/row_values.hpp"
+ #include "storage/paged/schema.hpp"
+
+ #include <algorithm>
+@@ -202,8 +204,9 @@ void inherited_edges_and_descriptor() {
+                                   paged::CatalogNameChild{"Z", {21, 12}}};
+     constexpr std::array grandchildren{paged::CatalogNameChild{"A", {22, 12}},
+                                        paged::CatalogNameChild{"M", right_leaf}};
+-    constexpr std::array leaf_entries{paged::CatalogNameEntry{"M", 5, descriptor_ref}};
+-    constexpr paged::TableDescriptor descriptor{5, 1, 12, 0, StorageMode::row, {23, 12}, {}, {}, {}};
++    constexpr std::array leaf_entries{paged::CatalogNameEntry{"M", 5, descriptor_ref},
++                                      paged::CatalogNameEntry{"N", 6, {6, 12}}};
++    constexpr paged::TableDescriptor descriptor{5, 1, 12, 1, StorageMode::row, {23, 12}, {7, 12}, {}, {}};
+
+     std::array pages{take(paged::encode_catalog_name_branch(root, kDatabase, 2, children)),
+                      take(paged::encode_catalog_name_branch(lower_branch, kDatabase, 1, grandchildren)),
+@@ -219,12 +222,49 @@ void inherited_edges_and_descriptor() {
+
+     require(take(paged::lookup_catalog_table(kAnchor, root, "M", read)) == descriptor,
+             "a height-two path resolves its typed descriptor");
++    constexpr paged::PageRef next_directory{101, 13};
++    constexpr std::array<paged::PageRef, 4> destinations{{{102, 13}, {103, 13}, {104, 13}, {105, 13}}};
++    constexpr paged::CatalogNameBinding expected{5, descriptor_ref};
++    const auto revised = take(
++        paged::plan_catalog_row_revision(kAnchor, root, "M", expected, next_directory, destinations, read));
++    auto next = descriptor;
++    next.revision = 13;
++    next.row_directory = next_directory;
++    auto next_children = children;
++    auto next_grandchildren = grandchildren;
++    auto next_entries = leaf_entries;
++    next_children[0].page = destinations[2];
++    next_grandchildren[1].page = destinations[3];
++    next_entries[0].descriptor = destinations[0];
++    require(revised.catalog == destinations[1] &&
++                revised.displaced ==
++                    std::vector<paged::PageRef>{descriptor_ref, root, lower_branch, right_leaf} &&
++                revised.images ==
++                    std::vector{
++                        take(paged::encode_table_descriptor(destinations[0], kDatabase, next)),
++                        take(paged::encode_catalog_name_branch(destinations[1], kDatabase, 2, next_children)),
++                        take(paged::encode_catalog_name_branch(destinations[2], kDatabase, 1,
++                                                               next_grandchildren)),
++                        take(paged::encode_catalog_name_leaf(destinations[3], kDatabase, next_entries))},
++            "height-two revision copies the canonical path and exact sibling fences");
++    rejects(paged::plan_catalog_row_revision(kAnchor, root, "M", {5, {25, 12}}, next_directory, destinations,
++                                             read),
++            ErrorCode::conflict, "stale descriptor binding cannot be replaced");
++    rejects(paged::plan_catalog_row_revision(kAnchor, root, "M", expected, next_directory,
++                                             std::span(destinations).first<3>(), read),
++            ErrorCode::limit, "catalog path length is admitted against the checked height");
++    rejects(paged::plan_catalog_row_revision(kAnchor, root, "M", expected, destinations.back(), destinations,
++                                             read),
++            ErrorCode::invalid_argument, "catalog and row images cannot share a destination");
+
+     const auto good_leaf = pages[2];
+     constexpr std::array crosses_upper{leaf_entries.front(), paged::CatalogNameEntry{"Z", 6, {6, 12}}};
+     pages[2] = take(paged::encode_catalog_name_leaf(right_leaf, kDatabase, crosses_upper));
+     rejects(paged::lookup_catalog_table(kAnchor, root, "M", read), ErrorCode::corruption,
+             "the final child inherits its ancestor's exclusive upper fence");
++    rejects(
++        paged::plan_catalog_row_revision(kAnchor, root, "M", expected, next_directory, destinations, read),
++        ErrorCode::corruption, "catalog revision checks the same inherited fence");
+     constexpr std::array wrong_lower{paged::CatalogNameEntry{"N", 5, descriptor_ref}};
+     pages[2] = take(paged::encode_catalog_name_leaf(right_leaf, kDatabase, wrong_lower));
+     rejects(paged::lookup_catalog_table(kAnchor, root, "M", read), ErrorCode::corruption,
+@@ -257,6 +297,11 @@ void inherited_edges_and_descriptor() {
+     require(!failed && failed.error().code == ErrorCode::io &&
+                 failed.error().message == "injected catalog read failure",
+             "lookup preserves reader errors");
++    const auto revision_failed = paged::plan_catalog_row_revision(kAnchor, root, "M", expected,
++                                                                  next_directory, destinations, failed_read);
++    require(!revision_failed && revision_failed.error().code == failed.error().code &&
++                revision_failed.error().message == failed.error().message,
++            "revision propagates the same checked reader failure");
+     rejects(paged::lookup_catalog_table(kAnchor, root, "", failed_read), ErrorCode::invalid_argument,
+             "empty canonical names reject before I/O");
+     rejects(paged::lookup_catalog_table(kAnchor, {1, 13}, "M", failed_read), ErrorCode::invalid_argument,
+@@ -361,11 +406,11 @@ void schema_backed_names() {
+     constexpr std::size_t kPageBudget = 80;
+     constexpr std::size_t kDefinitionBudget = paged::kMaxCatalogNameBytes + 128;
+     constexpr std::uint64_t kGeneration = 1;
++    const std::array columns{glifistore::Column{"value", glifistore::SqlType::bigint}};
+     std::vector<paged::PageImage> pages;
+     pages.reserve(kPageBudget);
+     const auto next = [&] { return paged::PageRef{pages.size() + 1, kGeneration}; };
+     const auto append_schema = [&](std::string_view name, paged::SchemaOwner owner) {
+-        const std::array columns{glifistore::Column{"value", glifistore::SqlType::bigint}};
+         const auto definition = take(paged::encode_schema_definition(name, columns, kDefinitionBudget));
+         const auto root = next();
+         const auto input = std::span{definition};
+@@ -385,8 +430,25 @@ void schema_backed_names() {
+
+     const auto append_table = [&](std::string_view name, paged::SchemaOwner owner) {
+         const auto schema = append_schema(name, owner);
+-        const paged::TableDescriptor descriptor{
+-            owner.table_id, owner.schema_version, kGeneration, 0, StorageMode::row, schema, {}, {}, {}};
++        const auto row = next();
++        const std::array values{glifistore::Value{std::int64_t{13}}};
++        const auto encoded = take(paged::encode_row_values(values, columns, row, {}, std::nullopt, 1024));
++        const std::array records{paged::RowRecordImage{1, kGeneration, encoded.record}};
++        pages.push_back(
++            take(paged::encode_row_page(row, kDatabase, owner.table_id, owner.schema_version, records)));
++        const auto directory = next();
++        const std::array entries{paged::RowDirectoryEntry{1, kGeneration, paged::RowRecordLocation{row, 1}}};
++        pages.push_back(
++            take(paged::encode_row_directory_leaf(directory, kDatabase, owner.table_id, entries)));
++        const paged::TableDescriptor descriptor{owner.table_id,
++                                                owner.schema_version,
++                                                kGeneration,
++                                                1,
++                                                StorageMode::row,
++                                                schema,
++                                                directory,
++                                                {},
++                                                {}};
+         const auto ref = next();
+         pages.push_back(take(paged::encode_table_descriptor(ref, kDatabase, descriptor)));
+         const auto witness = paged::CatalogNameOverflow{schema, owner.table_id, owner.schema_version};
+@@ -522,6 +584,36 @@ void schema_backed_names() {
+                 take(paged::lookup_catalog_table(live_anchor, live_roots.catalog, largest, reopened)) ==
+                     exact_largest,
+             "schema-backed exact names agree through the candidate and reopened file");
++
++    const std::array<paged::PageRef, 2> row_destinations{{{root_set.id + 1, 2}, {root_set.id + 2, 2}}};
++    const std::array<paged::PageRef, 3> name_destinations{
++        {{root_set.id + 3, 2}, {root_set.id + 4, 2}, {root_set.id + 5, 2}}};
++    const std::array replacement{glifistore::Value{std::int64_t{29}}};
++    const auto encoded = take(
++        paged::encode_row_values(replacement, columns, row_destinations.front(), {}, std::nullopt, 1024));
++    auto row = take(paged::plan_row_update(live_anchor, exact_largest->row_directory, 8, 3, 1, 1,
++                                           encoded.record, row_destinations, reopened));
++    auto revised =
++        take(paged::plan_catalog_row_revision(live_anchor, live_roots.catalog, largest, {8, descriptor_ref},
++                                              row.directory_root, name_destinations, reopened));
++    const paged::PageRef target_root{root_set.id + 6, 2};
++    const paged::Anchor target{2, target_root.id, kDatabase, target_root};
++    for (auto& image : revised.images) {
++        row.images.push_back(std::move(image));
++    }
++    row.images.push_back(take(paged::encode_root_set(target, {2, target_root.id, revised.catalog})));
++    success(file->commit(target, row.images));
++    file.reset();
++    file = take(paged::File::open(path));
++    auto revised_table = *exact_largest;
++    revised_table.revision = 2;
++    revised_table.row_directory = row.directory_root;
++    require(take(file->anchor()) == target &&
++                take(paged::lookup_catalog_table(target, revised.catalog, first, reopened)) == exact_first &&
++                take(paged::lookup_catalog_table(target, revised.catalog, largest, reopened)) ==
++                    revised_table &&
++                take(paged::lookup_catalog_table(live_anchor, root, largest, reopened)) == exact_largest,
++            "the maximum-name path and old descriptor survive the atomic composed revision");
+ }
+
+ } // namespace
+diff --git a/tests/paged_row_update_tests.cpp b/tests/paged_row_update_tests.cpp
+index 138902b..4bd5216 100644
+--- a/tests/paged_row_update_tests.cpp
++++ b/tests/paged_row_update_tests.cpp
+@@ -143,12 +143,22 @@ void publishes_two_level_update() {
+             ErrorCode::io);
+     require(take(file->anchor()) == kBase, "private planning has no publication authority");
+
+-    table.revision = 2;
++    constexpr std::array<paged::PageRef, 2> catalog_destinations{{{13, 2}, {14, 2}}};
++    auto revised = take(paged::plan_catalog_row_revision(kBase, {8, 1}, "tracked", {kTable, {7, 1}},
++                                                         plan.directory_root, catalog_destinations, reader));
++    table.revision = kTarget.generation;
+     table.row_directory = plan.directory_root;
+     const std::array target_catalog{paged::CatalogNameEntry{"tracked", kTable, {13, 2}}};
+-    plan.images.push_back(take(paged::encode_table_descriptor({13, 2}, kDatabase, table)));
+-    plan.images.push_back(take(paged::encode_catalog_name_leaf({14, 2}, kDatabase, target_catalog)));
+-    plan.images.push_back(take(paged::encode_root_set(kTarget, {2, 15, {14, 2}, {}, {}})));
++    require(revised.catalog == catalog_destinations.back() && revised.images.size() == 2 &&
++                revised.displaced == std::vector<paged::PageRef>{{7, 1}, {8, 1}} &&
++                revised.images[0] == take(paged::encode_table_descriptor({13, 2}, kDatabase, table)) &&
++                revised.images[1] ==
++                    take(paged::encode_catalog_name_leaf({14, 2}, kDatabase, target_catalog)),
++            "composed catalog revision matches independent canonical descriptor and name bytes");
++    for (auto& image : revised.images) {
++        plan.images.push_back(std::move(image));
++    }
++    plan.images.push_back(take(paged::encode_root_set(kTarget, {2, 15, revised.catalog, {}, {}})));
+     success(file->commit(kTarget, plan.images));
+     file.reset();
+     file = take(paged::File::open(path));
+diff --git a/tests/property_tests.cpp b/tests/property_tests.cpp
+index 913b8af..71c4a9e 100644
+--- a/tests/property_tests.cpp
++++ b/tests/property_tests.cpp
+@@ -442,6 +442,37 @@ void like_subject_validation_properties() {
+         }
+     }
+
++    const std::array<std::string_view, 4> unicode_suffixes{
++        "\xc2\x80\xdf\xbf"
++        "éøß",
++        std::string_view{"é\x7f\0xøz", 8},
++        "éabcdeéz",
++        "é漢😀êéa",
++    };
++    for (const auto offset : offsets) {
++        const std::string prefix(offset, 'a');
++        for (const auto input : unicode_suffixes) {
++            std::string subject = prefix;
++            subject.append(input).append(input);
++            const std::array args{Value{subject}, Value{"%" + std::string(input)}};
++            const auto result = take(database.query(sql, args));
++            require(result.rows.front().values.front() == Value{true},
++                    "UTF-8 word validation preserves unaligned starts, mixed bytes and suffix scalar widths");
++        }
++    }
++
++    for (std::size_t position = 0; position < 8; ++position) {
++        for (const auto invalid : {0xc0, 0xc1, 0xf5}) {
++            std::string subject = "éééééééééééé";
++            subject[8 + position] = static_cast<char>(invalid);
++            const std::array args{Value{std::move(subject)}, Value{std::string{"é%"}}};
++            const auto result = database.query(sql, args);
++            require(!result && result.error().code == ErrorCode::invalid_argument &&
++                        result.error().message == "LIKE requires valid UTF-8",
++                    "UTF-8 word validation rejects a malformed byte in every lane");
++        }
++    }
++
+     struct BudgetCase {
+         std::size_t prefix;
+         std::string_view tail;
+@@ -480,6 +511,28 @@ void like_subject_validation_properties() {
+                     "LIKE admits a valid subject at the exact remaining work limit");
+         }
+     }
++
++    std::string unicode_prefix;
++    for (std::size_t pair = 0; pair < 16; ++pair) {
++        unicode_prefix += "é";
++    }
++    for (const auto& [extra, expected] :
++         std::array{std::pair{std::string_view{"z"}, std::optional<ErrorCode>{}},
++                    std::pair{std::string_view{"zz"}, std::optional{ErrorCode::limit}},
++                    std::pair{std::string_view{"\xc0"}, std::optional{ErrorCode::invalid_argument}},
++                    std::pair{std::string_view{"z\xc0"}, std::optional{ErrorCode::limit}}}) {
++        auto& last_subject = std::get<std::string>(parameters.front());
++        last_subject = unicode_prefix;
++        last_subject.append(extra);
++        const auto result = database.query(budget_sql, parameters);
++        if (expected) {
++            require(!result && result.error().code == *expected,
++                    "whole UTF-8 word charging preserves the first diagnostic at the work limit");
++        } else {
++            require(result && result->rows.size() == 11 && result->rows.back().values.front() == Value{false},
++                    "whole UTF-8 word charging accepts exactly the available budget");
++        }
++    }
+ }
+
+ void like_scan_properties() {

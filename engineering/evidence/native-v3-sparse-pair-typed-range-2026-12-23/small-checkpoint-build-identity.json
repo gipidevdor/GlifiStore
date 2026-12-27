@@ -1,0 +1,96 @@
+{
+  "prior": [
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/prior-small-checkpoint-probe",
+      "sha256": "38e41d4e6ebcf6d73846aea6e5455a2143f019e8dd507d73df8824d035c61628"
+    },
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/prior-build/libglifistore_engine.a",
+      "sha256": "d5b5ecd8e34c727ba99e63ecd6aa8bfcde30d6906dc3c152cdd5b70e22e9a309"
+    },
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/prior-build/libglifistore_storage.a",
+      "sha256": "a54500b38eb70c8c7604a61cd9bd72a4be6e1e17935229e791d86b3cc13d75b6"
+    },
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/prior-build/libglifistore_grammar.a",
+      "sha256": "b3a00f6a2cc6bca1863ac3e4affa8aed94c42feead0be88ea423f8abe0f07abf"
+    },
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/prior-build/libglifistore_foundation.a",
+      "sha256": "c9921829c9605a0510d4f759ac5445abb5e11e0b1ea001aa4da57f62668fcef4"
+    },
+    {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/prior-source-sha256.txt",
+      "sha256": "86eb584f362e50c4515c1c225589b4af52970d489d2eab086289659bf08392ba",
+      "kind": "source_manifest"
+    },
+    {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/prior-verification-source-sha256.txt",
+      "sha256": "a14a2261e2c89f99cbd365d980f9204629c19577267d1f8734a726041480f4d6",
+      "kind": "source_manifest"
+    },
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/small-checkpoint-prior-command.json",
+      "sha256": "2e8c3a2f9ae1c1238908438c2cdf82d39d04103f97fc86d8900340104efb93d3",
+      "kind": "link_command"
+    },
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/small-checkpoint-probe.cpp",
+      "sha256": "68e82bc88b3675bb35aeab45dcd590f97e152825636fc590dad23947061a28a4",
+      "kind": "reproduction_source"
+    },
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/small-checkpoint-campaign.py",
+      "sha256": "c4b11a75185ffce842149900537dae472cc1cc7d8617d99f6f399143c5b7dadf",
+      "kind": "reproduction_source"
+    }
+  ],
+  "candidate": [
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-small-checkpoint-probe",
+      "sha256": "a94e6cdd6bbb552bbfaf2c1df7f930e83771c1475706b2715dda0273bf073a83"
+    },
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/libglifistore_engine.a",
+      "sha256": "96b87da801271ffb8314102935a473ff7d2e04be62e7e5d32d2c9b62472a8cd5"
+    },
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/libglifistore_storage.a",
+      "sha256": "8be53978f8922474fdbf9c4e9131086501d9f763425f833e5996dd0d816729fa"
+    },
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/libglifistore_grammar.a",
+      "sha256": "27b341fa8dff6a58d52d7d6ba413469fd2aee66e0561f75a8e107a85f4c16fae"
+    },
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/libglifistore_foundation.a",
+      "sha256": "051e7a2987def6f9720ecf1bb438c8acd5be3a3f613d0b113322517956abe0a2"
+    },
+    {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/candidate-source-sha256.txt",
+      "sha256": "297cc4a108455078b89fb259212ce25342cca2f5e17f910aa25864ab80859a8c",
+      "kind": "source_manifest"
+    },
+    {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-sparse-pair-typed-range-2026-12-23/candidate-verification-source-sha256.txt",
+      "sha256": "8251e2d4b6d7c934c99c31f1e3d1c87e83c5975a3ef51e09f29eeda60ea23eb4",
+      "kind": "source_manifest"
+    },
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/small-checkpoint-candidate-command.json",
+      "sha256": "a36570952ba68db782372d76c7a773e6a71bc0c2ad8ae6a78c061ce8438818c2",
+      "kind": "link_command"
+    },
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/small-checkpoint-probe.cpp",
+      "sha256": "68e82bc88b3675bb35aeab45dcd590f97e152825636fc590dad23947061a28a4",
+      "kind": "reproduction_source"
+    },
+    {
+      "path": "/private/var/tmp/glifistore-sparse.8OtT4A/small-checkpoint-campaign.py",
+      "sha256": "c4b11a75185ffce842149900537dae472cc1cc7d8617d99f6f399143c5b7dadf",
+      "kind": "reproduction_source"
+    }
+  ]
+}

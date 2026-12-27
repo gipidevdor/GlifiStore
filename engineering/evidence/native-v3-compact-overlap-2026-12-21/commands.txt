@@ -1,0 +1,37 @@
+# Reconstruct the measured native sources and test fixtures from the
+# published immediate predecessor and candidate-source.patch.gz.
+git worktree add --detach "$PRIOR_SOURCE" 30ca77d2ab483967a78c1526266ab0fe849c64bd
+# In an independent candidate checkout at the same revision:
+gzip -dc "$CAMPAIGN/candidate-source.patch.gz" | git apply --binary
+# Retain the exact dependency identifiers in these reproduction commands.
+# Configure in each checkout with its corresponding path BUILD.
+export CLANG_FORMAT="$PWD/.tools/venv/bin/clang-format"
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake --preset release -G Ninja -B "$BUILD" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$PRIOR_BUILD" --parallel 5 --target glifistore_reference_scale glifistore_reference_workloads glifistore_reference_concurrency glifistore_reference_large
+cmake --build "$CANDIDATE_BUILD" --parallel 5 --target all glifistore_reference_scale
+ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 3
+
+# Quiescent native Release measurements; smoke then the paired system matrix.
+python3 -B engineering/paired_system_campaign.py run --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" --candidate-build "$CANDIDATE_BUILD" --scratch /private/var/tmp --output "$ITERATION/final-smoke-results" --mode smoke
+python3 -B engineering/paired_system_campaign.py verify "$ITERATION/final-smoke-results" --prior-source "$PRIOR_SOURCE"
+python3 -B engineering/paired_system_campaign.py run --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" --candidate-build "$CANDIDATE_BUILD" --scratch /private/var/tmp --output "$ITERATION/paired-results" --mode full --large-mib 1024
+python3 -B engineering/paired_system_campaign.py verify "$ITERATION/paired-results" --prior-source "$PRIOR_SOURCE"
+python3 -B engineering/paired_system_report.py "$ITERATION/paired-results"
+
+# Protected gate admission was separately inconclusive on the current system build.
+python3 -B engineering/qualify_native_performance.py --prior-build "$PRIOR_BUILD" --candidate-build "$CANDIDATE_BUILD" --candidate-revision 30ca77d2ab483967a78c1526266ab0fe849c64bd --output "$ITERATION/protected-results"
+
+# Distinct quality configurations after performance measurement.
+cmake --preset sanitizers -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target all glifistore_reference_scale
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 3
+cmake --preset analyze -G Ninja -B "$ITERATION/analysis" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$ITERATION/analysis" --parallel 4 --target glifistore_static_checks
+cmake --preset tsan -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target glifistore_race_checks
+ctest --test-dir "$CANDIDATE_BUILD" -L concurrency -N
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$CANDIDATE_BUILD" -L concurrency -E 'paged_(ranking|group)_coordinates|paged_execution' --output-on-failure --no-tests=error -j 1
+# Wait for the static-analysis and first race selection to finish before the long coordinate fixtures.
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$CANDIDATE_BUILD" -L concurrency -R 'paged_(ranking|group)_coordinates|paged_execution' --output-on-failure --no-tests=error -j 1

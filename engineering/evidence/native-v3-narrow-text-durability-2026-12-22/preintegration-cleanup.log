@@ -1,0 +1,8 @@
+57768	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-source
+55008	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/prior-source
+129296	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-release
+27780	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/prior-release
+216	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/narrow-pilot
+1020	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/preintegration-results
+204	/Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/preintegration-smoke-results
+Removed the exact superseded native worktrees, builds and raw pilot observations. Diagnostic and verification logs retained.

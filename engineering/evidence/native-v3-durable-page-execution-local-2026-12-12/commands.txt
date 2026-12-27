@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Native macOS arm64, from the GlifiStore checkout.
+set -eu
+export CLANG_FORMAT="$PWD/.tools/venv/bin/clang-format"
+reference_prefix="$(brew --prefix sqlite)"
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DGLIFISTORE_SANITIZERS=OFF -DGLIFISTORE_THREAD_SANITIZER=OFF \
+  -DGLIFISTORE_COVERAGE=OFF -DGLIFISTORE_STATIC_ANALYSIS=OFF -DGLIFISTORE_FUZZING=OFF \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR="$reference_prefix/include" \
+  -DSQLite3_LIBRARY="$reference_prefix/lib/libsqlite3.dylib"
+cmake --build build --parallel 3
+ctest --test-dir build -j 3 --output-on-failure --no-tests=error
+build/glifistore_concurrent_writer_fault_tests
+cmake --build build --target glifistore_reference_scale --parallel 3
+python3 - <<'PY'
+from pathlib import Path
+import runpy
+from tempfile import TemporaryDirectory
+
+probe = runpy.run_path("engineering/evidence/native-v3-storage-gaps-local-2026-12-12/run.py")
+binary = Path("build/glifistore_reference_scale").resolve()
+with TemporaryDirectory() as scratch:
+    for layout in ("delta", "consolidated"):
+        observed = probe["scale"](binary, "current", layout, 1_000_000, 1, Path(scratch))
+        print(layout, observed["committed_rows"], observed["columns"], len(observed["queries"]))
+PY
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze
+cmake -P scripts/check-documentation.cmake
+cmake -P scripts/build-pages.cmake

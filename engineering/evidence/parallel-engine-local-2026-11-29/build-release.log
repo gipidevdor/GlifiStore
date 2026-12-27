@@ -1,0 +1,21 @@
+[0/2] Re-checking globbed directories...
+[1/21] Building CXX object CMakeFiles/glifistore_foundation.dir/src/memory/arena.cpp.o
+[2/21] Building CXX object CMakeFiles/glifistore_foundation.dir/src/types/scalars.cpp.o
+[3/21] Building CXX object CMakeFiles/glifistore_foundation.dir/src/concurrency/parallel_executor.cpp.o
+[4/21] Linking CXX static library libglifistore_foundation.a
+[5/21] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/snapshot_file.cpp.o
+[6/21] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/pager/page_file.cpp.o
+[7/21] Building CXX object CMakeFiles/glifistore_grammar_compiler.dir/tools/grammar_compiler/main.cpp.o
+[8/21] Linking CXX executable glifistore_grammar_compiler
+[9/21] Generating generated/glifistore/sql/generated_grammar.hpp
+[10/21] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/buffer/buffer_pool.cpp.o
+[11/21] Linking CXX static library libglifistore_storage.a
+[12/21] Building CXX object CMakeFiles/glifistore_grammar.dir/src/lexer/lexer.cpp.o
+[13/21] Building CXX object CMakeFiles/glifistore_grammar.dir/src/parser/parser.cpp.o
+[14/21] Linking CXX static library libglifistore_grammar.a
+[15/21] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[16/21] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+[17/21] Building CXX object CMakeFiles/glifistore_parallel_benchmark.dir/benchmarks/parallel_engine.cpp.o
+[18/21] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[19/21] Linking CXX static library libglifistore_engine.a
+[20/21] Linking CXX executable glifistore_parallel_benchmark

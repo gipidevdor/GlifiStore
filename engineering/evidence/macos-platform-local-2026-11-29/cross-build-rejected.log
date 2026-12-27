@@ -1,0 +1,6 @@
+CMake Error at cmake/Platform.cmake:4 (message):
+  GlifiStore currently requires a native build: grammar/audit generators must
+  run on the build host.  Cross-compilation needs a verified host-tool or
+  target-runner contract.
+
+

@@ -1,0 +1,5 @@
+Strict Apple Clang 21 C++23 with fatal ASan/UBSan. Shared dependency archives, selected executor object linked ahead of engine archive.
+Committed executor (expected regression failure):
+wide INSERT checks owned slots before evaluating any VALUES expression
+Selected executor, direct and transaction regression plus all capacity fixtures:
+Wide-column capacity tests passed (10000 columns; unchanged cell/byte budgets)

@@ -1,0 +1,10 @@
+source-base=c1ca723b68ca4cdd66ef6e0628f6855620498768
+configure-preset=release
+generator=Ninja
+cmake-version=4.5.1
+ninja-version=1.13.2
+compiler=Apple clang version 21.0.0 (clang-2100.4.1.1)
+sdk-version=27.2
+comparison-option=-DGLIFISTORE_SQLITE_COMPARISON=ON
+reference-option=-DSQLite3_ROOT=/opt/homebrew/opt/sqlite
+tracked-diff-sha256=6730858ebd37f6672a25e57ebdec6a06b0ba9c21e4963d96c8ddba1499881b0b

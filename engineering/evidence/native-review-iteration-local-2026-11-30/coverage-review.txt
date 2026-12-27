@@ -1,0 +1,21 @@
+Selected per-executable file counts. These sources overlap across reports.
+
+glifistore_column_block_tests src/platform/byte_delta_selection.cpp: 48/50 lines; 15/16 branch outcomes
+glifistore_column_block_tests src/storage/column/bigint_column_block.cpp: 259/261 lines; 165/166 branch outcomes
+
+glifistore_engine_tests src/execution/executor.cpp: 1398/1672 lines; 786/1080 branch outcomes
+
+glifistore_concurrent_writer_tests src/core/database.cpp: 655/787 lines; 257/344 branch outcomes
+glifistore_concurrent_writer_tests include/glifistore/database.hpp: 84/94 lines; 20/22 branch outcomes
+
+glifistore_fault_tests src/storage/snapshot_file.cpp: 609/734 lines; 280/394 branch outcomes
+
+glifistore_v3_fault_tests src/storage/v3/file.cpp: 377/485 lines; 193/279 branch outcomes
+glifistore_v3_fault_tests src/storage/v3/wire.cpp: 230/337 lines; 122/234 branch outcomes
+
+glifistore_metal_bigint_count_tests src/platform/metal_bigint_count.mm: 246/280 lines; 105/132 branch outcomes
+
+WAL admission: both native alias tests reject the contender before writes and admit it after release.
+SQL: grouped TEXT consumes budget, and DELETE covers delta-only and mixed layouts with zero or multiple deletions.
+Prepared count: the exact outputs exercise dense, sparse and bitmap host scans and both GPU tilings.
+These reports cover host source. GPU shader branches, device-error paths and physical persistence remain open.

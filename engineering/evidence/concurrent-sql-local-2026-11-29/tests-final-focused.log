@@ -1,0 +1,53 @@
+Test project /private/tmp/glifistore-concurrent-tests.bksOIN/build
+      Start 27: concurrent_writer_fault
+      Start 22: cpp23_policy_repository
+ 1/19 Test #22: cpp23_policy_repository ............................   Passed    0.93 sec
+      Start 26: concurrent_writer
+ 2/19 Test #26: concurrent_writer ..................................   Passed    3.02 sec
+      Start 37: sql_logic_reference_common_sqlite_expr_slt
+ 3/19 Test #37: sql_logic_reference_common_sqlite_expr_slt .........   Passed    0.04 sec
+      Start 28: sql_logic_runner
+ 4/19 Test #28: sql_logic_runner ...................................   Passed    0.03 sec
+      Start 36: sql_logic_reference_common_glifistore_common_slt
+ 5/19 Test #36: sql_logic_reference_common_glifistore_common_slt ...   Passed    0.05 sec
+      Start 20: assurance_metadata
+ 6/19 Test #20: assurance_metadata .................................   Passed    0.04 sec
+      Start 39: sql_logic_reference_common_sqlite_select_slt
+ 7/19 Test #39: sql_logic_reference_common_sqlite_select_slt .......   Passed    0.03 sec
+      Start 38: sql_logic_reference_common_sqlite_null_slt
+ 8/19 Test #38: sql_logic_reference_common_sqlite_null_slt .........   Passed    0.03 sec
+      Start 40: sql_logic_reference_common_sqlite_select2_slt
+ 9/19 Test #40: sql_logic_reference_common_sqlite_select2_slt ......   Passed    0.03 sec
+      Start 21: cpp23_policy_self_test
+10/19 Test #21: cpp23_policy_self_test .............................   Passed    0.02 sec
+      Start 19: assurance_parser
+11/19 Test #19: assurance_parser ...................................   Passed    0.02 sec
+      Start 30: sql_logic_common_glifistore_common_slt
+12/19 Test #30: sql_logic_common_glifistore_common_slt .............   Passed    0.04 sec
+      Start 31: sql_logic_common_sqlite_expr_slt
+13/19 Test #31: sql_logic_common_sqlite_expr_slt ...................   Passed    0.04 sec
+      Start 35: sql_logic_glifistore_contracts_slt
+14/19 Test #35: sql_logic_glifistore_contracts_slt .................   Passed    0.03 sec
+      Start 33: sql_logic_common_sqlite_select_slt
+15/19 Test #33: sql_logic_common_sqlite_select_slt .................   Passed    0.03 sec
+      Start 32: sql_logic_common_sqlite_null_slt
+16/19 Test #32: sql_logic_common_sqlite_null_slt ...................   Passed    0.03 sec
+      Start 34: sql_logic_common_sqlite_select2_slt
+17/19 Test #34: sql_logic_common_sqlite_select2_slt ................   Passed    0.03 sec
+      Start 29: sql_logic_provenance
+18/19 Test #29: sql_logic_provenance ...............................   Passed    0.03 sec
+19/19 Test #27: concurrent_writer_fault ............................   Passed    8.61 sec
+
+100% tests passed out of 19
+
+Label Time Summary:
+concurrency     =   3.02 sec*proc (1 test)
+differential    =   0.19 sec*proc (5 tests)
+fault           =   8.61 sec*proc (1 test)
+integration     =  11.63 sec*proc (2 tests)
+quick           =   4.48 sec*proc (18 tests)
+sql_logic       =   0.44 sec*proc (13 tests)
+storage         =   8.61 sec*proc (1 test)
+tooling         =   1.08 sec*proc (6 tests)
+
+Total Test time (real) =   8.61 sec

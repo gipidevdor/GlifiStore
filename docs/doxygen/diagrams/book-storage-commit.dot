@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph CommitRecovery {
+  graph [rankdir=TB, bgcolor="#f8fafc", pad=0.2, nodesep=0.3, ranksep=0.4,
+         fontname="Helvetica", fontcolor="#0f172a"];
+  node [shape=box, style="rounded,filled", color="#64748b", fillcolor="#f1f5f9",
+        fontname="Helvetica", fontsize=11, fontcolor="#0f172a", margin="0.13,0.08"];
+  edge [color="#64748b", fontcolor="#334155", fontname="Helvetica", fontsize=9, arrowsize=0.72];
+
+  base [label="Committed generation g", color="#1d4ed8", fillcolor="#dbeafe"];
+  prepare [label="Check dependencies, limits,\nimages, target root and owner"];
+  defer [label="Settle deferred empty-WAL sync\nwhen pending"];
+  arm [label="Arm: write header, frames, footer", fillcolor="#fef3c7", color="#a16207"];
+  sync [label="Synchronize complete WAL", fillcolor="#fef3c7", color="#a16207"];
+  data [label="Install complete main frame images"];
+  a1 [label="Target parity anchor + sync"];
+  a2 [label="Second target anchor + sync\nMirrored mode"];
+  retire [label="Truncate WAL + sync"];
+  publish [label="Acknowledge and publish g + 1", color="#0f766e", fillcolor="#ccfbf1"];
+  retry [label="Definite rejection\nbase retained", fillcolor="#dbeafe", color="#1d4ed8"];
+  poison [label="Indeterminate\npoison and reopen", fillcolor="#fee2e2", color="#b91c1c"];
+  inspect [label="Recovery admits exact bound anchors\nand redo authority"];
+  outcome [label="Recover admitted base or target\nor return checked rejection"];
+
+  base -> prepare -> defer -> arm -> sync -> data -> a1 -> a2 -> retire -> publish;
+  a1 -> retire [label="alternating\nretains base"];
+  prepare -> retry [label="failure"];
+  defer -> retry [label="failure"];
+  arm -> poison [style=dashed, label="armed failure"];
+  sync -> poison [style=dashed];
+  data -> poison [style=dashed];
+  a1 -> poison [style=dashed];
+  a2 -> poison [style=dashed];
+  retire -> poison [style=dashed];
+  poison -> inspect -> outcome;
+  {rank=same; prepare; retry;}
+  {rank=same; data; poison;}
+}

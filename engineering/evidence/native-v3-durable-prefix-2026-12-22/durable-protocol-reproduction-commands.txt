@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+# Run from the exact source checkout and final Release candidate build.
+ROOT="$PWD"
+EVIDENCE="$ROOT/engineering/evidence/native-v3-durable-prefix-2026-12-22"
+BUILD="/private/var/tmp/glifistore-durable-refinement.TDf5kf/candidate-build"
+SCRATCH="/private/var/tmp/glifistore-durable-refinement.TDf5kf"
+# The fault variant is native and its exact static libraries are recorded in the witness JSON.
+# The separate probe observes native transfer/sync events only during the bulk commit.
+/usr/bin/c++ -std=c++23 -O3 -DNDEBUG -arch arm64 -DGLIFISTORE_VFS_FAULT_TESTING=1 \
+  -I"$ROOT/include" -I"$ROOT/src" -I"$ROOT/benchmarks" -I/opt/homebrew/opt/sqlite/include \
+  "$EVIDENCE/durable_probe.cpp" "$BUILD/libglifistore_fault_engine.a" \
+  "$BUILD/libglifistore_grammar.a" "$BUILD/libglifistore_foundation.a" \
+  /opt/homebrew/opt/sqlite/lib/libsqlite3.dylib -framework CoreFoundation \
+  -o "$SCRATCH/fault-durable-final-probe"
+PYTHONDONTWRITEBYTECODE=1 python3 "$EVIDENCE/durable_protocol_witness.py" run \
+  --binary "$SCRATCH/fault-durable-final-probe" --engine "$BUILD/libglifistore_fault_engine.a" \
+  --grammar "$BUILD/libglifistore_grammar.a" --foundation "$BUILD/libglifistore_foundation.a" \
+  --scratch "$SCRATCH" --output "$SCRATCH/durable-protocol-witness.json"
+PYTHONDONTWRITEBYTECODE=1 python3 "$EVIDENCE/durable_protocol_witness.py" verify \
+  "$SCRATCH/durable-protocol-witness.json"

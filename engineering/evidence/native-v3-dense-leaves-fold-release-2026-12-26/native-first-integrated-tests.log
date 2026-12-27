@@ -1,0 +1,33 @@
+Test project /private/var/tmp/glifistore-next-mb3h7tmr/candidate-build
+      Start 130: native_format
+ 1/10 Test #130: native_format ....................   Passed    4.44 sec
+      Start   7: engine
+      Start  19: paged_join_parity
+      Start  29: paged_group_coordinates
+ 2/10 Test  #19: paged_join_parity ................   Passed    0.96 sec
+      Start  31: v3_public_database
+ 3/10 Test  #29: paged_group_coordinates ..........   Passed    1.56 sec
+      Start  37: paged_row_cursor
+ 4/10 Test  #37: paged_row_cursor .................   Passed    0.17 sec
+      Start  46: paged_storage
+ 5/10 Test   #7: engine ...........................   Passed    2.25 sec
+      Start  47: paged_catalog_reader
+ 6/10 Test  #47: paged_catalog_reader .............   Passed    4.67 sec
+      Start  49: paged_catalog_writer
+ 7/10 Test  #46: paged_storage ....................   Passed    6.90 sec
+      Start  68: paged_fault
+ 8/10 Test  #31: v3_public_database ...............   Passed    9.27 sec
+ 9/10 Test  #49: paged_catalog_writer .............   Passed    3.66 sec
+10/10 Test  #68: paged_fault ......................   Passed    9.69 sec
+
+100% tests passed out of 10
+
+Label Time Summary:
+concurrency    =  29.45 sec*proc (8 tests)
+fault          =   9.69 sec*proc (1 test)
+integration    =   9.27 sec*proc (1 test)
+quick          =  33.89 sec*proc (9 tests)
+storage        =  36.89 sec*proc (8 tests)
+tooling        =   4.44 sec*proc (1 test)
+
+Total Test time (real) =  22.78 sec

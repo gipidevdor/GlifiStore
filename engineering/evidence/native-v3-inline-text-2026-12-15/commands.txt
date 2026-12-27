@@ -1,0 +1,60 @@
+Run on native macOS arm64 with a scratch parent on the measured volume.
+Set repo and evidence to this repository and its evidence directory. Create
+two disposable checkouts of 911bf5a97cd1f82f45d8d5760e9c5120e424402c named
+by the absolute paths prior and candidate. Apply the corresponding complete
+source patch to each. Check the source manifests before building.
+
+gzip -dc "$evidence/prior-source.patch.gz" | git -C "$prior" apply
+gzip -dc "$evidence/candidate-source.patch.gz" | git -C "$candidate" apply
+(cd "$prior" && shasum -c "$evidence/prior-source-sha256.txt")
+(cd "$candidate" && shasum -c "$evidence/candidate-source-sha256.txt")
+
+Configure and build the engine from each source separately. Run from each
+checkout with its build tree.
+
+export CLANG_FORMAT="$repo/.tools/venv/bin/clang-format"
+cmake --preset release -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build build --parallel 3 --target glifistore_reference_scale
+
+Use absolute paths to the source repository, the two Release builds and
+the campaign files. Create the scratch parent before running. The output
+directory must not exist.
+
+python3 -B "$evidence/paired-text.py" \
+  --repo "$repo" --prior-build "$prior/build" --candidate-build "$candidate/build" \
+  --scratch "$trials" --output "$measured" --patch "$evidence/text-isolation.patch.gz"
+
+The runner uses the stock adapter and exact TEXT result oracle. It applies
+the checked patch to a private fixture copy and links that same copy
+against each arm. The isolated range verifies 64 input results before
+timing 64 calls. The first-miss cases time one first read after a checked
+seed commit and before any other SQL query. Durable setup can warm the
+operating-system cache. The overflow case plants one final TEXT key with
+a 2,048-byte extension and verifies its key and payload after the timed
+miss. All seeds, exact oracles and compile inputs are equivalent across
+arms. The process peak RSS includes seed work and post-query verification.
+Each trial checks the main file signature and WAL retirement and discards
+its own temporary database.
+
+Run the integrated verification on the candidate after timing. Use the same
+explicit development library when configuring the preset for static analysis.
+
+cmake --build build --parallel 3
+ctest --output-on-failure --timeout 60 --parallel 2 --no-tests=error --test-dir build
+scripts/dev.sh format
+scripts/dev.sh format-check
+scripts/dev.sh verify
+scripts/dev.sh races
+cmake --preset analyze \
+  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+scripts/dev.sh analyze
+cmake -P scripts/check-documentation.cmake
+cmake -P scripts/build-pages.cmake
+
+The pinned performance runner checks the host before resolving source trees.
+Its output on the measured 26C62 host is in protected-admission.log. The
+contract continues to require the original 26B131 host.

@@ -1,0 +1,99 @@
+{
+  "started": "2026-12-19T16:24:12.221812+01:00",
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3\nBuildVersion:\t\t26C62",
+  "cpu": "Apple M4",
+  "shapes": [
+    [
+      "staged",
+      "sparse",
+      3
+    ],
+    [
+      "staged",
+      "sparse",
+      4097
+    ],
+    [
+      "staged",
+      "dense",
+      4097
+    ],
+    [
+      "resident",
+      "sparse",
+      4097
+    ]
+  ],
+  "pairs": 7,
+  "arms": {
+    "prior": {
+      "source": "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/prior-source",
+      "revision": "70a9d31de9a945d93e26648dca1698bfc77766c9",
+      "source_manifest": "83a94da23c0b095b814b5f01aa8ccd7117d346c1910eebd8a35e53f7b977b1b6",
+      "release": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      },
+      "archives": {
+        "libglifistore_engine.a": "08353b31c57639bff6cd0b1ec0e21df07b3ece8fb815af4f00a8fc44d109876f",
+        "libglifistore_storage.a": "53036a75a1047db451ba5453587f88f385471f844f821ecbf8ad826c808f3eb9",
+        "libglifistore_grammar.a": "ec774ce4fb50678d37c9ae2733791316c7ef0a329acf703cdf872e180aefac3b",
+        "libglifistore_foundation.a": "b0520d25977128739ae4b31cbbd36ee2c733311951767d7040df47c9c9d42f0f"
+      },
+      "compile_commands_sha256": "e90919be65e3ed1f55294d4d92c225aa53bca362f1ce91c5236aa05b13231dd3",
+      "binary": {
+        "path": "/private/var/tmp/glifistore-native-20261219-oxndvxa6/native-staged-probes-nnslctjt/prior/staging-preparation",
+        "sha256": "211e5766631c7826f836d85da623b7dd2d8c44afdc98269172daefa9a65d247f",
+        "linkage": "/private/var/tmp/glifistore-native-20261219-oxndvxa6/native-staged-probes-nnslctjt/prior/staging-preparation:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+      }
+    },
+    "candidate": {
+      "source": "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.0yvbhi1x/candidate-source",
+      "revision": "70a9d31de9a945d93e26648dca1698bfc77766c9",
+      "source_manifest": "64e956ca95f3d0c4d838cc637efa74902010a6c7486b332881d5d68f4c832c42",
+      "release": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      },
+      "archives": {
+        "libglifistore_engine.a": "bf9a2c33a65c6f252a3c6d79d82e6e26effff45f20c536f0b469d00c51064a83",
+        "libglifistore_storage.a": "d3e074aa23dc6eed21233ea5a267687163c0cce5c481ff907f3995e5500e23f2",
+        "libglifistore_grammar.a": "03134fdb862a417fa2be532b01f9063d1013b07ed59eb68c4f3a964d128df331",
+        "libglifistore_foundation.a": "160282dab4227800b5a514b498a856ecbdf35b60543df6b3c3ef99b259394032"
+      },
+      "compile_commands_sha256": "37886d0274440870c6baef2e7bbbe53885789ed91b7b83610fbc170e6bbfd736",
+      "binary": {
+        "path": "/private/var/tmp/glifistore-native-20261219-oxndvxa6/native-staged-probes-nnslctjt/candidate/staging-preparation",
+        "sha256": "89b8df9b92d3e817af3a93a9e97d7cde77fb1072a508cef3326657bbc2f2b837",
+        "linkage": "/private/var/tmp/glifistore-native-20261219-oxndvxa6/native-staged-probes-nnslctjt/candidate/staging-preparation:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+      }
+    }
+  },
+  "input_sha256": {
+    "runner": "94c692b78a8512568d2b37004189340dfa7fb795c2eb7697e96602265a8352fd",
+    "probe": "dc8719dedd26229631c23310f94fd3570c722b86afcd970040eb7ad18420cf88",
+    "fixture": "a1ea94984b3b3ac3eef8a99b1c1438479a4fde141331c7a5ce0834c82ed323a8",
+    "scale_oracle": "73e1f24fa333bf34653e4f4888b1f3238ca9d844125fcb20e74fe98504182f51",
+    "adapter": "a7e88d5f10b378ca062b157b8eb2a732c71fa90bfc285c266b7434885b4d727f",
+    "support": "750aa45439ea9f8ea1b60a69a190328881ba7c30f880435b5352586deab7bfa2",
+    "baseline_manifest": "83a94da23c0b095b814b5f01aa8ccd7117d346c1910eebd8a35e53f7b977b1b6"
+  },
+  "independent_fixture_sha256": "212d2e8e3d713da9639911ae12e47cc4e28f89e7e81b79414554dfb3928f6b59",
+  "append_boundary": "sum of one synchronous append per image (independent encoding outside each interval); resident control measures its move into the reserved owner",
+  "prepare_boundary": "owner creation and complete loop including independent encoding, excludes base preparation and post-preparation inode observation",
+  "scratch_boundary": "own process descriptor inventory difference; read-only fstat of sole newly opened unlinked inode immediately after preparation, before durable commit; st_blocks times 512 without a sync",
+  "commit_boundary": "same durable File::commit including WAL retirement as previous staged probe",
+  "scratch_volume": "Filesystem   512-blocks      Used Available Capacity  Mounted on\n/dev/disk3s5  965595304 708929736 202799800    78%    /System/Volumes/Data",
+  "scratch_location": "TMPDIR is the trial-owned directory on the measured volume",
+  "finished": "2026-12-19T16:25:03.457534+01:00"
+}

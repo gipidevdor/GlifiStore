@@ -1,0 +1,50 @@
+--- a/tests/paged_catalog_writer_tests.cpp
++++ b/tests/paged_catalog_writer_tests.cpp
+@@ -2101,8 +2101,15 @@
+ 
+ } // namespace
+ 
+-int main() try {
++int main(int argc, char** argv) try {
+     const glifistore::test::ScratchDirectory scratch;
++    if (argc != 1) {
++        if (argc != 2 || std::string_view{argv[1]} != "--incremental-column-groups") {
++            throw std::runtime_error("unknown paged catalog writer test profile");
++        }
++        incremental_column_groups(scratch.path());
++        return EXIT_SUCCESS;
++    }
+     publish_and_reopen(scratch.path());
+     tail_intent_catalog_root(scratch.path());
+     typed_coordinate_consolidation(scratch.path());
+@@ -2126,7 +2133,6 @@
+     packed_primary_index_order(scratch.path(), false);
+     packed_primary_index_order(scratch.path(), true);
+     checked_consolidation(scratch.path());
+-    incremental_column_groups(scratch.path());
+     checked_parallel_segment();
+     update_through_public_sql(scratch.path());
+     return EXIT_SUCCESS;
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -290,6 +290,9 @@
+         add_test(NAME ${suite} COMMAND glifistore_${suite}_tests)
+         set_tests_properties(${suite} PROPERTIES LABELS "quick;storage")
+     endforeach()
++    add_test(NAME paged_incremental_column_groups
++        COMMAND glifistore_paged_catalog_writer_tests --incremental-column-groups)
++    set_tests_properties(paged_incremental_column_groups PROPERTIES LABELS "quick;storage;concurrency")
+     set_property(TEST paged_epoch paged_rows paged_row_cursor paged_primary_index
+         paged_catalog_reader paged_catalog_writer APPEND PROPERTY LABELS concurrency)
+     if(TEST paged_storage)
+--- a/cmake/QualityChecks.cmake
++++ b/cmake/QualityChecks.cmake
+@@ -152,6 +152,8 @@
+                 "LLVM_PROFILE_FILE=${profile_root}/glifistore_${suite}_tests/%p-%m.profraw")
+         endif()
+     endforeach()
++    set_property(TEST paged_incremental_column_groups APPEND PROPERTY ENVIRONMENT
++        "LLVM_PROFILE_FILE=${profile_root}/glifistore_paged_catalog_writer_tests/%p-%m.profraw")
+     if(TEST macos_sync)
+         set_property(TEST macos_sync APPEND PROPERTY ENVIRONMENT
+             "LLVM_PROFILE_FILE=${profile_root}/glifistore_macos_sync_tests/%p-%m.profraw")

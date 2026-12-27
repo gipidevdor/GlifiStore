@@ -1,0 +1,505 @@
+Preparing worktree (detached HEAD 44b8853)
+Updating files:   4% (263/5484)Updating files:   5% (275/5484)Updating files:   6% (330/5484)Updating files:   7% (384/5484)Updating files:   8% (439/5484)Updating files:   9% (494/5484)Updating files:  10% (549/5484)Updating files:  10% (584/5484)Updating files:  11% (604/5484)Updating files:  12% (659/5484)Updating files:  13% (713/5484)Updating files:  14% (768/5484)Updating files:  15% (823/5484)Updating files:  16% (878/5484)Updating files:  16% (890/5484)Updating files:  17% (933/5484)Updating files:  18% (988/5484)Updating files:  19% (1042/5484)Updating files:  20% (1097/5484)Updating files:  20% (1141/5484)Updating files:  21% (1152/5484)Updating files:  22% (1207/5484)Updating files:  23% (1262/5484)Updating files:  24% (1317/5484)Updating files:  25% (1371/5484)Updating files:  25% (1393/5484)Updating files:  26% (1426/5484)Updating files:  27% (1481/5484)Updating files:  28% (1536/5484)Updating files:  29% (1591/5484)Updating files:  30% (1646/5484)Updating files:  31% (1701/5484)Updating files:  31% (1714/5484)Updating files:  32% (1755/5484)Updating files:  33% (1810/5484)Updating files:  34% (1865/5484)Updating files:  35% (1920/5484)Updating files:  36% (1975/5484)Updating files:  37% (2030/5484)Updating files:  38% (2084/5484)Updating files:  39% (2139/5484)Updating files:  39% (2178/5484)Updating files:  40% (2194/5484)Updating files:  41% (2249/5484)Updating files:  42% (2304/5484)Updating files:  43% (2359/5484)Updating files:  44% (2413/5484)Updating files:  45% (2468/5484)Updating files:  46% (2523/5484)Updating files:  47% (2578/5484)Updating files:  47% (2582/5484)Updating files:  48% (2633/5484)Updating files:  49% (2688/5484)Updating files:  50% (2742/5484)Updating files:  51% (2797/5484)Updating files:  52% (2852/5484)Updating files:  52% (2866/5484)Updating files:  53% (2907/5484)Updating files:  54% (2962/5484)Updating files:  55% (3017/5484)Updating files:  56% (3072/5484)Updating files:  57% (3126/5484)Updating files:  58% (3181/5484)Updating files:  59% (3236/5484)Updating files:  59% (3264/5484)Updating files:  60% (3291/5484)Updating files:  61% (3346/5484)Updating files:  62% (3401/5484)Updating files:  63% (3455/5484)Updating files:  64% (3510/5484)Updating files:  65% (3565/5484)Updating files:  66% (3620/5484)Updating files:  67% (3675/5484)Updating files:  68% (3730/5484)Updating files:  69% (3784/5484)Updating files:  70% (3839/5484)Updating files:  71% (3894/5484)Updating files:  72% (3949/5484)Updating files:  73% (4004/5484)Updating files:  74% (4059/5484)Updating files:  75% (4113/5484)Updating files:  76% (4168/5484)Updating files:  77% (4223/5484)Updating files:  78% (4278/5484)Updating files:  78% (4285/5484)Updating files:  79% (4333/5484)Updating files:  80% (4388/5484)Updating files:  81% (4443/5484)Updating files:  82% (4497/5484)Updating files:  83% (4552/5484)Updating files:  84% (4607/5484)Updating files:  85% (4662/5484)Updating files:  86% (4717/5484)Updating files:  87% (4772/5484)Updating files:  88% (4826/5484)Updating files:  89% (4881/5484)Updating files:  90% (4936/5484)Updating files:  91% (4991/5484)Updating files:  92% (5046/5484)Updating files:  93% (5101/5484)Updating files:  94% (5155/5484)Updating files:  95% (5210/5484)Updating files:  96% (5265/5484)Updating files:  97% (5320/5484)Updating files:  98% (5375/5484)Updating files:  99% (5430/5484)Updating files: 100% (5484/5484)Updating files: 100% (5484/5484), done.
+HEAD is now at 44b8853 Qualify V3 checked rank, catalog census and reclamation
+CMakeLists.txt: OK
+CMakePresets.json: OK
+benchmarks/bigint_count_cpu.cpp: OK
+benchmarks/bigint_count_cpu.hpp: OK
+benchmarks/column_delta_selection.cpp: OK
+benchmarks/commit_cost.cpp: OK
+benchmarks/darwin_scheduling.cpp: OK
+benchmarks/metal_bigint_count_batch.cpp: OK
+benchmarks/metal_bigint_filter.cpp: OK
+benchmarks/metal_bigint_order.cpp: OK
+benchmarks/parallel_engine.cpp: OK
+benchmarks/reference_concurrency.cpp: OK
+benchmarks/reference_large.cpp: OK
+benchmarks/reference_measurement.hpp: OK
+benchmarks/reference_native.hpp: OK
+benchmarks/reference_scale.cpp: OK
+benchmarks/reference_scale_sql.hpp: OK
+benchmarks/reference_workloads.cpp: OK
+benchmarks/select_rss.cpp: OK
+benchmarks/sql_parse.cpp: OK
+benchmarks/sql_quote.cpp: OK
+benchmarks/sqlite_comparison.cpp: OK
+benchmarks/storage_byte_checks.cpp: OK
+cmake/AuditSqlGrammar.cmake: OK
+cmake/CapacityChecks.cmake: OK
+cmake/CheckCliSession.cmake: OK
+cmake/CheckDevelopmentTestEntrypoint.cmake: OK
+cmake/CheckDocumentationPolicy.cmake: OK
+cmake/CheckFormattingGate.cmake: OK
+cmake/CheckGrammarGeneration.cmake: OK
+cmake/CheckInstallSmokeLayout.cmake: OK
+cmake/CheckPlatformAdmission.cmake: OK
+cmake/CheckVerificationCommandRecord.cmake: OK
+cmake/Formatting.cmake: OK
+cmake/FormattingTests.cmake: OK
+cmake/GlifiStoreConfig.cmake.in: OK
+cmake/Platform.cmake: OK
+cmake/QualityChecks.cmake: OK
+cmake/QualityOptions.cmake: OK
+cmake/ReferenceCampaignSmoke.cmake: OK
+cmake/SQLiteComparison.cmake: OK
+cmake/SqlLogicTests.cmake: OK
+cmake/VerifyCpp23.cmake: OK
+cmake/VerifySqlGrammar.cmake: OK
+cmake/VerifySqlLogicCorpus.cmake: OK
+grammar/iso/README.md: OK
+grammar/iso/manifest.json: OK
+grammar/iso/sql-foundation-2023.bnf.xml: OK
+grammar/sql.ebnf: OK
+include/glifistore/concurrency/immutable_publication.hpp: OK
+include/glifistore/concurrency/parallel_executor.hpp: OK
+include/glifistore/concurrency/spsc_queue.hpp: OK
+include/glifistore/core/codec.hpp: OK
+include/glifistore/database.hpp: OK
+include/glifistore/error.hpp: OK
+include/glifistore/memory/arena.hpp: OK
+include/glifistore/scalars.hpp: OK
+include/glifistore/sql/ast.hpp: OK
+include/glifistore/sql/lexer.hpp: OK
+include/glifistore/sql/parser.hpp: OK
+include/glifistore/types.hpp: OK
+include/glifistore/vector.hpp: OK
+src/catalog/catalog_validation.cpp: OK
+src/catalog/catalog_validation.hpp: OK
+src/catalog/paged_catalog_identity.cpp: OK
+src/catalog/paged_catalog_identity.hpp: OK
+src/catalog/paged_catalog_reader.cpp: OK
+src/catalog/paged_catalog_reader.hpp: OK
+src/catalog/paged_catalog_writer.cpp: OK
+src/catalog/paged_catalog_writer.hpp: OK
+src/catalog/paged_primary_read.cpp: OK
+src/catalog/paged_primary_read.hpp: OK
+src/concurrency/parallel_executor.cpp: OK
+src/concurrency/work_ranges.hpp: OK
+src/core/bounded_borrowed_keys.hpp: OK
+src/core/composite_primary_key.hpp: OK
+src/core/consolidation_test_hook.hpp: OK
+src/core/database.cpp: OK
+src/core/deletion_boundaries.hpp: OK
+src/core/delta_rows.hpp: OK
+src/core/dense_bigint_column.hpp: OK
+src/core/group_commit_test_hook.hpp: OK
+src/core/memory_primary_key.cpp: OK
+src/core/memory_primary_key.hpp: OK
+src/core/packed_bigint_storage.hpp: OK
+src/core/paged_transaction.cpp: OK
+src/core/paged_transaction.hpp: OK
+src/core/sql_order_relation.hpp: OK
+src/core/sql_row_ids.hpp: OK
+src/core/state.hpp: OK
+src/core/table_columns.hpp: OK
+src/execution/executor.cpp: OK
+src/execution/fulltext_word.hpp: OK
+src/execution/json_predicate.cpp: OK
+src/execution/json_predicate.hpp: OK
+src/execution/memory_point_update.hpp: OK
+src/execution/named_zone.hpp: OK
+src/execution/ordered_sort_work.hpp: OK
+src/execution/packed_bigint_match.hpp: OK
+src/execution/paged_create.hpp: OK
+src/execution/paged_distinct_links.hpp: OK
+src/execution/paged_dml.hpp: OK
+src/execution/paged_insert.hpp: OK
+src/execution/paged_ordinal_range.hpp: OK
+src/execution/paged_row_offsets.hpp: OK
+src/execution/paged_row_spool.cpp: OK
+src/execution/paged_row_spool.hpp: OK
+src/execution/paged_sql_cells.hpp: OK
+src/execution/paged_table.cpp: OK
+src/execution/paged_table.hpp: OK
+src/execution/paged_update.hpp: OK
+src/execution/predicate_order.hpp: OK
+src/execution/resident_operator_rows.hpp: OK
+src/execution/temporal_arithmetic.hpp: OK
+src/lexer/lexer.cpp: OK
+src/lexer/sql_quote_scan.hpp: OK
+src/lexer/sql_space_scan.hpp: OK
+src/lexer/tokenize.hpp: OK
+src/memory/arena.cpp: OK
+src/parser/parser.cpp: OK
+src/platform/benchmark_child_process.hpp: OK
+src/platform/benchmark_process_metrics.hpp: OK
+src/platform/benchmark_resident_memory.hpp: OK
+src/platform/byte_delta_selection.cpp: OK
+src/platform/cli_signals.hpp: OK
+src/platform/darwin_file.hpp: OK
+src/platform/dispatch_batch.cpp: OK
+src/platform/dispatch_batch.hpp: OK
+src/platform/fulltext_word.cpp: OK
+src/platform/inline_bigint_tags.cpp: OK
+src/platform/io_admission.hpp: OK
+src/platform/metal_bigint_count.hpp: OK
+src/platform/metal_bigint_count.mm: OK
+src/platform/metal_bigint_filter.hpp: OK
+src/platform/metal_bigint_filter.mm: OK
+src/platform/metal_bigint_order.hpp: OK
+src/platform/metal_bigint_order.mm: OK
+src/platform/named_zone.cpp: OK
+src/platform/native_file.hpp: OK
+src/platform/ordered_sort_work.cpp: OK
+src/platform/packed_bigint_match.cpp: OK
+src/platform/packed_bigint_storage.cpp: OK
+src/platform/paged_file_open.cpp: OK
+src/platform/primary_bigint_slots.cpp: OK
+src/platform/private_scratch.hpp: OK
+src/platform/relative_row_slots.cpp: OK
+src/platform/sql_quote_scan.cpp: OK
+src/platform/sql_space_scan.cpp: OK
+src/platform/storage_crc32c.cpp: OK
+src/platform/target.hpp: OK
+src/storage/column/bigint_column_block.cpp: OK
+src/storage/column/bigint_column_block.hpp: OK
+src/storage/column/byte_delta_selection.hpp: OK
+src/storage/crc32c.hpp: OK
+src/storage/paged/allocation.cpp: OK
+src/storage/paged/allocation.hpp: OK
+src/storage/paged/bigint_column_page.cpp: OK
+src/storage/paged/bigint_column_page.hpp: OK
+src/storage/paged/catalog_tree.cpp: OK
+src/storage/paged/catalog_tree.hpp: OK
+src/storage/paged/column_segment.cpp: OK
+src/storage/paged/column_segment.hpp: OK
+src/storage/paged/epochs.cpp: OK
+src/storage/paged/epochs.hpp: OK
+src/storage/paged/file.cpp: OK
+src/storage/paged/file.hpp: OK
+src/storage/paged/inline_bigint_tags.hpp: OK
+src/storage/paged/overflow.cpp: OK
+src/storage/paged/overflow.hpp: OK
+src/storage/paged/primary_bigint_slots.hpp: OK
+src/storage/paged/primary_index.cpp: OK
+src/storage/paged/primary_index.hpp: OK
+src/storage/paged/primary_insert.cpp: OK
+src/storage/paged/primary_insert.hpp: OK
+src/storage/paged/reachability.cpp: OK
+src/storage/paged/reachability.hpp: OK
+src/storage/paged/reclamation_census.cpp: OK
+src/storage/paged/reclamation_census.hpp: OK
+src/storage/paged/relative_row_slots.hpp: OK
+src/storage/paged/replay.cpp: OK
+src/storage/paged/replay.hpp: OK
+src/storage/paged/row_append.cpp: OK
+src/storage/paged/row_append.hpp: OK
+src/storage/paged/row_cursor.cpp: OK
+src/storage/paged/row_cursor.hpp: OK
+src/storage/paged/row_update.cpp: OK
+src/storage/paged/row_update.hpp: OK
+src/storage/paged/row_values.cpp: OK
+src/storage/paged/row_values.hpp: OK
+src/storage/paged/rows.cpp: OK
+src/storage/paged/rows.hpp: OK
+src/storage/paged/schema.cpp: OK
+src/storage/paged/schema.hpp: OK
+src/storage/paged/segment_coordinate.hpp: OK
+src/storage/paged/table_descriptor.cpp: OK
+src/storage/paged/table_descriptor.hpp: OK
+src/storage/paged/wire.cpp: OK
+src/storage/paged/wire.hpp: OK
+src/storage/paged/wire_fields.hpp: OK
+src/storage/scalar_codec.hpp: OK
+src/storage/wal_frame_inspection.hpp: OK
+src/types/composite_key_members.hpp: OK
+src/types/scalars.cpp: OK
+src/types/temporal_precision.hpp: OK
+src/vfs/fault_hook.hpp: OK
+src/vfs/native_file.hpp: OK
+.clang-format: OK
+.clang-format-version: OK
+.clang-tidy: OK
+CMakeLists.txt: OK
+CMakePresets.json: OK
+benchmarks/bigint_count_cpu.cpp: OK
+benchmarks/bigint_count_cpu.hpp: OK
+benchmarks/column_delta_selection.cpp: OK
+benchmarks/commit_cost.cpp: OK
+benchmarks/darwin_scheduling.cpp: OK
+benchmarks/metal_bigint_count_batch.cpp: OK
+benchmarks/metal_bigint_filter.cpp: OK
+benchmarks/metal_bigint_order.cpp: OK
+benchmarks/parallel_engine.cpp: OK
+benchmarks/reference_concurrency.cpp: OK
+benchmarks/reference_large.cpp: OK
+benchmarks/reference_measurement.hpp: OK
+benchmarks/reference_native.hpp: OK
+benchmarks/reference_scale.cpp: OK
+benchmarks/reference_scale_sql.hpp: OK
+benchmarks/reference_workloads.cpp: OK
+benchmarks/select_rss.cpp: OK
+benchmarks/sql_parse.cpp: OK
+benchmarks/sql_quote.cpp: OK
+benchmarks/sqlite_comparison.cpp: OK
+benchmarks/storage_byte_checks.cpp: OK
+cli/main.cpp: OK
+cmake/AuditSqlGrammar.cmake: OK
+cmake/CapacityChecks.cmake: OK
+cmake/CheckCliSession.cmake: OK
+cmake/CheckDevelopmentTestEntrypoint.cmake: OK
+cmake/CheckDocumentationPolicy.cmake: OK
+cmake/CheckFormattingGate.cmake: OK
+cmake/CheckGrammarGeneration.cmake: OK
+cmake/CheckInstallSmokeLayout.cmake: OK
+cmake/CheckPlatformAdmission.cmake: OK
+cmake/CheckVerificationCommandRecord.cmake: OK
+cmake/Formatting.cmake: OK
+cmake/FormattingTests.cmake: OK
+cmake/GlifiStoreConfig.cmake.in: OK
+cmake/Platform.cmake: OK
+cmake/QualityChecks.cmake: OK
+cmake/QualityOptions.cmake: OK
+cmake/ReferenceCampaignSmoke.cmake: OK
+cmake/SQLiteComparison.cmake: OK
+cmake/SqlLogicTests.cmake: OK
+cmake/VerifyCpp23.cmake: OK
+cmake/VerifySqlGrammar.cmake: OK
+cmake/VerifySqlLogicCorpus.cmake: OK
+examples/quickstart/CMakeLists.txt: OK
+examples/quickstart/README.md: OK
+examples/quickstart/main.cpp: OK
+fuzzing/corpus/sql_frontend/insert.sql: OK
+fuzzing/corpus/sql_frontend/relational.sql: OK
+fuzzing/corpus/sql_frontend/schema.sql: OK
+fuzzing/corpus/sql_frontend/select.sql: OK
+fuzzing/corpus/sql_frontend/update.sql: OK
+fuzzing/paged_file.cpp: OK
+fuzzing/sql_frontend.cpp: OK
+grammar/iso/README.md: OK
+grammar/iso/manifest.json: OK
+grammar/iso/sql-foundation-2023.bnf.xml: OK
+grammar/sql.ebnf: OK
+include/glifistore/concurrency/immutable_publication.hpp: OK
+include/glifistore/concurrency/parallel_executor.hpp: OK
+include/glifistore/concurrency/spsc_queue.hpp: OK
+include/glifistore/core/codec.hpp: OK
+include/glifistore/database.hpp: OK
+include/glifistore/error.hpp: OK
+include/glifistore/memory/arena.hpp: OK
+include/glifistore/scalars.hpp: OK
+include/glifistore/sql/ast.hpp: OK
+include/glifistore/sql/lexer.hpp: OK
+include/glifistore/sql/parser.hpp: OK
+include/glifistore/types.hpp: OK
+include/glifistore/vector.hpp: OK
+scripts/build-pages.cmake: OK
+scripts/check-documentation.cmake: OK
+scripts/check-workflows.cmake: OK
+scripts/coverage.cmake: OK
+scripts/dev.sh: OK
+scripts/format.cmake: OK
+scripts/generate-pages.cmake: OK
+scripts/verify-install.cmake: OK
+scripts/verify.cmake: OK
+src/catalog/catalog_validation.cpp: OK
+src/catalog/catalog_validation.hpp: OK
+src/catalog/paged_catalog_identity.cpp: OK
+src/catalog/paged_catalog_identity.hpp: OK
+src/catalog/paged_catalog_reader.cpp: OK
+src/catalog/paged_catalog_reader.hpp: OK
+src/catalog/paged_catalog_writer.cpp: OK
+src/catalog/paged_catalog_writer.hpp: OK
+src/catalog/paged_primary_read.cpp: OK
+src/catalog/paged_primary_read.hpp: OK
+src/concurrency/parallel_executor.cpp: OK
+src/concurrency/work_ranges.hpp: OK
+src/core/bounded_borrowed_keys.hpp: OK
+src/core/composite_primary_key.hpp: OK
+src/core/consolidation_test_hook.hpp: OK
+src/core/database.cpp: OK
+src/core/deletion_boundaries.hpp: OK
+src/core/delta_rows.hpp: OK
+src/core/dense_bigint_column.hpp: OK
+src/core/group_commit_test_hook.hpp: OK
+src/core/memory_primary_key.cpp: OK
+src/core/memory_primary_key.hpp: OK
+src/core/packed_bigint_storage.hpp: OK
+src/core/paged_transaction.cpp: OK
+src/core/paged_transaction.hpp: OK
+src/core/sql_order_relation.hpp: OK
+src/core/sql_row_ids.hpp: OK
+src/core/state.hpp: OK
+src/core/table_columns.hpp: OK
+src/execution/executor.cpp: OK
+src/execution/fulltext_word.hpp: OK
+src/execution/json_predicate.cpp: OK
+src/execution/json_predicate.hpp: OK
+src/execution/memory_point_update.hpp: OK
+src/execution/named_zone.hpp: OK
+src/execution/ordered_sort_work.hpp: OK
+src/execution/packed_bigint_match.hpp: OK
+src/execution/paged_create.hpp: OK
+src/execution/paged_distinct_links.hpp: OK
+src/execution/paged_dml.hpp: OK
+src/execution/paged_insert.hpp: OK
+src/execution/paged_ordinal_range.hpp: OK
+src/execution/paged_row_offsets.hpp: OK
+src/execution/paged_row_spool.cpp: OK
+src/execution/paged_row_spool.hpp: OK
+src/execution/paged_sql_cells.hpp: OK
+src/execution/paged_table.cpp: OK
+src/execution/paged_table.hpp: OK
+src/execution/paged_update.hpp: OK
+src/execution/predicate_order.hpp: OK
+src/execution/resident_operator_rows.hpp: OK
+src/execution/temporal_arithmetic.hpp: OK
+src/lexer/lexer.cpp: OK
+src/lexer/sql_quote_scan.hpp: OK
+src/lexer/sql_space_scan.hpp: OK
+src/lexer/tokenize.hpp: OK
+src/memory/arena.cpp: OK
+src/parser/parser.cpp: OK
+src/platform/benchmark_child_process.hpp: OK
+src/platform/benchmark_process_metrics.hpp: OK
+src/platform/benchmark_resident_memory.hpp: OK
+src/platform/byte_delta_selection.cpp: OK
+src/platform/cli_signals.hpp: OK
+src/platform/darwin_file.hpp: OK
+src/platform/dispatch_batch.cpp: OK
+src/platform/dispatch_batch.hpp: OK
+src/platform/fulltext_word.cpp: OK
+src/platform/inline_bigint_tags.cpp: OK
+src/platform/io_admission.hpp: OK
+src/platform/metal_bigint_count.hpp: OK
+src/platform/metal_bigint_count.mm: OK
+src/platform/metal_bigint_filter.hpp: OK
+src/platform/metal_bigint_filter.mm: OK
+src/platform/metal_bigint_order.hpp: OK
+src/platform/metal_bigint_order.mm: OK
+src/platform/named_zone.cpp: OK
+src/platform/native_file.hpp: OK
+src/platform/ordered_sort_work.cpp: OK
+src/platform/packed_bigint_match.cpp: OK
+src/platform/packed_bigint_storage.cpp: OK
+src/platform/paged_file_open.cpp: OK
+src/platform/primary_bigint_slots.cpp: OK
+src/platform/private_scratch.hpp: OK
+src/platform/relative_row_slots.cpp: OK
+src/platform/sql_quote_scan.cpp: OK
+src/platform/sql_space_scan.cpp: OK
+src/platform/storage_crc32c.cpp: OK
+src/platform/target.hpp: OK
+src/storage/column/bigint_column_block.cpp: OK
+src/storage/column/bigint_column_block.hpp: OK
+src/storage/column/byte_delta_selection.hpp: OK
+src/storage/crc32c.hpp: OK
+src/storage/paged/allocation.cpp: OK
+src/storage/paged/allocation.hpp: OK
+src/storage/paged/bigint_column_page.cpp: OK
+src/storage/paged/bigint_column_page.hpp: OK
+src/storage/paged/catalog_tree.cpp: OK
+src/storage/paged/catalog_tree.hpp: OK
+src/storage/paged/column_segment.cpp: OK
+src/storage/paged/column_segment.hpp: OK
+src/storage/paged/epochs.cpp: OK
+src/storage/paged/epochs.hpp: OK
+src/storage/paged/file.cpp: OK
+src/storage/paged/file.hpp: OK
+src/storage/paged/inline_bigint_tags.hpp: OK
+src/storage/paged/overflow.cpp: OK
+src/storage/paged/overflow.hpp: OK
+src/storage/paged/primary_bigint_slots.hpp: OK
+src/storage/paged/primary_index.cpp: OK
+src/storage/paged/primary_index.hpp: OK
+src/storage/paged/primary_insert.cpp: OK
+src/storage/paged/primary_insert.hpp: OK
+src/storage/paged/reachability.cpp: OK
+src/storage/paged/reachability.hpp: OK
+src/storage/paged/reclamation_census.cpp: OK
+src/storage/paged/reclamation_census.hpp: OK
+src/storage/paged/relative_row_slots.hpp: OK
+src/storage/paged/replay.cpp: OK
+src/storage/paged/replay.hpp: OK
+src/storage/paged/row_append.cpp: OK
+src/storage/paged/row_append.hpp: OK
+src/storage/paged/row_cursor.cpp: OK
+src/storage/paged/row_cursor.hpp: OK
+src/storage/paged/row_update.cpp: OK
+src/storage/paged/row_update.hpp: OK
+src/storage/paged/row_values.cpp: OK
+src/storage/paged/row_values.hpp: OK
+src/storage/paged/rows.cpp: OK
+src/storage/paged/rows.hpp: OK
+src/storage/paged/schema.cpp: OK
+src/storage/paged/schema.hpp: OK
+src/storage/paged/segment_coordinate.hpp: OK
+src/storage/paged/table_descriptor.cpp: OK
+src/storage/paged/table_descriptor.hpp: OK
+src/storage/paged/wire.cpp: OK
+src/storage/paged/wire.hpp: OK
+src/storage/paged/wire_fields.hpp: OK
+src/storage/scalar_codec.hpp: OK
+src/storage/wal_frame_inspection.hpp: OK
+src/types/composite_key_members.hpp: OK
+src/types/scalars.cpp: OK
+src/types/temporal_precision.hpp: OK
+src/vfs/fault_hook.hpp: OK
+src/vfs/native_file.hpp: OK
+tests/allocation_failure.hpp: OK
+tests/benchmark_process_metrics_tests.cpp: OK
+tests/capacity_tests.cpp: OK
+tests/catalog_tests.cpp: OK
+tests/column_block_tests.cpp: OK
+tests/concurrency_tests.cpp: OK
+tests/concurrent_writer_fault_tests.cpp: OK
+tests/concurrent_writer_tests.cpp: OK
+tests/engine_tests.cpp: OK
+tests/foundation_tests.cpp: OK
+tests/macos_sync_tests.cpp: OK
+tests/metal_bigint_count_tests.cpp: OK
+tests/metal_bigint_filter_tests.cpp: OK
+tests/metal_bigint_order_tests.cpp: OK
+tests/paged_allocation_tests.cpp: OK
+tests/paged_catalog_identity_tests.cpp: OK
+tests/paged_catalog_reader_tests.cpp: OK
+tests/paged_catalog_tree_tests.cpp: OK
+tests/paged_catalog_writer_tests.cpp: OK
+tests/paged_catalog_writer_values_tests.cpp: OK
+tests/paged_epoch_tests.cpp: OK
+tests/paged_overflow_tests.cpp: OK
+tests/paged_primary_index_tests.cpp: OK
+tests/paged_protocol_model_tests.cpp: OK
+tests/paged_row_cursor_tests.cpp: OK
+tests/paged_row_update_tests.cpp: OK
+tests/paged_row_values_tests.cpp: OK
+tests/paged_rows_tests.cpp: OK
+tests/paged_schema_tests.cpp: OK
+tests/paged_storage_tests.cpp: OK
+tests/paged_table_descriptor_tests.cpp: OK
+tests/paged_wire_tests.cpp: OK
+tests/parallel_tests.cpp: OK
+tests/property_tests.cpp: OK
+tests/publication_tests.cpp: OK
+tests/relational_integration_tests.cpp: OK
+tests/scalar_tests.cpp: OK
+tests/scratch_directory.hpp: OK
+tests/sql_logic/README.md: OK
+tests/sql_logic/common/advanced-relations.slt: OK
+tests/sql_logic/common/conditional-relations.slt: OK
+tests/sql_logic/common/glifistore-common.slt: OK
+tests/sql_logic/common/mutation-predicates.slt: OK
+tests/sql_logic/common/relational-joins.slt: OK
+tests/sql_logic/common/select-expressions.slt: OK
+tests/sql_logic/common/sqlite-expr.slt: OK
+tests/sql_logic/common/sqlite-null.slt: OK
+tests/sql_logic/common/sqlite-select.slt: OK
+tests/sql_logic/common/sqlite-select2.slt: OK
+tests/sql_logic/glifistore/contracts.slt: OK
+tests/sql_logic/glifistore/exact-scalars-windows.slt: OK
+tests/sql_logic/glifistore/relational-join-errors.slt: OK
+tests/sql_logic/manifest.json: OK
+tests/sql_logic/upstream/sqlite/expr.test: OK
+tests/sql_logic/upstream/sqlite/null.test: OK
+tests/sql_logic/upstream/sqlite/select1.test: OK
+tests/sql_logic/upstream/sqlite/select2.test: OK
+tests/sql_metamorphic_tests.cpp: OK
+tests/sql_tests.cpp: OK
+tests/v3_public_database_tests.cpp: OK
+tests/vfs_tests.cpp: OK
+tools/assurance/main.cpp: OK
+tools/cpp23_policy/main.cpp: OK
+tools/grammar_compiler/main.cpp: OK
+tools/sql_grammar_audit/main.cpp: OK
+tools/sqllogictest/main.cpp: OK
+tools/staged_output.hpp: OK

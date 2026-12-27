@@ -1,0 +1,4 @@
+[1/3] Building CXX object CMakeFiles/glifistore_cpp23_policy.dir/tools/cpp23_policy/main.cpp.o
+[2/3] Linking CXX executable glifistore_cpp23_policy
+[3/3] cd /Users/gpicchiarelli/Documents/GlifiStore/build && /Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_cpp23_policy /Users/gpicchiarelli/Documents/GlifiStore
+C++23 scoped policy passed: 35 owned source files

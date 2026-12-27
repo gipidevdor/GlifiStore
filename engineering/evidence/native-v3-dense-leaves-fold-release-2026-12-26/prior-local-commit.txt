@@ -1,0 +1,6 @@
+tree a7d1e9a7e88a89f6bf8938cb8dcdf6939fd35823
+parent 189874f1e7c71f7783b82c4f9c540b000d3f7851
+author Giacomo Picchiarelli <1062111+gipidevdor@users.noreply.github.com> 1798010061 +0100
+committer Giacomo Picchiarelli <1062111+gipidevdor@users.noreply.github.com> 1798010061 +0100
+
+Local verification baseline for qualified V3 adaptive groups, census and JOIN

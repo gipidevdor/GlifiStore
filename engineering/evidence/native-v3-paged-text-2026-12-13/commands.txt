@@ -1,0 +1,40 @@
+Implementation: 782c82c51a7a1fa183631d524bb75c9134fb507e
+Immediate V3 baseline: 8ba430eb2cc390a59dcc2bc2d8d46da7bcf9beae
+
+export CLANG_FORMAT="$PWD/.tools/venv/bin/clang-format"
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON +  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON +  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include +  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build build --parallel 6
+ctest --test-dir build --output-on-failure --no-tests=error -j 3
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze
+cmake -P scripts/check-documentation.cmake
+cmake -P scripts/build-pages.cmake
+
+Run the Release capacity driver for both layouts with distinct scratch
+prefixes. The retained log records oracles and process RSS.
+
+cmake --build build --target glifistore_reference_scale
+capacity_dir=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-capacity.XXXXXXXX")
+build/glifistore_reference_scale delta durable single 1000000 30 "$capacity_dir/delta" --capacity
+build/glifistore_reference_scale consolidated durable single 1000000 30 "$capacity_dir/consolidated" --capacity
+
+For the focused diagnostic, configure each Git revision's clean checkout
+with the Release flags above and preserve the engine archives until its
+probes are linked. The original probes are under
+engineering/evidence/native-text-primary-local-2026-12-06. For the TEXT
+hit probe, copy reads/text-reads.cpp beside the original, then add
+`if (test.name != "point_hit") { continue; }` before observe_reads in
+native_reads. Keep the fixture, exact oracle, and 1,024 warm repetitions.
+Link both sources with this adapter at each revision:
+
+python3 -B engineering/evidence/native-reference-complete-local-2026-12-01/build-adapter.py +  "$release_build" "$probe_source" "$probe_binary"
+
+Run the writes file fixture for single and compound keys at 100,000 rows,
+seven pairs each, and for a single key at 256 rows, five pairs. Run the
+hit file probe with a single key at 100,000 rows, three pairs. Alternate
+arm order and use a disposable fixture for each process. For writes use
+write_observation from run-campaign.py. For hits use invoke from that
+driver and require all_cells_exact and a positive median for point_hit.

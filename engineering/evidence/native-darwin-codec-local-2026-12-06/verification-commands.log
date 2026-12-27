@@ -1,0 +1,38 @@
+Build the immutable parent in a detached worktree. Save its four
+libglifistore archives before switching the worktree to the frozen candidate.
+Set SOURCE, WORK, CLANG_FORMAT and REFERENCE_PREFIX to the recorded paths.
+All test profiles use separate owned GLIFISTORE_TEST_DIRECTORY values.
+
+export CLANG_FORMAT
+cmake -S "$SOURCE" -B "$WORK/release" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+    -DCMAKE_PREFIX_PATH="$REFERENCE_PREFIX"
+cmake --build "$WORK/release" --target glifistore_engine --parallel 5
+cmake --build "$WORK/release" --parallel 5
+ctest --test-dir "$WORK/release" --parallel 3 --output-on-failure --timeout 120 --no-tests=error
+
+cmake -S "$SOURCE" -B "$WORK/asan" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+    -DGLIFISTORE_SANITIZERS=ON \
+    -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+    -DCMAKE_PREFIX_PATH="$REFERENCE_PREFIX"
+cmake --build "$WORK/asan" --parallel 3
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+    ctest --test-dir "$WORK/asan" --parallel 3 --output-on-failure --timeout 120 --no-tests=error
+
+cmake -S "$SOURCE" -B "$WORK/races" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+    -DGLIFISTORE_THREAD_SANITIZER=ON
+cmake --build "$WORK/races" --target glifistore_race_checks glifistore_concurrent_writer_fault_tests --parallel 2
+TSAN_OPTIONS=halt_on_error=1 \
+    ctest --test-dir "$WORK/races" --parallel 1 -L '^concurrency$' --output-on-failure --timeout 120 --no-tests=error
+TSAN_OPTIONS=halt_on_error=1 \
+    ctest --test-dir "$WORK/races" --parallel 1 -R '^concurrent_writer_fault$' --output-on-failure --timeout 120 --no-tests=error
+
+cd "$SOURCE"
+export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
+export CXX=/usr/bin/clang++
+cmake --preset analyze -G Ninja
+cmake --build --preset analyze --parallel 5
+scripts/dev.sh analyze
+cmake -DBUILD_DIR="$WORK/release" -P scripts/verify-install.cmake
+scripts/dev.sh format-check
+cmake -P scripts/check-documentation.cmake

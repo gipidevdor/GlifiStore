@@ -1,0 +1,14 @@
+Test project /tmp/glifistore-optimize.BPwraJ2R/build
+    Start 48: native_format
+1/2 Test #48: native_format ....................   Passed    0.88 sec
+    Start  6: buffer_index
+2/2 Test  #6: buffer_index .....................   Passed    5.95 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+quick      =   6.83 sec*proc (2 tests)
+storage    =   5.95 sec*proc (1 test)
+tooling    =   0.88 sec*proc (1 test)
+
+Total Test time (real) =   6.84 sec

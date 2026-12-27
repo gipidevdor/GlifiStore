@@ -1,0 +1,5 @@
+-- Collecting fresh profiles from 48 native tests (two jobs, 60 seconds per test)
+-- Coverage retained 32 separate executable reports in <scratch>/build/verification/coverage
+-- No global percentage, summed metrics, acceptance threshold or MC/DC claim is established
+99:100% tests passed out of 48
+113:Total Test time (real) =  33.16 sec

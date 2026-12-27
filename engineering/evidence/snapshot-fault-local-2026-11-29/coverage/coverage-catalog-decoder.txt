@@ -1,0 +1,656 @@
+    1|       |#include "core/state.hpp"
+    2|       |
+    3|       |#include <array>
+    4|       |#include <bit>
+    5|       |#include <cmath>
+    6|       |#include <cstddef>
+    7|       |#include <cstdint>
+    8|       |#include <cstring>
+    9|       |#include <limits>
+   10|       |#include <memory>
+   11|       |#include <optional>
+   12|       |#include <set>
+   13|       |#include <span>
+   14|       |#include <string>
+   15|       |#include <string_view>
+   16|       |#include <unordered_set>
+   17|       |#include <utility>
+   18|       |#include <variant>
+   19|       |#include <vector>
+   20|       |
+   21|       |namespace glifistore::detail {
+   22|       |namespace {
+   23|       |constexpr std::array<std::byte, 8> kMagic = {std::byte{'G'}, std::byte{'S'}, std::byte{'C'}, std::byte{'A'},
+   24|       |                                             std::byte{'T'}, std::byte{'0'}, std::byte{'0'}, std::byte{'1'}};
+   25|       |
+   26|       |struct CodecFailure {
+   27|       |    Error error;
+   28|       |};
+   29|       |
+   30|    200|[[noreturn]] void fail(std::string message, ErrorCode code = ErrorCode::corruption) {
+   31|    200|    throw CodecFailure{Error{code, std::move(message)}};
+   32|    200|}
+   33|       |
+   34|       |class Writer {
+   35|       |  public:
+   36|    415|    void integer(std::uint64_t value, std::size_t width) {
+   37|    415|        reserve(width);
+   38|  1.77k|        for (std::size_t index = 0; index < width; ++index) {
+  ------------------
+  |  Branch (38:37): [True: 1.35k, False: 415]
+  ------------------
+   39|  1.35k|            output_.push_back(static_cast<std::byte>((value >> (index * 8)) & 0xff));
+   40|  1.35k|        }
+   41|    415|    }
+   42|       |
+   43|     81|    void bytes(std::span<const std::byte> value) {
+   44|     81|        reserve(value.size());
+   45|     81|        output_.insert(output_.end(), value.begin(), value.end());
+   46|     81|    }
+   47|       |
+   48|     69|    void text(std::string_view value) {
+   49|     69|        if (value.size() > kMaxTextBytes) {
+  ------------------
+  |  Branch (49:13): [True: 0, False: 69]
+  ------------------
+   50|      0|            fail("catalog text exceeds 1 MiB limit", ErrorCode::limit);
+   51|      0|        }
+   52|     69|        integer(value.size(), 4);
+   53|     69|        bytes(std::as_bytes(std::span(value)));
+   54|     69|    }
+   55|       |
+   56|     87|    void value(const Value& value) {
+   57|     87|        integer(value.index(), 1);
+   58|     87|        if (const auto* integer_value = std::get_if<std::int64_t>(&value)) {
+  ------------------
+  |  Branch (58:25): [True: 25, False: 62]
+  ------------------
+   59|     25|            integer(std::bit_cast<std::uint64_t>(*integer_value), 8);
+   60|     62|        } else if (const auto* real = std::get_if<double>(&value)) {
+  ------------------
+  |  Branch (60:32): [True: 19, False: 43]
+  ------------------
+   61|     19|            integer(std::bit_cast<std::uint64_t>(*real), 8);
+   62|     43|        } else if (const auto* string = std::get_if<std::string>(&value)) {
+  ------------------
+  |  Branch (62:32): [True: 15, False: 28]
+  ------------------
+   63|     15|            text(*string);
+   64|     28|        } else if (const auto* boolean = std::get_if<bool>(&value)) {
+  ------------------
+  |  Branch (64:32): [True: 19, False: 9]
+  ------------------
+   65|     19|            integer(*boolean ? 1 : 0, 1);
+  ------------------
+  |  Branch (65:21): [True: 11, False: 8]
+  ------------------
+   66|     19|        }
+   67|     87|    }
+   68|       |
+   69|      6|    std::vector<std::byte> take() {
+   70|      6|        return std::move(output_);
+   71|      6|    }
+   72|       |
+   73|       |  private:
+   74|    496|    void reserve(std::size_t bytes) {
+   75|    496|        if (bytes > kMaxSnapshotBytes - output_.size()) {
+  ------------------
+  |  Branch (75:13): [True: 0, False: 496]
+  ------------------
+   76|      0|            fail("catalog snapshot exceeds 64 MiB limit", ErrorCode::limit);
+   77|      0|        }
+   78|    496|    }
+   79|       |
+   80|       |    std::vector<std::byte> output_;
+   81|       |};
+   82|       |
+   83|       |class Reader {
+   84|       |  public:
+   85|    196|    explicit Reader(std::span<const std::byte> input) : input_(input) {}
+   86|       |
+   87|  5.62k|    std::uint64_t integer(std::size_t width) {
+   88|  5.62k|        require(width);
+   89|  5.62k|        std::uint64_t value = 0;
+   90|  19.8k|        for (std::size_t index = 0; index < width; ++index) {
+  ------------------
+  |  Branch (90:37): [True: 14.2k, False: 5.62k]
+  ------------------
+   91|  14.2k|            value |= static_cast<std::uint64_t>(std::to_integer<std::uint8_t>(input_[cursor_++]))
+   92|  14.2k|                     << (index * 8);
+   93|  14.2k|        }
+   94|  5.62k|        return value;
+   95|  5.62k|    }
+   96|       |
+   97|    816|    std::string text(bool name = false) {
+   98|    816|        const auto length = integer(4);
+   99|    816|        if (length > kMaxTextBytes || (name && length == 0)) {
+  ------------------
+  |  Branch (99:13): [True: 22, False: 794]
+  |  Branch (99:40): [True: 714, False: 80]
+  |  Branch (99:48): [True: 0, False: 714]
+  ------------------
+  100|      0|            fail("invalid catalog text length");
+  101|      0|        }
+  102|    816|        const auto count = static_cast<std::size_t>(length);
+  103|    816|        require(count);
+  104|    816|        const auto encoded = input_.subspan(cursor_, count);
+  105|    816|        cursor_ += count;
+  106|    816|        std::string value;
+  107|    816|        value.resize_and_overwrite(count, [encoded](char* destination, std::size_t size) noexcept {
+  108|    765|            if (size != 0) {
+  ------------------
+  |  Branch (108:17): [True: 764, False: 1]
+  ------------------
+  109|    764|                std::memcpy(destination, encoded.data(), size);
+  110|    764|            }
+  111|    765|            return size;
+  112|    765|        });
+  113|    816|        return value;
+  114|    816|    }
+  115|       |
+  116|    508|    Value value() {
+  117|    508|        switch (integer(1)) {
+  118|     61|        case 0:
+  ------------------
+  |  Branch (118:9): [True: 61, False: 447]
+  ------------------
+  119|     61|            return std::monostate{};
+  120|    140|        case 1:
+  ------------------
+  |  Branch (120:9): [True: 140, False: 368]
+  ------------------
+  121|    140|            return std::bit_cast<std::int64_t>(integer(8));
+  122|    127|        case 2:
+  ------------------
+  |  Branch (122:9): [True: 127, False: 381]
+  ------------------
+  123|    127|            return std::bit_cast<double>(integer(8));
+  124|     82|        case 3:
+  ------------------
+  |  Branch (124:9): [True: 82, False: 426]
+  ------------------
+  125|     82|            return text();
+  126|     93|        case 4: {
+  ------------------
+  |  Branch (126:9): [True: 93, False: 415]
+  ------------------
+  127|     93|            const auto boolean = integer(1);
+  128|     93|            if (boolean > 1) {
+  ------------------
+  |  Branch (128:17): [True: 1, False: 92]
+  ------------------
+  129|      1|                fail("invalid persisted BOOLEAN");
+  130|      1|            }
+  131|     93|            return boolean == 1;
+  132|      0|        }
+  133|      0|        default:
+  ------------------
+  |  Branch (133:9): [True: 0, False: 508]
+  ------------------
+  134|      0|            fail("invalid persisted value tag");
+  135|    508|        }
+  136|    508|    }
+  137|       |
+  138|  6.63k|    std::size_t remaining() const {
+  139|  6.63k|        return input_.size() - cursor_;
+  140|  6.63k|    }
+  141|       |
+  142|       |  private:
+  143|  6.41k|    void require(std::size_t bytes) const {
+  144|  6.41k|        if (bytes > remaining()) {
+  ------------------
+  |  Branch (144:13): [True: 144, False: 6.27k]
+  ------------------
+  145|    144|            fail("truncated catalog payload");
+  146|    144|        }
+  147|  6.41k|    }
+  148|       |
+  149|       |    std::span<const std::byte> input_;
+  150|       |    std::size_t cursor_ = 0;
+  151|       |};
+  152|       |
+  153|    563|void check_value(const Value& value, const Column& column) {
+  154|    563|    if (std::holds_alternative<std::monostate>(value)) {
+  ------------------
+  |  Branch (154:9): [True: 71, False: 492]
+  ------------------
+  155|     71|        if (!column.nullable || column.primary_key) {
+  ------------------
+  |  Branch (155:13): [True: 1, False: 70]
+  |  Branch (155:33): [True: 0, False: 70]
+  ------------------
+  156|      1|            fail("persisted NULL violates schema");
+  157|      1|        }
+  158|     71|        return;
+  159|     71|    }
+  160|    492|    const auto expected = static_cast<std::size_t>(column.type) + 1;
+  161|    492|    if (value.index() != expected) {
+  ------------------
+  |  Branch (161:9): [True: 0, False: 492]
+  ------------------
+  162|      0|        fail("persisted value type does not match schema");
+  163|      0|    }
+  164|    492|    if (const auto* real = std::get_if<double>(&value); real && !std::isfinite(*real)) {
+  ------------------
+  |  Branch (164:57): [True: 127, False: 365]
+  |  Branch (164:65): [True: 1, False: 126]
+  ------------------
+  165|      1|        fail("non-finite persisted DOUBLE");
+  166|      1|    }
+  167|    492|    if (const auto* text = std::get_if<std::string>(&value);
+  168|    492|        text &&
+  ------------------
+  |  Branch (168:9): [True: 91, False: 401]
+  ------------------
+  169|    492|        (text->size() > kMaxTextBytes || (column.max_length != 0 && text->size() > column.max_length))) {
+  ------------------
+  |  Branch (169:10): [True: 0, False: 91]
+  |  Branch (169:43): [True: 84, False: 7]
+  |  Branch (169:69): [True: 1, False: 83]
+  ------------------
+  170|      1|        fail("persisted text violates size limit");
+  171|      1|    }
+  172|    492|}
+  173|       |
+  174|    113|std::optional<std::size_t> check_schema(const Table& table) {
+  175|    113|    if (table.columns.empty() || table.columns.size() > kMaxColumns ||
+  ------------------
+  |  Branch (175:9): [True: 0, False: 113]
+  |  Branch (175:34): [True: 0, False: 113]
+  ------------------
+  176|    113|        static_cast<std::uint8_t>(table.storage) > static_cast<std::uint8_t>(StorageMode::hybrid)) {
+  ------------------
+  |  Branch (176:9): [True: 0, False: 113]
+  ------------------
+  177|      0|        fail("invalid catalog schema or storage mode");
+  178|      0|    }
+  179|    113|    std::set<std::string_view> names;
+  180|    113|    std::optional<std::size_t> primary;
+  181|    565|    for (std::size_t index = 0; index < table.columns.size(); ++index) {
+  ------------------
+  |  Branch (181:33): [True: 452, False: 113]
+  ------------------
+  182|    452|        const auto& column = table.columns[index];
+  183|    452|        if (column.name.empty() || column.name.size() > kMaxTextBytes || !names.insert(column.name).second ||
+  ------------------
+  |  Branch (183:13): [True: 0, False: 452]
+  |  Branch (183:13): [True: 1, False: 451]
+  |  Branch (183:36): [True: 0, False: 452]
+  |  Branch (183:74): [True: 1, False: 451]
+  ------------------
+  184|    452|            static_cast<std::uint8_t>(column.type) > static_cast<std::uint8_t>(SqlType::boolean) ||
+  ------------------
+  |  Branch (184:13): [True: 0, False: 451]
+  ------------------
+  185|    452|            (column.max_length != 0 && column.type != SqlType::text)) {
+  ------------------
+  |  Branch (185:14): [True: 106, False: 345]
+  |  Branch (185:40): [True: 0, False: 106]
+  ------------------
+  186|      1|            fail("invalid persisted column definition");
+  187|      1|        }
+  188|    452|        if (column.primary_key) {
+  ------------------
+  |  Branch (188:13): [True: 109, False: 343]
+  ------------------
+  189|    109|            if (primary || column.nullable) {
+  ------------------
+  |  Branch (189:17): [True: 0, False: 109]
+  |  Branch (189:28): [True: 0, False: 109]
+  ------------------
+  190|      0|                fail("invalid persisted PRIMARY KEY");
+  191|      0|            }
+  192|    109|            primary = index;
+  193|    109|        }
+  194|    452|    }
+  195|    113|    return primary;
+  196|    113|}
+  197|       |
+  198|    101|std::size_t minimum_row_bytes(std::span<const Column> columns) {
+  199|       |    // Called only after check_schema validates every type index and the column count.
+  200|    101|    constexpr std::array<std::size_t, 4> minimum_non_null_bytes{9, 9, 5, 2};
+  201|    101|    std::size_t bytes = 0;
+  202|    407|    for (const auto& column : columns) {
+  ------------------
+  |  Branch (202:29): [True: 407, False: 101]
+  ------------------
+  203|    407|        bytes += column.nullable ? 1 : minimum_non_null_bytes[static_cast<std::size_t>(column.type)];
+  ------------------
+  |  Branch (203:18): [True: 297, False: 110]
+  ------------------
+  204|    407|    }
+  205|    101|    return bytes;
+  206|    101|}
+  207|       |
+  208|    139|void account_cells(std::size_t rows, std::size_t columns, std::size_t& total_cells) {
+  209|    139|    if (rows > kMaxRows || columns == 0 || rows > (kMaxCells - total_cells) / columns) {
+  ------------------
+  |  Branch (209:9): [True: 0, False: 139]
+  |  Branch (209:28): [True: 0, False: 139]
+  |  Branch (209:44): [True: 0, False: 139]
+  ------------------
+  210|      0|        fail("catalog row or cell limit exceeded");
+  211|      0|    }
+  212|    139|    total_cells += rows * columns;
+  213|    139|}
+  214|       |
+  215|    159|void check_key(std::unordered_set<Value>& keys, const Value& value) {
+  216|    159|    if (!keys.insert(value).second) {
+  ------------------
+  |  Branch (216:9): [True: 1, False: 158]
+  ------------------
+  217|      1|        fail("duplicate persisted PRIMARY KEY");
+  218|      1|    }
+  219|    159|}
+  220|       |} // namespace
+  221|       |
+  222|     12|[[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state) {
+  223|     12|    try {
+  224|     12|        if (state.tables.size() > kMaxTables) {
+  ------------------
+  |  Branch (224:13): [True: 0, False: 12]
+  ------------------
+  225|      0|            fail("catalog table limit exceeded", ErrorCode::limit);
+  226|      0|        }
+  227|     12|        Writer writer;
+  228|     12|        writer.bytes(kMagic);
+  229|     12|        writer.integer(state.generation, 8);
+  230|     12|        writer.integer(state.tables.size(), 4);
+  231|     12|        std::size_t total_cells = 0;
+  232|     12|        for (const auto& [name, table] : state.tables) {
+  ------------------
+  |  Branch (232:40): [True: 12, False: 12]
+  ------------------
+  233|     12|            if (name.empty()) {
+  ------------------
+  |  Branch (233:17): [True: 0, False: 12]
+  ------------------
+  234|      0|                fail("empty table name");
+  235|      0|            }
+  236|     12|            const auto primary = check_schema(table);
+  237|     12|            const auto base_rows = table.base ? table.base->row_count : 0;
+  ------------------
+  |  Branch (237:36): [True: 9, False: 3]
+  ------------------
+  238|     12|            if (base_rows > kMaxRows || table.delta.size() > kMaxRows - base_rows ||
+  ------------------
+  |  Branch (238:17): [True: 1, False: 11]
+  |  Branch (238:41): [True: 0, False: 11]
+  ------------------
+  239|     12|                (table.base &&
+  ------------------
+  |  Branch (239:18): [True: 9, False: 2]
+  ------------------
+  240|     11|                 (table.base->columns.size() != table.columns.size() || table.storage == StorageMode::row))) {
+  ------------------
+  |  Branch (240:19): [True: 0, False: 9]
+  |  Branch (240:73): [True: 0, False: 9]
+  ------------------
+  241|      0|                fail("invalid column segment dimensions");
+  242|      0|            }
+  243|     12|            account_cells(base_rows + table.delta.size(), table.columns.size(), total_cells);
+  244|     12|            writer.text(name);
+  245|     12|            writer.integer(static_cast<std::uint8_t>(table.storage), 1);
+  246|     12|            writer.integer(table.columns.size(), 4);
+  247|     43|            for (const auto& column : table.columns) {
+  ------------------
+  |  Branch (247:37): [True: 43, False: 12]
+  ------------------
+  248|     43|                writer.text(column.name);
+  249|     43|                writer.integer(static_cast<std::uint8_t>(column.type), 1);
+  250|     43|                writer.integer((column.primary_key ? 1 : 0) | (column.nullable ? 2 : 0), 1);
+  ------------------
+  |  Branch (250:33): [True: 10, False: 33]
+  |  Branch (250:64): [True: 29, False: 14]
+  ------------------
+  251|     43|                writer.integer(column.max_length, 4);
+  252|     43|            }
+  253|     12|            std::unordered_set<Value> keys;
+  254|     12|            writer.integer(base_rows, 8);
+  255|     12|            if (table.base) {
+  ------------------
+  |  Branch (255:17): [True: 9, False: 3]
+  ------------------
+  256|     43|                for (std::size_t column_index = 0; column_index < table.columns.size(); ++column_index) {
+  ------------------
+  |  Branch (256:52): [True: 34, False: 9]
+  ------------------
+  257|     34|                    const auto& column = table.base->columns[column_index];
+  258|     34|                    if (column.size() != base_rows) {
+  ------------------
+  |  Branch (258:25): [True: 1, False: 33]
+  ------------------
+  259|      1|                        fail("ragged column segment");
+  260|      1|                    }
+  261|     61|                    for (const auto& value : column) {
+  ------------------
+  |  Branch (261:44): [True: 61, False: 34]
+  ------------------
+  262|     61|                        check_value(value, table.columns[column_index]);
+  263|     61|                        if (primary && *primary == column_index) {
+  ------------------
+  |  Branch (263:29): [True: 56, False: 5]
+  |  Branch (263:40): [True: 14, False: 42]
+  ------------------
+  264|     14|                            check_key(keys, value);
+  265|     14|                        }
+  266|     61|                        writer.value(value);
+  267|     61|                    }
+  268|     34|                }
+  269|      9|            }
+  270|     12|            writer.integer(table.delta.size(), 8);
+  271|     12|            for (const auto& row : table.delta) {
+  ------------------
+  |  Branch (271:34): [True: 10, False: 12]
+  ------------------
+  272|     10|                if (row.values.size() != table.columns.size()) {
+  ------------------
+  |  Branch (272:21): [True: 0, False: 10]
+  ------------------
+  273|      0|                    fail("invalid delta record dimensions");
+  274|      0|                }
+  275|     40|                for (std::size_t index = 0; index < row.values.size(); ++index) {
+  ------------------
+  |  Branch (275:45): [True: 30, False: 10]
+  ------------------
+  276|     30|                    check_value(row.values[index], table.columns[index]);
+  277|     30|                    if (primary && *primary == index) {
+  ------------------
+  |  Branch (277:25): [True: 22, False: 8]
+  |  Branch (277:36): [True: 8, False: 14]
+  ------------------
+  278|      8|                        check_key(keys, row.values[index]);
+  279|      8|                    }
+  280|     30|                    writer.value(row.values[index]);
+  281|     30|                }
+  282|     10|            }
+  283|     12|        }
+  284|     12|        return writer.take();
+  285|     12|    } catch (const CodecFailure& failure) {
+  286|      6|        return std::unexpected(failure.error);
+  287|      6|    }
+  288|     12|}
+  289|       |
+  290|    196|[[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload) {
+  291|    196|    try {
+  292|    196|        if (payload.size() > kMaxSnapshotBytes) {
+  ------------------
+  |  Branch (292:13): [True: 0, False: 196]
+  ------------------
+  293|      0|            fail("catalog payload exceeds 64 MiB limit");
+  294|      0|        }
+  295|    196|        Reader reader(payload);
+  296|  1.53k|        for (const auto byte : kMagic) {
+  ------------------
+  |  Branch (296:30): [True: 1.53k, False: 196]
+  ------------------
+  297|  1.53k|            if (reader.integer(1) != std::to_integer<std::uint8_t>(byte)) {
+  ------------------
+  |  Branch (297:17): [True: 1, False: 1.53k]
+  ------------------
+  298|      1|                fail("unsupported catalog payload format");
+  299|      1|            }
+  300|  1.53k|        }
+  301|    196|        CatalogState state;
+  302|    196|        state.generation = reader.integer(8);
+  303|    196|        const auto tables = reader.integer(4);
+  304|    196|        if (tables > kMaxTables) {
+  ------------------
+  |  Branch (304:13): [True: 1, False: 195]
+  ------------------
+  305|      1|            fail("catalog table limit exceeded");
+  306|      1|        }
+  307|    196|        std::size_t total_cells = 0;
+  308|    370|        for (std::size_t table_index = 0; table_index < tables; ++table_index) {
+  ------------------
+  |  Branch (308:43): [True: 174, False: 196]
+  ------------------
+  309|    174|            auto name = reader.text(true);
+  310|    174|            Table table;
+  311|    174|            table.storage = static_cast<StorageMode>(reader.integer(1));
+  312|    174|            const auto column_count = reader.integer(4);
+  313|    174|            if (column_count == 0 || column_count > kMaxColumns) {
+  ------------------
+  |  Branch (313:17): [True: 15, False: 159]
+  |  Branch (313:38): [True: 0, False: 159]
+  ------------------
+  314|      0|                fail("catalog column limit exceeded");
+  315|      0|            }
+  316|    734|            for (std::size_t index = 0; index < column_count; ++index) {
+  ------------------
+  |  Branch (316:41): [True: 560, False: 174]
+  ------------------
+  317|    560|                Column column;
+  318|    560|                column.name = reader.text(true);
+  319|    560|                column.type = static_cast<SqlType>(reader.integer(1));
+  320|    560|                const auto flags = reader.integer(1);
+  321|    560|                if (flags > 3) {
+  ------------------
+  |  Branch (321:21): [True: 0, False: 560]
+  ------------------
+  322|      0|                    fail("invalid persisted column flags");
+  323|      0|                }
+  324|    560|                column.primary_key = (flags & 1) != 0;
+  325|    560|                column.nullable = (flags & 2) != 0;
+  326|    560|                column.max_length = static_cast<std::uint32_t>(reader.integer(4));
+  327|    560|                table.columns.push_back(std::move(column));
+  328|    560|            }
+  329|    174|            const auto primary = check_schema(table);
+  330|    174|            const auto row_bytes = minimum_row_bytes(table.columns);
+  331|    174|            if (row_bytes == 0) {
+  ------------------
+  |  Branch (331:17): [True: 0, False: 174]
+  ------------------
+  332|      0|                fail("invalid minimum catalog row width");
+  333|      0|            }
+  334|    174|            std::unordered_set<Value> keys;
+  335|    174|            const auto base_rows = reader.integer(8);
+  336|    174|            if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
+  ------------------
+  |  Branch (336:17): [True: 81, False: 93]
+  |  Branch (336:42): [True: 93, False: 0]
+  |  Branch (336:60): [True: 0, False: 93]
+  ------------------
+  337|      0|                fail("invalid base column segment size");
+  338|      0|            }
+  339|    174|            account_cells(static_cast<std::size_t>(base_rows), table.columns.size(), total_cells);
+  340|    174|            constexpr std::size_t delta_count_bytes = 8;
+  341|    174|            if (base_rows != 0) {
+  ------------------
+  |  Branch (341:17): [True: 93, False: 81]
+  ------------------
+  342|     93|                if (reader.remaining() < delta_count_bytes ||
+  ------------------
+  |  Branch (342:21): [True: 8, False: 85]
+  ------------------
+  343|     93|                    base_rows > (reader.remaining() - delta_count_bytes) / row_bytes) {
+  ------------------
+  |  Branch (343:21): [True: 25, False: 60]
+  ------------------
+  344|     33|                    fail("truncated base column segment");
+  345|     33|                }
+  346|     93|                auto segment = std::make_shared<ColumnSegment>();
+  347|     93|                segment->row_count = static_cast<std::size_t>(base_rows);
+  348|     93|                segment->columns.resize(table.columns.size());
+  349|    322|                for (std::size_t column = 0; column < table.columns.size(); ++column) {
+  ------------------
+  |  Branch (349:46): [True: 229, False: 93]
+  ------------------
+  350|    229|                    segment->columns[column].reserve(static_cast<std::size_t>(base_rows));
+  351|    671|                    for (std::size_t row = 0; row < base_rows; ++row) {
+  ------------------
+  |  Branch (351:47): [True: 442, False: 229]
+  ------------------
+  352|    442|                        auto value = reader.value();
+  353|    442|                        check_value(value, table.columns[column]);
+  354|    442|                        if (primary && *primary == column) {
+  ------------------
+  |  Branch (354:29): [True: 415, False: 27]
+  |  Branch (354:40): [True: 116, False: 299]
+  ------------------
+  355|    116|                            check_key(keys, value);
+  356|    116|                        }
+  357|    442|                        segment->columns[column].push_back(std::move(value));
+  358|    442|                    }
+  359|    229|                }
+  360|     93|                table.base = std::move(segment);
+  361|     93|            }
+  362|    174|            const auto delta_rows = reader.integer(delta_count_bytes);
+  363|    174|            if (delta_rows > kMaxRows - base_rows) {
+  ------------------
+  |  Branch (363:17): [True: 0, False: 174]
+  ------------------
+  364|      0|                fail("invalid delta record count");
+  365|      0|            }
+  366|    174|            account_cells(static_cast<std::size_t>(delta_rows), table.columns.size(), total_cells);
+  367|    174|            if (delta_rows > reader.remaining() / row_bytes) {
+  ------------------
+  |  Branch (367:17): [True: 13, False: 161]
+  ------------------
+  368|     13|                fail("truncated delta records");
+  369|     13|            }
+  370|    174|            table.delta.reserve(static_cast<std::size_t>(delta_rows));
+  371|    196|            for (std::size_t row = 0; row < delta_rows; ++row) {
+  ------------------
+  |  Branch (371:39): [True: 22, False: 174]
+  ------------------
+  372|     22|                Row record;
+  373|     22|                record.values.reserve(table.columns.size());
+  374|     88|                for (std::size_t column = 0; column < table.columns.size(); ++column) {
+  ------------------
+  |  Branch (374:46): [True: 66, False: 22]
+  ------------------
+  375|     66|                    auto value = reader.value();
+  376|     66|                    check_value(value, table.columns[column]);
+  377|     66|                    if (primary && *primary == column) {
+  ------------------
+  |  Branch (377:25): [True: 42, False: 24]
+  |  Branch (377:36): [True: 21, False: 21]
+  ------------------
+  378|     21|                        check_key(keys, value);
+  379|     21|                    }
+  380|     66|                    record.values.push_back(std::move(value));
+  381|     66|                }
+  382|     22|                table.delta.push_back(std::move(record));
+  383|     22|            }
+  384|    174|            if (!state.tables.emplace(std::move(name), std::move(table)).second) {
+  ------------------
+  |  Branch (384:17): [True: 0, False: 174]
+  ------------------
+  385|      0|                fail("duplicate persisted table name");
+  386|      0|            }
+  387|    174|        }
+  388|    196|        if (reader.remaining() != 0) {
+  ------------------
+  |  Branch (388:13): [True: 1, False: 195]
+  ------------------
+  389|      1|            fail("trailing catalog payload bytes");
+  390|      1|        }
+  391|    196|        return state;
+  392|    196|    } catch (const CodecFailure& failure) {
+  393|    194|        return std::unexpected(failure.error);
+  394|    194|    }
+  395|    196|}
+  396|       |
+  397|       |} // namespace glifistore::detail
+

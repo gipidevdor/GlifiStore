@@ -1,0 +1,16 @@
+Test project /tmp/gfs-review.R0tjhd/races
+    Start 77: native_format
+1/2 Test #77: native_format ....................   Passed    2.32 sec
+    Start 53: concurrent_writer_fault
+2/2 Test #53: concurrent_writer_fault ..........   Passed    7.51 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+fault          =   7.51 sec*proc (1 test)
+integration    =   7.51 sec*proc (1 test)
+quick          =   2.32 sec*proc (1 test)
+storage        =   7.51 sec*proc (1 test)
+tooling        =   2.32 sec*proc (1 test)
+
+Total Test time (real) =   9.83 sec

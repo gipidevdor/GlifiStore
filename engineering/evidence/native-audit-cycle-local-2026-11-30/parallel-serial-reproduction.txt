@@ -1,0 +1,38 @@
+Local paired executor probe, 2026-11-30
+Apple M4, arm64, macOS 27.2.1 (26B131), Apple Clang 21.0.0 (clang-2100.4.1.1)
+Baseline: ac316758f50e7bb3bc3b54e9846788d423d28d26
+Candidate: src/concurrency/parallel_executor.cpp from this campaign's source manifest
+
+From the repository root:
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-serial-probe.XXXXXX")
+probe=engineering/evidence/native-audit-cycle-local-2026-11-30/parallel-serial-probe.cpp
+git show ac316758f50e7bb3bc3b54e9846788d423d28d26:src/concurrency/parallel_executor.cpp > "$scratch/baseline.cpp"
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -pthread -Iinclude "$probe" "$scratch/baseline.cpp" -o "$scratch/baseline"
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -pthread -Iinclude "$probe" src/concurrency/parallel_executor.cpp -o "$scratch/candidate"
+
+For each profile below, invoke the two executables with the same three arguments.
+Run 11 pairs, baseline first for odd pairs and candidate first for even pairs.
+The CSV prefixes each process's output with the pair number and variant label.
+Output includes complete wall time for the configured repetitions. Each process
+checks every execution result and all last-batch outputs. Paired digests must match.
+
+Arguments (configured participants, indices per batch, repetitions):
+1 4096 16384
+4 1 4000000
+4 4096 1500
+
+The timed section includes synchronous dispatch and the same arithmetic callback
+writing one slot per index. Thread creation, buffer allocation, a warm-up batch,
+post-run output verification and formatting CSV output are outside the timer.
+Per-batch timings divide elapsed_ns by repetitions. The paired ratio divides the
+baseline elapsed time by the candidate elapsed time in each same-workload pair.
+
+participants  indices  baseline median  candidate median  paired median  wins
+1             4096     13.824 us        5.951 us          2.326x         11/11
+4             1        10.813 ns        6.685 ns          1.613x         11/11
+4             4096     143.464 us       143.627 us        0.999x         5/11
+
+The last workload exercises shared dispatch as a control. This campaign measures
+executor dispatch for these synthetic callbacks on the recorded host. SQL latency
+and sustained compute-intensive callbacks are outside the measured workload.

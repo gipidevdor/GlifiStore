@@ -1,0 +1,45 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph sql_pipeline {
+    graph [bgcolor="#f8fafc", pad=0.24, nodesep=0.35, ranksep=0.44,
+           ordering=out, outputorder=edgesfirst];
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12,
+          fontcolor="#0f172a", color="#1d4ed8", fillcolor="#eff6ff",
+          penwidth=1.3, margin="0.16,0.11"];
+    edge [fontname="Helvetica", fontsize=10, fontcolor="#334155",
+          color="#64748b", arrowsize=0.72];
+
+    sql [label="SQL bytes\nBounded caller-owned text"];
+    lex [label="Lexer\nBorrowed token text and offsets"];
+    ast [label="Pratt parser\nOwning statement and expression tree"];
+    cache [label="One immutable syntax entry\nExact admitted byte match", color="#0f766e", fillcolor="#f0fdfa"];
+    view [label="Live catalog owner\nSchema, rows, pinned generation", color="#0f766e", fillcolor="#f0fdfa"];
+    args [label="Current typed parameters", color="#0f766e", fillcolor="#f0fdfa"];
+    bind [label="Observe sources and bind\nNames, types, key ordinals, NULL policies"];
+    choose [label="Shape and owner checks\nAdmit a physical strategy or use ordinary evaluation"];
+    ordinary [label="Ordinary evaluator\nOrdered checked effects"];
+    optimized [label="Eligible specialized evaluation\nOrdered lookup, packed scan, page cursor or batch"];
+    result [label="Completed statement\nOwning result or private mutation", color="#0f766e", fillcolor="#f0fdfa"];
+    failure [label="Checked failure\nDiscard private output; retain allowed prior state", color="#a16207", fillcolor="#fffbeb"];
+
+    sql -> lex [label=" miss"];
+    sql -> cache [label=" hit"];
+    lex -> ast;
+    ast -> bind;
+    cache -> bind;
+    view -> bind;
+    args -> bind;
+    bind -> choose;
+    choose -> ordinary [label=" decline"];
+    choose -> optimized [label=" admit"];
+    optimized -> ordinary [label=" where fallback is allowed", style=dashed, constraint=false];
+    ordinary -> result;
+    optimized -> result;
+    bind -> failure [style=dashed];
+    ordinary -> failure [style=dashed];
+    optimized -> failure [style=dashed];
+    { rank=same; view; bind; args; }
+    { rank=same; ordinary; optimized; }
+    { rank=same; failure; result; }
+}

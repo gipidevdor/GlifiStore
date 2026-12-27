@@ -1,0 +1,9 @@
+CMakeLists.txt: FAILED
+CMakePresets.json: FAILED
+src/catalog/catalog_codec.cpp: FAILED
+src/core/database.cpp: FAILED
+src/core/state.hpp: FAILED
+src/execution/executor.cpp: FAILED
+src/parser/parser.cpp: FAILED
+tests/catalog_tests.cpp: FAILED
+tests/engine_tests.cpp: FAILED

@@ -1,0 +1,11 @@
+{"profile": [128, 8, 8], "arm": "prior", "generation_delta": 8, "oracle": "verified"}
+{"profile": [128, 8, 8], "arm": "ordinary", "generation_delta": 8, "oracle": "verified"}
+{"profile": [128, 8, 8], "arm": "cow", "generation_delta": 8, "oracle": "verified"}
+{"profile": [128, 8, 8], "arm": "group", "generation_delta": 1, "oracle": "verified"}
+{"profile": [128, 8, 8], "arm": "group-cow", "generation_delta": 1, "oracle": "verified"}
+{"profile": [128, 8, 8], "arm": "reference", "generation_delta": null, "oracle": "verified"}
+{"profile": [128, 3], "arm": "prior", "generation_delta": null, "oracle": "all-cells-verified"}
+{"profile": [128, 3], "arm": "ordinary", "generation_delta": null, "oracle": "all-cells-verified"}
+{"profile": [128, 3], "arm": "cow", "generation_delta": null, "oracle": "all-cells-verified"}
+{"profile": [128, 3], "arm": "intent", "generation_delta": null, "oracle": "all-cells-verified"}
+{"profile": [128, 3], "arm": "reference", "generation_delta": null, "oracle": "all-cells-verified"}

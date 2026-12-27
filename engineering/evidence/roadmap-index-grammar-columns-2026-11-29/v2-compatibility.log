@@ -1,0 +1,2 @@
+baseline writer -> optimized reopen and append -> baseline reopen: exact oracles passed and WAL empty
+optimized writer -> baseline reopen and append -> optimized reopen: exact oracles passed and WAL empty

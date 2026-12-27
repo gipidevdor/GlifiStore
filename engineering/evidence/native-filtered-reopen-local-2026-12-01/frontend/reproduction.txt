@@ -1,0 +1,39 @@
+Native target Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2 and Apple Clang 21.0.0.
+The two Release parser binaries differ only in src/parser/parser.cpp.
+The baseline is the admitted preceding dirty parser, including the late quote
+prefix copy. Apply reserved-name-control.patch to a disposable candidate copy.
+
+Parser SHA256:
+  592751d6985e58c2787f88064eb78d4915cb28c41ce8651c9cab3a7e0f4c578e baseline
+  cfab5ff85c74f8fc6d8462464bd8201c163c67adc0b3c9a69cc2b0b3d07c33d7 candidate
+
+  cp src/parser/parser.cpp SCRATCH/parser-base.cpp
+  patch SCRATCH/parser-base.cpp < reserved-name-control.patch
+  mkdir -p SCRATCH/generated/glifistore/sql
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG tools/grammar_compiler/main.cpp -o SCRATCH/grammar
+  SCRATCH/grammar grammar/sql.ebnf SCRATCH/generated/glifistore/sql/generated_grammar.hpp
+
+Compile bench.cpp twice, setting PARSER to SCRATCH/parser-base.cpp or
+src/parser/parser.cpp. Name outputs parser-base and parser-candidate under SCRATCH.
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc -ISCRATCH/generated \
+    -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result \
+    bench.cpp PARSER src/lexer/lexer.cpp src/types/scalars.cpp src/platform/sql_quote_scan.cpp \
+    src/platform/sql_space_scan.cpp -o OUTPUT
+
+Run python3 measure.py SCRATCH. Each fixture alternates first variant over 13
+process pairs. Both executables check accepted AST and exact parameter ordinals,
+typed coordinates or identifier names before measuring the applicable fixture.
+The 128-name SELECT median was 17.349 to 13.307 microseconds, simple SELECT
+944.215 to 808.158 ns, and mixed SELECT 1295.808 to 1192.479 ns. Controls
+include reserved-like name shapes and positional, numeric and quoted input.
+
+Repeat the compile with differential.cpp for each parser and compare raw outputs
+using cmp. The generators emit exact relevant AST fields and full diagnostic
+triples. Both modes agreed in 15,092 cases, including all generated reserved
+words in upper and lower case, all admitted ASCII initials and lengths 1 to 38.
+Identical output SHA256 442de6a4e97b1a28b5a6991e24884db70a31ea1c6803acaab4fbb1281f0a2238.
+
+Compile tests/sql_tests.cpp with the candidate and the same include paths and
+warnings, replacing Release flags with -g -O0 -fsanitize=address,undefined
+-fno-omit-frame-pointer. The native SQL lexer, Pratt AST and generated grammar
+suite passed under both sanitizers.

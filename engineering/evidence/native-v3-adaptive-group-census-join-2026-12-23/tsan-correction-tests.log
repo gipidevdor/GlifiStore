@@ -1,0 +1,49 @@
+RUN engine ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests']
+engine tests passed
+RESULT engine 0
+RUN adaptive_execution ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--adaptive-execution']
+adaptive execution tests passed
+RESULT adaptive_execution 0
+RUN paged_execution ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--paged-execution']
+paged execution tests passed
+RESULT paged_execution 0
+RUN paged_filtered_sum ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--paged-filtered-sum']
+paged filtered SUM tests passed
+RESULT paged_filtered_sum 0
+RUN paged_join_parity ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--paged-join-parity']
+paged JOIN parity tests passed
+RESULT paged_join_parity 0
+RUN paged_compound_keys ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--paged-compound-keys']
+paged compound JOIN key tests passed
+RESULT paged_compound_keys 0
+RUN paged_resident_join_spill ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--paged-resident-join-arrays', 'spill']
+paged resident JOIN array tests passed
+RESULT paged_resident_join_spill 0
+RUN paged_resident_join_partial ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--paged-resident-join-arrays', 'partial']
+paged resident JOIN array tests passed
+RESULT paged_resident_join_partial 0
+RUN paged_resident_join_resident ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--paged-resident-join-arrays', 'resident']
+paged resident JOIN array tests passed
+RESULT paged_resident_join_resident 0
+RUN paged_resident_join_spill_work ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--paged-resident-join-arrays', 'spill_work']
+paged resident JOIN array tests passed
+RESULT paged_resident_join_spill_work 0
+RUN paged_resident_join_resident_work ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--paged-resident-join-arrays', 'resident_work']
+paged resident JOIN array tests passed
+RESULT paged_resident_join_resident_work 0
+RUN paged_compound_on ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--paged-compound-on']
+paged compound JOIN ON tests passed
+RESULT paged_compound_on 0
+RUN paged_join_coordinates ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--paged-join']
+paged operator tests passed
+RESULT paged_join_coordinates 0
+RUN paged_ranking_coordinates ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--paged-ranking']
+paged operator tests passed
+RESULT paged_ranking_coordinates 0
+RUN paged_group_coordinates ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--paged-group']
+paged operator tests passed
+RESULT paged_group_coordinates 0
+RUN paged_membership_coordinates ['/private/var/tmp/glifistore-next.wne1hy2y/race-build/glifistore_engine_tests', '--paged-membership']
+paged operator tests passed
+RESULT paged_membership_coordinates 0
+Passed 16 of 16

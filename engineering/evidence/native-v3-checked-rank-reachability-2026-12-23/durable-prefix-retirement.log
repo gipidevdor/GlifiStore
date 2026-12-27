@@ -1,0 +1,25 @@
+All 132 pre-retirement durable-prefix checksums independently match the working copy, detached prior tree and immutable local archive.
+The historical commit is verified in local Git; the currently recorded remote main does not contain it.
+File | logical bytes | allocated bytes | SHA-256 | Git blob
+bulk-raw.jsonl | 90949 | 94208 | 2194277d715d6671c57aa635ab647eb9732d465583952ac92690c7e8bfc35ab6 | e4b57a5a9ad35ceeb87b22ce39887270db06703d
+bulk-summary.csv | 3364 | 4096 | 599f92d8e61096e9b610c29bc1cc738f5b0ef69f36c57dcbb241597dd0aaab1c | 7d9f4becb2a7d1fd6b1623245e494040b0cd4f3c
+compound-raw.jsonl | 227680 | 229376 | 753059426355f8c34fe19cba5f33868be68c6b116d1383e766592f628ceffc82 | 6dd4cecce69008513f32581d78ac87c6d8b14382
+compound-summary.csv | 12310 | 16384 | 82baf12a44341419092321983a1ab6e856a80b256871dacc950fe3233f6406f2 | 04e2928b65221891d756d22f501ead99d91612c0
+durable-raw.jsonl | 100210 | 102400 | bafb9933f65171154a5022925d2ef256e9e02a0521dfc4799529f75c6527dc9f | 2511e639dac61e8a77f581e0f1520f694cea3bef
+durable-summary.csv | 3342 | 4096 | 6e2c6a387a6793eba9b921a34947c92edfe16724a5b2ddcda845c38768c075a2 | 83dea58ab913041eaf075953f70de27c75ab90fa
+paired-raw.jsonl.gz | 352632 | 356352 | d2106333b5e548a0fe7085315515e5503722e27834e42a19b345d7247211b7fd | a4c049b233a2c58de84e349e66560d54e5219004
+paired-summary.csv | 451878 | 454656 | f4174aeb64d7482a822d929d67ad1d66d1293b084a9ccc8e59f215a1aa548140 | 578e631d246562878006a3aa258870529b243cad
+prepared-raw.jsonl | 18295 | 20480 | cec988a9d664444983a38f41fd7cfa56294c56793c30153c75cff211b54a3e65 | 2b436bc2c3096cf51ebb52be2dc61aef6d9d964c
+prepared-summary.csv | 1236 | 4096 | 7f32b3cc5c711a0b33d46d25d3b615b1ded0a138e78b83a79bff3ecca26c4b24 | 51179c3abd58be8abe770a2758b3fec3c1fa34cf
+typed-raw.jsonl | 34827 | 36864 | e1c58f777268f02cdc3d4a7b8a025d647d3db4204f7966f8ceca468ece44cb97 | 566df9b437a048d26eaec88a5a0664051052e1b1
+typed-summary.csv | 3878 | 4096 | 4854a8420288180e69a4165e4ee87164efeaaeacbca8a7576d8c4fdaf2285c78 | 54b7847f4f992e25cd1ec3b548219823efec702a
+Verified historical raw population: 1300601 logical B, 1327104 allocated B.
+Historical link update: engineering/evidence/native-v3-durable-prefix-2026-12-22/README.md
+Historical link update: engineering/evidence/native-v3-durable-prefix-2026-12-22/results.md
+Historical link update: engineering/evidence/native-v3-durable-prefix-2026-12-22/compound-results.md
+Historical link update: docs/README.md
+Historical link update: docs/development/reference-comparison.md
+Historical link update: docs/doxygen/book-verification.md
+Historical link update: docs/doxygen/performance.md
+Removed only 12 registered observations/statistics files; 120 retained checksums validated.
+Retention registry and project metadata deliberately left for the accepted campaign publication transaction.

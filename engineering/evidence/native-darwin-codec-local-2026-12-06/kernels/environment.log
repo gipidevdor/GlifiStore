@@ -1,0 +1,26 @@
+Darwin arm64
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Apple M4
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+#define __AARCH64EL__ 1
+#define __APPLE__ 1
+#define __ARM_FEATURE_AES 1
+#define __ARM_FEATURE_CRC32 1
+#define __ARM_NEON 1
+#define __aarch64__ 1
+698fa2b7b91a3f9e35a7f9fcfbbc0c679ac41974
+74d7e29173d5bd2af3c3a4ebe2b129c80eb9b7ef905d4158506a59ce6ac820d9  /tmp/glifistore-darwin-kernel.VKDUySrF/baseline.cpp
+78f2179389136bfdc8f70f0230fa215ef02ea1c3afc5478fde7f2c318e1edeb4  src/platform/native_bigint_block.cpp
+147eb3178fdb45223dcbd91faf15fdf9f2ad945b2cb542a6faf1ff87b772ac07  src/platform/snapshot_checksum.cpp
+b6081602ad1553e55d8732f33400ee43dd960e0bd7bc1811fe67f751bcc895e4  src/platform/crc32c_shift.cpp
+1de360a2165ca3ba1b9cc2f097bb9c4e75ba048111b8731f88cb93436af45d6e  tests/foundation_tests.cpp
+
+Frozen source and parent
+20673ca1015cd17e41ffd5722b7ee2bd5966afba
+d44e35a1eaba6600030a139490619b3d909f0323
+34d1c27e942083af5a7c7341c21f395bdc09f690

@@ -1,0 +1,50 @@
+{
+  "command": [
+    "/usr/bin/c++",
+    "-O3",
+    "-DNDEBUG",
+    "-std=c++23",
+    "-arch",
+    "arm64",
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror",
+    "-Wconversion",
+    "-Wshadow",
+    "-Wold-style-cast",
+    "-Wimplicit-fallthrough",
+    "-Werror=unused-result",
+    "-I/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior/include",
+    "-I/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior/src",
+    "-I/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior/benchmarks",
+    "-isystem",
+    "/opt/homebrew/opt/sqlite/include",
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/pair_probe.cpp",
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_engine.a",
+    "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_storage.a",
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_grammar.a",
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_foundation.a",
+    "-framework",
+    "CoreFoundation",
+    "-o",
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/pair-prior"
+  ],
+  "binary_sha256": "3bc1a17b44c239bd746bc9fd8b48a94dc0e30d6bcb9aab2420bcb0968c626238",
+  "archive_sha256": {
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_engine.a": "91b36f1c2c42f2f7355f53b1a2e2ad1dafe23314fa118b53f9679d69e39120bb",
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_storage.a": "9a45f06395aea4f884e29891fdd06e311ee61b5c0f0d01e2555b12394ec1a3a8",
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_grammar.a": "37d251ebef7ab6cc4f44286fb737962cb476d86aa09a050ba88561873111a76e",
+    "/private/var/tmp/glifistore-checkpoint-M2Z1FhVt/prior-build/libglifistore_foundation.a": "92cde4f67b263f1029039960fa740911c5a0cf405c01201eeed26e420126241a"
+  },
+  "production_source_manifest": {
+    "name": "prior-source-sha256.txt",
+    "sha256": "b2c47858800001c14113baaeab484471267455723078d84a5657310186d4fb89"
+  },
+  "included_header_sha256": {
+    "benchmarks/reference_measurement.hpp": "913629d7167b3d322d036ce170bce8aee572a10927e4422d3f54163fb69802bc",
+    "benchmarks/reference_scale_sql.hpp": "c6a6d54617661d03061b0c268d48b1315435e65714fa5f63d06d0a9d044d2fe5",
+    "include/glifistore/database.hpp": "bc3c9b7c327aff5879c23f911efb3aedae1ff41cc4fd8f38d4890f1b25668324"
+  }
+}

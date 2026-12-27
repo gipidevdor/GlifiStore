@@ -1,0 +1,30 @@
+From the source root, set recovery_evidence to the absolute path of this evidence directory.
+The optimized source hashes describe the checkout with both changes. Reconstruct and
+compile both variants using the recorded reverse diff and the common native checksum bridge.
+
+recovery_scratch=$(mktemp -d /tmp/glifistore-recovery.XXXXXXXX)
+for variant in reference optimized; do
+    mkdir -p "$recovery_scratch/$variant/src/storage/v3"
+    cp src/storage/v3/{file.cpp,replay.cpp,replay.hpp} "$recovery_scratch/$variant/src/storage/v3/"
+done
+(cd "$recovery_scratch/reference" && \
+  git apply --unidiff-zero "$recovery_evidence/recovery-portable-baseline.patch")
+(cd "$recovery_scratch" && shasum -a 256 -c "$recovery_evidence/recovery-variants.sha256")
+for variant in reference optimized; do
+    inputs="$recovery_scratch/$variant/src"
+    c++ -std=c++23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wsign-conversion \
+        -Wshadow -Wold-style-cast -Werror=unused-result -O3 -DNDEBUG -I "$inputs" -I src -I include \
+        "$recovery_evidence/recovery-probe.cpp" "$inputs/storage/v3/file.cpp" \
+        "$inputs/storage/v3/replay.cpp" src/storage/v3/wire.cpp src/platform/snapshot_checksum.cpp \
+        -o "$recovery_scratch/$variant/probe"
+done
+mkdir "$recovery_scratch/data"
+Run nine alternating benchmark pairs for 128 frames and nine for 1024 frames.
+Odd pairs run reference then optimized. Even pairs run optimized then reference.
+Launch a fresh process per sample by invoking:
+"$recovery_scratch/$variant/probe" "$recovery_scratch/data" "$frames" 1
+
+The probe produces whole-open microseconds. It writes the same warm complete WAL
+and initial checkpoint before timing. The timed open includes admission,
+recovery, file synchronization and WAL retirement. After timing it compares both
+anchors, every target data page, exact extent and the empty WAL.

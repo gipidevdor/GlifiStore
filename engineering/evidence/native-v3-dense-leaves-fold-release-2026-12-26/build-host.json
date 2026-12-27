@@ -1,0 +1,12 @@
+{
+  "architecture": "arm64",
+  "host_model": "Mac16,3",
+  "macos": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3.1\nBuildVersion:\t\t26C91",
+  "processor": "Apple M4",
+  "ram": "17179869184",
+  "compiler": "Apple clang version 21.0.0 (clang-2100.5.3.3)\nTarget: arm64-apple-darwin27.3.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "ninja": "1.13.2",
+  "cmake": "cmake version 4.5.1\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+  "source_baseline": "96df6ca639d4dd1dd84b3ba636d48eabe1f3564f",
+  "published_predecessor": "189874f1e7c71f7783b82c4f9c540b000d3f7851"
+}

@@ -1,0 +1,101 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build/durable-concurrent-iteration.M5zOtVe7/candidate-release
+      Start 109: native_format
+ 1/32 Test #109: native_format .....................   Passed    3.63 sec
+      Start   1: darwin_scheduling
+ 2/32 Test   #1: darwin_scheduling .................   Passed    2.42 sec
+      Start   7: engine
+ 3/32 Test   #7: engine ............................   Passed   54.59 sec
+      Start   8: relational_integration
+ 4/32 Test   #8: relational_integration ............   Passed    9.15 sec
+      Start   9: catalog
+ 5/32 Test   #9: catalog ...........................   Passed    1.14 sec
+      Start  10: concurrency
+ 6/32 Test  #10: concurrency .......................   Passed    0.41 sec
+      Start  11: publication
+ 7/32 Test  #11: publication .......................   Passed    0.49 sec
+      Start  12: parallel
+ 8/32 Test  #12: parallel ..........................   Passed   10.26 sec
+      Start  15: adaptive_execution
+ 9/32 Test  #15: adaptive_execution ................   Passed    8.47 sec
+      Start  16: paged_execution
+10/32 Test  #16: paged_execution ...................   Passed   53.34 sec
+      Start  17: paged_filtered_sum
+11/32 Test  #17: paged_filtered_sum ................   Passed   49.74 sec
+      Start  18: paged_join_coordinates
+12/32 Test  #18: paged_join_coordinates ............   Passed   41.21 sec
+      Start  19: paged_membership_coordinates
+13/32 Test  #19: paged_membership_coordinates ......   Passed   19.79 sec
+      Start  20: v3_public_database
+14/32 Test  #20: v3_public_database ................   Passed   44.45 sec
+      Start  23: paged_epoch
+15/32 Test  #23: paged_epoch .......................   Passed    0.20 sec
+      Start  24: paged_rows
+16/32 Test  #24: paged_rows ........................   Passed    0.80 sec
+      Start  25: paged_row_cursor
+17/32 Test  #25: paged_row_cursor ..................   Passed    0.26 sec
+      Start  31: paged_primary_index
+18/32 Test  #31: paged_primary_index ...............   Passed    0.57 sec
+      Start  33: paged_storage
+19/32 Test  #33: paged_storage .....................   Passed    7.46 sec
+      Start  34: paged_catalog_reader
+20/32 Test  #34: paged_catalog_reader ..............   Passed    7.93 sec
+      Start  36: paged_catalog_writer
+21/32 Test  #36: paged_catalog_writer ..............   Passed   48.51 sec
+      Start  52: concurrent_writer
+22/32 Test  #52: concurrent_writer .................   Passed    5.95 sec
+      Start  54: consolidation_interleaving
+23/32 Test  #54: consolidation_interleaving ........   Passed   11.45 sec
+      Start  86: reference_delta_read
+24/32 Test  #86: reference_delta_read ..............   Passed    0.65 sec
+      Start  87: reference_delta_mixed
+25/32 Test  #87: reference_delta_mixed .............   Passed    0.21 sec
+      Start  88: reference_delta_recovery
+26/32 Test  #88: reference_delta_recovery ..........   Passed    0.30 sec
+      Start  93: reference_consolidated_read
+27/32 Test  #93: reference_consolidated_read .......   Passed    0.20 sec
+      Start  94: reference_consolidated_mixed
+28/32 Test  #94: reference_consolidated_mixed ......   Passed    0.25 sec
+      Start  95: reference_consolidated_recovery
+29/32 Test  #95: reference_consolidated_recovery ...   Passed    0.33 sec
+      Start 100: reference_reference_read
+30/32 Test #100: reference_reference_read ..........   Passed    0.12 sec
+      Start 101: reference_reference_mixed
+31/32 Test #101: reference_reference_mixed .........   Passed    0.13 sec
+      Start 102: reference_reference_recovery
+32/32 Test #102: reference_reference_recovery ......   Passed    0.22 sec
+
+100% tests passed out of 32
+
+Label Time Summary:
+comparison     =   2.41 sec*proc (9 tests)
+concurrency    = 381.01 sec*proc (31 tests)
+integration    =  71.00 sec*proc (4 tests)
+quick          = 370.78 sec*proc (22 tests)
+storage        = 285.72 sec*proc (13 tests)
+tooling        =   8.47 sec*proc (11 tests)
+unit           =   1.14 sec*proc (1 test)
+
+Total Test time (real) = 384.67 sec
+
+Final independent coordinate cases and test-only fixture repetition
+
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build/durable-concurrent-iteration.M5zOtVe7/candidate-release
+    Start 111: native_format
+1/4 Test #111: native_format ....................   Passed    3.45 sec
+    Start  19: paged_ranking_coordinates
+2/4 Test  #19: paged_ranking_coordinates ........   Passed   47.10 sec
+    Start  20: paged_group_coordinates
+3/4 Test  #20: paged_group_coordinates ..........   Passed   46.68 sec
+    Start  22: v3_public_database
+4/4 Test  #22: v3_public_database ...............   Passed   44.26 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+concurrency    = 138.04 sec*proc (3 tests)
+integration    =  44.26 sec*proc (1 test)
+quick          = 141.49 sec*proc (4 tests)
+storage        = 138.04 sec*proc (3 tests)
+tooling        =   3.45 sec*proc (1 test)
+
+Total Test time (real) = 141.49 sec

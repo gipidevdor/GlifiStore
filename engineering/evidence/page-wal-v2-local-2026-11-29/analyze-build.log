@@ -1,0 +1,30 @@
+[0/2] Re-checking globbed directories...
+[1/29] Building CXX object CMakeFiles/glifistore_foundation.dir/src/memory/arena.cpp.o
+[2/29] Building CXX object CMakeFiles/glifistore_grammar_compiler.dir/tools/grammar_compiler/main.cpp.o
+[3/29] Linking CXX executable glifistore_grammar_compiler
+[4/29] Building CXX object CMakeFiles/glifistore_foundation.dir/src/concurrency/parallel_executor.cpp.o
+[5/29] Building CXX object CMakeFiles/glifistore_foundation.dir/src/types/scalars.cpp.o
+[6/29] Linking CXX static library libglifistore_foundation.a
+[7/29] Generating generated/glifistore/sql/generated_grammar.hpp
+[8/29] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/pager/page_file.cpp.o
+[9/29] Building CXX object CMakeFiles/glifistore_grammar.dir/src/lexer/lexer.cpp.o
+[10/29] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/snapshot_file.cpp.o
+[11/29] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/buffer/buffer_pool.cpp.o
+[12/29] Linking CXX static library libglifistore_storage.a
+[13/29] Building CXX object CMakeFiles/glifistore_grammar.dir/src/parser/parser.cpp.o
+[14/29] Linking CXX static library libglifistore_grammar.a
+[15/29] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[16/29] Building CXX object CMakeFiles/glifistore_cpp23_policy.dir/tools/cpp23_policy/main.cpp.o
+[17/29] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+[18/29] Linking CXX executable glifistore_cpp23_policy
+[19/29] Building CXX object CMakeFiles/glifistore.dir/cli/main.cpp.o
+[20/29] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/snapshot_file.cpp.o
+[21/29] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[22/29] Linking CXX static library libglifistore_engine.a
+[23/29] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/core/database.cpp.o
+[24/29] Linking CXX executable glifistore
+[25/29] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 42 owned source files
+[26/29] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/catalog_codec.cpp.o
+[27/29] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/execution/executor.cpp.o
+[28/29] Linking CXX static library libglifistore_fault_engine.a

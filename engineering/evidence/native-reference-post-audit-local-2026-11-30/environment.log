@@ -1,0 +1,50 @@
+af0d1fec6478f5060110a758b9dbb62a63622e45
+## main...origin/main
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Darwin 27.2.0 arm64
+Apple M4
+17179869184
+10
+27.2
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+cmake version 4.5.0
+
+CMake suite maintained and supported by Kitware (kitware.com/cmake).
+1.13.2
+3.54.1 2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76 (64-bit)
+71fe46b392955c6149b0b35d8d5008989dc41457c8c7d0091201d11d9a2a0d6b  /opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+Filesystem   512-blocks      Used Available Capacity  Mounted on
+/dev/disk3s5  965595304 582830368 327283496    65%    /System/Volumes/Data
+   Device Identifier:         disk3s5
+   File System Personality:   APFS
+   Type (Bundle):             apfs
+   Protocol:                  Apple Fabric
+   Solid State:               Yes
+
+Build options
+CMAKE_BUILD_TYPE:STRING=Release
+CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/c++
+GLIFISTORE_COVERAGE:BOOL=OFF
+GLIFISTORE_EXPERIMENTAL_METAL:BOOL=OFF
+GLIFISTORE_FUZZING:BOOL=OFF
+GLIFISTORE_SANITIZERS:BOOL=OFF
+GLIFISTORE_SQLITE_COMPARISON:BOOL=ON
+GLIFISTORE_STATIC_ANALYSIS:BOOL=OFF
+GLIFISTORE_THREAD_SANITIZER:BOOL=OFF
+SQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include
+SQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+
+Compilers and other benchmark processes observed immediately before sampling
+
+Compilers and other benchmark processes observed immediately before paged sampling
+
+Stock binary linked libraries
+/tmp/glifistore-reference-current.2w71uO/release/glifistore_sqlite_comparison:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+	/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)

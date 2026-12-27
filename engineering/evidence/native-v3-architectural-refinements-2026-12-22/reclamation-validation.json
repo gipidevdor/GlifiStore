@@ -1,0 +1,8 @@
+{
+  "accepted": 20,
+  "paired_profiles": 2,
+  "pairs": 10,
+  "summary_rows_verified": 10,
+  "identical_main_digest_per_scale": true,
+  "exact_reopened_rows_and_empty_wal": "verified by every probe invocation"
+}

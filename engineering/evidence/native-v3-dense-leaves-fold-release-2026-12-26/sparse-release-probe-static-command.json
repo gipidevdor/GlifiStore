@@ -1,0 +1,28 @@
+[
+  {
+    "directory": "/private/var/tmp/glifistore-next-mb3h7tmr/candidate",
+    "file": "/private/var/tmp/glifistore-next-mb3h7tmr/sparse-release-probe.cpp",
+    "arguments": [
+      "/usr/bin/c++",
+      "-O3",
+      "-DNDEBUG",
+      "-std=c++23",
+      "-arch",
+      "arm64",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-Wconversion",
+      "-Wshadow",
+      "-Wold-style-cast",
+      "-Wimplicit-fallthrough",
+      "-Werror=unused-result",
+      "-I/private/var/tmp/glifistore-next-mb3h7tmr/candidate/include",
+      "-I/private/var/tmp/glifistore-next-mb3h7tmr/candidate/src",
+      "-I/private/var/tmp/glifistore-next-mb3h7tmr/candidate/benchmarks",
+      "/private/var/tmp/glifistore-next-mb3h7tmr/sparse-release-probe.cpp",
+      "-c"
+    ]
+  }
+]

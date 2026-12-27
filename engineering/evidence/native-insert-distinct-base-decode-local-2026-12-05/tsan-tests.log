@@ -1,0 +1,38 @@
+Test project /tmp/gfs-followup-1205.0eSFAG/candidate-checked
+      Start 76: native_format
+ 1/12 Test #76: native_format ....................   Passed    2.23 sec
+      Start  1: darwin_scheduling
+ 2/12 Test  #1: darwin_scheduling ................   Passed    2.40 sec
+      Start 12: engine
+ 3/12 Test #12: engine ...........................   Passed   29.05 sec
+      Start 13: catalog
+ 4/12 Test #13: catalog ..........................   Passed   11.58 sec
+      Start 14: concurrency
+ 5/12 Test #14: concurrency ......................   Passed    0.42 sec
+      Start 15: publication
+ 6/12 Test #15: publication ......................   Passed    0.47 sec
+      Start 16: parallel
+ 7/12 Test #16: parallel .........................   Passed    3.26 sec
+      Start 21: paged_epoch
+ 8/12 Test #21: paged_epoch ......................   Passed    0.19 sec
+      Start 30: paged_storage
+ 9/12 Test #30: paged_storage ....................   Passed    2.21 sec
+      Start 47: parallel_snapshot_pages
+10/12 Test #47: parallel_snapshot_pages ..........   Passed    4.86 sec
+      Start 52: concurrent_writer
+11/12 Test #52: concurrent_writer ................   Passed    3.20 sec
+      Start 54: consolidation_interleaving
+12/12 Test #54: consolidation_interleaving .......   Passed    0.86 sec
+
+100% tests passed out of 12
+
+Label Time Summary:
+concurrency    =  58.52 sec*proc (11 tests)
+fault          =   4.86 sec*proc (1 test)
+integration    =   4.06 sec*proc (2 tests)
+quick          =  55.02 sec*proc (10 tests)
+storage        =   8.13 sec*proc (4 tests)
+tooling        =   4.63 sec*proc (2 tests)
+unit           =  11.58 sec*proc (1 test)
+
+Total Test time (real) =  60.76 sec

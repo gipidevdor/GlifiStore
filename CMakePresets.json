@@ -1,0 +1,124 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "debug",
+      "displayName": "Debug development build",
+      "description": "Native macOS C++23 development; reuse the build directory.",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BUILD_TESTING": true,
+        "GLIFISTORE_SANITIZERS": false,
+        "GLIFISTORE_THREAD_SANITIZER": false,
+        "GLIFISTORE_BENCHMARKS": false,
+        "GLIFISTORE_EXPERIMENTAL_METAL": false,
+        "GLIFISTORE_SQLITE_COMPARISON": false,
+        "GLIFISTORE_SQLITE_REFERENCE": "AUTO",
+        "GLIFISTORE_STATIC_ANALYSIS": false,
+        "GLIFISTORE_COVERAGE": false,
+        "GLIFISTORE_FUZZING": false
+      }
+    },
+    {
+      "name": "sanitizers",
+      "displayName": "Debug with ASan and UBSan",
+      "description": "Requires a compatible Clang or GCC toolchain and sanitizer runtime.",
+      "inherits": "debug",
+      "condition": {
+        "type": "inList",
+        "string": "${hostSystemName}",
+        "list": ["Darwin"]
+      },
+      "cacheVariables": { "GLIFISTORE_SANITIZERS": true }
+    },
+    {
+      "name": "tsan",
+      "displayName": "Debug with ThreadSanitizer",
+      "description": "Separate race-detection configuration; reuse the build directory after reconfiguration.",
+      "inherits": "debug",
+      "condition": {
+        "type": "inList",
+        "string": "${hostSystemName}",
+        "list": ["Darwin"]
+      },
+      "cacheVariables": { "GLIFISTORE_THREAD_SANITIZER": true }
+    },
+    {
+      "name": "analyze",
+      "displayName": "Native static analysis",
+      "inherits": "debug",
+      "cacheVariables": {
+        "GLIFISTORE_STATIC_ANALYSIS": true,
+        "GLIFISTORE_BENCHMARKS": true,
+        "GLIFISTORE_EXPERIMENTAL_METAL": true,
+        "GLIFISTORE_SQLITE_COMPARISON": true,
+        "GLIFISTORE_SQLITE_REFERENCE": "ON"
+      }
+    },
+    {
+      "name": "coverage",
+      "displayName": "Clang source coverage baseline",
+      "inherits": "debug",
+      "cacheVariables": { "GLIFISTORE_COVERAGE": true }
+    },
+    {
+      "name": "fuzz",
+      "displayName": "Bounded ASan/UBSan libFuzzer harnesses",
+      "inherits": "sanitizers",
+      "cacheVariables": { "GLIFISTORE_FUZZING": true }
+    },
+    {
+      "name": "release",
+      "displayName": "Release build for local experiments",
+      "description": "Optimized build; this preset does not establish release acceptance.",
+      "inherits": "debug",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "debug", "configurePreset": "debug", "configuration": "Debug", "jobs": 3 },
+    { "name": "quick", "configurePreset": "debug", "configuration": "Debug", "jobs": 3, "targets": ["glifistore_quick_checks"] },
+    { "name": "sanitizers", "configurePreset": "sanitizers", "configuration": "Debug", "jobs": 3 },
+    { "name": "tsan", "configurePreset": "tsan", "configuration": "Debug", "jobs": 3, "targets": ["glifistore_race_checks"] },
+    { "name": "analyze", "configurePreset": "analyze", "configuration": "Debug", "jobs": 3, "targets": ["glifistore_static_checks"] },
+    { "name": "coverage", "configurePreset": "coverage", "configuration": "Debug", "jobs": 3 },
+    { "name": "fuzz", "configurePreset": "fuzz", "configuration": "Debug", "jobs": 3, "targets": ["glifistore_fuzz_checks"] },
+    { "name": "release", "configurePreset": "release", "configuration": "Release", "jobs": 3 }
+  ],
+  "testPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "configuration": "Debug",
+      "output": { "outputOnFailure": true },
+      "execution": { "jobs": 2, "timeout": 60, "noTestsAction": "error" }
+    },
+    {
+      "name": "quick",
+      "inherits": "debug",
+      "configurePreset": "debug",
+      "filter": { "include": { "label": "quick" } }
+    },
+    {
+      "name": "sanitizers",
+      "inherits": "debug",
+      "configurePreset": "sanitizers"
+    },
+    {
+      "name": "tsan",
+      "inherits": "debug",
+      "configurePreset": "tsan",
+      "filter": { "include": { "label": "concurrency" } },
+      "execution": { "jobs": 1, "timeout": 60, "noTestsAction": "error" }
+    },
+    {
+      "name": "release",
+      "inherits": "debug",
+      "configurePreset": "release",
+      "configuration": "Release"
+    }
+  ]
+}

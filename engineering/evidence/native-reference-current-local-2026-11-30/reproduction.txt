@@ -1,0 +1,32 @@
+Use a detached worktree at 019956947b262f27be0acfbf04b83e2da58e9a47.
+Verify SOURCE_SHA256SUMS from its root.
+Use the pinned formatter and the same installed reference headers and library.
+
+cmake -S WORKTREE -B BUILD -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DGLIFISTORE_EXPERIMENTAL_METAL=ON -DSQLite3_INCLUDE_DIR=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build BUILD --parallel 8
+MTL_DEBUG_LAYER=1 ctest --test-dir BUILD --output-on-failure --parallel 5
+
+The three evidence adapters use the compile database and CMake cache of BUILD.
+Place the scripts and C++ sources below an evidence directory separate from the worktree.
+Use an existing empty disposable scratch directory and fresh output paths.
+Run the timed commands sequentially.
+
+python3 build-adapter.py BUILD paged-comparison.cpp BIN_PAGED
+python3 build-adapter.py BUILD single-backend.cpp BIN_ISOLATED
+python3 build-adapter.py BUILD extended.cpp BIN_EXTENDED
+python3 run-paired.py BUILD/glifistore_sqlite_comparison SCRATCH raw/paired --paged BIN_PAGED
+python3 run-rss.py BIN_ISOLATED SCRATCH EVIDENCE
+python3 run-extended.py BIN_EXTENDED SCRATCH raw/extended
+python3 summarize.py > summary.json
+
+For the matched GlifiStore scalar/vector control, verify the integrated
+vector manifest from ../native-bigint-delta-local-2026-11-30.
+Reverse vector-control.patch in the scratch source and verify the integrated
+scalar manifest there. Build and link the single-backend adapter with the
+compiler and linker recorded in adapter-build-argv.json, substituting
+absolute paths. Keep the executable as scalar in a new scratch directory.
+Reapply the patch, rebuild the engine and link vector with the same adapter.
+Create an empty data directory in this scratch directory.
+Run the control with:
+
+python3 run-native-control.py SCRATCH NEW_OUTPUT_DIRECTORY --vector-control

@@ -1,0 +1,135 @@
+{
+  "stock": {
+    "engine": "consolidated",
+    "mode": "durable",
+    "layout": "single",
+    "rows": 100000,
+    "columns": 30,
+    "shards": 1,
+    "committed_rows": 100000,
+    "peak_rss_bytes": 20447232,
+    "rss_bytes": 20316160,
+    "main_bytes": 76316672,
+    "wal_bytes": 0,
+    "status": "ok",
+    "paged_consolidation": true,
+    "consolidation_worker_mode": "automatic",
+    "phases": {
+      "open": {
+        "ns": 27928250,
+        "rss_bytes": 6684672,
+        "peak_rss_bytes": 6684672
+      },
+      "load": {
+        "ns": 473109667,
+        "rss_bytes": 8060928,
+        "peak_rss_bytes": 8060928
+      },
+      "commit": {
+        "ns": 228676459,
+        "rss_bytes": 15990784,
+        "peak_rss_bytes": 15990784
+      },
+      "checkpoint": null,
+      "consolidate": {
+        "ns": 194886625,
+        "rss_bytes": 18776064,
+        "peak_rss_bytes": 18776064
+      },
+      "rollback": {
+        "ns": 420709,
+        "rss_bytes": 20430848,
+        "peak_rss_bytes": 20430848
+      },
+      "reopen": {
+        "ns": 4721959,
+        "rss_bytes": 20316160,
+        "peak_rss_bytes": 20447232
+      }
+    },
+    "queries": {
+      "count": {
+        "rows": 1,
+        "digest": "210f8cfc7f03e14a",
+        "first_ns": 6756334,
+        "warm_samples_ns": [
+          14709,
+          1750,
+          1083,
+          917,
+          791
+        ]
+      },
+      "filtered_sum": {
+        "rows": 1,
+        "digest": "a3bdd71d25bdb1c1",
+        "first_ns": 32912833,
+        "warm_samples_ns": [
+          32085958,
+          32515625,
+          33096875,
+          32379042,
+          32979375
+        ]
+      },
+      "grouped_count": {
+        "rows": 8,
+        "digest": "7802468805d68e05",
+        "first_ns": 21316417,
+        "warm_samples_ns": [
+          20044958,
+          20525166,
+          19375334,
+          19642125,
+          18906666
+        ]
+      },
+      "point": {
+        "rows": 1,
+        "digest": "a32cbb6ee9fb421",
+        "first_ns": 327917,
+        "warm_samples_ns": [
+          247166,
+          288667,
+          269458,
+          260375,
+          257541
+        ]
+      },
+      "wide_page": {
+        "rows": 128,
+        "digest": "f44e586a95a2f71d",
+        "first_ns": 47726792,
+        "warm_samples_ns": [
+          64042,
+          35583,
+          35834,
+          32125,
+          34542
+        ]
+      },
+      "equi_join": {
+        "rows": 16,
+        "digest": "3237253defecbcc5",
+        "first_ns": 33984125,
+        "warm_samples_ns": [
+          88125,
+          49583,
+          41041,
+          38625,
+          38042
+        ]
+      }
+    }
+  },
+  "files": {
+    "trial-0.db": {
+      "bytes": 76316672,
+      "sha256": "a11bab5716e53f7f0b83c9834ade04301bfa6c8dc7aa459f622414c4264aede3"
+    },
+    "trial-0.db.wal": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  }
+}

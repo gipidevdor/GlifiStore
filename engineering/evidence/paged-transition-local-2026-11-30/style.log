@@ -1,0 +1,9 @@
+-- Checked 176 native source files with clang-format 21.1.8 (write)
+-- Checked 176 native source files with clang-format 21.1.8 (check)
+-- Documentation policy passed: 223 Markdown files checked
+-- Checked 176 native source files with clang-format 21.1.8 (write)
+-- Checked 176 native source files with clang-format 21.1.8 (check)
+-- Documentation policy passed: 223 Markdown files checked
+Assurance metadata valid; all release gates remain open
+Verified 220 local documentation link targets
+Version-neutral paths and identifiers verified over active C++ sources

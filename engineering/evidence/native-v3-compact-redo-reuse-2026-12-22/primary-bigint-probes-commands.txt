@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+# Run from the exact GlifiStore candidate source root with native Apple clang++.
+# Set CAMPAIGN to this retained evidence directory, ITERATION and NATIVE_WORKSPACE
+# to distinct scratch directories and PRIOR_BUILD to the built exact prior source.
+# The original invocation resolved ITERATION and NATIVE_WORKSPACE from the
+# task-local control files and used NATIVE_WORKSPACE/prior-release as PRIOR_BUILD.
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result -Iinclude -Isrc src/platform/primary_bigint_slots.cpp "$CAMPAIGN/primary-bigint-slot-probe.cpp" -o "$NATIVE_WORKSPACE/primary-bigint-slot-probe"
+"$NATIVE_WORKSPACE/primary-bigint-slot-probe" > "$ITERATION/primary-bigint-slot-probe.csv"
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result -Iinclude -Isrc src/storage/paged/primary_index.cpp src/platform/primary_bigint_slots.cpp "$CAMPAIGN/primary-bigint-encoder-probe.cpp" "$PRIOR_BUILD/libglifistore_storage.a" "$PRIOR_BUILD/libglifistore_foundation.a" -o "$NATIVE_WORKSPACE/primary-bigint-encoder-probe"
+"$NATIVE_WORKSPACE/primary-bigint-encoder-probe" > "$ITERATION/primary-bigint-encoder-probe.csv"

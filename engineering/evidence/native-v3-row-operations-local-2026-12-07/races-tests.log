@@ -1,0 +1,52 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+      Start 89: native_format
+ 1/19 Test #89: native_format ....................   Passed    3.08 sec
+      Start  1: darwin_scheduling
+ 2/19 Test  #1: darwin_scheduling ................   Passed    2.39 sec
+      Start 12: engine
+ 3/19 Test #12: engine ...........................   Passed   51.29 sec
+      Start 13: relational_integration
+ 4/19 Test #13: relational_integration ...........   Passed    4.16 sec
+      Start 14: catalog
+ 5/19 Test #14: catalog ..........................   Passed   47.70 sec
+      Start 15: concurrency
+ 6/19 Test #15: concurrency ......................   Passed    0.42 sec
+      Start 16: publication
+ 7/19 Test #16: publication ......................   Passed    0.47 sec
+      Start 17: parallel
+ 8/19 Test #17: parallel .........................   Passed    4.19 sec
+      Start 20: adaptive_execution
+ 9/19 Test #20: adaptive_execution ...............   Passed    9.36 sec
+      Start 23: paged_epoch
+10/19 Test #23: paged_epoch ......................   Passed    0.20 sec
+      Start 24: paged_rows
+11/19 Test #24: paged_rows .......................   Passed    0.82 sec
+      Start 25: paged_row_cursor
+12/19 Test #25: paged_row_cursor .................   Passed    0.22 sec
+      Start 31: paged_primary_index
+13/19 Test #31: paged_primary_index ..............   Passed    0.62 sec
+      Start 33: paged_storage
+14/19 Test #33: paged_storage ....................   Passed    2.75 sec
+      Start 34: paged_catalog_reader
+15/19 Test #34: paged_catalog_reader .............   Passed    0.51 sec
+      Start 36: paged_catalog_writer
+16/19 Test #36: paged_catalog_writer .............   Passed    0.66 sec
+      Start 52: parallel_snapshot_pages
+17/19 Test #52: parallel_snapshot_pages ..........   Passed    5.68 sec
+      Start 56: concurrent_writer
+18/19 Test #56: concurrent_writer ................   Passed    3.54 sec
+      Start 58: consolidation_interleaving
+19/19 Test #58: consolidation_interleaving .......   Passed    0.90 sec
+
+100% tests passed out of 19
+
+Label Time Summary:
+concurrency    = 135.87 sec*proc (18 tests)
+fault          =   5.68 sec*proc (1 test)
+integration    =   8.61 sec*proc (3 tests)
+quick          = 132.37 sec*proc (17 tests)
+storage        =  12.35 sec*proc (9 tests)
+tooling        =   5.47 sec*proc (2 tests)
+unit           =  47.70 sec*proc (1 test)
+
+Total Test time (real) = 138.97 sec

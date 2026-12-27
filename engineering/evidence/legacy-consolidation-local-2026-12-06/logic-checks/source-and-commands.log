@@ -1,0 +1,36 @@
+Isolated SQL logic runner differential with one common set of native Release engine archives
+
+Prior source revision
+302470ae7b8e69df77ff23c643cae66985e73580
+
+Source identity
+b448fdad859f14d0e64a1da1ebe402fb0e0c52e57efda7ca1d2d5da2ce47b94a  /tmp/glifistore-legacy-slt.VFfQdhlO/prior.cpp
+908a1bc7c8dcd97adc4a0cd0a6caa16f005f075380d289b0f0a150f2a4136c71  tools/sqllogictest/main.cpp
+27aaf6906114f234fab4ee05c0b3f3b7395e2e93a900b95eac8f13881e7ad0dd  /tmp/glifistore-legacy.yk4CRXGQ/logic-checks/runner-differential.py
+
+Toolchain
+Darwin arm64
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+
+Reproduce from the source checkout. OUT is a fresh scratch directory and LIB points to one CMake Release build of the four static engine archives. REFERENCE_PREFIX points to the external SQL reference development installation.
+
+git show 302470ae7b8e69df77ff23c643cae66985e73580:tools/sqllogictest/main.cpp > "$OUT/prior.cpp"
+for variant in prior candidate; do
+  case "$variant" in
+    prior) source="$OUT/prior.cpp" ;;
+    candidate) source=tools/sqllogictest/main.cpp ;;
+  esac
+  for enabled in 0 1; do
+    /usr/bin/c++ -O3 -DNDEBUG -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic \
+      -Werror -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough \
+      -Werror=unused-result "-DGLIFISTORE_SQLITE_REFERENCE=$enabled" \
+      -I include -I "$REFERENCE_PREFIX/include" "$source" \
+      "$LIB/libglifistore_engine.a" "$LIB/libglifistore_storage.a" \
+      "$LIB/libglifistore_grammar.a" "$LIB/libglifistore_foundation.a" \
+      "$REFERENCE_PREFIX/lib/libsqlite3.dylib" -framework CoreFoundation -o "$OUT/$variant-$enabled"
+  done
+done
+python3 "$PROBE" "$OUT"

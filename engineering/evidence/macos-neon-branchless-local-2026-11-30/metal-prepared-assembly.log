@@ -1,0 +1,8 @@
+__ZN10glifistore8platform16MetalBigintCount7prepareENS_12ColumnVectorIKxEES4_:
+00000001000054a4	cnt.16b	v5, v5
+00000001000054b0	cnt.16b	v5, v6
+00000001000054bc	cnt.16b	v5, v7
+00000001000054c8	cnt.16b	v5, v16
+0000000100005510	cnt.8b	v0, v0
+00000001000056ac	rbit	x12, x10
+00000001000056b0	clz	x12, x12

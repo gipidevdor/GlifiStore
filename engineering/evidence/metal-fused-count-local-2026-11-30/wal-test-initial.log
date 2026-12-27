@@ -1,0 +1,6 @@
+ 6/51 Test  #7: storage ............................................***Failed    0.36 sec
+storage tests failed: damaged complete commit marker fails closed
+
+--
+	  7 - storage (Failed)                                  quick storage
+Errors while running CTest

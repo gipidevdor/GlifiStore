@@ -1,0 +1,38 @@
+Test project /tmp/glifistore-v3-migration.dUY7Pg/build
+      Start 58: native_format
+ 1/13 Test #58: native_format ....................   Passed    1.62 sec
+      Start 43: v3_fault
+      Start 29: v3_storage
+      Start 44: v2_import
+ 2/13 Test #44: v2_import ........................   Passed    0.83 sec
+      Start 27: v3_schema
+ 3/13 Test #29: v3_storage .......................   Passed    0.89 sec
+      Start 25: v3_catalog_tree
+ 4/13 Test #27: v3_schema ........................   Passed    0.25 sec
+      Start 20: v3_allocation
+ 5/13 Test #43: v3_fault .........................   Passed    1.23 sec
+      Start 28: v3_primary_index
+ 6/13 Test #20: v3_allocation ....................   Passed    0.16 sec
+      Start 22: v3_rows
+ 7/13 Test #25: v3_catalog_tree ..................   Passed    0.40 sec
+      Start 24: v3_table_descriptor
+ 8/13 Test #28: v3_primary_index .................   Passed    0.17 sec
+      Start 21: v3_epoch
+ 9/13 Test #22: v3_rows ..........................   Passed    0.15 sec
+      Start 26: v3_row_values
+10/13 Test #24: v3_table_descriptor ..............   Passed    0.15 sec
+      Start 23: v3_overflow
+11/13 Test #21: v3_epoch .........................   Passed    0.16 sec
+12/13 Test #26: v3_row_values ....................   Passed    0.16 sec
+13/13 Test #23: v3_overflow ......................   Passed    0.15 sec
+
+100% tests passed out of 13
+
+Label Time Summary:
+concurrency    =   1.05 sec*proc (2 tests)
+fault          =   2.06 sec*proc (2 tests)
+quick          =   4.25 sec*proc (11 tests)
+storage        =   4.69 sec*proc (12 tests)
+tooling        =   1.62 sec*proc (1 test)
+
+Total Test time (real) =   3.22 sec

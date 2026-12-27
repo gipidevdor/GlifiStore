@@ -1,0 +1,131 @@
+Test project /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-parallel-extension.n392y3DD/build
+      Start 56: native_format
+ 1/57 Test #56: native_format ............................   Passed    1.52 sec
+      Start 38: fault_campaign_1
+      Start 37: fault_campaign_0
+ 2/57 Test #37: fault_campaign_0 .........................   Passed   12.36 sec
+      Start 12: engine
+ 3/57 Test #38: fault_campaign_1 .........................   Passed   13.26 sec
+      Start 46: concurrent_writer_fault
+ 4/57 Test #12: engine ...................................   Passed    5.14 sec
+      Start 57: native_format_gate
+ 5/57 Test #46: concurrent_writer_fault ..................   Passed    5.49 sec
+      Start 44: capacity
+ 6/57 Test #57: native_format_gate .......................   Passed    4.48 sec
+      Start  5: storage
+ 7/57 Test #44: capacity .................................   Passed    3.38 sec
+      Start 39: fault
+ 8/57 Test  #5: storage ..................................   Passed    2.67 sec
+      Start  7: buffer_index
+ 9/57 Test  #7: buffer_index .............................   Passed    2.58 sec
+      Start 40: parallel_snapshot_pages
+10/57 Test #39: fault ....................................   Passed    5.35 sec
+      Start 35: cpp23_policy_repository
+11/57 Test #40: parallel_snapshot_pages ..................   Passed    1.38 sec
+      Start 11: column_block
+12/57 Test #35: cpp23_policy_repository ..................   Passed    2.17 sec
+      Start  6: page
+13/57 Test #11: column_block .............................   Passed    1.75 sec
+      Start 31: iso_grammar_reproducibility
+14/57 Test  #6: page .....................................   Passed    1.75 sec
+      Start 16: parallel
+15/57 Test #31: iso_grammar_reproducibility ..............   Passed    1.73 sec
+      Start 36: platform_configuration
+16/57 Test #16: parallel .................................   Passed    1.42 sec
+      Start 10: row_record
+17/57 Test #36: platform_configuration ...................   Passed    1.31 sec
+      Start  9: index_insert
+18/57 Test #10: row_record ...............................   Passed    1.06 sec
+      Start 41: v3_fault
+19/57 Test  #9: index_insert .............................   Passed    1.10 sec
+      Start 55: cli_session
+20/57 Test #41: v3_fault .................................   Passed    1.32 sec
+      Start 45: concurrent_writer
+21/57 Test #55: cli_session ..............................   Passed    1.14 sec
+      Start  1: darwin_scheduling
+22/57 Test  #1: darwin_scheduling ........................   Passed    0.23 sec
+      Start 17: property
+23/57 Test #17: property .................................   Passed    0.88 sec
+      Start  4: sql
+24/57 Test #45: concurrent_writer ........................   Passed    2.25 sec
+      Start  8: index_branch
+25/57 Test  #4: sql ......................................   Passed    0.71 sec
+      Start  2: foundation
+26/57 Test  #8: index_branch .............................   Passed    0.54 sec
+      Start 13: catalog
+27/57 Test  #2: foundation ...............................   Passed    0.72 sec
+      Start 25: v3_storage
+28/57 Test #13: catalog ..................................   Passed    0.75 sec
+      Start  3: scalar
+29/57 Test #25: v3_storage ...............................   Passed    0.73 sec
+      Start 29: iso_grammar_auditor
+30/57 Test  #3: scalar ...................................   Passed    0.64 sec
+      Start 47: sql_logic_runner
+31/57 Test #29: iso_grammar_auditor ......................   Passed    0.59 sec
+      Start 15: publication
+32/57 Test #47: sql_logic_runner .........................   Passed    0.30 sec
+      Start 14: concurrency
+33/57 Test #15: publication ..............................   Passed    0.29 sec
+      Start 19: v3_wire
+34/57 Test #14: concurrency ..............................   Passed    0.21 sec
+      Start 18: vfs
+35/57 Test #19: v3_wire ..................................   Passed    0.19 sec
+      Start 32: assurance_parser
+36/57 Test #32: assurance_parser .........................   Passed    0.02 sec
+      Start 43: macos_sync
+37/57 Test #43: macos_sync ...............................   Passed    0.02 sec
+      Start 28: grammar_generation_reproducibility
+38/57 Test #18: vfs ......................................   Passed    0.19 sec
+      Start 33: assurance_metadata
+39/57 Test #28: grammar_generation_reproducibility .......   Passed    0.10 sec
+      Start 50: sql_logic_common_sqlite_expr_slt
+40/57 Test #33: assurance_metadata .......................   Passed    0.07 sec
+      Start 27: grammar_check
+41/57 Test #50: sql_logic_common_sqlite_expr_slt .........   Passed    0.04 sec
+      Start 49: sql_logic_common_glifistore_common_slt
+42/57 Test #27: grammar_check ............................   Passed    0.04 sec
+      Start 48: sql_logic_provenance
+43/57 Test #49: sql_logic_common_glifistore_common_slt ...   Passed    0.04 sec
+      Start 54: sql_logic_glifistore_contracts_slt
+44/57 Test #48: sql_logic_provenance .....................   Passed    0.03 sec
+      Start 52: sql_logic_common_sqlite_select_slt
+45/57 Test #54: sql_logic_glifistore_contracts_slt .......   Passed    0.03 sec
+      Start 53: sql_logic_common_sqlite_select2_slt
+46/57 Test #52: sql_logic_common_sqlite_select_slt .......   Passed    0.03 sec
+      Start 51: sql_logic_common_sqlite_null_slt
+47/57 Test #53: sql_logic_common_sqlite_select2_slt ......   Passed    0.02 sec
+      Start 34: cpp23_policy_self_test
+48/57 Test #51: sql_logic_common_sqlite_null_slt .........   Passed    0.03 sec
+      Start 26: grammar_analysis
+49/57 Test #34: cpp23_policy_self_test ...................   Passed    0.02 sec
+      Start 30: iso_grammar_provenance
+50/57 Test #30: iso_grammar_provenance ...................   Passed    0.01 sec
+      Start 20: v3_allocation
+51/57 Test #26: grammar_analysis .........................   Passed    0.02 sec
+      Start 21: v3_epoch
+52/57 Test #21: v3_epoch .................................   Passed    0.18 sec
+      Start 22: v3_rows
+53/57 Test #20: v3_allocation ............................   Passed    0.20 sec
+      Start 23: v3_overflow
+54/57 Test #22: v3_rows ..................................   Passed    0.20 sec
+      Start 24: v3_table_descriptor
+55/57 Test #23: v3_overflow ..............................   Passed    0.19 sec
+      Start 42: v2_import
+56/57 Test #24: v3_table_descriptor ......................   Passed    0.19 sec
+57/57 Test #42: v2_import ................................   Passed    0.58 sec
+
+100% tests passed out of 57
+
+Label Time Summary:
+capacity       =   3.38 sec*proc (1 test)
+concurrency    =  12.57 sec*proc (10 tests)
+fault          =  39.75 sec*proc (7 tests)
+integration    =   8.88 sec*proc (3 tests)
+property       =   0.88 sec*proc (1 test)
+quick          =  41.83 sec*proc (48 tests)
+sql_logic      =   0.50 sec*proc (8 tests)
+storage        =  51.53 sec*proc (22 tests)
+tooling        =  12.62 sec*proc (16 tests)
+unit           =   4.56 sec*proc (5 tests)
+
+Total Test time (real) =  42.78 sec

@@ -1,0 +1,129 @@
+--- src/catalog/paged_catalog_writer.cpp
++++ src/catalog/paged_catalog_writer.cpp
+@@ -450,6 +450,71 @@
+         });
+ }
+ 
++struct BigintIndexFence {
++    std::int64_t minimum;
++    paged::PageRef page;
++};
++
++/// Stream the checked packed keys through the same codecs and group boundaries.
++[[nodiscard]] Result<paged::PageRef>
++write_ordered_bigint_index(CatalogWriter& writer, paged::PrimaryIndexBinding binding, const Table& table) {
++    constexpr auto leaf_capacity = paged::kMaxBigintPrimaryIndexLeafEntries;
++    static_assert(leaf_capacity >= paged::kMaxBigintPrimaryIndexBranchEntries);
++    const auto width = table.columns.size();
++    const auto count = table.delta.size();
++    const auto capacity = std::min(count, leaf_capacity);
++    std::vector<BigintIndexFence> level;
++    std::vector<Value> keys;
++    std::vector<paged::PrimaryIndexEntry> entries;
++    keys.reserve(capacity);
++    entries.reserve(capacity);
++
++    TableRowIds identities(table.row_ids);
++    std::span<const std::int64_t> cells;
++    for (std::size_t ordinal = 0; ordinal < count;) {
++        entries.clear();
++        keys.clear();
++        const auto group = std::min(leaf_capacity, count - ordinal);
++        for (std::size_t index = 0; index < group; ++index, ++ordinal) {
++            if (cells.empty()) {
++                cells = table.delta.bigint_block_at(ordinal);
++            }
++            const auto& key = keys.emplace_back(cells[binding.key_column]);
++            entries.push_back({std::cref(key), identities.next()});
++            cells = cells.subspan(width);
++        }
++        const auto leaf = writer.append([&](paged::PageRef ref) {
++            return paged::encode_primary_index_leaf(ref, writer.identity, binding, entries);
++        });
++        if (!leaf) {
++            return leaf;
++        }
++        level.push_back({std::get<std::int64_t>(keys.front()), *leaf});
++    }
++
++    entries.clear();
++    std::vector<paged::PrimaryIndexChild> children;
++    constexpr auto available = paged::kPagePayloadBytes - paged::kPrimaryIndexHeaderBytes;
++    return write_branches(
++        writer, std::move(level), available, paged::kMaxPrimaryIndexHeight,
++        [](const BigintIndexFence&) -> Result<std::size_t> {
++            return paged::kPrimaryIndexBranchSlotBytes + sizeof(std::int64_t);
++        },
++        [&](paged::PageRef ref, std::uint8_t height, std::span<const BigintIndexFence> group) {
++            children.clear();
++            keys.clear();
++            children.reserve(group.size());
++            for (const auto& fence : group) {
++                const auto& key = keys.emplace_back(fence.minimum);
++                children.push_back({std::cref(key), fence.page});
++            }
++            return paged::encode_primary_index_branch(ref, writer.identity, binding, height, children);
++        },
++        [](const BigintIndexFence& first, paged::PageRef page) {
++            return BigintIndexFence{first.minimum, page};
++        });
++}
++
+ /// Packs catalog names and separator keys into a bounded tree.
+ [[nodiscard]] Result<paged::PageRef> write_name_tree(CatalogWriter& writer,
+                                                      std::span<const paged::CatalogNameEntry> entries) {
+@@ -630,10 +695,16 @@
+     }
+     PackedRows packed(writer, owner);
+     std::vector<paged::PrimaryIndexEntry> keys;
+-    if (primary != table.columns.end()) {
++    const bool packed_primary = primary != table.columns.end() && primary->type == SqlType::bigint &&
++                                !table.base && table.delta.stores_bigints() &&
++                                table.columns.size() <= paged::kMaxInlineBigintRowColumns;
++    const bool collect_keys = primary != table.columns.end() && !packed_primary;
++    if (collect_keys) {
+         keys.reserve(rows.size());
+         rows.reserve_keys(primary_column);
+     }
++    bool increasing = packed_primary;
++    std::int64_t previous_key = 0;
+     std::vector<paged::RowValueOverflow> refs;
+     TableRowIds identities(table.row_ids);
+     std::uint64_t previous_row = 0;
+@@ -653,7 +724,12 @@
+         if (auto written = packed.add(row_id, std::move(*record)); !written) {
+             return std::unexpected(std::move(written.error()));
+         }
+-        if (primary != table.columns.end()) {
++        if (increasing) {
++            const auto key = integers[primary_column];
++            increasing = position == 0 || previous_key < key;
++            previous_key = key;
++        }
++        if (collect_keys) {
+             const auto& key = rows.primary_key(position, primary_column);
+             std::optional<paged::PrimaryIndexOverflow> overflow;
+             const auto* text = std::get_if<std::string>(&key);
+@@ -677,10 +753,20 @@
+     }
+ 
+     paged::PageRef index;
+-    if (!keys.empty()) {
++    if (primary != table.columns.end() && rows.size() != 0) {
+         const paged::PrimaryIndexBinding binding{table_id, owner.schema_version, primary->type,
+                                                  static_cast<std::uint32_t>(primary_column)};
+-        const auto root = write_primary_index(writer, binding, keys);
++        if (packed_primary && !increasing) {
++            // Replay every logical row in the same order used by ordinary index preparation.
++            keys.reserve(rows.size());
++            rows.reserve_keys(primary_column);
++            TableRowIds ordered_ids(table.row_ids);
++            for (std::size_t ordinal = 0; ordinal < rows.size(); ++ordinal) {
++                keys.push_back({std::cref(rows.primary_key(ordinal, primary_column)), ordered_ids.next()});
++            }
++        }
++        const auto root = increasing ? write_ordered_bigint_index(writer, binding, table)
++                                     : write_primary_index(writer, binding, keys);
+         if (!root) {
+             return std::unexpected(root.error());
+         }

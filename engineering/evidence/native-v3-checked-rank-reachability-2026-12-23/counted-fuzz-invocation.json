@@ -1,0 +1,18 @@
+{
+  "argv": [
+    "/private/var/tmp/glifistore-next-arch.uDrzs7/counted-directory-fuzz",
+    "-seed=475344",
+    "-runs=10000",
+    "-max_len=4096",
+    "-max_total_time=20",
+    "-timeout=2",
+    "-rss_limit_mb=512",
+    "-artifact_prefix=/private/var/tmp/glifistore-next-arch.uDrzs7/counted-fuzz-x7yynzbm/artifacts/",
+    "/private/var/tmp/glifistore-next-arch.uDrzs7/counted-fuzz-x7yynzbm/corpus"
+  ],
+  "sanitizer_environment": {
+    "ASAN_OPTIONS": "halt_on_error=1",
+    "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+  },
+  "binary_sha256": "e3e32c4ad9b2ffa33caa1bb623bb54daa46643547bb61d274f81a5da8019ed51"
+}

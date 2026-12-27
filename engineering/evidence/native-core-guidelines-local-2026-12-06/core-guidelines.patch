@@ -1,0 +1,1590 @@
+diff --git a/.clang-tidy b/.clang-tidy
+index 44fc375..34be29b 100644
+--- a/.clang-tidy
++++ b/.clang-tidy
+@@ -10,8 +10,16 @@ Checks: >-
+   clang-analyzer-deadcode.DeadStores,
+   bugprone-use-after-move,
+   bugprone-dangling-handle,
++  bugprone-unused-raii,
+   bugprone-undefined-memory-manipulation,
+-  bugprone-sizeof-expression
++  bugprone-sizeof-expression,
++  google-explicit-constructor,
++  cppcoreguidelines-noexcept-destructor,
++  cppcoreguidelines-pro-type-const-cast,
++  cppcoreguidelines-pro-type-static-cast-downcast,
++  cppcoreguidelines-pro-type-union-access,
++  cppcoreguidelines-use-enum-class,
++  cppcoreguidelines-virtual-class-destructor
+ WarningsAsErrors: '*'
+ HeaderFilterRegex: '(^|/)(include/glifistore|src)/'
+ SystemHeaders: false
+diff --git a/AGENTS.md b/AGENTS.md
+index c55c790..89a058b 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -7,6 +7,10 @@ The former key-value server and its evidence do not describe this implementation
+ - Return `[[nodiscard]] Result<T>` / `std::expected` for recoverable operation failures.
+   The [mandatory C++23 policy](docs/development/cpp23-policy.md) defines ownership,
+   error, arithmetic and concurrency obligations and the scoped automated checks.
++- Apply the [C++ Core Guidelines](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines)
++  to GlifiStore-owned C++. Use the adopted revision, rule mapping and documented
++  interoperability decisions in the [C++23 policy](docs/development/cpp23-policy.md).
++  Review applicable rules on changed code and run the existing `analyze` profile.
+ - Keep one catalog, one transactional authority and one persistence format.
+ - Build GlifiStore as an Apple-only C++23 product, with native macOS as the currently
+   admitted OS. Follow `docs/adr/0029-apple-only-product.md`; non-Apple ports are outside
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0965980..c1bda87 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -36,7 +36,7 @@ function(glifistore_native target)
+     add_dependencies(${target} glifistore_format_check)
+     target_compile_features(${target} PUBLIC cxx_std_23)
+     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror
+-        -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result)
++        -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result)
+     if(GLIFISTORE_SANITIZERS)
+         target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+         target_link_options(${target} PUBLIC -fsanitize=address,undefined)
+diff --git a/cli/main.cpp b/cli/main.cpp
+index e438f35..59c5cf3 100644
+--- a/cli/main.cpp
++++ b/cli/main.cpp
+@@ -85,14 +85,27 @@ constexpr std::string_view kUsage{kUsageBytes.data(), kUsageBytes.size()};
+     return Command::sql;
+ }
+ 
++/// Own both input buffers behind the same borrowed-line lifetime.
++class LineReader {
++  public:
++    /// Borrow the next line until the reader is modified or destroyed.
++    [[nodiscard]] Result<std::optional<std::string_view>> read() &;
++
++  private:
++    // getline initializes the portion of the short buffer that read() returns.
++    std::array<char, kShortBufferBytes> short_buffer_;
++    std::unique_ptr<char[]> long_buffer_;
++};
++
+ /// Read short lines in place and continue a full first segment in the reusable long buffer.
+-[[nodiscard]] Result<std::optional<std::string_view>> read_line(std::span<char> short_buffer,
+-                                                                std::unique_ptr<char[]>& long_buffer) {
++Result<std::optional<std::string_view>> LineReader::read() & {
+     auto& input = std::cin;
+-    auto buffer = long_buffer ? std::span{long_buffer.get(), kLongBufferBytes} : short_buffer;
++    auto buffer =
++        long_buffer_ ? std::span{long_buffer_.get(), kLongBufferBytes} : std::span<char>{short_buffer_};
+     std::size_t prefix = 0;
+     while (true) {
+-        input.getline(buffer.data() + prefix, static_cast<std::streamsize>(buffer.size() - prefix));
++        const auto writable = buffer.subspan(prefix);
++        input.getline(writable.data(), static_cast<std::streamsize>(writable.size()));
+         if (input.bad() || std::ferror(stdin)) {
+             return std::unexpected(Error{ErrorCode::io, "could not read standard input"});
+         }
+@@ -102,11 +115,11 @@ constexpr std::string_view kUsage{kUsageBytes.data(), kUsageBytes.size()};
+         }
+         if (input.fail() && !input.eof()) {
+             input.clear();
+-            if (!long_buffer) {
++            if (!long_buffer_) {
+                 // The short read filled its payload without consuming a delimiter.
+-                long_buffer = std::make_unique_for_overwrite<char[]>(kLongBufferBytes);
+-                std::copy_n(buffer.data(), count, long_buffer.get());
+-                buffer = std::span{long_buffer.get(), kLongBufferBytes};
++                long_buffer_ = std::make_unique_for_overwrite<char[]>(kLongBufferBytes);
++                std::ranges::copy(buffer.first(count), long_buffer_.get());
++                buffer = std::span{long_buffer_.get(), kLongBufferBytes};
+                 prefix = count;
+                 continue;
+             }
+@@ -117,7 +130,8 @@ constexpr std::string_view kUsage{kUsageBytes.data(), kUsageBytes.size()};
+             break;
+         }
+         // getline counts a consumed delimiter without storing it.
+-        std::string_view line(buffer.data(), prefix + (input.eof() ? count : count - 1));
++        const auto payload = buffer.first(prefix + (input.eof() ? count : count - 1));
++        std::string_view line{payload.data(), payload.size()};
+         if (line.ends_with('\r')) {
+             line.remove_suffix(1);
+         }
+@@ -309,12 +323,11 @@ void report(const Error& error, bool terminal, bool include_offset = false) {
+ 
+ /// Runs the bounded line loop and rolls back an unfinished transaction on exit.
+ int run_session(const Database& database, bool terminal_output, bool terminal_errors) {
+-    std::array<char, kShortBufferBytes> short_buffer;
+-    std::unique_ptr<char[]> long_buffer;
++    LineReader reader;
+     std::optional<Transaction> transaction;
+     bool failed = false;
+     while (true) {
+-        const auto input = read_line(short_buffer, long_buffer);
++        const auto input = reader.read();
+         if (!input) {
+             report(input.error(), terminal_errors);
+             failed = true;
+diff --git a/cmake/QualityOptions.cmake b/cmake/QualityOptions.cmake
+index 79c7ae0..e97add3 100644
+--- a/cmake/QualityOptions.cmake
++++ b/cmake/QualityOptions.cmake
+@@ -44,6 +44,9 @@ endif()
+ if(GLIFISTORE_STATIC_ANALYSIS)
+     find_program(GLIFISTORE_CLANG_TIDY NAMES clang-tidy
+         HINTS /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin REQUIRED)
++    execute_process(COMMAND "${GLIFISTORE_CLANG_TIDY}" --verify-config
++        "--config-file=${PROJECT_SOURCE_DIR}/.clang-tidy"
++        COMMAND_ERROR_IS_FATAL ANY)
+     message(STATUS "Scoped static analysis: ${GLIFISTORE_CLANG_TIDY}")
+ endif()
+ 
+diff --git a/docs/development/cpp23-policy.md b/docs/development/cpp23-policy.md
+index d827745..4909cba 100644
+--- a/docs/development/cpp23-policy.md
++++ b/docs/development/cpp23-policy.md
+@@ -6,6 +6,35 @@ their automated gates. A passing gate establishes only the property that gate
+ actually checks. This policy does not establish certification, complete SQL
+ conformance, freedom from defects or a universal behavioral guarantee.
+ 
++## C++ Core Guidelines
++
++GlifiStore adopts the [reviewed C++ Core Guidelines revision](https://github.com/isocpp/CppCoreGuidelines/blob/5baf9fe252d034e8363217efc6e12c2215f2a442/CppCoreGuidelines.md)
++for owned C++. Review relevant rules for each changed interface, owner and
++execution path. Use existing C++23 types and checked operation contracts at
++their natural boundaries. Document any necessary departure at its use site
++with the rule, the constraint that requires it and the invariant that makes
++it safe. Keep third-party code and upstream fixtures under their own
++provenance rules.
++
++| Guidelines | Application and verification |
++| --- | --- |
++| I.13, F.24, F.43, ES.42 | Carry extents with borrowed ranges, bind references to live owners and validate derived bounds before use. Review lifetime and bounds with compile-time and boundary tests. |
++| C.2, C.35, C.37, C.46, Enum.3 | Put invariants behind their transitions, prefer scoped enumerations and make construction and cleanup explicit. The analysis profile checks converting constructors, scoped enums and destructor rules in its admitted targets. |
++| R.1, R.20, R.21, E.6, E.27 | Apply RAII and express real ownership transfers. Use `Result<T>` for recoverable failures and retain the selected error code when its diagnostic cannot allocate. The native source check guards raw allocation and public error signatures. |
++| ES.46, ES.48, ES.50, ES.78, ES.103 | Prove conversions and arithmetic at their use sites, make intentional fallthrough explicit and isolate native representation details. The compiler checks conversions and fallthrough. The analysis profile detects selected unsafe cast and union forms. |
++| CP.2, CP.20, CP.23, CP.25, CP.26, CP.42, CP.44 | Bind guarded work to its lifetime, join borrowers and name lock owners. The native checker rejects direct detached-worker calls in concurrency modules. The analysis profile detects discarded RAII temporaries, and the race profile exercises the supported synchronization protocols. |
++
++The mandatory native checks run in the default build. The existing
++`scripts/dev.sh analyze` profile runs the selected clang-tidy checks with
++warnings as errors on engine, storage, grammar, foundation, fault-engine
++and CLI targets and on their owned headers reached during analysis. Review
++semantic rules and preconditions in the model and the code, including rules
++beyond the selected automated checks. The Darwin positional write adapter
++adapts a read-only buffer to the C `iovec` field under the native write contract
++and records the scoped ES.50 exception at the cast. The packed delta deleter
++records its C.46 exception on the implicit conversion required by the
++standard owning-pointer transfer.
++
+ ## Language and errors
+ 
+ Use ISO C++23, with language extensions disabled, and CMake 3.25 or later. The
+@@ -166,6 +195,9 @@ Its comment/string-aware token scan enforces this precise subset:
+   `aligned_alloc`, `exit`, `abort`, `quick_exit` and `_Exit`. This also catches
+   qualified/parenthesized references and taking their addresses. Do not reuse
+   these reserved names for an unrelated owned symbol.
++- Reject spelled `.detach(` and `->detach(` member calls in
++  `src/concurrency/` and `include/glifistore/concurrency/` under CP.26.
++  The lexical rule recognizes these call forms in the worker modules.
+ - In public headers, require explicit `[[nodiscard]]` on recognized leading
+   `Result<...>` and `std::expected<...>` function declarations/inline definitions.
+   Reject trailing expected return syntax to keep that check unambiguous.
+@@ -200,7 +232,8 @@ Its comment/string-aware token scan enforces this precise subset:
+ checks comments and literal exclusion, deleted members, raw allocation, forbidden
+ symbols, missing `[[nodiscard]]`, a bool replacement of a known expected API,
+ the alias contract, trailing returns, spelled macro bodies, malformed input and
+-diagnostic line numbers. Platform fixtures exercise retained operands, normalized
++diagnostic line numbers. Worker fixtures compare detached member calls with
++joined workers, unrelated methods and opaque text. Platform fixtures exercise retained operands, normalized
+ paths, the VFS selector, private backend leakage, native headers/macros/API names,
+ comments/literals and host-tool/CLI/example scope. It creates no files. Exit 0 means the scoped checks
+ passed; 1 reports source policy violations; 2 reports usage, unsupported lexical
+diff --git a/docs/development/verification.md b/docs/development/verification.md
+index ab4737e..65e494a 100644
+--- a/docs/development/verification.md
++++ b/docs/development/verification.md
+@@ -114,7 +114,9 @@ fuzzer time limit per harness. These are campaign controls, not a worst-case
+ execution-time guarantee. Static analysis requires a compatible `clang-tidy`; the extended
+ CI job uses an existing tool or installs LLVM only when absent. It records the
+ actual version rather than claiming the hosted analyzer/SDK is a qualified pinned
+-toolchain. Coverage uses the matching native LLVM profile/coverage tools.
++toolchain. The analysis configuration verifies that the installed tool recognizes
++the selected [C++ Core Guidelines checks](cpp23-policy.md#c-core-guidelines).
++Coverage uses the matching native LLVM profile/coverage tools.
+ 
+ Fuzzing additionally requires a compiler with a usable libFuzzer/ASan/UBSan runtime,
+ not just a Clang version identifier. Configuration performs a runtime-link probe
+diff --git a/docs/spec/models/catalog-codec-bounds.md b/docs/spec/models/catalog-codec-bounds.md
+index 6c1db43..9e8161e 100644
+--- a/docs/spec/models/catalog-codec-bounds.md
++++ b/docs/spec/models/catalog-codec-bounds.md
+@@ -71,6 +71,16 @@ embedded NUL and high-bit bytes. The decoder returns independent owning strings.
+ The name-uniqueness views never outlive their referents. Integer field encoding
+ and the byte order for all values follow FE-CODEC.
+ 
++The reader denotes each fixed-width integer by its unsigned wire type.
++The type determines the precise byte count at compile time. The existing
++extent check precedes the call to the shared little-endian decoder and the
++cursor advances by that same width. An insufficient field leaves the
++cursor unchanged before reporting the existing truncation diagnostic.
++Text and schema admission still follow at the same cursor. This removes
++the dynamic shift width and avoids decoding small fields to a wider type
++only to narrow them again. Work, auxiliary space, ownership and I/O
++are unchanged for any fixed-width field.
++
+ The comparison witness is a hand-authored small `GSCAT001` payload covering
+ arbitrary text bytes and empty text. A mixed base/delta witness covers nullable
+ tag-only cells and minimum-width non-nullable fields at exact boundaries. Bounded
+diff --git a/docs/spec/models/cli-session.md b/docs/spec/models/cli-session.md
+index c4a5da9..f96da99 100644
+--- a/docs/spec/models/cli-session.md
++++ b/docs/spec/models/cli-session.md
+@@ -75,18 +75,21 @@ SQL and the existing EOF, quit, active rollback and closed-pipe outcomes.
+   itself. Other empty messages report an operation failure. Nonempty messages,
+   SQL offsets and the session's transition after an error keep their existing
+   meaning. Reporting does not construct an owning message to fill the gap.
+-- A new session reads into 4 KiB of stack storage. An input segment may use one
+-  byte for the stream terminator. If the first read fills this storage before
+-  reaching LF or EOF, allocate the long buffer, copy only the extracted bytes
+-  and continue from the same stream position. Subsequent lines use that owner
+-  directly. If allocation fails, the session exits through the checked outer
+-  exception boundary and releases its active transaction.
++- The session's line reader owns 4 KiB of short storage and its optional long
++  buffer. A line view requires a live lvalue reader and expires at its next
++  read. An input segment may use one byte for the stream terminator. If the
++  first read fills the short storage before reaching LF or EOF, allocate the
++  long buffer, copy only the extracted bytes and continue from the same
++  stream position. Subsequent lines use that buffer directly. If allocation
++  fails, the session exits through the checked outer exception boundary and
++  releases its active transaction.
+ - The long owner has room for 1 MiB plus the optional CR and stream terminator.
+   The input loop makes at most two bounded reads per line and copies at most
+   4,095 bytes once in a session. The first stream failure takes precedence over
+   length classification at either read or during draining. The reader counts
+-  the delimiter only when consumed, normalizes one trailing CR at LF or EOF
+-  and borrows the completed line until the next call. Oversized input drains to
++  the delimiter only when consumed and normalizes one trailing CR at LF or
++  EOF. The writable span starts after the previously extracted prefix. Its
++  extent and the recorded read count bound the final view. Oversized input drains to
+   LF or EOF without further retained bytes. For a received line of `L` bytes,
+   input work is `O(L)` with constant temporary state. Short sessions use the
+   bounded stack storage alone for line input.
+diff --git a/docs/spec/models/delta-row-directory.md b/docs/spec/models/delta-row-directory.md
+index 9b74569..80394c0 100644
+--- a/docs/spec/models/delta-row-directory.md
++++ b/docs/spec/models/delta-row-directory.md
+@@ -66,6 +66,11 @@ decode use the same guarded slot preparation.
+ | `Frozen`, detach | Start a new empty cursor in the private directory. Inherit block owners and editable bits according to the existing COW model. Point detachment copies the checked block into independent ordinary storage. |
+ | Last owner releases a mapping | Release the anonymous extent through the platform owner. A pinned directory, copied child owner or live borrow keeps the mapping alive. |
+ 
++An ordinary packed block takes its array by converting and moving its unique
++owner. A mapped block moves its shared mapping owner alongside its slot address.
++Construction keeps both ownership paths intact, with array deletion reserved
++for ordinary storage and mapping release governed by its last shared owner.
++
+ Mapping ownership does not confer write permission. The directory's private
+ cursor can grant only unassigned slots. Every accessible block retains its
+ mapping independently. No mapped byte supplies a persisted object or changes
+diff --git a/docs/spec/models/engine-concurrency.md b/docs/spec/models/engine-concurrency.md
+index 7b8faa0..a0a545d 100644
+--- a/docs/spec/models/engine-concurrency.md
++++ b/docs/spec/models/engine-concurrency.md
+@@ -362,6 +362,15 @@ creates `Owning` without changing `P`.
+ | `current_for_writer` / retirement inspection | Publisher serialization held | Borrow current shared owner / inspect count; no ownership transfer |
+ | Destroy publication | All its operations quiescent | Release nodes; independently retained shared values can remain alive |
+ 
++The publisher's current-owner borrow requires an lvalue publication. An rvalue
++call is rejected by the type system because the returned reference relies on
++the publication and its current node outliving the borrow. Reclamation uses
++the same initialized, bounded pointer span for linear and sorted membership.
++Construction of a diagnostic for a rejected preparation or acquisition may
++exhaust memory. In that case the result carries its selected error code and
++an empty diagnostic. Slot release and node ownership follow the same failed
++transition as when diagnostic text is available.
++
+ Publishing an empty token or overlapping publishers is a precondition violation,
+ not an `err` transition. Debug assertions are not a runtime error-handling API.
+ At public publisher-operation boundaries, `O` owns `P`, and at most `R` retired
+diff --git a/docs/spec/models/frontend-tooling.md b/docs/spec/models/frontend-tooling.md
+index 15a25e2..fa0f922 100644
+--- a/docs/spec/models/frontend-tooling.md
++++ b/docs/spec/models/frontend-tooling.md
+@@ -584,6 +584,12 @@ not C++ semantic analysis or macro expansion: arbitrary aliases, classes/signatu
+ newly fallible APIs, result handling and ownership are not proven by acceptance.
+ The precise reserved symbols/lexical restrictions remain in the
+ [mandatory policy](../../development/cpp23-policy.md).
++The same bounded token pass rejects direct `.detach(` or `->detach(` member
++calls in the owned concurrency directories under CP.26. The path guard
++limits the rule to worker-module code and literals and comments stay opaque.
++The scan visits `O(T)` tokens per source and holds no extra token inventory.
++Compile-time rules and the clang-tidy profile cover their documented scopes.
++Check direct and pointer-form rejection and the unaffected lexical fixtures.
+ **TL-POLICY-3.** The platform refinement restricts its maintained list of native
+ headers, target macros and API identifiers within `include/` and `src/`, permitting
+ native implementation details under `src/platform/`. The common VFS has one
+diff --git a/docs/spec/models/index-leaf-page.md b/docs/spec/models/index-leaf-page.md
+index f1ddb6e..c291a73 100644
+--- a/docs/spec/models/index-leaf-page.md
++++ b/docs/spec/models/index-leaf-page.md
+@@ -53,6 +53,12 @@ is the exact page extent. All geometry fits unsigned 16-bit cell offsets and
+ lengths. Before making a fixed-width read or writing any cursor, the algorithm
+ checks its extent or derives it from a checked page or capacity plan.
+ 
++Compaction forms equal-sized source and destination subspans from the checked
++page and copies the original bytes with overlap-safe movement. Empty movements
++leave the page alone. Borrowed keys are disjoint from their destination page
++when their nonempty half-open byte ranges do not intersect, including immediately
++adjacent ranges. The shared byte-range check does not read page or key contents.
++
+ ## Guarded transitions
+ 
+ | From | Event, guard and effects | Outcome and successor |
+diff --git a/docs/spec/models/parser-token-text.md b/docs/spec/models/parser-token-text.md
+index 3a41b74..378ff85 100644
+--- a/docs/spec/models/parser-token-text.md
++++ b/docs/spec/models/parser-token-text.md
+@@ -40,6 +40,18 @@ complete parses with the former per-probe string construction and character
+ append loops, including escape-heavy input. Inspect the code generated for the
+ byte comparison before making a branchless machine-code claim.
+ 
++## Checked lookahead in the borrowed token sequence
++
++After tokenization, the caller retains the owning vector while the parser
++borrows a read-only span including the end sentinel. The cursor identifies a
++token in that span. A forward probe provides a distance bounded by its
++recognized prefix. Each successful keyword or punctuation test proves that
++the tested token precedes the sentinel before the parser reads one further
++position. One helper asserts both the live cursor and the remaining extent
++before forming the indexed position. This captures the existing invariants
++in checked builds without adding a release-mode admission rule or changing
++where a truncated construct reports its syntax error.
++
+ ## Bounded growth of the token owner
+ 
+ An admitted lexeme produces one borrowed token record. Until 1,024 tokens
+diff --git a/docs/spec/models/relational-joins.md b/docs/spec/models/relational-joins.md
+index 956cf21..1b4c8e2 100644
+--- a/docs/spec/models/relational-joins.md
++++ b/docs/spec/models/relational-joins.md
+@@ -154,6 +154,12 @@ required key column and a suitable layout before seeking a range. This bounds
+ the ordered range work of each eligible derived scan without removing any
+ subquery binding, dependency observation or logical scan charge.
+ 
++Joined SELECT resolution returns the private rewritten syntax and its visible
++labels together. The projection-label lease still admits each alias and label
++before ownership is transferred. If resolution rejects, discard the private
++syntax and labels. A named-row operand borrows through a reference to a live
++table lvalue in the retained catalog.
++
+ When a parent join requests an operand, evaluate that operand at its usual
+ position. One scoped operand holds exactly one of three representations.
+ 
+diff --git a/docs/spec/models/row-record-page.md b/docs/spec/models/row-record-page.md
+index b494aa7..96f7260 100644
+--- a/docs/spec/models/row-record-page.md
++++ b/docs/spec/models/row-record-page.md
+@@ -86,6 +86,11 @@ Diagnostic strings can allocate before Applying. Cancellation, retries and
+ persistence outcomes are confined to the caller. Byte-level atomicity against
+ interruption and durability across writes are outside this model.
+ 
++Compaction derives two equal-sized subspans from the admitted geometry
++before moving the original payload prefix with overlap-safe byte movement.
++The alias check uses the nonempty half-open byte ranges of the page and
++record without reading their contents. Abutting ranges are disjoint.
++
+ ## Refinement and evidence
+ 
+ ### Private sequential page construction
+diff --git a/docs/spec/models/storage-foundation.md b/docs/spec/models/storage-foundation.md
+index aaa099e..6620755 100644
+--- a/docs/spec/models/storage-foundation.md
++++ b/docs/spec/models/storage-foundation.md
+@@ -416,7 +416,9 @@ admitted, including `offset == size`; no checksum collision/authenticity claim c
+ Fixed-extent little-endian overloads admit exactly `sizeof(T)` bytes for unsigned
+ `T` and are infallible under the ordinary live-span precondition. Existing dynamic
+ `read_le`/`write_le` retain their `Expected` guards and error classes before
+-delegating to those fixed-extent operations. Private snapshot helpers encode the
++delegating to those fixed-extent operations. The guards establish a suffix at
++the requested offset and its complete fixed-width prefix. Both are synchronous
++views of the original byte owner. Private snapshot helpers encode the
+ field type and offset in template parameters and require the field to fit its
+ array at compilation. They must not silently narrow a runtime value or accept a
+ runtime width. Constant 32-bit fields are explicitly typed; variable 64-bit fields
+diff --git a/include/glifistore/concurrency/immutable_publication.hpp b/include/glifistore/concurrency/immutable_publication.hpp
+index d65646e..ae0a75c 100644
+--- a/include/glifistore/concurrency/immutable_publication.hpp
++++ b/include/glifistore/concurrency/immutable_publication.hpp
+@@ -16,8 +16,10 @@
+ #include <cassert>
+ #include <cstddef>
+ #include <functional>
++#include <limits>
+ #include <memory>
+ #include <new>
++#include <span>
+ #include <utility>
+ 
+ namespace glifistore::concurrency {
+@@ -38,11 +40,12 @@ struct ImmutablePublicationTestAccess;
+ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16> class ImmutablePublication {
+     friend struct detail::ImmutablePublicationTestAccess;
+     static_assert(MaxReaders > 0);
++    static_assert(MaxReaders < std::numeric_limits<std::size_t>::max());
+     static_assert(MaxAttempts > 0);
+ 
+     struct Node {
+         /// Own the immutable payload separately from its publication address.
+-        explicit Node(std::shared_ptr<const T> snapshot) : value(std::move(snapshot)) {}
++        explicit Node(std::shared_ptr<const T> snapshot) noexcept : value(std::move(snapshot)) {}
+ 
+         const std::shared_ptr<const T> value;
+     };
+@@ -113,11 +116,11 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
+      *  @pre Keep the payload immutable while it is prepared, published or held by readers.
+      *  @return A prepared generation, `ErrorCode::invalid_argument` for a null owner, or
+      *  `ErrorCode::limit` with an empty diagnostic when allocating the node fails.
++     *  Failure preserves its category if the diagnostic cannot allocate.
+      */
+     [[nodiscard]] static Result<Prepared> prepare(std::shared_ptr<const T> value) {
+         if (!value) {
+-            return std::unexpected(
+-                Error{ErrorCode::invalid_argument, "immutable publication requires a non-null value"});
++            return failure(ErrorCode::invalid_argument, "immutable publication requires a non-null value");
+         }
+         try {
+             return Prepared(std::make_unique<Node>(std::move(value)));
+@@ -153,7 +156,8 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
+      *
+      *  One acquisition examines at most MaxReaders slots and validates at most MaxAttempts
+      *  times. The call releases its slot before returning. The returned shared owner preserves
+-     *  the payload independently of later publications.
++     *  the payload independently of later publications. Failure preserves its category if the
++     *  diagnostic cannot allocate.
+      */
+     [[nodiscard]] Result<std::shared_ptr<const T>> snapshot() const {
+         HazardSlot* slot = nullptr;
+@@ -166,7 +170,7 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
+             }
+         }
+         if (!slot) {
+-            return std::unexpected(Error{ErrorCode::busy, "immutable snapshot acquisition slots exhausted"});
++            return failure(ErrorCode::busy, "immutable snapshot acquisition slots exhausted");
+         }
+         const HazardGuard guard(*slot);
+         for (std::size_t attempt = 0; attempt < MaxAttempts; ++attempt) {
+@@ -177,7 +181,7 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
+                 continue;
+             }
+             if (!validated) {
+-                return std::unexpected(Error{ErrorCode::closed, "no immutable generation is published"});
++                return failure(ErrorCode::closed, "no immutable generation is published");
+             }
+             // A retirement scan sees the matching hazard until the copy completes.
+             // The validating load supplies the pointer to that allocation, including
+@@ -185,17 +189,20 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
+             std::shared_ptr<const T> value = validated->value;
+             return value;
+         }
+-        return std::unexpected(Error{ErrorCode::busy, "immutable generation changed during acquisition"});
++        return failure(ErrorCode::busy, "immutable generation changed during acquisition");
+     }
+ 
+     /** @brief Borrow the publisher's current shared owner, which may be empty.
+      *  @pre Hold exclusive publisher authority while borrowing.
+      *  @return A reference valid until the next publish() or destruction, whichever comes first.
+      */
+-    [[nodiscard]] const std::shared_ptr<const T>& current_for_writer() const noexcept {
++    [[nodiscard]] const std::shared_ptr<const T>& current_for_writer() const& noexcept {
+         return current_ ? current_->value : empty_;
+     }
+ 
++    /// Reject a borrow whose publication owner would expire with the call expression.
++    const std::shared_ptr<const T>& current_for_writer() const&& = delete;
++
+     /// Report the lock-free property of the publication, slot-claim and hazard-pointer atomics.
+     [[nodiscard]] bool metadata_is_lock_free() const noexcept {
+         if (!published_.is_lock_free()) {
+@@ -223,6 +230,15 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
+     }
+ 
+   private:
++    /// Preserve the rejected transition if constructing its diagnostic exhausts memory.
++    [[nodiscard]] static std::unexpected<Error> failure(ErrorCode code, const char* message) noexcept {
++        try {
++            return std::unexpected(Error{code, message});
++        } catch (const std::bad_alloc&) {
++            return std::unexpected(Error{code, {}});
++        }
++    }
++
+     /// Collect published hazard pointers and choose a membership check for the observed sizes.
+     void collect() noexcept {
+         if (retired_count_ == 0) {
+@@ -236,16 +252,18 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
+             }
+         }
+         // Only the initialized prefix participates in membership checks.
+-        const auto begin = protected_nodes.data();
+-        const auto end = begin + protected_count;
++        const auto observed = std::span{protected_nodes}.first(protected_count);
+         constexpr std::size_t kMinimumSortedMembership = 64;
+         if (protected_count >= kMinimumSortedMembership && retired_count_ >= kMinimumSortedMembership) {
+             const std::less<Node*> address_order;
+-            std::sort(begin, end, address_order);
+-            reclaim_unprotected(
+-                [=](Node* address) { return std::binary_search(begin, end, address, address_order); });
++            std::ranges::sort(observed, address_order);
++            reclaim_unprotected([observed, address_order](Node* address) {
++                return std::ranges::binary_search(observed, address, address_order);
++            });
+         } else {
+-            reclaim_unprotected([=](const Node* address) { return std::find(begin, end, address) != end; });
++            reclaim_unprotected([observed](const Node* address) {
++                return std::ranges::find(observed, address) != observed.end();
++            });
+         }
+     }
+ 
+diff --git a/include/glifistore/core/codec.hpp b/include/glifistore/core/codec.hpp
+index 5654eb9..283dfaf 100644
+--- a/include/glifistore/core/codec.hpp
++++ b/include/glifistore/core/codec.hpp
+@@ -86,7 +86,7 @@ template <UnsignedInteger T>
+     if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
+         return std::unexpected(Error{ErrorCode::corruption, "truncated little-endian integer", offset});
+     }
+-    return read_le<T>(std::span<const std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)});
++    return read_le<T>(bytes.subspan(offset).template first<sizeof(T)>());
+ }
+ 
+ /** @brief Encode an unsigned integer at a checked byte offset in a little-endian buffer.
+@@ -101,7 +101,7 @@ template <UnsignedInteger T>
+     if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
+         return std::unexpected(Error{ErrorCode::limit, "little-endian output is too small", offset});
+     }
+-    write_le<T>(std::span<std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)}, value);
++    write_le<T>(bytes.subspan(offset).template first<sizeof(T)>(), value);
+     return {};
+ }
+ 
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index 74a1a50..37a8cb8 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -43,6 +43,7 @@ static_assert(kCatalogGenerationOffset == kMagic.size());
+ constexpr std::uint8_t kCompositeKeyTag = 0x80;
+ constexpr auto kKeyOrdinalBytes = sizeof(std::uint16_t);
+ static_assert(kMaxColumns <= std::numeric_limits<std::uint16_t>::max());
++static_assert(kMaxTextBytes <= std::numeric_limits<std::uint32_t>::max());
+ 
+ enum class CellTag : std::uint8_t {
+     null = 0,
+@@ -59,6 +60,7 @@ enum class CellTag : std::uint8_t {
+     year_month_interval = 11,
+     day_time_interval = 12,
+ };
++static_assert(sizeof(CellTag) == kCatalogValueTagBytes);
+ 
+ struct CodecFailure {
+     Error error;
+@@ -135,7 +137,8 @@ template <bool Emit, bool Direct = false> class Writer {
+             core::write_le<std::uint32_t>(destination.template first<kLengthBytes>(),
+                                           static_cast<std::uint32_t>(value.size()));
+             if (!value.empty()) {
+-                std::memcpy(destination.data() + kLengthBytes, value.data(), value.size());
++                const auto text_bytes = destination.template subspan<kLengthBytes>();
++                std::memcpy(text_bytes.data(), value.data(), text_bytes.size());
+             }
+         } else {
+             integer(value.size(), 4);
+@@ -382,24 +385,20 @@ class Reader {
+     /// Borrows the persisted byte span for checked traversal.
+     explicit Reader(std::span<const std::byte> input) : input_(input) {}
+ 
+-    /// Checks the available width and reconstructs a little-endian integer.
+-    std::uint64_t integer(std::size_t width) {
+-        require(width);
+-        std::uint64_t value = 0;
+-        for (std::size_t index = 0; index < width; ++index) {
+-            value |= static_cast<std::uint64_t>(std::to_integer<std::uint8_t>(input_[cursor_++]))
+-                     << (index * 8);
+-        }
+-        return value;
++    /// Check and consume one complete integer of the declared wire type.
++    template <core::UnsignedInteger T> [[nodiscard]] T integer() {
++        require(sizeof(T));
++        const auto bytes = input_.subspan(cursor_).first<sizeof(T)>();
++        cursor_ += sizeof(T);
++        return core::read_le<T>(bytes);
+     }
+ 
+     /// Validates the length and copies the encoded text into an owning string.
+     std::string text(bool name = false) {
+-        const auto length = integer(4);
+-        if (length > kMaxTextBytes || (name && length == 0)) {
++        const std::size_t count = integer<std::uint32_t>();
++        if (count > kMaxTextBytes || (name && count == 0)) {
+             fail("invalid catalog text length");
+         }
+-        const auto count = static_cast<std::size_t>(length);
+         require(count);
+         const auto encoded = input_.subspan(cursor_, count);
+         cursor_ += count;
+@@ -415,40 +414,40 @@ class Reader {
+ 
+     /// Decodes a scalar from its tag and checks type-specific persisted fields.
+     Value value() {
+-        switch (static_cast<CellTag>(integer(kCatalogValueTagBytes))) {
++        switch (static_cast<CellTag>(integer<std::underlying_type_t<CellTag>>())) {
+         case CellTag::null:
+             return std::monostate{};
+         case CellTag::bigint:
+-            return std::bit_cast<std::int64_t>(integer(kCatalogBigintBytes));
++            return std::bit_cast<std::int64_t>(integer<std::uint64_t>());
+         case CellTag::real:
+-            return std::bit_cast<double>(integer(8));
++            return std::bit_cast<double>(integer<std::uint64_t>());
+         case CellTag::text:
+             return text();
+         case CellTag::boolean: {
+-            const auto boolean = integer(1);
++            const auto boolean = integer<std::uint8_t>();
+             if (boolean > 1) {
+                 fail("invalid persisted BOOLEAN");
+             }
+             return boolean == 1;
+         }
+         case CellTag::date: {
+-            const auto date =
+-                Date::from_days(std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(integer(4))));
++            const auto date = Date::from_days(std::bit_cast<std::int32_t>(integer<std::uint32_t>()));
+             if (!date) {
+                 fail("invalid persisted DATE");
+             }
+             return *date;
+         }
+         case CellTag::timestamp: {
+-            const auto timestamp = Timestamp::from_microseconds(std::bit_cast<std::int64_t>(integer(8)));
++            const auto timestamp =
++                Timestamp::from_microseconds(std::bit_cast<std::int64_t>(integer<std::uint64_t>()));
+             if (!timestamp) {
+                 fail("invalid persisted TIMESTAMP");
+             }
+             return *timestamp;
+         }
+         case CellTag::decimal: {
+-            const auto coefficient = std::bit_cast<std::int64_t>(integer(8));
+-            const auto decimal = Decimal::from_parts(coefficient, static_cast<std::uint8_t>(integer(1)));
++            const auto coefficient = std::bit_cast<std::int64_t>(integer<std::uint64_t>());
++            const auto decimal = Decimal::from_parts(coefficient, integer<std::uint8_t>());
+             if (!decimal) {
+                 fail("invalid persisted DECIMAL");
+             }
+@@ -528,8 +527,8 @@ class Reader {
+     template <typename Scalar>
+         requires requires(std::int64_t value) { Scalar::from_coordinate(value); }
+     Value coordinate() {
+-        auto value =
+-            storage::detail::decode_coordinate_value<Scalar>(std::bit_cast<std::int64_t>(integer(8)));
++        auto value = storage::detail::decode_coordinate_value<Scalar>(
++            std::bit_cast<std::int64_t>(integer<std::uint64_t>()));
+         if (!value) {
+             fail(std::move(value.error().message), value.error().code);
+         }
+@@ -638,13 +637,13 @@ void check_composite_schema(const Table& table, std::optional<std::size_t> unary
+ 
+ /// Read a tagged table's descriptor after the existing column definitions.
+ void decode_composite_schema(Reader& reader, Table& table, std::optional<std::size_t> unary_primary) {
+-    const auto count = reader.integer(kKeyOrdinalBytes);
++    const std::size_t count = reader.integer<std::uint16_t>();
+     if (count < 2 || count > table.columns.size() || count > reader.remaining() / kKeyOrdinalBytes) {
+         fail("invalid persisted composite PRIMARY KEY");
+     }
+-    table.primary_key_columns.reserve(static_cast<std::size_t>(count));
++    table.primary_key_columns.reserve(count);
+     for (std::size_t member = 0; member < count; ++member) {
+-        table.primary_key_columns.push_back(static_cast<std::size_t>(reader.integer(kKeyOrdinalBytes)));
++        table.primary_key_columns.push_back(reader.integer<std::uint16_t>());
+     }
+     check_composite_schema(table, unary_primary);
+ }
+@@ -1162,12 +1161,12 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+     CompositePrimaryKeys composite_keys{[&table](std::size_t left, std::size_t right) {
+         return compare_composite_table_keys(table, left, right);
+     }};
+-    const auto base_rows = reader.integer(8);
++    const auto base_rows = reader.integer<std::uint64_t>();
+     if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
+         fail("invalid base column segment size");
+     }
+     account_cells(static_cast<std::size_t>(base_rows), table.columns.size(), total_cells);
+-    constexpr std::size_t delta_count_bytes = 8;
++    constexpr auto delta_count_bytes = sizeof(std::uint64_t);
+     if (base_rows != 0) {
+         if (reader.remaining() < delta_count_bytes ||
+             base_rows > (reader.remaining() - delta_count_bytes) / row_bytes) {
+@@ -1184,7 +1183,7 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+             }
+         }
+     }
+-    const auto delta_rows = reader.integer(delta_count_bytes);
++    const auto delta_rows = reader.integer<std::uint64_t>();
+     if (delta_rows > kMaxRows - base_rows) {
+         fail("invalid delta record count");
+     }
+@@ -1705,13 +1704,13 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
+         }
+         Reader reader(payload);
+         for (const auto byte : kMagic) {
+-            if (reader.integer(1) != std::to_integer<std::uint8_t>(byte)) {
++            if (reader.integer<std::uint8_t>() != std::to_integer<std::uint8_t>(byte)) {
+                 fail("unsupported catalog payload format");
+             }
+         }
+         CatalogState state;
+-        state.generation = reader.integer(8);
+-        const auto tables = reader.integer(4);
++        state.generation = reader.integer<std::uint64_t>();
++        const std::size_t tables = reader.integer<std::uint32_t>();
+         if (tables > kMaxTables) {
+             fail("catalog table limit exceeded");
+         }
+@@ -1719,29 +1718,28 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
+         for (std::size_t table_index = 0; table_index < tables; ++table_index) {
+             auto name = reader.text(true);
+             Table table;
+-            const auto storage_mode = static_cast<std::uint8_t>(reader.integer(1));
++            const auto storage_mode = reader.integer<std::uint8_t>();
+             table.storage = static_cast<StorageMode>(storage_mode & (kCompositeKeyTag - 1U));
+-            const auto column_count = reader.integer(4);
++            const std::size_t column_count = reader.integer<std::uint32_t>();
+             if (column_count == 0 || column_count > kMaxColumns) {
+                 fail("catalog column limit exceeded");
+             }
+             std::vector<Column> columns;
+             constexpr std::size_t minimum_column_bytes = 4 + 1 + 1 + 1 + 4;
+             if (column_count <= reader.remaining() / minimum_column_bytes) {
+-                columns.reserve(static_cast<std::size_t>(column_count));
++                columns.reserve(column_count);
+             }
+             for (std::size_t index = 0; index < column_count; ++index) {
+                 Column column;
+                 column.name = reader.text(true);
+-                column.type = static_cast<SqlType>(reader.integer(1));
+-                const auto flags = reader.integer(1);
++                column.type = static_cast<SqlType>(reader.integer<std::uint8_t>());
++                const auto flags = reader.integer<std::uint8_t>();
+                 if (flags > 3) {
+                     fail("invalid persisted column flags");
+                 }
+                 column.primary_key = (flags & 1) != 0;
+                 column.nullable = (flags & 2) != 0;
+-                if (!storage::detail::decode_column_attribute(
+-                        column, static_cast<std::uint32_t>(reader.integer(4)))) {
++                if (!storage::detail::decode_column_attribute(column, reader.integer<std::uint32_t>())) {
+                     fail("invalid persisted column definition");
+                 }
+                 columns.push_back(std::move(column));
+diff --git a/src/core/delta_rows.hpp b/src/core/delta_rows.hpp
+index 532edc1..6c48d29 100644
+--- a/src/core/delta_rows.hpp
++++ b/src/core/delta_rows.hpp
+@@ -466,7 +466,14 @@ class DeltaRows {
+ 
+     class NativeCells {
+         struct Release {
+-            std::shared_ptr<std::int64_t[]> slab;
++            std::shared_ptr<std::int64_t[]> slab{};
++
++            /// Supply the implicit deleter conversion required by unique_ptr's converting move.
++            // NOLINTNEXTLINE(google-explicit-constructor)
++            Release(std::default_delete<std::int64_t[]>) noexcept {}
++
++            /// Retain the shared mapping that owns the borrowed slot address.
++            explicit Release(std::shared_ptr<std::int64_t[]> owner) noexcept : slab(std::move(owner)) {}
+ 
+             /// An ordinary array owns its words directly. A mapped slot releases its slab owner.
+             void operator()(std::int64_t* words) const noexcept {
+@@ -479,7 +486,7 @@ class DeltaRows {
+         using Words = std::unique_ptr<std::int64_t[], Release>;
+ 
+         /// Preserve the slot address when moving its slab owner into the deleter.
+-        [[nodiscard]] static Words claim(std::shared_ptr<std::int64_t[]>& words) noexcept {
++        [[nodiscard]] static Words claim(std::shared_ptr<std::int64_t[]>&& words) noexcept {
+             auto* const start = words.get();
+             return Words{start, Release{std::move(words)}};
+         }
+@@ -487,14 +494,13 @@ class DeltaRows {
+       public:
+         /// Allocate live signed objects, initializing spare slots in the ordinary mode.
+         NativeCells(std::size_t count, bool overwrite)
+-            : words_((overwrite ? std::make_unique_for_overwrite<std::int64_t[]>(count)
+-                                : std::make_unique<std::int64_t[]>(count))
+-                         .release()),
++            : words_(overwrite ? std::make_unique_for_overwrite<std::int64_t[]>(count)
++                               : std::make_unique<std::int64_t[]>(count)),
+               count_(count) {}
+ 
+         /// Own this mapping slot and initialize it before any partial block use.
+         NativeCells(std::shared_ptr<std::int64_t[]> words, std::size_t count, bool overwrite) noexcept
+-            : words_(claim(words)), count_(count) {
++            : words_(claim(std::move(words))), count_(count) {
+             if (!overwrite) {
+                 std::ranges::fill(view(), std::int64_t{0});
+             }
+diff --git a/src/core/dense_bigint_column.hpp b/src/core/dense_bigint_column.hpp
+index 2a066b9..9808d64 100644
+--- a/src/core/dense_bigint_column.hpp
++++ b/src/core/dense_bigint_column.hpp
+@@ -25,7 +25,7 @@ class DenseColumnAllocator {
+     constexpr DenseColumnAllocator() noexcept = default;
+ 
+     /// Rebound allocators have no private identity or owner state.
+-    template <typename U> constexpr DenseColumnAllocator(const DenseColumnAllocator<U>&) noexcept {}
++    template <typename U> explicit constexpr DenseColumnAllocator(const DenseColumnAllocator<U>&) noexcept {}
+ 
+     /// Map an admitted large signed capacity; keep the exact ordinary allocation for other requests.
+     [[nodiscard]] T* allocate(std::size_t capacity) {
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 1ef42e5..abfb23c 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -6649,11 +6649,18 @@ sql::Expr resolve_join_expression(const sql::Expr& expression, const JoinScope&
+     return resolved ? resolved : expression;
+ }
+ 
+-/// Map projections to private source ordinals while retaining visible names and order.
+-sql::Select resolve_join_select(const sql::Select& statement, const JoinScope& scope, const Table& schema,
+-                                const ResolveCorrelations& correlations, std::vector<std::string>& labels,
+-                                ProjectionLabelLease& label_lease) {
+-    auto result = statement;
++struct ResolvedJoinSelect {
++    sql::Select statement;
++    std::vector<std::string> labels;
++};
++
++/// Map projections to private source ordinals and return them with their visible labels.
++[[nodiscard]] ResolvedJoinSelect resolve_join_select(const sql::Select& statement, const JoinScope& scope,
++                                                     const Table& schema,
++                                                     const ResolveCorrelations& correlations,
++                                                     ProjectionLabelLease& label_lease) {
++    ResolvedJoinSelect resolved{statement, {}};
++    auto& result = resolved.statement;
+     result.from.reset();
+     result.table_alias = "join";
+     result.projections.clear();
+@@ -6669,7 +6676,7 @@ sql::Select resolve_join_select(const sql::Select& statement, const JoinScope& s
+         label_lease.admit(label.size());
+         result.projections.push_back(std::move(expression));
+         result.aliases.emplace_back(alias);
+-        labels.emplace_back(label);
++        resolved.labels.emplace_back(label);
+     };
+     for (std::size_t index = 0; index < statement.projections.size(); ++index) {
+         const auto& expression = statement.projections[index];
+@@ -6726,7 +6733,7 @@ sql::Select resolve_join_select(const sql::Select& statement, const JoinScope& s
+             key.qualifier = result.table_alias;
+         }
+     }
+-    return result;
++    return resolved;
+ }
+ 
+ struct JoinKey {
+@@ -7032,8 +7039,10 @@ std::unique_ptr<PreparedQuery> prepare_query(const sql::Select& statement, Subqu
+     }
+     std::vector<std::string> labels;
+     if (statement.from || outer) {
+-        plan->resolved = resolve_join_select(statement, *scope, *plan->table, {outer, plan->captures}, labels,
+-                                             plan->labels);
++        auto resolved =
++            resolve_join_select(statement, *scope, *plan->table, {outer, plan->captures}, plan->labels);
++        plan->resolved.emplace(std::move(resolved.statement));
++        labels = std::move(resolved.labels);
+         for (const auto& capture : plan->captures) {
+             plan->dependencies.insert(capture.owner);
+         }
+@@ -7410,7 +7419,7 @@ class PrivateJoinRows {
+ /// Keep exactly one input representation alive through matching and callback acknowledgment.
+ class JoinOperand {
+   public:
+-    explicit JoinOperand(const Table& table) noexcept : input_(std::cref(table)) {}
++    explicit JoinOperand(std::reference_wrapper<const Table> table) noexcept : input_(table) {}
+ 
+     explicit JoinOperand(std::vector<Row>&& rows) noexcept : input_(std::move(rows)) {}
+ 
+@@ -7441,6 +7450,8 @@ class JoinOperand {
+     std::variant<std::reference_wrapper<const Table>, std::vector<Row>, PrivateJoinRows> input_;
+ };
+ 
++static_assert(!std::is_constructible_v<JoinOperand, Table&&>);
++
+ void materialize_relation(RelationPlan& plan, SubqueryScope& query, const CorrelationRow* rows,
+                           std::size_t* cardinality = nullptr);
+ 
+@@ -7506,7 +7517,7 @@ bool matches_join_keys(const RelationPlan& stage, const JoinPair& pair, std::siz
+                                                    const CorrelationRow* rows,
+                                                    std::size_t direct_row_limit = DeltaRows::kRowsPerBlock) {
+     if (operand.base) {
+-        return JoinOperand{*operand.base};
++        return JoinOperand{std::cref(*operand.base)};
+     }
+     if (operand.derived) {
+         auto result = execute_query(*operand.derived, query, rows);
+diff --git a/src/parser/parser.cpp b/src/parser/parser.cpp
+index fde15c9..ba7d095 100644
+--- a/src/parser/parser.cpp
++++ b/src/parser/parser.cpp
+@@ -9,6 +9,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <cassert>
+ #include <charconv>
+ #include <cmath>
+ #include <compare>
+@@ -185,7 +186,9 @@ std::string unquote(std::string_view input) {
+ class Parser {
+   public:
+     /// Borrow the token stream only for the lifetime of the parser.
+-    explicit Parser(const std::vector<Token>& tokens) : tokens_(tokens) {}
++    explicit Parser(std::span<const Token> tokens) noexcept : tokens_(tokens) {
++        assert(!tokens_.empty() && tokens_.back().kind == TokenKind::end);
++    }
+ 
+     /// Dispatch the leading verb and require the end marker after one statement.
+     Statement run() {
+@@ -211,9 +214,15 @@ class Parser {
+     }
+ 
+   private:
++    /// Borrow a token in the checked suffix including its end sentinel.
++    [[nodiscard]] const Token& lookahead(std::size_t distance) const noexcept {
++        assert(cursor_ < tokens_.size() && distance < tokens_.size() - cursor_);
++        return tokens_[cursor_ + distance];
++    }
++
+     /// Borrow the cursor token from the end-terminated stream.
+-    const Token& current() const {
+-        return tokens_[cursor_];
++    [[nodiscard]] const Token& current() const noexcept {
++        return lookahead(0);
+     }
+ 
+     /// Attach the current token's original byte offset to the diagnostic.
+@@ -662,10 +671,10 @@ class Parser {
+ 
+     /// Require a quoted body after the contextual INTERVAL token and optional sign.
+     [[nodiscard]] bool interval_literal_ahead() const {
+-        const auto& next = tokens_[cursor_ + 1];
++        const auto& next = lookahead(1);
+         return next.kind == TokenKind::string ||
+                (next.kind == TokenKind::symbol && (next.text == "+" || next.text == "-") &&
+-                tokens_[cursor_ + 2].kind == TokenKind::string);
++                lookahead(2).kind == TokenKind::string);
+     }
+ 
+     /// Consume the leading unsigned field without copying its suffix.
+@@ -833,7 +842,7 @@ class Parser {
+         const auto operation = infix();
+         if (operation.name == "between" || operation.name == "in" || operation.name == "like") {
+             // A projection boundary cannot begin the right operand of these predicates.
+-            const auto& next = tokens_[cursor_ + 1];
++            const auto& next = lookahead(1);
+             if (matches(next, "from") || matches(next, "as") || matches(next, ",") || matches(next, ".")) {
+                 return distinct;
+             }
+@@ -841,7 +850,7 @@ class Parser {
+         const bool explicit_column =
+             matches("from") || matches("as") || matches(",") || matches(".") ||
+             (operation.power > 0 && !matches("+") && !matches("-") && !matches("*") && !matches("overlaps") &&
+-             (!matches("at") || matches(tokens_[cursor_ + 1], "time")));
++             (!matches("at") || matches(lookahead(1), "time")));
+         bool multiplication = false;
+         if (take("*")) {
+             multiplication = !matches("from") && !matches("as") && !matches(",");
+@@ -857,12 +866,12 @@ class Parser {
+     /// Recognize the three-token qualified wildcard without consuming it.
+     bool qualified_star_ahead() const {
+         return (current().kind == TokenKind::identifier || current().kind == TokenKind::quoted_identifier) &&
+-               matches(tokens_[cursor_ + 1], ".") && matches(tokens_[cursor_ + 2], "*");
++               matches(lookahead(1), ".") && matches(lookahead(2), "*");
+     }
+ 
+     /// Recognize the optional partitioned join operand suffix before alias parsing.
+     bool partitioned_operand_ahead() const {
+-        return matches("partition") && matches(tokens_[cursor_ + 1], "by");
++        return matches("partition") && matches(lookahead(1), "by");
+     }
+ 
+     /// Distinguish a bare alias from recognized clause and relation boundaries.
+@@ -873,8 +882,7 @@ class Parser {
+         if (current().kind != TokenKind::identifier || partitioned_operand_ahead()) {
+             return false;
+         }
+-        if (join_condition_pending &&
+-            (matches("on") || (matches("using") && matches(tokens_[cursor_ + 1], "(")))) {
++        if (join_condition_pending && (matches("on") || (matches("using") && matches(lookahead(1), "(")))) {
+             return false;
+         }
+         constexpr std::array<std::string_view, 19> clause_starts{
+@@ -907,7 +915,7 @@ class Parser {
+ 
+     /// Parse one named, derived or parenthesized joined operand before admitting its siblings.
+     TableReference table_factor(std::size_t& sources, std::size_t depth, bool join_condition_pending) {
+-        const bool lateral = matches("lateral") && matches(tokens_[cursor_ + 1], "(");
++        const bool lateral = matches("lateral") && matches(lookahead(1), "(");
+         if (lateral) {
+             ++cursor_;
+         }
+@@ -1212,8 +1220,8 @@ class Parser {
+                 return {"and", 2};
+             }
+             if (matches("is")) {
+-                const auto& next = tokens_[cursor_ + 1];
+-                const auto& target = matches(next, "not") ? tokens_[cursor_ + 2] : next;
++                const auto& next = lookahead(1);
++                const auto& target = matches(next, "not") ? lookahead(2) : next;
+                 if (matches(target, "true") || matches(target, "false") || matches(target, "unknown")) {
+                     return {"truth test", kTruthTestPower};
+                 }
+@@ -1234,11 +1242,11 @@ class Parser {
+             if (matches("like")) {
+                 return {"like", kComparisonPower};
+             }
+-            if (matches("similar") && matches(tokens_[cursor_ + 1], "to")) {
++            if (matches("similar") && matches(lookahead(1), "to")) {
+                 return {"similar to", kComparisonPower};
+             }
+             if (matches("not")) {
+-                const auto& next = tokens_[cursor_ + 1];
++                const auto& next = lookahead(1);
+                 if (matches(next, "between")) {
+                     return {"not between", kComparisonPower};
+                 }
+@@ -1248,7 +1256,7 @@ class Parser {
+                 if (matches(next, "like")) {
+                     return {"not like", kComparisonPower};
+                 }
+-                if (matches(next, "similar") && matches(tokens_[cursor_ + 2], "to")) {
++                if (matches(next, "similar") && matches(lookahead(2), "to")) {
+                     return {"not similar to", kComparisonPower};
+                 }
+             }
+@@ -1351,8 +1359,8 @@ class Parser {
+ 
+     /// Recognize a quantified array only after a comparison symbol and the complete opening prefix.
+     bool array_quantifier_ahead() const {
+-        return (matches("any") || matches("some") || matches("all")) && matches(tokens_[cursor_ + 1], "(") &&
+-               matches(tokens_[cursor_ + 2], "array") && matches(tokens_[cursor_ + 3], "[");
++        return (matches("any") || matches("some") || matches("all")) && matches(lookahead(1), "(") &&
++               matches(lookahead(2), "array") && matches(lookahead(3), "[");
+     }
+ 
+     /// Retain the tested value and candidates in encounter order, including the empty-array case.
+@@ -1600,7 +1608,7 @@ class Parser {
+                 return {std::move(result)};
+             }
+             case '-': {
+-                const auto& next = tokens_[cursor_ + 1];
++                const auto& next = lookahead(1);
+                 if (next.kind == TokenKind::number && is_minimum_bigint_magnitude(next.text)) {
+                     cursor_ += 2;
+                     auto result = node(Expression::Kind::literal);
+@@ -1681,16 +1689,16 @@ class Parser {
+             return next.kind != TokenKind::end;
+         }
+         if (matches(next, "not")) {
+-            const auto& predicate = tokens_[cursor_ + 2];
++            const auto& predicate = lookahead(2);
+             return !matches(predicate, "between") && !matches(predicate, "in") &&
+                    !matches(predicate, "like") &&
+-                   !(matches(predicate, "similar") && matches(tokens_[cursor_ + 3], "to"));
++                   !(matches(predicate, "similar") && matches(lookahead(3), "to"));
+         }
+         if (matches(next, "similar")) {
+-            return !matches(tokens_[cursor_ + 2], "to");
++            return !matches(lookahead(2), "to");
+         }
+         if (matches(next, "at")) {
+-            return !matches(tokens_[cursor_ + 2], "time");
++            return !matches(lookahead(2), "time");
+         }
+         constexpr std::array<std::string_view, 17> delimiters{
+             "as",   "from", "where", "group", "having", "order",   "offset", "fetch", "then",
+@@ -1699,7 +1707,7 @@ class Parser {
+             return true;
+         }
+         // A period selects a qualified operand only when the delimiter is also an admitted name.
+-        return select_columns_ && matches(tokens_[cursor_ + 2], ".") &&
++        return select_columns_ && matches(lookahead(2), ".") &&
+                std::ranges::any_of(kContextualKeywords,
+                                    [&](std::string_view word) { return matches(next, word); });
+     }
+@@ -1707,7 +1715,7 @@ class Parser {
+     /// Select simple or searched CASE and preserve arm order with an implicit NULL fallback.
+     ParsedExpression case_expression() {
+         expect("case");
+-        const bool searched = matches("when") && (!select_columns_ || !matches(tokens_[cursor_ + 1], "."));
++        const bool searched = matches("when") && (!select_columns_ || !matches(lookahead(1), "."));
+         auto result = node(searched ? Expression::Kind::searched_case : Expression::Kind::simple_case);
+         std::size_t longest_child = 0;
+         const auto append_expression = [&] {
+@@ -1735,7 +1743,7 @@ class Parser {
+ 
+     /// Dispatch contextual prefixes by lookahead and fall back to a column reference.
+     ParsedExpression word_prefix(int minimum_power) {
+-        const auto& next = tokens_[cursor_ + 1];
++        const auto& next = lookahead(1);
+         if (matches("exists") && matches(next, "(")) {
+             cursor_ += 2;
+             return nested_select("exists");
+@@ -1869,7 +1877,7 @@ class Parser {
+         std::unreachable();
+     }
+ 
+-    const std::vector<Token>& tokens_;
++    std::span<const Token> tokens_;
+     std::size_t cursor_ = 0;
+     std::size_t parameter_count_ = 0;
+     std::size_t node_count_ = 0;
+diff --git a/src/platform/darwin_file.hpp b/src/platform/darwin_file.hpp
+index 23bb414..70d1f6a 100644
+--- a/src/platform/darwin_file.hpp
++++ b/src/platform/darwin_file.hpp
+@@ -246,7 +246,8 @@ class DarwinFile {
+             auto unlisted = bytes;
+             for (const auto slice : slices) {
+                 const auto size = std::min(slice.size(), unlisted);
+-                // The native descriptor uses void*, but positional write only borrows its bytes.
++                // ES.50 interoperability exception. pwritev reads the buffer through the C iovec void*.
++                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+                 vectors[count++] = {const_cast<std::byte*>(slice.data()), size};
+                 unlisted -= size;
+                 if (unlisted == 0) {
+diff --git a/src/storage/byte_spans.hpp b/src/storage/byte_spans.hpp
+new file mode 100644
+index 0000000..b45cfd8
+--- /dev/null
++++ b/src/storage/byte_spans.hpp
+@@ -0,0 +1,33 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#pragma once
++
++#include <cstddef>
++#include <cstring>
++#include <functional>
++#include <span>
++
++namespace glifistore::storage::detail {
++
++/// Check intersection between two borrowed half-open byte ranges.
++[[nodiscard]] inline bool byte_spans_overlap(std::span<const std::byte> left,
++                                             std::span<const std::byte> right) noexcept {
++    if (left.empty() || right.empty()) {
++        return false;
++    }
++    const auto before = std::less<const std::byte*>{};
++    return before(left.data(), right.last<0>().data()) && before(right.data(), left.last<0>().data());
++}
++
++/// Move an admitted byte extent inside its page, preserving overlap semantics.
++inline void move_page_bytes(std::span<std::byte> page, std::size_t source_offset,
++                            std::size_t destination_offset, std::size_t count) noexcept {
++    if (count != 0) {
++        const auto source = page.subspan(source_offset, count);
++        const auto destination = page.subspan(destination_offset, count);
++        std::memmove(destination.data(), source.data(), source.size());
++    }
++}
++
++} // namespace glifistore::storage::detail
+diff --git a/src/storage/index/branch_page.cpp b/src/storage/index/branch_page.cpp
+index 3c3328c..b3080b0 100644
+--- a/src/storage/index/branch_page.cpp
++++ b/src/storage/index/branch_page.cpp
+@@ -4,6 +4,7 @@
+ #include "storage/index/branch_page.hpp"
+ 
+ #include "glifistore/core/codec.hpp"
++#include "storage/byte_spans.hpp"
+ #include "storage/snapshot_checksum.hpp"
+ 
+ #include <algorithm>
+@@ -59,7 +60,7 @@ constexpr std::size_t occupied_bytes(const BranchSeparator& separator) noexcept
+     }
+ 
+     const auto descriptors = std::as_bytes(separators);
+-    if (index_page_spans_overlap(left, descriptors) || index_page_spans_overlap(right, descriptors)) {
++    if (byte_spans_overlap(left, descriptors) || byte_spans_overlap(right, descriptors)) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "branch descriptors overlap an output"});
+     }
+ 
+@@ -68,7 +69,7 @@ constexpr std::size_t occupied_bytes(const BranchSeparator& separator) noexcept
+     IndexKey preceding;
+     for (const auto& separator : separators) {
+         if (separator.key.empty() || separator.key.size() > maximum_key || separator.right_child == 0 ||
+-            index_page_spans_overlap(left, separator.key) || index_page_spans_overlap(right, separator.key) ||
++            byte_spans_overlap(left, separator.key) || byte_spans_overlap(right, separator.key) ||
+             (!preceding.empty() && compare_index_keys(preceding, separator.key) >= 0)) {
+             return std::unexpected(Error{ErrorCode::invalid_argument, "invalid index branch separator"});
+         }
+@@ -194,7 +195,7 @@ Result<void> build_index_branch(std::span<std::byte> output, PageId leftmost,
+ Result<std::size_t> split_index_branch(std::span<std::byte> left, std::span<std::byte> right, PageId leftmost,
+                                        std::span<const BranchSeparator> separators) {
+     if (!index_page_extent(left.size()) || right.size() != left.size() || leftmost == 0 ||
+-        separators.size() < 3 || index_page_spans_overlap(left, right)) {
++        separators.size() < 3 || byte_spans_overlap(left, right)) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid index branch split arguments"});
+     }
+     auto total = inspect_separators(separators, left, right);
+diff --git a/src/storage/index/leaf_page.cpp b/src/storage/index/leaf_page.cpp
+index 19cd941..910641d 100644
+--- a/src/storage/index/leaf_page.cpp
++++ b/src/storage/index/leaf_page.cpp
+@@ -4,13 +4,13 @@
+ #include "storage/index/leaf_page.hpp"
+ 
+ #include "glifistore/core/codec.hpp"
++#include "storage/byte_spans.hpp"
+ #include "storage/snapshot_checksum.hpp"
+ 
+ #include <algorithm>
+ #include <array>
+ #include <cassert>
+ #include <concepts>
+-#include <cstring>
+ #include <limits>
+ #include <type_traits>
+ 
+@@ -84,7 +84,7 @@ void write_header(std::span<std::byte> page, std::size_t count, std::size_t star
+ 
+ /// Reject empty keys, zero record IDs, oversize keys and aliases before writes.
+ [[nodiscard]] Result<void> admit_entry(IndexKey page, IndexLeafEntry entry) {
+-    if (entry.key.empty() || entry.record_id == 0 || index_page_spans_overlap(page, entry.key)) {
++    if (entry.key.empty() || entry.record_id == 0 || byte_spans_overlap(page, entry.key)) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid index leaf entry"});
+     }
+     if (entry.key.size() > max_index_key_bytes(page.size())) {
+@@ -96,7 +96,7 @@ void write_header(std::span<std::byte> page, std::size_t count, std::size_t star
+ /// Require distinct equal-sized pages and a nonzero right sibling reference.
+ [[nodiscard]] Result<void> admit_pair(IndexKey left, IndexKey right, PageId right_id) {
+     if (!index_page_extent(left.size()) || left.size() != right.size() || right_id == 0 ||
+-        index_page_spans_overlap(left, right)) {
++        byte_spans_overlap(left, right)) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid index leaf page pair"});
+     }
+     return {};
+@@ -245,7 +245,7 @@ Result<void> initialize_index_leaf(std::span<std::byte> page, PageId next_page)
+ /// Plan the leaf before touching the destination, then emit each cell and slot once.
+ Result<void> encode_ordered_index_leaf(std::span<std::byte> page, std::span<const IndexLeafEntry> entries,
+                                        PageId next_page) {
+-    if (!index_page_extent(page.size()) || index_page_spans_overlap(page, std::as_bytes(entries))) {
++    if (!index_page_extent(page.size()) || byte_spans_overlap(page, std::as_bytes(entries))) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid ordered index leaf destination"});
+     }
+     auto remaining = page.size() - kIndexPageHeaderBytes;
+@@ -291,9 +291,8 @@ Result<void> insert_index_leaf(std::span<std::byte> page, IndexLeafEntry entry)
+ 
+     const auto position = index == count ? page.size() : cell_start(page, index);
+     const auto insertion_slot = directory_end(index);
+-    std::memmove(page.data() + start - required, page.data() + start, position - start);
+-    std::memmove(page.data() + insertion_slot + kSlotBytes, page.data() + insertion_slot,
+-                 (count - index) * kSlotBytes);
++    move_page_bytes(page, start, start - required, position - start);
++    move_page_bytes(page, insertion_slot, insertion_slot + kSlotBytes, (count - index) * kSlotBytes);
+     for (std::size_t slot = 0; slot < index; ++slot) {
+         put_offset(page, directory_end(slot), cell_start(page, slot) - required);
+     }
+@@ -320,9 +319,8 @@ Result<bool> erase_index_leaf(std::span<std::byte> page, IndexKey key) {
+     const auto position = cell_start(page, index);
+     const auto removed = cell_bytes((*view)[index]);
+     const auto old_slot = directory_end(index);
+-    std::memmove(page.data() + start + removed, page.data() + start, position - start);
+-    std::memmove(page.data() + old_slot, page.data() + old_slot + kSlotBytes,
+-                 (count - index - 1) * kSlotBytes);
++    move_page_bytes(page, start, start + removed, position - start);
++    move_page_bytes(page, old_slot + kSlotBytes, old_slot, (count - index - 1) * kSlotBytes);
+     for (std::size_t slot = 0; slot < index; ++slot) {
+         put_offset(page, directory_end(slot), cell_start(page, slot) + removed);
+     }
+@@ -344,7 +342,7 @@ Result<void> insert_split_index_leaf(std::span<std::byte> left, std::span<std::b
+     if (!view) {
+         return std::unexpected(view.error());
+     }
+-    if (right_id == view->next_page() || index_page_spans_overlap(right, entry.key)) {
++    if (right_id == view->next_page() || byte_spans_overlap(right, entry.key)) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid index leaf split destination"});
+     }
+     if (auto admitted = admit_entry(left, entry); !admitted) {
+diff --git a/src/storage/index/page_keys.hpp b/src/storage/index/page_keys.hpp
+index 89d9154..a4bbc31 100644
+--- a/src/storage/index/page_keys.hpp
++++ b/src/storage/index/page_keys.hpp
+@@ -11,7 +11,6 @@
+ #include <concepts>
+ #include <cstddef>
+ #include <cstdint>
+-#include <functional>
+ #include <span>
+ 
+ namespace glifistore::storage::detail {
+@@ -64,14 +63,4 @@ template <std::predicate<std::size_t> Before>
+     return first;
+ }
+ 
+-/// Detect intersection between borrowed and writable byte extents before mutation.
+-[[nodiscard]] inline bool index_page_spans_overlap(IndexKey left, IndexKey right) noexcept {
+-    if (left.empty() || right.empty()) {
+-        return false;
+-    }
+-    const auto before = std::less<const std::byte*>{};
+-    return before(left.data(), right.data() + right.size()) &&
+-           before(right.data(), left.data() + left.size());
+-}
+-
+ } // namespace glifistore::storage::detail
+diff --git a/src/storage/paged/wire.cpp b/src/storage/paged/wire.cpp
+index 17f75a8..840f06c 100644
+--- a/src/storage/paged/wire.cpp
++++ b/src/storage/paged/wire.cpp
+@@ -7,6 +7,7 @@
+ #include "storage/snapshot_checksum.hpp"
+ 
+ #include <algorithm>
++#include <limits>
+ #include <string_view>
+ #include <utility>
+ 
+@@ -26,6 +27,7 @@ constexpr std::size_t kWalFooterCrcOffset = 28;
+ constexpr std::size_t kRootBodyBytes = 72;
+ constexpr std::size_t kMaxRootBodyBytes = kRootBodyBytes + kRootCreditLimit * sizeof(std::uint64_t);
+ static_assert(kMaxRootBodyBytes <= kPagePayloadBytes);
++static_assert(kPagePayloadBytes <= std::numeric_limits<std::uint32_t>::max());
+ 
+ /// Decode a fixed-width field from admitted little-endian wire bytes.
+ template <core::UnsignedInteger T, std::size_t Offset, std::size_t Extent>
+@@ -232,7 +234,8 @@ Result<PageImage> encode_page(PageKind kind, PageRef ref, Identity identity,
+     if (payload.size() > kPagePayloadBytes) {
+         return std::unexpected(Error{ErrorCode::limit, "paged page payload exceeds its extent"});
+     }
+-    if (!valid_page({kind, ref, identity, static_cast<std::uint32_t>(payload.size())})) {
++    const auto payload_size = static_cast<std::uint32_t>(payload.size());
++    if (!valid_page({kind, ref, identity, payload_size})) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged page descriptor"});
+     }
+     PageImage bytes{};
+@@ -242,7 +245,7 @@ Result<PageImage> encode_page(PageKind kind, PageRef ref, Identity identity,
+     put_ref<8>(out, ref);
+     put<std::uint64_t, 24>(out, identity.low);
+     put<std::uint64_t, 32>(out, identity.high);
+-    put<std::uint32_t, 40>(out, static_cast<std::uint32_t>(payload.size()));
++    put<std::uint32_t, 40>(out, payload_size);
+     std::ranges::copy(payload, out.subspan<kPageHeaderBytes>().begin());
+     put<std::uint32_t, kPageCrcOffset>(out, detail::storage_crc32c(out));
+     return bytes;
+diff --git a/src/storage/record/row_record_page.cpp b/src/storage/record/row_record_page.cpp
+index 41f7ef0..a57b30f 100644
+--- a/src/storage/record/row_record_page.cpp
++++ b/src/storage/record/row_record_page.cpp
+@@ -4,13 +4,12 @@
+ #include "storage/record/row_record_page.hpp"
+ 
+ #include "glifistore/core/codec.hpp"
++#include "storage/byte_spans.hpp"
+ #include "storage/snapshot_checksum.hpp"
+ 
+ #include <algorithm>
+ #include <array>
+ #include <bit>
+-#include <cstring>
+-#include <functional>
+ #include <limits>
+ #include <utility>
+ 
+@@ -121,9 +120,7 @@ RecordExtent find_slot(std::span<const std::byte> page, std::size_t count, Recor
+ 
+ /// Reject an empty record or a source span that aliases the mutated page.
+ bool valid_record(std::span<const std::byte> page, std::span<const std::byte> record) noexcept {
+-    const auto before = std::less<const std::byte*>{};
+-    return !record.empty() && (!before(record.data(), page.data() + page.size()) ||
+-                               !before(page.data(), record.data() + record.size()));
++    return !record.empty() && !byte_spans_overlap(page, record);
+ }
+ 
+ /// Apply a checked append through either the inspected image or a private builder.
+@@ -150,9 +147,7 @@ void apply_record(std::span<std::byte> page, PageLayout layout, RecordSlotId slo
+     const auto new_start = layout.payload_start + previous.length - record.size();
+     if (new_start != layout.payload_start) {
+         const auto prefix_bytes = previous.offset - layout.payload_start;
+-        if (prefix_bytes != 0) {
+-            std::memmove(page.data() + new_start, page.data() + layout.payload_start, prefix_bytes);
+-        }
++        move_page_bytes(page, layout.payload_start, new_start, prefix_bytes);
+         for (auto higher = static_cast<std::size_t>(slot) + 1; higher <= layout.slot_count; ++higher) {
+             auto moved = read_slot(page, higher);
+             if (moved.length != 0) {
+diff --git a/tests/publication_tests.cpp b/tests/publication_tests.cpp
+index 207de2e..a6ccf04 100644
+--- a/tests/publication_tests.cpp
++++ b/tests/publication_tests.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: 2026 GlifiStore contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
++#include "allocation_failure.hpp"
+ #include "glifistore/concurrency/immutable_publication.hpp"
+ 
+ #include <array>
+@@ -173,6 +174,12 @@ static_assert(!std::is_copy_constructible_v<Publication::Prepared>);
+ static_assert(std::is_nothrow_move_constructible_v<Publication::Prepared>);
+ static_assert(noexcept(std::declval<Publication&>().publish(std::declval<Publication::Prepared&&>())));
+ 
++template <typename Owner>
++concept WriterBorrow = requires(Owner&& owner) { std::forward<Owner>(owner).current_for_writer(); };
++
++static_assert(WriterBorrow<Publication&> && WriterBorrow<const Publication&>);
++static_assert(!WriterBorrow<Publication> && !WriterBorrow<const Publication>);
++
+ /// Unwraps a successful result and preserves the engine diagnostic on failure.
+ template <typename T> T take(glifistore::Result<T> result) {
+     if (!result) {
+@@ -181,6 +188,36 @@ template <typename T> T take(glifistore::Result<T> result) {
+     return std::move(*result);
+ }
+ 
++/// Keeps validation and admission errors available under diagnostic allocation failure.
++void exhausted_publication_diagnostics() {
++    using glifistore::ErrorCode;
++    using glifistore::test::AllocationFailure;
++    using OneSlot = glifistore::concurrency::ImmutablePublication<Generation, 1>;
++    using Access = glifistore::concurrency::detail::ImmutablePublicationTestAccess;
++    OneSlot publication;
++    const auto value = std::make_shared<const Generation>(7);
++    const auto under_exhaustion = [](const auto& operation) {
++        const AllocationFailure exhausted;
++        return operation();
++    };
++    const auto invalid = under_exhaustion([] { return OneSlot::prepare({}); });
++    const auto limit = under_exhaustion([&] { return OneSlot::prepare(value); });
++    const auto closed = under_exhaustion([&] { return publication.snapshot(); });
++    require(!invalid && invalid.error().code == ErrorCode::invalid_argument &&
++                invalid.error().message.empty() && !limit && limit.error().code == ErrorCode::limit &&
++                limit.error().message.empty() && !closed && closed.error().code == ErrorCode::closed &&
++                closed.error().message.empty(),
++            "preparation and acquisition preserve their selected errors under exhaustion");
++    publication.publish(take(OneSlot::prepare(value)));
++    {
++        const auto held = Access::claim(publication, 0);
++        const auto busy = under_exhaustion([&] { return publication.snapshot(); });
++        require(!busy && busy.error().code == ErrorCode::busy && busy.error().message.empty(),
++                "busy admission survives diagnostic allocation failure");
++    }
++    require(take(publication.snapshot()) == value, "rejected acquisition leaves its owner usable");
++}
++
+ /// Checks every sentinel against the same published generation.
+ bool coherent(const Generation& value) {
+     for (const auto element : value.check) {
+@@ -556,6 +593,7 @@ void concurrent_publication_and_reclamation() {
+ /// Runs retained-candidate, hazard and publication race schedules.
+ int main() {
+     try {
++        exhausted_publication_diagnostics();
+         ownership_and_terminal_lifetime();
+         barrier_controlled_readers();
+         controlled_acquisition(ReaderPause::before_hazard);
+diff --git a/tests/row_record_tests.cpp b/tests/row_record_tests.cpp
+index a244005..bf84575 100644
+--- a/tests/row_record_tests.cpp
++++ b/tests/row_record_tests.cpp
+@@ -179,6 +179,26 @@ void capacity_and_alias_rejection() {
+                 "new record accounts for its slot and the retained tombstone");
+     }
+ 
++    std::array<std::byte, 4098> adjacent{};
++    adjacent.front() = std::byte{0x31};
++    adjacent.back() = std::byte{0x43};
++    const auto storage = std::span{adjacent};
++    const auto page = storage.subspan<1, 4096>();
++    take(initialize_row_record_page(page));
++    require(take(insert_row_record(page, storage.first<1>())) == 1 &&
++                take(insert_row_record(page, storage.last<1>())) == 2,
++            "record bytes immediately before or after a page do not alias it");
++    const auto before_overlap = adjacent;
++    const auto overlap = insert_row_record(page, storage.last<2>());
++    require(!overlap && overlap.error().code == ErrorCode::invalid_argument && adjacent == before_overlap,
++            "a record crossing the page boundary is rejected before mutation");
++    const auto adjacent_view = take(RowRecordPageView::open(page));
++    const auto first = adjacent_view.find(1);
++    const auto last = adjacent_view.find(2);
++    require(first && last && std::ranges::equal(*first, storage.first<1>()) &&
++                std::ranges::equal(*last, storage.last<1>()),
++            "adjacent records retain their exact payload bytes");
++
+     std::array<std::byte, 4096> exhausted{};
+     take(initialize_row_record_page(exhausted));
+     for (RecordSlotId slot = 1; slot <= 1021; ++slot) {
+diff --git a/tests/sql_tests.cpp b/tests/sql_tests.cpp
+index a0956f5..73f4f15 100644
+--- a/tests/sql_tests.cpp
++++ b/tests/sql_tests.cpp
+@@ -948,6 +948,11 @@ void test_statement_diagnostic_order() {
+         Rejection{"SELECT FROM t WHERE @", "@", "invalid SQL character"},
+         Rejection{"UPDATE t SET = 1e+", "1e+", "missing numeric exponent"},
+         Rejection{"DELETE t /*", "/*", "unterminated SQL comment"},
++        Rejection{"SELECT v IS NOT", "", "expected 'null'"},
++        Rejection{"SELECT v < ANY (ARRAY", "(", "expected 'from'"},
++        Rejection{"SELECT CASE NOT SIMILAR", "", "expected 'when'"},
++        Rejection{"SELECT source.", "", "expected identifier"},
++        Rejection{"SELECT a FROM t JOIN LATERAL", "", "expected 'on'"},
+     };
+     for (const auto& test : cases) {
+         const auto result = glifistore::sql::parse(test.sql);
+diff --git a/tools/cpp23_policy/main.cpp b/tools/cpp23_policy/main.cpp
+index 3779f2b..084b1b7 100644
+--- a/tools/cpp23_policy/main.cpp
++++ b/tools/cpp23_policy/main.cpp
+@@ -455,6 +455,8 @@ void inspect_banned(std::string_view path, std::span<const Token> tokens,
+         std::string_view{"malloc"}, std::string_view{"calloc"},        std::string_view{"realloc"},
+         std::string_view{"free"},   std::string_view{"aligned_alloc"}, std::string_view{"exit"},
+         std::string_view{"abort"},  std::string_view{"quick_exit"},    std::string_view{"_Exit"}};
++    const bool worker_module =
++        path.starts_with("src/concurrency/") || path.starts_with("include/glifistore/concurrency/");
+     for (std::size_t index = 0; index < tokens.size(); ++index) {
+         if (tokens[index].kind != TokenKind::source) {
+             continue;
+@@ -472,6 +474,13 @@ void inspect_banned(std::string_view path, std::span<const Token> tokens,
+                 {std::string(path), tokens[index].line, "forbidden-symbol",
+                  std::string(text) + " is reserved and forbidden in owned production sources"});
+         }
++        if (worker_module && text == "detach" && index > 0 && index + 1 < tokens.size() &&
++            tokens[index - 1].kind == TokenKind::source && tokens[index + 1].kind == TokenKind::source &&
++            (tokens[index - 1].text == "." || tokens[index - 1].text == "->") &&
++            tokens[index + 1].text == "(") {
++            diagnostics.push_back({std::string(path), tokens[index].line, "cpp-core-cp26",
++                                   "retain and join the worker in its owning scope"});
++        }
+     }
+ }
+ 
+@@ -1018,6 +1027,17 @@ void self_test() {
+         const auto result = inspect("fixture.hpp", fixture, true, {});
+         require(result && !result->empty(), "negative enforcement fixture must be rejected");
+     }
++    const auto detached =
++        inspect("src/concurrency/fixture.cpp", "worker.detach();\nworker->detach();", false, {});
++    require(detached && detached->size() == 2 && detached->front().line == 1 && detached->back().line == 2 &&
++                detached->front().code == "cpp-core-cp26" && detached->back().code == "cpp-core-cp26",
++            "CP.26 rejects both direct worker detachment spellings");
++    const auto joined =
++        inspect("include/glifistore/concurrency/fixture.hpp",
++                "worker.join(); // worker.detach();\nconst auto label = \"worker.detach()\";", true, {});
++    require(joined && joined->empty(), "CP.26 preserves joined workers and opaque text");
++    const auto unrelated = inspect("src/core/fixture.cpp", "block.detach();", false, {});
++    require(unrelated && unrelated->empty(), "CP.26 stays inside the concurrency modules");
+     constexpr std::array contract{Contract{"fixture.hpp", "open", 1}};
+     const auto wrong_channel = inspect("fixture.hpp", "[[nodiscard]] bool open();", true, contract);
+     require(wrong_channel && wrong_channel->size() == 1 && wrong_channel->front().code == "expected-contract",

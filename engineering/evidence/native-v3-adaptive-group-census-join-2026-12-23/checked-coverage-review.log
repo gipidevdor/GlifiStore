@@ -1,0 +1,18 @@
+49 native executable scopes; 9 changed production paths
+glifistore_engine_tests: 9 changed-source file maps, 65 function records, 136 changed mapped branch records with a zero direction
+glifistore_v3_public_database_tests: 9 changed-source file maps, 65 function records, 130 changed mapped branch records with a zero direction
+glifistore_concurrent_writer_tests: 9 changed-source file maps, 65 function records, 152 changed mapped branch records with a zero direction
+glifistore_concurrent_writer_fault_tests: 9 changed-source file maps, 65 function records, 140 changed mapped branch records with a zero direction
+glifistore_publication_tests: no mapped changed sources
+glifistore_paged_catalog_writer_tests: 9 changed-source file maps, 65 function records, 138 changed mapped branch records with a zero direction
+glifistore_paged_catalog_reader_tests: 9 changed-source file maps, 65 function records, 129 changed mapped branch records with a zero direction
+glifistore_paged_primary_index_tests: no mapped changed sources
+glifistore_paged_row_update_tests: 3 changed-source file maps, 20 function records, 64 changed mapped branch records with a zero direction
+glifistore_paged_row_cursor_tests: 3 changed-source file maps, 20 function records, 64 changed mapped branch records with a zero direction
+glifistore_paged_allocation_tests: no mapped changed sources
+glifistore_paged_epoch_tests: no mapped changed sources
+glifistore_concurrency_tests: no mapped changed sources
+glifistore_reference_concurrency: 9 changed-source file maps, 65 function records, 165 changed mapped branch records with a zero direction
+glifistore_paged_storage_tests: 4 changed-source file maps, 20 function records, 32 changed mapped branch records with a zero direction
+glifistore_paged_fault_tests: 9 changed-source file maps, 65 function records, 127 changed mapped branch records with a zero direction
+Exact production source diff and file digests stable; per-binary scopes remain separate

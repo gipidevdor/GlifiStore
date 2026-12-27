@@ -1,0 +1,8 @@
+Verified 51 old and 62 preceding checksums
+Verified exact published checksum manifest, README, report and both original results at 07b0ef413875d81167f2eb060b1f56134d8b42a4
+Verified published archive is reachable from origin/main at d973c77872e37b33c91cf4a1df7c26ce1989d955
+Verified matching local source baseline d31846e04f5f00fac4b13ddeea11de848f3f4338, retained by codex/benchmark-archive-v3-narrow-text-durability-20261222
+Retire only 819067 logical bytes, 823296 allocated bytes
+The old inventory contains no additional raw/statistical copies. Preserve its 49 remaining checked artifacts and the full preceding campaign, including the relative-slot probe and its CSV.
+Verified exact external prior-source at d973c77872e37b33c91cf4a1df7c26ce1989d955, manifest 94992fe0b7588f79dbf2e74657d648c0ed4060dcc0ef48d5aad50609e271bf34
+Validated candidate 7e996cf1d037825ef6c1045fb31673bd5136d343c6686d86b61848047cee7e53: 355 observations, 25 profiles and 3386 recomputed statistics

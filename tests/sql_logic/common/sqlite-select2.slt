@@ -1,0 +1,95 @@
+# Public-domain select2.test: the inner queries of select2-1.1/1.2 are isolated from Tcl cursor iteration.
+# Executable SQL logic records; each file starts with an independent database.
+
+# select2-fixture-schema
+statement ok
+CREATE TABLE tbl1(f1 INTEGER,f2 INTEGER);
+
+# select2-fixture-0-through-30
+statement ok
+INSERT INTO tbl1 VALUES(0,0),(1,1),(2,2),(3,3),(4,4),(5,5),(6,6),(7,7),(8,8),(0,9),(1,0),(2,1),(3,2),(4,3),(5,4),(6,5),(7,6),(8,7),(0,8),(1,9),(2,0),(3,1),(4,2),(5,3),(6,4),(7,5),(8,6),(0,7),(1,8),(2,9),(3,0);
+
+# select2-1.1-inner-0
+query I nosort select2-1.1-inner-0
+SELECT f2 FROM tbl1 WHERE f1=0 ORDER BY f2;
+----
+0
+7
+8
+9
+
+# select2-1.1-inner-1
+query I nosort select2-1.1-inner-1
+SELECT f2 FROM tbl1 WHERE f1=1 ORDER BY f2;
+----
+0
+1
+8
+9
+
+# select2-1.1-inner-2
+query I nosort select2-1.1-inner-2
+SELECT f2 FROM tbl1 WHERE f1=2 ORDER BY f2;
+----
+0
+1
+2
+9
+
+# select2-1.1-inner-3
+query I nosort select2-1.1-inner-3
+SELECT f2 FROM tbl1 WHERE f1=3 ORDER BY f2;
+----
+0
+1
+2
+3
+
+# select2-1.1-inner-4
+query I nosort select2-1.1-inner-4
+SELECT f2 FROM tbl1 WHERE f1=4 ORDER BY f2;
+----
+2
+3
+4
+
+# select2-1.1-inner-5
+query I nosort select2-1.1-inner-5
+SELECT f2 FROM tbl1 WHERE f1=5 ORDER BY f2;
+----
+3
+4
+5
+
+# select2-1.1-inner-6
+query I nosort select2-1.1-inner-6
+SELECT f2 FROM tbl1 WHERE f1=6 ORDER BY f2;
+----
+4
+5
+6
+
+# select2-1.1-inner-7
+query I nosort select2-1.1-inner-7
+SELECT f2 FROM tbl1 WHERE f1=7 ORDER BY f2;
+----
+5
+6
+7
+
+# select2-1.1-inner-8
+query I nosort select2-1.1-inner-8
+SELECT f2 FROM tbl1 WHERE f1=8 ORDER BY f2;
+----
+6
+7
+8
+
+# select2-1.2-inner-4
+query I nosort select2-1.2-inner-4
+SELECT f2 FROM tbl1 WHERE f1=4 ORDER BY f2;
+----
+2
+3
+4
+

@@ -1,0 +1,44 @@
+Measured source revision 1b75825e7243ea8493a4c88719c7b9432eba7581
+
+Use the measured source in a native Release build with the pinned formatter.
+The following paths select the installed reference headers and library used
+in the recorded run.
+
+cmake --preset release -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build build --parallel 3 --target glifistore_reference_scale glifistore_sqlite_comparison
+ctest --test-dir build -L comparison --output-on-failure --no-tests=error
+
+Set repo to the measured source checkout and report_dir to the location of
+this evidence. Create a disposable scratch parent on the filesystem being
+measured. Use fresh output paths. The scale driver owns a fresh child per
+trial and removes generated data on exit.
+
+python3 -B "$report_dir/run.py" --repo "$repo" \
+  --scale "$repo/build/glifistore_reference_scale" \
+  --point "$repo/build/glifistore_sqlite_comparison" \
+  --scratch "$scratch_parent" --output "$result_dir"
+
+To reproduce the separate unindexed ordered window, link against the same
+Release archives. The accepted full compiler argv is in compile_argv.json.
+Keep the probe, fixtures and result files within a disposable order_dir.
+
+xcrun clang++ -O3 -DNDEBUG -std=c++23 -arch arm64 \
+  -I"$repo/src" -I"$repo/include" -I"$repo/benchmarks" \
+  -isystem /opt/homebrew/opt/sqlite/include "$report_dir/order_probe.cpp" \
+  "$repo/build/libglifistore_engine.a" /opt/homebrew/opt/sqlite/lib/libsqlite3.dylib \
+  "$repo/build/libglifistore_storage.a" "$repo/build/libglifistore_grammar.a" \
+  "$repo/build/libglifistore_foundation.a" -framework CoreFoundation -o "$order_dir/order_probe"
+python3 -B "$report_dir/run_order.py" "$order_dir"
+
+Render the tables and charts using the retained outputs or the new run.
+The oracle module comes from the measured source tree.
+
+python3 -B "$report_dir/report.py" --raw "$result_dir/raw.jsonl.gz" \
+  --environment "$result_dir/environment.json" \
+  --point "$result_dir/point-updates.jsonl.gz" --order "$order_dir/order_raw.jsonl" \
+  --oracle "$repo/engineering/evidence/native-v3-reference-local-2026-12-12/report.py" \
+  --output "$render_dir"
+Rscript "$report_dir/plots.R" "$render_dir/summary.csv" "$render_dir"

@@ -1,0 +1,14 @@
+Checked native coverage review, 2026-12-26
+From the live candidate source owner after integrated coverage succeeds, use the completed coverage build.
+
+repo=$(git rev-parse --show-toplevel)
+d=/private/var/tmp/glifistore-next-mb3h7tmr
+e="$repo/engineering/evidence/native-v3-dense-leaves-fold-release-2026-12-26"
+cd "$d/candidate"
+python3 -B "$e/checked-coverage-review.py" --root "$d/candidate" --build "$d/coverage-build" --output "$d" --baseline 96df6ca639d4dd1dd84b3ba636d48eabe1f3564f > "$d/checked-coverage-review.log" 2>&1
+
+Requires the actual source tree behind CMAKE_HOME_DIRECTORY in $d/coverage-build/CMakeCache.txt. Keep the candidate HEAD at the exact local prior revision, with only the measured candidate source diff applied. A production path or source drift rejects. Review each executable independently. The intended output inventory is checked-coverage-{changed-lines.json,files.csv,functions.csv,uncovered-branches.csv,detail-invocations.jsonl,review.log}.
+
+Mandatory mapping coverage spans ten implementation paths. Four declarations (public API, internal file declaration, census visitor and fault enum) retain their changed lines even if LLVM emits no functions for them. The 16 detailed scopes include ordinary and instrumented fault owners, source-checked JOIN controls and both native platform owners. The complete file-map table retains every measured executable, including those outside the detailed inventory. Source and digest stability is rechecked after exports. Recheck that all ten implementation paths have actual mapping owners, distinguish a missing mapping from an unexecuted path, inspect the zero-direction branch records separately per binary and retain residual explanations in checked-coverage-residual-review.md. No aggregate percentage or MC/DC conclusion follows.
+
+References: scripts/coverage.cmake (raw test inventory, per-executable profile merge, source scope, binary ID checks), tests/engine_tests.cpp (paged_join_parity, cached_grouping_comparison_budget, grouped SUM overflow), tests/v3_public_database_tests.cpp (public API), tests/paged_storage_tests.cpp (native and fault campaigns), tests/paged_catalog_reader_tests.cpp, tests/paged_catalog_writer_tests.cpp, tests/paged_row_cursor_tests.cpp (leaf and access guards), docs/spec/models/v3-paged-joins.md (Complete terminal fold without member coordinates), docs/spec/models/v3-unreachable-space-release.md (snapshot/epoch, sparse I/O), docs/assurance.md. Keep the corrected final oracle inventories and exact accepted test-only refinements separate from the production-source diff.

@@ -1,0 +1,833 @@
+diff --git a/docs/spec/models/borrowed-select-input.md b/docs/spec/models/borrowed-select-input.md
+index 640b278..d0b57cd 100644
+--- a/docs/spec/models/borrowed-select-input.md
++++ b/docs/spec/models/borrowed-select-input.md
+@@ -352,6 +352,33 @@ participant, input traversal or I/O is required. Check signed limits, empty,
+ prefix and sparse membership, gap boundaries, boxed fallback, and the first
+ arithmetic failure with a later compensating member.
+ 
++### Direct filtered BIGINT sum
++
++| State and guard | Action and successor |
++| --- | --- |
++| `Bound`, local signed filter and one bound `SUM(BIGINT column)`, admitted input, no GROUP BY, HAVING, ranking, DISTINCT, ordering, positive OFFSET or existence check, and complete WHERE work fits | Bind the sum column once. Admit a native BIGINT delta without a base, or an immutable base with two dense non-nullable operands and an empty delta when parallel materialization is disabled. Charge the complete WHERE work and the single SUM call visit. The admitted predicate and typed reads cannot raise an intervening SQL error. |
++| `Scan`, matching row | Charge the aggregate and its column visit before adding the signed value to the running total. Visit each native live run in logical order across gaps or the dense base in increasing ordinal order. Any ordered prefix overflow or work exhaustion rejects immediately. |
++| `Scan`, nonmatching row | Advance without charging an aggregate visit. Non-nullable `IS NULL` and a NULL comparison have an empty selection. `IS NOT NULL` folds the complete group. |
++| `Scan`, dense base bounds prove an empty or complete selection | An empty selection produces NULL without reading cells. A complete selection uses the existing checked BIGINT summary when its prefix proof succeeds. Otherwise fold the complete dense sum span in encounter order with its existing individual charges. |
++| `Scan → Done`, all matching rows folded | Return an owning single-cell result with the signed total or NULL on an empty selection. The admitted result always fits the existing result limits. Binding and zero FETCH retain the existing earlier transitions. |
++| `Bound`, declined admission | Keep the ordinary group, expression, and output path including incomplete WHERE work, skipped projections and every other layout and query shape. |
++
++The logical predicate phase precedes aggregate work because it settles all
++checked WHERE work before any sum visit. The physical block scan can then
++compare each cell and fold selected cells with no membership allocation or
++repeated row lookup. A remaining unvisited predicate is free of checked
++failures under this proof. All checked arithmetic is in the original encounter
++order, with the work check ahead of the same selected addition. A rejected
++aggregate releases the private result and does not change the immutable input.
++For `R` rows, `B` native live runs and `H` deletion gaps, the packed scan has
++`O(R + B * (1 + log(1 + H)))` worst-case work. The dense scan reads `O(R)` cells,
++or uses `O(1)` work with admitted constant bounds and summary. Both layouts
++take `O(1)` auxiliary and retained space. No I/O or participants are added.
++The admission checks use the bound expression, filter and current input owner.
++Wide row strides require strided loads and checked partial sums depend on their
++predecessors. Keep the scalar fold unless a later native witness proves a faster
++equivalent kernel.
++
+ ## Borrowed DELETE input [I]
+ 
+ DELETE enters `Bound` after its existing predicate and parameter binding. It
+diff --git a/docs/spec/models/catalog-codec-bounds.md b/docs/spec/models/catalog-codec-bounds.md
+index 3a77467..c6ff1a0 100644
+--- a/docs/spec/models/catalog-codec-bounds.md
++++ b/docs/spec/models/catalog-codec-bounds.md
+@@ -271,6 +271,34 @@ type failure still discards the private catalog. This replaces the earlier
+ specialization that decoded ordered BIGINT pairs into boxed `Value` cells.
+ [Historical native OLTP results](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-oltp-reads-local-2026-12-02/README.md)
+ 
++### Ordered key prefixes within a decoded span
++
++An admitted dense base tile or packed delta prefix may expose several
++checked BIGINT keys at a fixed positive stride. The first index is either
++the primary column ordinal or zero for a dense column. A final partial row
++contributes its key only when the decoded prefix contains that cell. The
++span borrows its checked extent from the private owner.
++
++An ordered checker keeps the last admitted signed key and count locally
++while the span stays strictly increasing. At the end of that run it commits
++the last key and exact accepted count to its existing witness. If a key
++stops the run, the ordinary key checker sees exactly the validated prefix
++and the first unsettled key. A repeat is rejected there. An inversion
++replays the previously admitted stable slots with the existing bounded
++membership routine. The remainder uses the existing per-key traversal.
++Already disordered state skips the speculative prefix. Empty spans retain
++the prior witness. A later malformed cell is reached only once all earlier
++keys are settled, including any key before a malformed value in the same row.
++
++Ordering and bounds follow from the admitted span, positive stride, row and
++cell limits. The prefix costs one visit per admitted key and constant extra
++storage. At most one fallback replays the prior strict prefix for each
++table. No serialized extent, owner lifetime, allocation limit, failure
++outcome or I/O request changes. Verify signed extrema, cross-block repeats,
++inversion and replay against an earlier base or delta key, partial key cells
++and competing malformed tags. Compare native narrow and wide Release decode
++with the same checked prior implementation and a short control.
++
+ ## Private aligned decoder append
+ 
+ Status [I] implemented after prior review.
+diff --git a/docs/spec/models/incremental-page-wal.md b/docs/spec/models/incremental-page-wal.md
+index 9a97706..13d29bd 100644
+--- a/docs/spec/models/incremental-page-wal.md
++++ b/docs/spec/models/incremental-page-wal.md
+@@ -84,6 +84,34 @@ Eligible full engine commits use [bounded parallel frame preparation](parallel-w
+ The preparation model preserves the same page IDs, frame bytes and checked
+ native call sequence for equal inputs and transfer admission.
+ 
++#### Compact page-selection metadata
++
++The 320 MiB logical limit and 16 KiB page size admit at most 20,480 page
++ordinals. After the extent, range and ordering guards admit an ordinal,
++keep it in a 16-bit private list. The WAL frame field and public page-update
++input retain their 64-bit widths. Parse and validate those fields before
++converting them. All file byte coordinates use the original checked extent
++and at least 64-bit offset arithmetic. The list still names each prepared
++image once, in sorted order, through WAL writing and main publication.
++
++In deferred preparation, the sole scan owner flags changed shared pages
++in a bitset. It verifies the old checksum and final padding before allocating
++the exact list. Then it emits set ordinals followed by every new ordinal.
++The resident parallel route partitions the same compact markers by whole
++bytes, so each participant writes distinct elements. The final marker byte
++clips its visits to the admitted shared extent. Resident preparation reserves
++for the unconditional new suffix before adding any changed shared ordinals.
++A returned read, corruption or allocation error still precedes WAL arm.
++
++For `P` admitted shared pages and `D` changed pages, discovery retains the
++original `O(P)` page visits and byte comparisons. The private page plan
++uses `O(D)` entries of two bytes each. Selection keeps at most one bit per
++possible page in addition to any checked byte window. Processing
++time and I/O bytes retain their original bounds. Verify sparse and dense
++changes, growth and shrink, correct byte traces and recovery. Reject a
++malformed external page number with valid low 16 bits before it can enter
++the plan.
++
+ #### Batched native transfers
+ 
+ For at least 32 changed pages, the WAL writer groups at most eight complete
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index 55adcb0..d8adaeb 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -588,6 +588,29 @@ class PrimaryKeys {
+         }
+     }
+ 
++    /// Settle the strictly increasing prefix before replaying the first unsettled key.
++    void check_bigint_span(std::span<const std::int64_t> cells, std::size_t first, std::size_t stride,
++                           const Table& table) {
++        assert(bigint_column_ && stride != 0);
++        if (bigint_ordered_) {
++            auto previous = last_integer_;
++            std::size_t accepted = 0;
++            for (; first < cells.size(); first += stride) {
++                const auto key = cells[first];
++                if (previous && key <= *previous) {
++                    break;
++                }
++                previous = key;
++                ++accepted;
++            }
++            last_integer_ = previous;
++            prefix_size_ += accepted;
++        }
++        for (; first < cells.size(); first += stride) {
++            check_bigint(cells[first], table);
++        }
++    }
++
+     /// Reports whether strict physical BIGINT key order still holds.
+     [[nodiscard]] bool ordered_bigint() const noexcept {
+         return bigint_column_.has_value() && bigint_ordered_;
+@@ -673,10 +696,8 @@ void decode_dense_base_column(Reader& reader, const Table& table, ColumnSegment&
+                 std::span(scratch).first(std::min(segment.row_count - admitted, scratch.size()));
+             const auto prefix = batch.first(reader.native_bigint_prefix(batch));
+             cells.insert(cells.end(), prefix.begin(), prefix.end());
+-            if (keys) {
+-                for (const auto& cell : std::span(std::as_const(cells)).subspan(admitted)) {
+-                    keys->check_bigint(cell, table);
+-                }
++            if (keys && !prefix.empty()) {
++                keys->check_bigint_span(std::span(cells).subspan(admitted), 0, 1, table);
+             }
+             if (bounds) {
+                 include_dense_tile(*bounds, prefix);
+@@ -767,10 +788,8 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+             const auto cells = block_decode ? table.delta.append_bigints_block(remaining, width)
+                                             : table.delta.append_bigints_row(width);
+             const auto valid = block_decode ? reader.native_bigint_prefix(cells) : 0;
+-            if (primary) {
+-                for (auto cell = *primary; cell < valid; cell += width) {
+-                    keys.check_bigint(cells[cell], table);
+-                }
++            if (primary && *primary < valid) {
++                keys.check_bigint_span(cells.first(valid), *primary, width, table);
+             }
+             // Report the earlier admitted key even when a later tag leaves a partial row.
+             for (auto cell = valid; cell < cells.size(); ++cell) {
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index f4e2678..ade971e 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -3524,6 +3524,39 @@ auto select_native_bigint_comparison(BigintMatch match, Select select) noexcept
+     std::unreachable();
+ }
+ 
++/// Fold matching cells directly in live row order, preserving each checked SUM prefix.
++template <typename Compare>
++    requires std::predicate<Compare, std::int64_t, std::int64_t>
++Value sum_native_bigint_matches(const InputRows& input, std::size_t width, const BoundBigintWhere& where,
++                                std::size_t column, std::size_t& work_budget) {
++    constexpr Compare compare;
++    assert(where.column < width && column < width);
++    std::int64_t total = 0;
++    bool matched = false;
++    const auto fold = [&](std::span<const std::int64_t> keys, std::span<const std::int64_t> values,
++                          std::size_t rows, std::size_t stride) {
++        for (std::size_t row = 0, offset = 0; row < rows; ++row, offset += stride) {
++            if (compare(keys[offset], where.key)) {
++                consume_work(work_budget, kSumWorkPerRow);
++                total = checked_add(total, values[offset]);
++                matched = true;
++            }
++        }
++    };
++    if (input.base) {
++        fold(input.base->bigint_cells(where.column), input.base->bigint_cells(column), input.base_size(), 1);
++    } else {
++        for (std::size_t row = 0; row < input.delta_size();) {
++            const auto cells = input.delta->bigint_block_at(row);
++            const auto rows = cells.size() / width;
++            assert(rows != 0);
++            fold(cells.subspan(where.column), cells.subspan(column), rows, width);
++            row += rows;
++        }
++    }
++    return matched ? Value{total} : Value{};
++}
++
+ /// Keep an initial run implicit and allocate membership only after a gap in the selection.
+ template <typename Compare>
+     requires std::predicate<Compare, std::int64_t, std::int64_t>
+@@ -3575,6 +3608,40 @@ bool includes_base(const BigintColumnBounds& bounds, const BoundBigintWhere& whe
+     }
+ }
+ 
++/// Settle WHERE before visiting the admitted SUM values or using a checked column summary.
++Value sum_filtered_native_bigints(const InputRows& input, std::size_t width, std::size_t rows,
++                                  const BoundBigintWhere& where, std::size_t column,
++                                  std::size_t& work_budget) {
++    consume_bigint_predicate_work(work_budget, rows, where);
++    consume_work(work_budget, 1);
++    if (rows == 0 || where.match == BigintMatch::never || where.match == BigintMatch::is_null) {
++        return {};
++    }
++    if (input.base) {
++        const auto& bounds = input.base->bigint_bounds;
++        if (!bounds.empty() && excludes_base(bounds[where.column], where)) {
++            return {};
++        }
++        if (where.match == BigintMatch::present ||
++            (!bounds.empty() && includes_base(bounds[where.column], where))) {
++            if (!bounds.empty()) {
++                if (const auto total = sum_complete_bigint_column(bounds[column], rows, &work_budget)) {
++                    return *total;
++                }
++            }
++            const auto values = input.base->bigint_cells(column);
++            return sum_bigint_members(GroupRows{{}, rows}, &work_budget,
++                                      [values](std::size_t row) { return values[row]; });
++        }
++    } else if (where.match == BigintMatch::present) {
++        return sum_packed_bigint_delta(*input.delta, GroupRows{{}, rows}, width, column, &work_budget);
++    }
++    const auto sum = select_native_bigint_comparison(
++        where.match, []<typename Compare>(Compare) { return sum_native_bigint_matches<Compare>; });
++    assert(sum);
++    return sum(input, width, where, column, work_budget);
++}
++
+ /// Count by base metadata, native blocks or the checked segmented scan.
+ std::size_t count_filtered_bigints(const InputRows& input, std::size_t width, const BoundBigintWhere& where,
+                                    WorkRange rows, DatabaseState* workers) {
+@@ -5221,14 +5288,28 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+     const bool direct_counts = scan_workers && group_query && !statement.where && !statement.having &&
+                                group_indices.empty() &&
+                                std::ranges::all_of(statement.projections, direct_count_operand);
+-    const bool packed_group = group_query && statement.where && group_indices.empty() && !table.base &&
+-                              table.delta.stores_bigints() && !bindings->correlation_rows;
++    const bool local_filtered_group =
++        group_query && statement.where && group_indices.empty() && !bindings->correlation_rows;
++    const bool packed_group = local_filtered_group && !table.base && table.delta.stores_bigints();
+     const bool materialize = materialization_workers && !direct_counts;
+     const bool has_bounds = table.base && !table.base->bigint_bounds.empty();
+-    const auto bigint_where =
+-        (ordinary_rows && statement.where) || filtered_count || packed_group || (!materialize && has_bounds)
+-            ? bind_bigint_where(table, statement.where, parameters, bindings)
+-            : std::nullopt;
++    const auto* sum_operand = [&]() -> const sql::Expression* {
++        if (!local_filtered_group || statement.having || statement.distinct || existence || !streaming ||
++            offset != 0 || projections.size() != 1 || !projections.front().expression) {
++            return nullptr;
++        }
++        const auto& aggregate = **projections.front().expression;
++        if (aggregate.kind != Kind::call || aggregate.name != "sum") {
++            return nullptr;
++        }
++        const auto* operand = aggregate.children.front().get();
++        return operand->kind == Kind::column ? operand : nullptr;
++    }();
++    const bool dense_sum = sum_operand && table.base && table.delta.empty() && !materialize;
++    const auto bigint_where = (ordinary_rows && statement.where) || filtered_count || packed_group ||
++                                      dense_sum || (!materialize && has_bounds)
++                                  ? bind_bigint_where(table, statement.where, parameters, bindings)
++                                  : std::nullopt;
+     std::optional<ResidualWhere> local_residual;
+     auto& residual = [&]() -> ResidualWhere& {
+         if (bigint_where || !statement.where) {
+@@ -5276,6 +5357,17 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+     if (!row_count) {
+         throw ExecutionFailure{row_count.error()};
+     }
++    if (sum_operand && (packed_group || dense_sum) && bigint_where &&
++        *row_count <= work_budget / bigint_where->work()) {
++        const auto column = find_column(table, sum_operand->name);
++        if (packed_group || (!input.base->bigint_cells(bigint_where->column).empty() &&
++                             !input.base->bigint_cells(column).empty())) {
++            // This bound shape emits exactly one fixed-width cell, including NULL on an empty selection.
++            result.rows.emplace_back().values.push_back(sum_filtered_native_bigints(
++                input, table.columns.size(), *row_count, *bigint_where, column, work_budget));
++            return result;
++        }
++    }
+     if (ordinary_rows && !statement.distinct && !statement.where && !streaming && remaining) {
+         if (auto window = compact_bigint_order_window(table, input, *row_count, projections, sort_keys,
+                                                       offset, *remaining, work_budget)) {
+diff --git a/src/storage/snapshot_file.cpp b/src/storage/snapshot_file.cpp
+index 73f8227..42dfb51 100644
+--- a/src/storage/snapshot_file.cpp
++++ b/src/storage/snapshot_file.cpp
+@@ -33,6 +33,8 @@ constexpr std::uint64_t kDataOffset = 2 * kPageBytes;
+ constexpr std::uint64_t kMaxFileBytes = 1024 * 1024 * 1024;
+ constexpr std::uint64_t kMaxPages = kMaxSnapshotImageBytes / kPageBytes;
+ static_assert(kMaxSnapshotImageBytes % kPageBytes == 0);
++using PageOrdinal = std::uint16_t;
++static_assert(kMaxPages - 1 <= std::numeric_limits<PageOrdinal>::max());
+ static_assert(kDataOffset + kMaxPages * kPageBytes <= kMaxFileBytes);
+ constexpr std::size_t kMaxFixedPatches = 2;
+ constexpr std::size_t kMaxFixedPatchPages = 2 * kMaxFixedPatches;
+@@ -118,6 +120,25 @@ bool checksum_valid(std::span<const std::byte> bytes, std::size_t checksum_offse
+     return stored && calculated && *stored == *calculated;
+ }
+ 
++/// Narrow an ordinal whose logical extent and page range have already been admitted.
++[[nodiscard]] PageOrdinal admitted_page_ordinal(std::uint64_t page) noexcept {
++    assert(page < kMaxPages);
++    return static_cast<PageOrdinal>(page);
++}
++
++constexpr std::size_t kPagesPerMarker = 8;
++using PageMarkers = std::array<std::uint8_t, (kMaxPages + kPagesPerMarker - 1) / kPagesPerMarker>;
++
++/// Set a flag in a byte reserved for the caller's page range.
++void mark_page(PageMarkers& markers, std::size_t page) noexcept {
++    markers[page / kPagesPerMarker] |= static_cast<std::uint8_t>(1U << (page % kPagesPerMarker));
++}
++
++/// Read a settled flag without reexamining the corresponding image.
++[[nodiscard]] bool page_marked(const PageMarkers& markers, std::size_t page) noexcept {
++    return (markers[page / kPagesPerMarker] & (1U << (page % kPagesPerMarker))) != 0;
++}
++
+ /// Round an admitted logical extent up to complete pages.
+ std::uint64_t page_count(std::uint64_t length) {
+     // All callers first admit length <= kMaxSnapshotImageBytes.
+@@ -326,7 +347,7 @@ std::uint32_t frame_checksum(std::uint64_t page, std::span<const std::byte> imag
+ 
+ /// Send the canonical frame headers and borrowed images as one ordered positional transfer.
+ [[nodiscard]] Result<void> write_borrowed_frames(NativeFile& wal, std::uint64_t offset,
+-                                                 std::span<const std::uint64_t> pages, PageImages images,
++                                                 std::span<const PageOrdinal> pages, PageImages images,
+                                                  std::size_t first, std::size_t count,
+                                                  std::span<const std::uint32_t> checksums) {
+     static constexpr PageImage kZeroPadding{};
+@@ -352,7 +373,7 @@ std::uint32_t frame_checksum(std::uint64_t page, std::span<const std::byte> imag
+ }
+ 
+ /// Assign disjoint frame-index ranges to workers and report whether preparation completed.
+-bool prepare_wal_checksums(concurrency::ParallelExecutor& executor, std::span<const std::uint64_t> pages,
++bool prepare_wal_checksums(concurrency::ParallelExecutor& executor, std::span<const PageOrdinal> pages,
+                            PageImages images, std::size_t first, std::span<std::uint32_t> checksums) {
+     const glifistore::detail::WorkRanges ranges{checksums.size(),
+                                                 std::min(checksums.size(), executor.worker_count())};
+@@ -408,7 +429,7 @@ struct RecoveredPayload {
+ using CachedPayload = std::variant<std::vector<std::byte>, RecoveredPayload>;
+ 
+ struct SnapshotCommitPreparation {
+-    std::vector<std::uint64_t> pages;
++    std::vector<PageOrdinal> pages;
+     std::uint32_t checksum;
+ };
+ 
+@@ -447,7 +468,7 @@ struct SnapshotFile::Impl {
+                                               std::uint64_t next_generation);
+     [[nodiscard]] Result<void> commit_after_images(std::span<const SnapshotPageUpdate> updates,
+                                                    std::uint64_t next_generation);
+-    [[nodiscard]] Result<void> commit_pages(const Header& target, std::span<const std::uint64_t> pages,
++    [[nodiscard]] Result<void> commit_pages(const Header& target, std::span<const PageOrdinal> pages,
+                                             PageImages images,
+                                             concurrency::ParallelExecutor* frame_executor = nullptr);
+ 
+@@ -516,12 +537,12 @@ struct SnapshotFile::Impl {
+     }
+ 
+     /// Synchronize the changed data with the first new root before replacing its mirror.
+-    [[nodiscard]] Result<void> publish(PageImages images, std::span<const std::uint64_t> pages,
++    [[nodiscard]] Result<void> publish(PageImages images, std::span<const PageOrdinal> pages,
+                                        const Header& target) {
+         const auto full_payload_pages = images.payload.size() / kPageBytes;
+         const bool batch = images.staged.empty() && pages.size() >= kMinimumBatchedPages;
+         for (std::size_t index = 0; index < pages.size();) {
+-            const auto first = pages[index];
++            const std::uint64_t first = pages[index];
+             if (batch && first < full_payload_pages) {
+                 // Only complete adjacent pages form a contiguous borrow from the payload.
+                 const auto limit = std::min(kMainPagesPerWrite, pages.size() - index);
+@@ -618,7 +639,7 @@ struct SnapshotFile::Impl {
+         }
+         RecoveredPayload candidate(static_cast<std::size_t>(transaction.target.length));
+         const std::span payload{candidate.data(), candidate.size()};
+-        std::vector<std::uint64_t> pages;
++        std::vector<PageOrdinal> pages;
+         pages.reserve(static_cast<std::size_t>(transaction.frame_count));
+         const auto target_pages = page_count(transaction.target.length);
+         std::array<std::byte, kReplayFramesPerRead * kFrameBytes> frame_storage;
+@@ -653,7 +674,7 @@ struct SnapshotFile::Impl {
+                     return std::unexpected(error(ErrorCode::corruption, "WAL page padding is nonzero"));
+                 }
+                 std::ranges::copy(image.first(length), payload.subspan(payload_offset).begin());
+-                pages.push_back(page);
++                pages.push_back(admitted_page_ordinal(page));
+             }
+             if (!batch_read) {
+                 return batch_read;
+@@ -664,9 +685,11 @@ struct SnapshotFile::Impl {
+         if (!main_bytes) {
+             return std::unexpected(main_bytes.error());
+         }
+-        const auto replay_extent = pages.empty()
+-                                       ? *main_bytes
+-                                       : std::max(*main_bytes, kDataOffset + (pages.back() + 1) * kPageBytes);
++        const auto replay_extent =
++            pages.empty()
++                ? *main_bytes
++                : std::max(*main_bytes,
++                           kDataOffset + (static_cast<std::uint64_t>(pages.back()) + 1) * kPageBytes);
+         if (replay_extent % kPageBytes != 0) {
+             return std::unexpected(error(ErrorCode::corruption, "WAL cannot repair the partial main extent"));
+         }
+@@ -684,7 +707,7 @@ struct SnapshotFile::Impl {
+             return {};
+         };
+         std::uint64_t first = 0;
+-        for (const auto page : pages) {
++        for (const std::uint64_t page : pages) {
+             if (first != page) {
+                 if (auto loaded = load_gap(first, page); !loaded) {
+                     return loaded;
+@@ -917,7 +940,7 @@ void SnapshotFile::enable_deferred_sql_payload() noexcept {
+ 
+ /// Arm the owner before WAL effects, synchronize redo, publish roots and retire the WAL.
+ [[nodiscard]] Result<void> SnapshotFile::Impl::commit_pages(const Header& target,
+-                                                            std::span<const std::uint64_t> pages,
++                                                            std::span<const PageOrdinal> pages,
+                                                             PageImages images,
+                                                             concurrency::ParallelExecutor* frame_executor) {
+     try {
+@@ -998,14 +1021,14 @@ SnapshotCommitPreparation
+ SnapshotFile::Impl::prepare_resident_snapshot(std::span<const std::byte> payload,
+                                               ParallelPreparation preparation) const {
+     const auto previous = borrow_payload(std::as_const(*cache));
+-    std::vector<std::uint64_t> pages;
++    std::vector<PageOrdinal> pages;
+     const auto old_pages = page_count(header.length);
+     const auto new_pages = page_count(payload.size());
+     const auto shared = std::min(old_pages, new_pages);
+     const auto changed = [payload, previous](std::uint64_t page) noexcept {
+         return !same_page_image(logical_page(payload, page), logical_page(previous, page));
+     };
+-    std::array<std::uint8_t, kMaxPages> marks;
++    PageMarkers marks{};
+     bool compared = false;
+     std::optional<std::uint32_t> payload_checksum;
+     if (auto* executor = preparation.executor;
+@@ -1013,15 +1036,20 @@ SnapshotFile::Impl::prepare_resident_snapshot(std::span<const std::byte> payload
+         std::array<std::uint32_t, 16> partials;
+         const auto workers = executor->worker_count();
+         const auto shared_pages = static_cast<std::size_t>(shared);
++        const auto marker_count = (shared_pages + kPagesPerMarker - 1) / kPagesPerMarker;
+         const glifistore::detail::WorkRanges page_ranges{
+-            shared_pages, preparation.compare_pages ? std::min(shared_pages, workers) : 0};
++            marker_count, preparation.compare_pages ? std::min(marker_count, workers) : 0};
+         const glifistore::detail::WorkRanges byte_ranges{
+             payload.size(), preparation.checksum ? std::min({payload.size(), workers, partials.size()}) : 0};
+         const auto prepare_range = [&](std::size_t task) noexcept {
+             if (task < page_ranges.count) {
+                 const auto range = page_ranges.range(task);
+-                for (auto page = range.begin; page < range.end; ++page) {
+-                    marks[page] = changed(page);
++                const auto end = std::min(shared_pages, range.end * kPagesPerMarker);
++                // Partition by whole bytes to keep marker writes disjoint across participants.
++                for (auto page = range.begin * kPagesPerMarker; page < end; ++page) {
++                    if (changed(page)) {
++                        mark_page(marks, page);
++                    }
+                 }
+             }
+             if (task < byte_ranges.count) {
+@@ -1050,20 +1078,22 @@ SnapshotFile::Impl::prepare_resident_snapshot(std::span<const std::byte> payload
+             }
+         }
+     }
++    // Every newly logical page will need a frame, independently of the shared prefix.
++    pages.reserve(static_cast<std::size_t>(new_pages - shared));
+     for (std::uint64_t page = 0; page < shared; ++page) {
+-        // Successful completion guarantees that every compared mark was written.
+-        if (compared ? marks[page] != 0 : changed(page)) {
+-            pages.push_back(page);
++        // Successful completion settles every flag before they are read here.
++        if (compared ? page_marked(marks, page) : changed(page)) {
++            pages.push_back(admitted_page_ordinal(page));
+         }
+     }
+     for (auto page = shared; page < new_pages; ++page) {
+-        pages.push_back(page);
++        pages.push_back(admitted_page_ordinal(page));
+     }
+     if (!payload_checksum && previous.size() == payload.size() &&
+         pages.size() <= sparse_checksum_pages(payload.size())) {
+         // Equal extent makes the dirty images disjoint equal-width replacements of the healthy root.
+         auto checksum = header.payload_crc;
+-        for (const auto page : pages) {
++        for (const std::uint64_t page : pages) {
+             const auto before = logical_page(previous, page);
+             const auto after = logical_page(payload, page);
+             const auto end = static_cast<std::size_t>(page * kPageBytes) + after.size();
+@@ -1088,7 +1118,7 @@ SnapshotFile::Impl::prepare_deferred_snapshot(std::span<const std::byte> payload
+     const auto sparse_limit = same_extent ? sparse_checksum_pages(old_bytes) : 0U;
+     detail::StorageCrc32c old_checksum;
+     auto sparse_checksum = header.payload_crc;
+-    std::array<std::uint8_t, kMaxPages> marks;
++    PageMarkers marks{};
+     std::size_t changed = 0;
+     for (std::size_t offset = 0; offset < old_bytes;) {
+         const auto count = std::min(window_bytes, old_bytes - offset);
+@@ -1103,8 +1133,11 @@ SnapshotFile::Impl::prepare_deferred_snapshot(std::span<const std::byte> payload
+             const auto page = first_page + local;
+             const auto old_page = logical_page(before, local);
+             const auto new_page = logical_page(payload, page);
+-            marks[page] = !same_page_image(old_page, new_page);
+-            if (marks[page] != 0 && ++changed <= sparse_limit) {
++            if (same_page_image(old_page, new_page)) {
++                continue;
++            }
++            mark_page(marks, page);
++            if (++changed <= sparse_limit) {
+                 const auto end = static_cast<std::size_t>(page * kPageBytes) + old_page.size();
+                 sparse_checksum ^= replacement_crc_difference(old_page, new_page, old_bytes - end);
+             }
+@@ -1114,16 +1147,16 @@ SnapshotFile::Impl::prepare_deferred_snapshot(std::span<const std::byte> payload
+     if (auto verified = verify_checkpoint(old_checksum.checksum()); !verified) {
+         return std::unexpected(std::move(verified.error()));
+     }
+-    std::vector<std::uint64_t> pages;
++    std::vector<PageOrdinal> pages;
+     const auto new_pages = page_count(payload.size());
+     pages.reserve(changed + static_cast<std::size_t>(new_pages - shared));
+     for (std::uint64_t page = 0; page < shared; ++page) {
+-        if (marks[page] != 0) {
+-            pages.push_back(page);
++        if (page_marked(marks, page)) {
++            pages.push_back(admitted_page_ordinal(page));
+         }
+     }
+     for (auto page = shared; page < new_pages; ++page) {
+-        pages.push_back(page);
++        pages.push_back(admitted_page_ordinal(page));
+     }
+     return SnapshotCommitPreparation{
+         std::move(pages),
+@@ -1170,7 +1203,7 @@ SnapshotFile::Impl::prepare_deferred_snapshot(std::span<const std::byte> payload
+         } else {
+             // Equal extent proves that unlisted pages already hold the successor bytes.
+             const auto destination = borrow_payload(*cache);
+-            for (const auto page : pages) {
++            for (const std::uint64_t page : pages) {
+                 const auto offset = static_cast<std::size_t>(page * kPageBytes);
+                 std::ranges::copy(logical_page(payload, page), destination.subspan(offset).begin());
+             }
+@@ -1212,7 +1245,7 @@ SnapshotFile::Impl::prepare_deferred_snapshot(std::span<const std::byte> payload
+                                                payload.size() - patch.offset - patch.before.size());
+     }
+ 
+-    std::array<std::uint64_t, kMaxFixedPatchPages> pages{};
++    std::array<PageOrdinal, kMaxFixedPatchPages> pages{};
+     std::array<PageImage, kMaxFixedPatchPages> images{};
+     std::array<std::span<const std::byte>, kMaxFixedPatchPages> views{};
+     std::size_t page_count = 0;
+@@ -1228,7 +1261,7 @@ SnapshotFile::Impl::prepare_deferred_snapshot(std::span<const std::byte> payload
+             if (!std::ranges::equal(before, after)) {
+                 if (page_count == 0 || pages[page_count - 1] != page) {
+                     // Sorted disjoint ranges visit each page in order. An edit can touch at most two.
+-                    pages[page_count] = page;
++                    pages[page_count] = admitted_page_ordinal(page);
+                     std::ranges::copy(logical_page(payload, page), images[page_count].begin());
+                     views[page_count] = images[page_count];
+                     ++page_count;
+@@ -1283,7 +1316,7 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
+     }
+     const auto bytes = borrow_payload(*cache);
+     const std::span<const std::byte> payload = bytes;
+-    std::vector<std::uint64_t> pages;
++    std::vector<PageOrdinal> pages;
+     std::vector<std::span<const std::byte>> views;
+     pages.reserve(updates.size());
+     views.reserve(updates.size());
+@@ -1297,7 +1330,7 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
+         }
+         const auto end = static_cast<std::size_t>(update.index * kPageBytes) + before.size();
+         checksum ^= replacement_crc_difference(before, after, payload.size() - end);
+-        pages.push_back(update.index);
++        pages.push_back(admitted_page_ordinal(update.index));
+         views.push_back(after);
+     }
+ 
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index 36ffa17..8bea5fc 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -2185,6 +2185,21 @@ void blocked_keyed_catalog_reopen() {
+                         rejected.error().message ==
+                             (primary == 0 ? "duplicate persisted PRIMARY KEY" : "invalid persisted BOOLEAN"),
+                     "same-row competing failures follow cell order across a block boundary");
++            if (!inverted) {
++                auto repeated_edge = bytes;
++                constexpr auto edge = DeltaRows::kRowsPerBlock;
++                const auto edge_tag = bytes.size() - (row_count - edge) * width * kCatalogBigintCellBytes +
++                                      primary * kCatalogBigintCellBytes;
++                require(core::write_le<std::uint64_t>(repeated_edge, edge_tag + kCatalogValueTagBytes,
++                                                      std::bit_cast<std::uint64_t>(key(edge - 1, false)))
++                            .has_value(),
++                        "repeat the key from the end of the preceding checked block");
++                repeated_edge[edge_tag + width * kCatalogBigintCellBytes] = std::byte{0xff};
++                const auto repeated = decode_catalog(repeated_edge);
++                require(!repeated && repeated.error().code == ErrorCode::corruption &&
++                            repeated.error().message == "duplicate persisted PRIMARY KEY",
++                        "the last admitted key remains authoritative across decoded blocks");
++            }
+         }
+     }
+ }
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index 8091ae0..a2cc265 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -525,7 +525,7 @@ void packed_filtered_global_aggregate() {
+     using namespace glifistore;
+     auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+     take(database.execute("CREATE TABLE packed_group (id BIGINT PRIMARY KEY, flag BIGINT NOT NULL, "
+-                          "amount BIGINT NOT NULL) STORAGE ROW"));
++                          "amount BIGINT NOT NULL) STORAGE HYBRID"));
+     take(database.execute("CREATE TABLE boxed_group (id BIGINT PRIMARY KEY, flag BIGINT NOT NULL, "
+                           "amount BIGINT) STORAGE ROW"));
+     const auto flag = [](std::int64_t row) { return row % 7 == 4 ? std::int64_t{1} : std::int64_t{-1}; };
+@@ -569,14 +569,36 @@ void packed_filtered_global_aggregate() {
+                     boxed.rows.size() == 1 && boxed.rows.front().values == native.rows.front().values &&
+                     before.rows.size() == 1 && before.rows.front().values == expected(false),
+                 "packed, boxed and pinned global aggregates preserve exact filtered members");
++        const auto direct = "SELECT SUM(amount) AS total FROM packed_group WHERE " + std::string(predicate);
++        const auto folded = take(database.query(direct, parameters));
++        const auto old_folded = take(pinned.query(direct, parameters));
++        require(folded.columns == std::vector<std::string>{"total"} && folded.rows.size() == 1 &&
++                    folded.rows.front().values == std::vector<Value>{native.rows.front().values.front()} &&
++                    old_folded.rows.size() == 1 &&
++                    old_folded.rows.front().values == std::vector<Value>{before.rows.front().values.front()},
++                "the direct sum folds the same members across gaps and retained views");
+     };
+     verify("flag IS NOT NULL", {}, [](std::int64_t) { return true; });
+     verify("flag IS NULL", {}, [](std::int64_t) { return false; });
+     const std::array end{Value{std::int64_t{68}}};
+     verify("? > id", end, [](std::int64_t row) { return row < 68; });
+     verify("flag < 0", {}, [&](std::int64_t row) { return flag(row) < 0; });
++    verify("flag <= 1", {}, [](std::int64_t) { return true; });
++    verify("flag > -1", {}, [&](std::int64_t row) { return flag(row) > -1; });
++    verify("flag = -1", {}, [&](std::int64_t row) { return flag(row) == -1; });
++    verify("flag <> -1", {}, [&](std::int64_t row) { return flag(row) != -1; });
+     const std::array absent{Value{}};
+     verify("flag = ?", absent, [](std::int64_t) { return false; });
++    const auto zero = take(database.query("SELECT SUM(flag) FROM packed_group WHERE id = 4 OR id = 5"));
++    const auto fixed = take(database.query("SELECT SUM(flag) FROM packed_group WHERE flag >= 1"));
++    require(zero.rows.front().values == std::vector<Value>{std::int64_t{0}} &&
++                fixed.rows.front().values == std::vector<Value>{std::int64_t{19}},
++            "filtered sums preserve zero and read the selected operand when it is also the filter column");
++    success(database.consolidate());
++    verify("flag IS NOT NULL", {}, [](std::int64_t) { return true; });
++    verify("flag < 0", {}, [&](std::int64_t row) { return flag(row) < 0; });
++    verify("flag <= 1", {}, [](std::int64_t) { return true; });
++    verify("flag > 1", {}, [](std::int64_t) { return false; });
+ 
+     take(database.execute("CREATE TABLE edge_group (id BIGINT PRIMARY KEY, n BIGINT NOT NULL)"));
+     take(
+@@ -616,6 +638,10 @@ void consolidated_bigint_sum(const Scratch& scratch) {
+         const auto overflowing = reader.query("SELECT SUM(edge) FROM column_sums WHERE edge <> 0");
+         require(!overflowing && overflowing.error().message == "BIGINT overflow",
+                 "filtered BIGINT SUM rejects the earlier overflowing prefix before cancellation");
++        const auto whole = reader.query("SELECT SUM(edge) FROM column_sums WHERE edge IS NOT NULL");
++        require(!whole && whole.error().code == overflowing.error().code &&
++                    whole.error().message == overflowing.error().message,
++                "proving the complete selection still checks SUM in encounter order");
+     };
+     std::int64_t expected = 0;
+     {
+@@ -5548,7 +5574,7 @@ void count_join_cardinality() {
+                 work.error().message == "statement exceeds 10 million execution steps",
+             "counting a product still charges every virtual joined cell");
+ 
+-    take(database.execute("CREATE TABLE range_work (id BIGINT PRIMARY KEY)"));
++    take(database.execute("CREATE TABLE range_work (id BIGINT PRIMARY KEY) STORAGE HYBRID"));
+     auto writer = take(database.begin_transaction());
+     std::string inserts = "INSERT INTO range_work VALUES (?)";
+     constexpr std::size_t kBatch = 256;
+@@ -5556,7 +5582,8 @@ void count_join_cardinality() {
+     for (std::size_t slot = 1; slot < keys.size(); ++slot) {
+         inserts += ",(?)";
+     }
+-    for (std::int64_t key = 0; key < 20'480;) {
++    constexpr std::int64_t range_rows = 22'528;
++    for (std::int64_t key = 0; key < range_rows;) {
+         for (auto& value : keys) {
+             value = ++key;
+         }
+@@ -5578,6 +5605,28 @@ void count_join_cardinality() {
+                     exhausted.error().message == "statement exceeds 10 million execution steps",
+                 "an exhausted streaming range or any ordered range still pays all predicate visits");
+     }
++    const auto sum_query = [&](std::int64_t lower) {
++        const std::array<Value, 1> parameters{lower};
++        return database.query(preceding_work + " + (SELECT SUM(id) FROM range_work WHERE id >= ?)" + one_row,
++                              parameters);
++    };
++    constexpr std::int64_t lower = 630;
++    constexpr auto matched = range_rows - lower + 1;
++    constexpr auto sum = matched * (lower + range_rows) / 2;
++    const auto verify_sum_budget = [&] {
++        const auto admitted = take(sum_query(lower));
++        require(
++            admitted.rows.size() == 1 &&
++                admitted.rows.front().values == std::vector<Value>{std::int64_t{9 * 316 * 316 + sum}},
++            "a filtered sum charges the same WHERE work and selected projection steps at the shared limit");
++        const auto exhausted = sum_query(lower - 1);
++        require(!exhausted && exhausted.error().code == ErrorCode::limit &&
++                    exhausted.error().message == "statement exceeds 10 million execution steps",
++                "one extra member can exhaust aggregate work after the admitted filter");
++    };
++    verify_sum_budget();
++    success(database.consolidate());
++    verify_sum_budget();
+ }
+ 
+ /// Check exact intermediate admission and observable state after joined-source rejection.
+diff --git a/tests/fault_tests.cpp b/tests/fault_tests.cpp
+index ca0fa20..e210706 100644
+--- a/tests/fault_tests.cpp
++++ b/tests/fault_tests.cpp
+@@ -1479,6 +1479,10 @@ void same_extent_page_images_faults(const std::filesystem::path& executable, con
+             const auto duplicate = file->commit_page_images(bad, 2);
+             require(!duplicate && duplicate.error().code == ErrorCode::invalid_argument,
+                     "duplicate batch rejected as a pre-arm admission error");
++            const std::array wide_index{SnapshotPageUpdate{65'536, image}};
++            const auto misplaced = file->commit_page_images(wide_index, 2);
++            require(!misplaced && misplaced.error().code == ErrorCode::invalid_argument,
++                    "an oversized public page ordinal cannot become its valid low bits");
+         }
+         require(trace.count == 0, "cached page reads and pre-arm batch rejects issue no native transfers");
+     }
+@@ -2054,6 +2058,34 @@ void parallel_snapshot_preparation(const Scratch& scratch) {
+     remove_pair(serial_path);
+     remove_pair(parallel_path);
+ 
++    current_case = "parallel page discovery across compact marker bytes";
++    {
++        std::string full(19 * kPageBytes + 37, 'a');
++        Trace initial_trace;
++        run(seed, serial_options, full, initial_trace, true);
++        const auto expected_base = raw_snapshot(seed);
++        copy_pair(seed, serial_path);
++        copy_pair(seed, parallel_path);
++        constexpr std::array<std::uint64_t, 6> dirty{0, 7, 8, 15, 16, 19};
++        for (const auto page : dirty) {
++            full[static_cast<std::size_t>(page * kPageBytes + 1)] = 'b';
++        }
++        auto pages_only = parallel;
++        pages_only.enable_parallel_snapshot_checksum = false;
++        Trace serial;
++        Trace workers;
++        run(serial_path, serial_options, full, serial);
++        run(parallel_path, pages_only, full, workers);
++        verify_modes(serial, workers);
++        verify_ordinals(workers, dirty);
++        const auto expected = raw_snapshot(serial_path);
++        verify_checkpoint_crc(parallel_path, expected);
++        static_cast<void>(verify_raw(parallel_path, expected_base, expected, Expected::next));
++    }
++    remove_pair(seed);
++    remove_pair(serial_path);
++    remove_pair(parallel_path);
++
+     constexpr std::size_t threshold = 2 * kPageBytes;
+     current_case = "parallel snapshot checksum with one participant";
+     const auto single_path = scratch.path("single-worker-checksum");
+diff --git a/tests/storage_tests.cpp b/tests/storage_tests.cpp
+index 484ea50..5dd7220 100644
+--- a/tests/storage_tests.cpp
++++ b/tests/storage_tests.cpp
+@@ -997,7 +997,7 @@ void invalid_sparse_wal_never_mutates_main(const Scratch& scratch) {
+     target[1] = std::byte{0x89};
+     target.resize(target.size() - 3);
+     const auto original = make_wal(baseline, 2, target);
+-    for (unsigned variant = 0; variant != 8; ++variant) {
++    for (unsigned variant = 0; variant != 9; ++variant) {
+         auto wal = original;
+         switch (variant) {
+         case 0:
+@@ -1034,12 +1034,21 @@ void invalid_sparse_wal_never_mutates_main(const Scratch& scratch) {
+             store(footer, 28, checksum(footer), 4);
+             break;
+         }
++        case 8:
++            // The low 16 bits name a valid page. Admission must inspect the full wire ordinal.
++            store(wal, kWalHeaderBytes, 65'536);
++            reseal_frame(wal, 0);
++            break;
+         }
+         write_file(path, baseline);
+         write_file(wal_path(path), wal);
+         const auto result = SnapshotFile::open(path);
+         require(!result && result.error().code == ErrorCode::corruption,
+                 "complete malformed frame/descriptor/footer rejects");
++        if (variant == 8) {
++            require(result.error().message == "invalid or unordered WAL page frame",
++                    "the full untrusted WAL ordinal rejects before replay");
++        }
+         require(read_file(path) == baseline && read_file(wal_path(path)) == wal,
+                 "complete WAL validation precedes all replay mutation and preserves evidence");
+     }

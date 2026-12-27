@@ -1,0 +1,11 @@
+--- a/src/storage/column/bigint_column_block.cpp
++++ b/src/storage/column/bigint_column_block.cpp
+@@ -283,7 +283,7 @@
+         }
+         return selection;
+     }
+-    if ((rows_ >= 16 || width_ == 8) && width_ >= 8 && std::has_single_bit(width_)) {
++    if (rows_ >= 16 && width_ >= 8 && std::has_single_bit(width_)) {
+         auto selected =
+             select_byte_deltas(deltas_, width_ / 8, lower_delta, std::min(upper_delta, greatest_delta_));
+         if (selected) {

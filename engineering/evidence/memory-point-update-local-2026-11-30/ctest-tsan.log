@@ -1,0 +1,36 @@
+Test project /tmp/glifistore-memory-point.aFT7t0CJ/build
+      Start 63: native_format
+ 1/11 Test #63: native_format ....................   Passed    1.80 sec
+      Start 52: concurrent_writer
+      Start 12: engine
+ 2/11 Test #52: concurrent_writer ................   Passed    2.75 sec
+      Start 47: parallel_snapshot_pages
+ 3/11 Test #47: parallel_snapshot_pages ..........   Passed    4.77 sec
+      Start 16: parallel
+ 4/11 Test #16: parallel .........................   Passed    3.53 sec
+      Start 30: paged_storage
+ 5/11 Test #30: paged_storage ....................   Passed    2.05 sec
+      Start 13: catalog
+ 6/11 Test #13: catalog ..........................   Passed    1.66 sec
+      Start 14: concurrency
+ 7/11 Test #14: concurrency ......................   Passed    0.42 sec
+      Start 15: publication
+ 8/11 Test #12: engine ...........................   Passed   15.47 sec
+      Start 21: paged_epoch
+ 9/11 Test #21: paged_epoch ......................   Passed    0.21 sec
+      Start  1: darwin_scheduling
+10/11 Test #15: publication ......................   Passed    0.50 sec
+11/11 Test  #1: darwin_scheduling ................   Passed    2.38 sec
+
+100% tests passed out of 11
+
+Label Time Summary:
+concurrency    =  33.73 sec*proc (10 tests)
+fault          =   4.77 sec*proc (1 test)
+integration    =   2.75 sec*proc (1 test)
+quick          =  30.76 sec*proc (10 tests)
+storage        =   7.03 sec*proc (3 tests)
+tooling        =   4.17 sec*proc (2 tests)
+unit           =   1.66 sec*proc (1 test)
+
+Total Test time (real) =  19.85 sec

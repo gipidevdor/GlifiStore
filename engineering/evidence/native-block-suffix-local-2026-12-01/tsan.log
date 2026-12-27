@@ -1,0 +1,36 @@
+Test project /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next.JMSLDiLJ/work/build
+      Start 63: native_format
+ 1/11 Test #63: native_format ....................   Passed    2.01 sec
+      Start  1: darwin_scheduling
+ 2/11 Test  #1: darwin_scheduling ................   Passed    2.42 sec
+      Start 12: engine
+ 3/11 Test #12: engine ...........................   Passed   17.72 sec
+      Start 13: catalog
+ 4/11 Test #13: catalog ..........................   Passed    8.80 sec
+      Start 14: concurrency
+ 5/11 Test #14: concurrency ......................   Passed    0.43 sec
+      Start 15: publication
+ 6/11 Test #15: publication ......................   Passed    0.40 sec
+      Start 16: parallel
+ 7/11 Test #16: parallel .........................   Passed    3.13 sec
+      Start 21: paged_epoch
+ 8/11 Test #21: paged_epoch ......................   Passed    0.21 sec
+      Start 30: paged_storage
+ 9/11 Test #30: paged_storage ....................   Passed    2.08 sec
+      Start 47: parallel_snapshot_pages
+10/11 Test #47: parallel_snapshot_pages ..........   Passed    4.93 sec
+      Start 52: concurrent_writer
+11/11 Test #52: concurrent_writer ................   Passed    2.73 sec
+
+100% tests passed out of 11
+
+Label Time Summary:
+concurrency    =  42.85 sec*proc (10 tests)
+fault          =   4.93 sec*proc (1 test)
+integration    =   2.73 sec*proc (1 test)
+quick          =  39.93 sec*proc (10 tests)
+storage        =   7.23 sec*proc (3 tests)
+tooling        =   4.43 sec*proc (2 tests)
+unit           =   8.80 sec*proc (1 test)
+
+Total Test time (real) =  44.88 sec

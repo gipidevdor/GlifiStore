@@ -1,0 +1,37 @@
+{
+  "prior": [
+    "/usr/bin/clang++",
+    "-I/private/tmp/glifistore-refine.fn5vGSmi/delete-unary-probe/prior",
+    "-std=c++23",
+    "-O3",
+    "-DNDEBUG",
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/src",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/include",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-text-primary-local-2026-12-06/common",
+    "/private/tmp/glifistore-refine.fn5vGSmi/delete-unary-probe/probe.cpp",
+    "/Users/gpicchiarelli/Documents/GlifiStore/src/platform/packed_bigint_storage.cpp",
+    "-o",
+    "/private/tmp/glifistore-refine.fn5vGSmi/delete-unary-probe/prior-boxed-delete"
+  ],
+  "current": [
+    "/usr/bin/clang++",
+    "-std=c++23",
+    "-O3",
+    "-DNDEBUG",
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/src",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/include",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-text-primary-local-2026-12-06/common",
+    "/private/tmp/glifistore-refine.fn5vGSmi/delete-unary-probe/probe.cpp",
+    "/Users/gpicchiarelli/Documents/GlifiStore/src/platform/packed_bigint_storage.cpp",
+    "-o",
+    "/private/tmp/glifistore-refine.fn5vGSmi/delete-unary-probe/current-boxed-delete"
+  ]
+}

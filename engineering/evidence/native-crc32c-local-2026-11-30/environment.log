@@ -1,0 +1,20 @@
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+hw.model: Mac16,3
+machdep.cpu.brand_string: Apple M4
+hw.optional.armv8_crc32: 1
+hw.optional.arm.FEAT_PMULL: 1
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+27.2
+#define __AARCH64EL__ 1
+#define __ARM_FEATURE_AES 1
+#define __ARM_FEATURE_CRC32 1
+#define __ARM_NEON 1
+#define __ARM_NEON_FP 0xE
+#define __ARM_NEON_SVE_BRIDGE 1
+#define __ARM_NEON__ 1
+Integration base 0f8a3f43f818686ca2ece59d2e850ac3ab504ac4

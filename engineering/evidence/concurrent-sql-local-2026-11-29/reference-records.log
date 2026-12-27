@@ -1,0 +1,10 @@
+tests/sql_logic/common/glifistore-common.slt [glifistore]: passed; statements=20, queries=56, skipped=0
+tests/sql_logic/common/glifistore-common.slt [sqlite]: passed; statements=20, queries=56, skipped=0
+tests/sql_logic/common/sqlite-expr.slt [glifistore]: passed; statements=49, queries=47, skipped=0
+tests/sql_logic/common/sqlite-expr.slt [sqlite]: passed; statements=49, queries=47, skipped=0
+tests/sql_logic/common/sqlite-null.slt [glifistore]: passed; statements=6, queries=14, skipped=0
+tests/sql_logic/common/sqlite-null.slt [sqlite]: passed; statements=6, queries=14, skipped=0
+tests/sql_logic/common/sqlite-select.slt [glifistore]: passed; statements=11, queries=22, skipped=0
+tests/sql_logic/common/sqlite-select.slt [sqlite]: passed; statements=11, queries=22, skipped=0
+tests/sql_logic/common/sqlite-select2.slt [glifistore]: passed; statements=2, queries=10, skipped=0
+tests/sql_logic/common/sqlite-select2.slt [sqlite]: passed; statements=2, queries=10, skipped=0

@@ -1,0 +1,21 @@
+Test project /private/var/tmp/glifistore-durable-refinement.TDf5kf/candidate-build
+    Start 114: native_format
+1/4 Test #114: native_format ....................   Passed    3.90 sec
+    Start  17: paged_execution
+    Start  57: concurrent_writer_fault
+2/4 Test  #17: paged_execution ..................   Passed    5.82 sec
+    Start  23: v3_public_database
+3/4 Test  #57: concurrent_writer_fault ..........   Passed   11.57 sec
+4/4 Test  #23: v3_public_database ...............   Passed    6.73 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+concurrency    =  12.54 sec*proc (2 tests)
+fault          =  11.57 sec*proc (1 test)
+integration    =  18.30 sec*proc (2 tests)
+quick          =  16.44 sec*proc (3 tests)
+storage        =  24.11 sec*proc (3 tests)
+tooling        =   3.90 sec*proc (1 test)
+
+Total Test time (real) =  16.45 sec

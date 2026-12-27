@@ -1,0 +1,76 @@
+Test project /private/var/tmp/glifistore-predicate.7oVtYm/candidate-build
+      Start 128: native_format
+ 1/11 Test #128: native_format ....................***Failed    0.95 sec
+/Users/gpicchiarelli/Documents/GlifiStore/src/core/database.cpp:1344:30: error: code should be clang-formatted [-Wclang-format-violations]
+                auto result =
+                             ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/core/database.cpp:1345:96: error: code should be clang-formatted [-Wclang-format-violations]
+                    transaction->paged_working->stage(parsed, parameters, lane.scalar.bindings, &bounded_primary);
+                                                                                               ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/core/paged_transaction.cpp:1236:81: error: code should be clang-formatted [-Wclang-format-violations]
+                                               PagedTableBindingCache& bindings, bool* bounded_primary_update) try {
+                                                                                ^
+CMake Error at /Users/gpicchiarelli/Documents/GlifiStore/scripts/format.cmake:124 (message):
+  Formatting check failed (1) for batch:
+  /Users/gpicchiarelli/Documents/GlifiStore/include/glifistore/scalars.hpp;/Users/gpicchiarelli/Documents/GlifiStore/include/glifistore/sql/ast.hpp;/Users/gpicchiarelli/Documents/GlifiStore/include/glifistore/sql/lexer.hpp;/Users/gpicchiarelli/Documents/GlifiStore/include/glifistore/sql/parser.hpp;/Users/gpicchiarelli/Documents/GlifiStore/include/glifistore/types.hpp;/Users/gpicchiarelli/Documents/GlifiStore/include/glifistore/vector.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_validation.cpp;/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_validation.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_catalog_identity.cpp;/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_catalog_identity.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_catalog_reader.cpp;/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_catalog_reader.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_catalog_writer.cpp;/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_catalog_writer.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_primary_read.cpp;/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_primary_read.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/concurrency/parallel_executor.cpp;/Users/gpicchiarelli/Documents/GlifiStore/src/concurrency/work_ranges.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/core/bounded_borrowed_keys.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/core/composite_primary_key.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/core/consolidation_test_hook.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/core/database.cpp;/Users/gpicchiarelli/Documents/GlifiStore/src/core/deletion_boundaries.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/core/delta_rows.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/core/dense_bigint_column.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/core/group_commit_test_hook.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/core/memory_primary_key.cpp;/Users/gpicchiarelli/Documents/GlifiStore/src/core/memory_primary_key.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/core/packed_bigint_storage.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/core/paged_transaction.cpp;/Users/gpicchiarelli/Documents/GlifiStore/src/core/paged_transaction.hpp;/Users/gpicchiarelli/Documents/GlifiStore/src/core/sql_order_relation.hpp
+Call Stack (most recent call first):
+  /Users/gpicchiarelli/Documents/GlifiStore/scripts/format.cmake:134 (format_batch)
+
+
+
+      Start  20: paged_compound_keys
+Failed test dependencies: native_format
+ 2/11 Test  #20: paged_compound_keys ..............***Not Run   0.00 sec
+      Start  27: paged_join_coordinates
+Failed test dependencies: native_format
+ 3/11 Test  #27: paged_join_coordinates ...........***Not Run   0.00 sec
+      Start  31: v3_public_database
+Failed test dependencies: native_format
+ 4/11 Test  #31: v3_public_database ...............***Not Run   0.00 sec
+      Start  39: paged_protocol_model
+Failed test dependencies: native_format
+ 5/11 Test  #39: paged_protocol_model .............***Not Run   0.00 sec
+      Start  43: paged_primary_index
+Failed test dependencies: native_format
+ 6/11 Test  #43: paged_primary_index ..............***Not Run   0.00 sec
+      Start  45: paged_storage
+Failed test dependencies: native_format
+ 7/11 Test  #45: paged_storage ....................***Not Run   0.00 sec
+      Start  46: paged_catalog_reader
+Failed test dependencies: native_format
+ 8/11 Test  #46: paged_catalog_reader .............***Not Run   0.00 sec
+      Start  48: paged_catalog_writer
+Failed test dependencies: native_format
+ 9/11 Test  #48: paged_catalog_writer .............***Not Run   0.00 sec
+      Start  72: durable_read_overlap
+Failed test dependencies: native_format
+10/11 Test  #72: durable_read_overlap .............***Not Run   0.00 sec
+      Start  73: group_commit
+Failed test dependencies: native_format
+11/11 Test  #73: group_commit .....................***Not Run   0.00 sec
+
+0% tests passed, 11 tests failed out of 11
+
+Label Time Summary:
+concurrency    =   0.00 sec*proc (9 tests)
+fault          =   0.00 sec*proc (2 tests)
+integration    =   0.00 sec*proc (3 tests)
+quick          =   0.95 sec*proc (9 tests)
+storage        =   0.00 sec*proc (10 tests)
+tooling        =   0.95 sec*proc (1 test)
+
+Total Test time (real) =   0.96 sec
+
+The following tests FAILED:
+	 20 - paged_compound_keys (Not Run)                     concurrency quick storage
+	 27 - paged_join_coordinates (Not Run)                  concurrency quick storage
+	 31 - v3_public_database (Not Run)                      concurrency integration quick storage
+	 39 - paged_protocol_model (Not Run)                    quick storage
+	 43 - paged_primary_index (Not Run)                     concurrency quick storage
+	 45 - paged_storage (Not Run)                           concurrency quick storage
+	 46 - paged_catalog_reader (Not Run)                    concurrency quick storage
+	 48 - paged_catalog_writer (Not Run)                    concurrency quick storage
+	 72 - durable_read_overlap (Not Run)                    concurrency fault integration storage
+	 73 - group_commit (Not Run)                            concurrency fault integration storage
+	128 - native_format (Failed)                            quick tooling
+Errors while running CTest

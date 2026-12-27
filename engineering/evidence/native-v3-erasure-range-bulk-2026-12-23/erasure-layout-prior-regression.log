@@ -1,0 +1,2 @@
+actual error code=2 expected conflict=4 invalid_argument=2 message=paged replacement table shape differs
+a stale structural write cannot shorten a metadata-only consolidated prefix

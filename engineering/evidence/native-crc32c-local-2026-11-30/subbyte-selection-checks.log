@@ -1,0 +1,80 @@
+Apple llvm-cov branch review of the focused native column suite.
+Column blocks verified every interval at both new widths and exact-end alignment.
+  127|  18.8k|    for (std::size_t word = 0; rows != 0; ++word) {
+  ------------------
+  |  Branch (127:32): [True: 1.10k, False: 543]
+  ------------------
+  |  Branch (127:32): [True: 11.5k, False: 5.62k]
+  ------------------
+  128|  12.6k|        const auto word_rows = std::min(rows, std::size_t{64});
+  129|  12.6k|        std::size_t row = 0;
+  130|  12.6k|        std::uint64_t flags = 0;
+  131|  29.9k|        for (; word_rows - row >= kVectorRows; row += kVectorRows) {
+  ------------------
+  |  Branch (131:16): [True: 678, False: 1.10k]
+  ------------------
+  |  Branch (131:16): [True: 16.5k, False: 11.5k]
+  ------------------
+  132|  17.2k|            const auto* data = reinterpret_cast<const unsigned char*>(bytes.data() + row / kDeltasPerByte);
+  133|  17.2k|            flags |= select_subbyte_vector<Width>(vld1q_u8(data), table) << row;
+  134|  17.2k|        }
+  135|  83.7k|        for (; row < word_rows; ++row) {
+  ------------------
+  |  Branch (135:16): [True: 11.3k, False: 1.10k]
+  ------------------
+  |  Branch (135:16): [True: 59.7k, False: 11.5k]
+  ------------------
+  136|  71.1k|            const auto byte = std::to_integer<unsigned>(bytes[row / kDeltasPerByte]);
+  137|  71.1k|            const auto delta = (byte >> ((row % kDeltasPerByte) * Width)) & kDeltaMask;
+  138|  71.1k|            flags |= static_cast<std::uint64_t>(delta - lower <= length) << row;
+  139|  71.1k|        }
+  140|  12.6k|        selection[word] = flags;
+  141|  12.6k|        bytes = bytes.subspan((word_rows + kDeltasPerByte - 1) / kDeltasPerByte);
+  |  127|  1.64k|    for (std::size_t word = 0; rows != 0; ++word) {
+  |  ------------------
+  |  |  Branch (127:32): [True: 1.10k, False: 543]
+  |  ------------------
+  |  128|  1.10k|        const auto word_rows = std::min(rows, std::size_t{64});
+  |  129|  1.10k|        std::size_t row = 0;
+  |  130|  1.10k|        std::uint64_t flags = 0;
+  |  131|  1.77k|        for (; word_rows - row >= kVectorRows; row += kVectorRows) {
+  |  ------------------
+  |  |  Branch (131:16): [True: 678, False: 1.10k]
+  |  ------------------
+  |  132|    678|            const auto* data = reinterpret_cast<const unsigned char*>(bytes.data() + row / kDeltasPerByte);
+  |  133|    678|            flags |= select_subbyte_vector<Width>(vld1q_u8(data), table) << row;
+  |  134|    678|        }
+  |  135|  12.4k|        for (; row < word_rows; ++row) {
+  |  ------------------
+  |  |  Branch (135:16): [True: 11.3k, False: 1.10k]
+  |  ------------------
+  |  136|  11.3k|            const auto byte = std::to_integer<unsigned>(bytes[row / kDeltasPerByte]);
+  |  137|  11.3k|            const auto delta = (byte >> ((row % kDeltasPerByte) * Width)) & kDeltaMask;
+  |  138|  11.3k|            flags |= static_cast<std::uint64_t>(delta - lower <= length) << row;
+  |  139|  11.3k|        }
+  |  127|  17.2k|    for (std::size_t word = 0; rows != 0; ++word) {
+  |  ------------------
+  |  |  Branch (127:32): [True: 11.5k, False: 5.62k]
+  |  ------------------
+  |  128|  11.5k|        const auto word_rows = std::min(rows, std::size_t{64});
+  |  129|  11.5k|        std::size_t row = 0;
+  |  130|  11.5k|        std::uint64_t flags = 0;
+  |  131|  28.1k|        for (; word_rows - row >= kVectorRows; row += kVectorRows) {
+  |  ------------------
+  |  |  Branch (131:16): [True: 16.5k, False: 11.5k]
+  |  ------------------
+  |  132|  16.5k|            const auto* data = reinterpret_cast<const unsigned char*>(bytes.data() + row / kDeltasPerByte);
+  |  133|  16.5k|            flags |= select_subbyte_vector<Width>(vld1q_u8(data), table) << row;
+  |  134|  16.5k|        }
+  |  135|  71.3k|        for (; row < word_rows; ++row) {
+  |  ------------------
+  |  |  Branch (135:16): [True: 59.7k, False: 11.5k]
+  |  ------------------
+  |  136|  59.7k|            const auto byte = std::to_integer<unsigned>(bytes[row / kDeltasPerByte]);
+  |  137|  59.7k|            const auto delta = (byte >> ((row % kDeltasPerByte) * Width)) & kDeltaMask;
+  |  138|  59.7k|            flags |= static_cast<std::uint64_t>(delta - lower <= length) << row;
+  |  139|  59.7k|        }
+  |  140|  11.5k|        selection[word] = flags;
+
+Macro-forced portable ASan/UBSan result:
+BIGINT column blocks passed canonical bytes, 65 widths, nullable range and corruption checks

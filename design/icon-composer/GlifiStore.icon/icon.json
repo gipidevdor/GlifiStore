@@ -1,0 +1,168 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "solid": "extended-srgb:0.95686,0.95294,0.93725,1.00000"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "solid": "extended-srgb:0.08627,0.09412,0.10980,1.00000"
+      }
+    },
+    {
+      "appearance": "tinted",
+      "value": {
+        "solid": "extended-srgb:0.09020,0.09020,0.09020,1.00000"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Cobalt frame",
+      "blend-mode": "normal",
+      "layers": [
+        {
+          "image-name": "01-frame.svg",
+          "name": "Cobalt frame",
+          "glass": true,
+          "hidden": false,
+          "opacity": 1,
+          "fill-specializations": [
+            {
+              "value": "automatic"
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.12
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": false,
+        "value": 0.18
+      },
+      "blur-material": 0
+    },
+    {
+      "name": "Front plane",
+      "blend-mode": "normal",
+      "layers": [
+        {
+          "image-name": "04-plane-front.svg",
+          "name": "Front plane",
+          "glass": true,
+          "hidden": false,
+          "opacity": 1,
+          "fill-specializations": [
+            {
+              "value": "automatic"
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.95000,0.95000,0.95000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.08
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": true,
+        "value": 0.18
+      },
+      "blur-material": 0.12
+    },
+    {
+      "name": "Middle plane",
+      "blend-mode": "normal",
+      "layers": [
+        {
+          "image-name": "03-plane-middle.svg",
+          "name": "Middle plane",
+          "glass": true,
+          "hidden": false,
+          "opacity": 1,
+          "fill-specializations": [
+            {
+              "value": "automatic"
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.75000,0.75000,0.75000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.08
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": true,
+        "value": 0.18
+      },
+      "blur-material": 0.12
+    },
+    {
+      "name": "Rear plane",
+      "blend-mode": "normal",
+      "layers": [
+        {
+          "image-name": "02-plane-rear.svg",
+          "name": "Rear plane",
+          "glass": true,
+          "hidden": false,
+          "opacity": 1,
+          "fill-specializations": [
+            {
+              "value": "automatic"
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.55000,0.55000,0.55000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.08
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": true,
+        "value": 0.18
+      },
+      "blur-material": 0.12
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

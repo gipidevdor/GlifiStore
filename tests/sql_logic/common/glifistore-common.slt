@@ -1,0 +1,683 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Original GlifiStore common-SQL cases, independently reviewed small fixtures (project BSD-3-Clause).
+# Executable SQL logic records; each file starts with an independent database.
+
+# common-ledger-schema
+statement ok
+CREATE TABLE ledger(id INTEGER PRIMARY KEY,g INTEGER,amount INTEGER,label TEXT,r REAL);
+
+# common-ledger-data
+statement ok
+INSERT INTO ledger VALUES(1,0,10,'alpha',0.5),(2,1,-5,'beta',1.25),(3,2,NULL,'',-2.0),(4,0,0,'alpha',0.0),(5,1,20,'gamma',3.5),(6,2,NULL,NULL,NULL),(7,0,-10,'delta',-0.5),(8,1,5,'beta',2.0);
+
+# common-ledger-all
+query IIITR rowsort common-ledger-all
+SELECT * FROM ledger;
+----
+1
+0
+10
+alpha
+0.500
+2
+1
+-5
+beta
+1.250
+3
+2
+NULL
+(empty)
+-2.000
+4
+0
+0
+alpha
+0.000
+5
+1
+20
+gamma
+3.500
+6
+2
+NULL
+NULL
+NULL
+7
+0
+-10
+delta
+-0.500
+8
+1
+5
+beta
+2.000
+
+# common-ledger-count-sum
+query III rowsort common-ledger-count-sum
+SELECT COUNT(*),COUNT(amount),SUM(amount) FROM ledger;
+----
+8
+6
+20
+
+# common-ledger-groups
+query IIII rowsort common-ledger-groups
+SELECT g,COUNT(*),COUNT(amount),SUM(amount) FROM ledger GROUP BY g;
+----
+0
+3
+3
+0
+1
+3
+3
+20
+2
+2
+0
+NULL
+
+# common-null-amount
+query IT rowsort common-null-amount
+SELECT id,label FROM ledger WHERE amount IS NULL;
+----
+3
+(empty)
+6
+NULL
+
+# common-null-text
+query I rowsort common-null-text
+SELECT id FROM ledger WHERE label IS NULL;
+----
+6
+
+# common-empty-text
+query I rowsort common-empty-text
+SELECT id FROM ledger WHERE label='';
+----
+3
+
+# common-positive-range
+query I rowsort common-positive-range
+SELECT id FROM ledger WHERE amount>0 AND amount<20;
+----
+1
+8
+
+# common-negated-unknown
+query I rowsort common-negated-unknown
+SELECT id FROM ledger WHERE NOT(amount>0);
+----
+2
+4
+7
+
+# common-positive-or-null
+query I rowsort common-positive-or-null
+SELECT id FROM ledger WHERE amount>0 OR amount IS NULL;
+----
+1
+3
+5
+6
+8
+
+# common-id-cutoff-0
+query IT rowsort common-id-cutoff-0
+SELECT id,label FROM ledger WHERE id<=0;
+----
+
+# common-count-cutoff-0
+query I rowsort common-count-cutoff-0
+SELECT COUNT(*) FROM ledger WHERE id<=0;
+----
+0
+
+# common-id-cutoff-1
+query IT rowsort common-id-cutoff-1
+SELECT id,label FROM ledger WHERE id<=1;
+----
+1
+alpha
+
+# common-count-cutoff-1
+query I rowsort common-count-cutoff-1
+SELECT COUNT(*) FROM ledger WHERE id<=1;
+----
+1
+
+# common-id-cutoff-2
+query IT rowsort common-id-cutoff-2
+SELECT id,label FROM ledger WHERE id<=2;
+----
+1
+alpha
+2
+beta
+
+# common-count-cutoff-2
+query I rowsort common-count-cutoff-2
+SELECT COUNT(*) FROM ledger WHERE id<=2;
+----
+2
+
+# common-id-cutoff-3
+query IT rowsort common-id-cutoff-3
+SELECT id,label FROM ledger WHERE id<=3;
+----
+1
+alpha
+2
+beta
+3
+(empty)
+
+# common-count-cutoff-3
+query I rowsort common-count-cutoff-3
+SELECT COUNT(*) FROM ledger WHERE id<=3;
+----
+3
+
+# common-id-cutoff-4
+query IT rowsort common-id-cutoff-4
+SELECT id,label FROM ledger WHERE id<=4;
+----
+1
+alpha
+2
+beta
+3
+(empty)
+4
+alpha
+
+# common-count-cutoff-4
+query I rowsort common-count-cutoff-4
+SELECT COUNT(*) FROM ledger WHERE id<=4;
+----
+4
+
+# common-id-cutoff-5
+query IT rowsort common-id-cutoff-5
+SELECT id,label FROM ledger WHERE id<=5;
+----
+1
+alpha
+2
+beta
+3
+(empty)
+4
+alpha
+5
+gamma
+
+# common-count-cutoff-5
+query I rowsort common-count-cutoff-5
+SELECT COUNT(*) FROM ledger WHERE id<=5;
+----
+5
+
+# common-id-cutoff-6
+query IT rowsort common-id-cutoff-6
+SELECT id,label FROM ledger WHERE id<=6;
+----
+1
+alpha
+2
+beta
+3
+(empty)
+4
+alpha
+5
+gamma
+6
+NULL
+
+# common-count-cutoff-6
+query I rowsort common-count-cutoff-6
+SELECT COUNT(*) FROM ledger WHERE id<=6;
+----
+6
+
+# common-id-cutoff-7
+query IT rowsort common-id-cutoff-7
+SELECT id,label FROM ledger WHERE id<=7;
+----
+1
+alpha
+2
+beta
+3
+(empty)
+4
+alpha
+5
+gamma
+6
+NULL
+7
+delta
+
+# common-count-cutoff-7
+query I rowsort common-count-cutoff-7
+SELECT COUNT(*) FROM ledger WHERE id<=7;
+----
+7
+
+# common-id-cutoff-8
+query IT rowsort common-id-cutoff-8
+SELECT id,label FROM ledger WHERE id<=8;
+----
+1
+alpha
+2
+beta
+3
+(empty)
+4
+alpha
+5
+gamma
+6
+NULL
+7
+delta
+8
+beta
+
+# common-count-cutoff-8
+query I rowsort common-count-cutoff-8
+SELECT COUNT(*) FROM ledger WHERE id<=8;
+----
+8
+
+# common-id-cutoff-9
+query IT rowsort common-id-cutoff-9
+SELECT id,label FROM ledger WHERE id<=9;
+----
+1
+alpha
+2
+beta
+3
+(empty)
+4
+alpha
+5
+gamma
+6
+NULL
+7
+delta
+8
+beta
+
+# common-count-cutoff-9
+query I rowsort common-count-cutoff-9
+SELECT COUNT(*) FROM ledger WHERE id<=9;
+----
+8
+
+# common-arithmetic--3
+query II rowsort common-arithmetic--3
+SELECT id,-3+id*2 FROM ledger WHERE id<=3;
+----
+1
+-1
+2
+1
+3
+3
+
+# common-arithmetic--1
+query II rowsort common-arithmetic--1
+SELECT id,-1+id*2 FROM ledger WHERE id<=3;
+----
+1
+1
+2
+3
+3
+5
+
+# common-arithmetic-0
+query II rowsort common-arithmetic-0
+SELECT id,0+id*2 FROM ledger WHERE id<=3;
+----
+1
+2
+2
+4
+3
+6
+
+# common-arithmetic-1
+query II rowsort common-arithmetic-1
+SELECT id,1+id*2 FROM ledger WHERE id<=3;
+----
+1
+3
+2
+5
+3
+7
+
+# common-arithmetic-3
+query II rowsort common-arithmetic-3
+SELECT id,3+id*2 FROM ledger WHERE id<=3;
+----
+1
+5
+2
+7
+3
+9
+
+# common-real-division
+query IR rowsort common-real-division
+SELECT id,r/2.0 FROM ledger WHERE id<=3;
+----
+1
+0.250
+2
+0.625
+3
+-1.000
+
+# common-mixed-arithmetic
+query IR rowsort common-mixed-arithmetic
+SELECT id,r+amount FROM ledger WHERE id<=3;
+----
+1
+10.500
+2
+-3.750
+3
+NULL
+
+# common-boolean-projections
+query IIII rowsort common-boolean-projections
+SELECT id,amount=10,amount<>10,amount IS NULL FROM ledger WHERE id<=3;
+----
+1
+1
+0
+0
+2
+0
+1
+0
+3
+NULL
+NULL
+1
+
+# common-text-order
+query IT nosort common-text-order
+SELECT id,label FROM ledger ORDER BY label ASC NULLS FIRST,id;
+----
+6
+NULL
+3
+(empty)
+1
+alpha
+4
+alpha
+2
+beta
+8
+beta
+7
+delta
+5
+gamma
+
+# common-numeric-order
+query II nosort common-numeric-order
+SELECT id,amount FROM ledger ORDER BY amount DESC NULLS LAST,id;
+----
+5
+20
+1
+10
+8
+5
+4
+0
+2
+-5
+7
+-10
+3
+NULL
+6
+NULL
+
+# common-atomic-insert-error
+statement error
+INSERT INTO ledger VALUES(9,0,1,'x',1.0),(1,0,1,'duplicate',1.0);
+
+# common-atomic-insert-count
+query I rowsort common-atomic-insert-count
+SELECT COUNT(*) FROM ledger;
+----
+8
+
+# common-duplicate-key-update
+statement error
+UPDATE ledger SET id=1 WHERE id=2;
+
+# common-update-error-keeps-state
+query II rowsort common-update-error-keeps-state
+SELECT id,amount FROM ledger WHERE id<=2;
+----
+1
+10
+2
+-5
+
+# common-update-group
+statement ok
+UPDATE ledger SET amount=amount+2 WHERE g=0;
+
+# common-updated-group
+query II rowsort common-updated-group
+SELECT id,amount FROM ledger WHERE g=0;
+----
+1
+12
+4
+2
+7
+-8
+
+# common-update-null-propagates
+statement ok
+UPDATE ledger SET amount=amount+5 WHERE amount IS NULL;
+
+# common-null-update-count
+query II rowsort common-null-update-count
+SELECT COUNT(amount),SUM(amount) FROM ledger;
+----
+6
+26
+
+# common-delete-null
+statement ok
+DELETE FROM ledger WHERE amount IS NULL;
+
+# common-after-delete
+query I rowsort common-after-delete
+SELECT id FROM ledger;
+----
+1
+2
+4
+5
+7
+8
+
+# common-delete-empty-selection
+statement ok
+DELETE FROM ledger WHERE id>100;
+
+# common-delete-noop-count
+query I rowsort common-delete-noop-count
+SELECT COUNT(*) FROM ledger;
+----
+6
+
+# common-duplicates-schema
+statement ok
+CREATE TABLE duplicates(x INTEGER,y TEXT);
+
+# common-duplicates-data
+statement ok
+INSERT INTO duplicates VALUES(1,'a'),(1,'a'),(1,'b'),(2,'a'),(NULL,'a'),(NULL,NULL);
+
+# common-duplicate-rows-preserved
+query IT rowsort common-duplicate-rows-preserved
+SELECT * FROM duplicates;
+----
+1
+a
+1
+a
+1
+b
+2
+a
+NULL
+NULL
+NULL
+a
+
+# common-null-groups
+query II rowsort common-null-groups
+SELECT x,COUNT(*) FROM duplicates GROUP BY x;
+----
+1
+3
+2
+1
+NULL
+2
+
+# common-text-groups
+query TI rowsort common-text-groups
+SELECT y,COUNT(*) FROM duplicates GROUP BY y;
+----
+NULL
+1
+a
+4
+b
+1
+
+# common-duplicate-counts
+query IIII rowsort common-duplicate-counts
+SELECT COUNT(*),COUNT(x),COUNT(y),SUM(x) FROM duplicates;
+----
+6
+4
+5
+5
+
+# common-empty-schema
+statement ok
+CREATE TABLE empty_table(n INTEGER,t TEXT);
+
+# common-empty-query
+query IT rowsort common-empty-query
+SELECT * FROM empty_table;
+----
+
+# common-empty-aggregate
+query III rowsort common-empty-aggregate
+SELECT COUNT(*),COUNT(n),SUM(n) FROM empty_table;
+----
+0
+0
+NULL
+
+# common-empty-groups
+query II rowsort common-empty-groups
+SELECT n,COUNT(*) FROM empty_table GROUP BY n;
+----
+
+# common-not-null-schema
+statement ok
+CREATE TABLE constrained(id INTEGER PRIMARY KEY,name TEXT NOT NULL);
+
+# common-not-null-data
+statement ok
+INSERT INTO constrained VALUES(1,'one');
+
+# common-not-null-error
+statement error
+INSERT INTO constrained VALUES(2,NULL);
+
+# common-primary-key-error
+statement error
+INSERT INTO constrained VALUES(1,'duplicate');
+
+# common-constraints-state
+query IT rowsort common-constraints-state
+SELECT * FROM constrained;
+----
+1
+one
+
+# common-unbound-column
+statement error
+SELECT missing FROM constrained;
+
+# common-unbound-insert
+statement error
+INSERT INTO constrained(missing) VALUES(1);
+
+# common-unbound-update
+statement error
+UPDATE constrained SET missing='x';
+
+# common-binding-failures-state
+query I rowsort common-binding-failures-state
+SELECT COUNT(*) FROM constrained;
+----
+1
+
+# common-flags-schema
+statement ok
+CREATE TABLE flags(id INTEGER,flag BOOLEAN);
+
+# common-flags-data
+statement ok
+INSERT INTO flags VALUES(1,TRUE),(2,FALSE),(3,NULL);
+
+# common-boolean-values
+query II rowsort common-boolean-values
+SELECT id,flag FROM flags;
+----
+1
+1
+2
+0
+3
+NULL
+
+# common-boolean-filter
+query I rowsort common-boolean-filter
+SELECT id FROM flags WHERE flag=TRUE OR flag IS NULL;
+----
+1
+3
+

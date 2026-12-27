@@ -1,0 +1,143 @@
+128 rows, pair 1, prior
+128 rows, pair 1, ordinary
+128 rows, pair 1, retained
+128 rows, pair 1, reference
+128 rows, pair 2, ordinary
+128 rows, pair 2, retained
+128 rows, pair 2, reference
+128 rows, pair 2, prior
+128 rows, pair 3, retained
+128 rows, pair 3, reference
+128 rows, pair 3, prior
+128 rows, pair 3, ordinary
+128 rows, pair 4, reference
+128 rows, pair 4, prior
+128 rows, pair 4, ordinary
+128 rows, pair 4, retained
+128 rows, pair 5, prior
+128 rows, pair 5, ordinary
+128 rows, pair 5, retained
+128 rows, pair 5, reference
+10000 rows, pair 1, prior
+10000 rows, pair 1, ordinary
+10000 rows, pair 1, retained
+10000 rows, pair 1, reference
+10000 rows, pair 2, ordinary
+10000 rows, pair 2, retained
+10000 rows, pair 2, reference
+10000 rows, pair 2, prior
+10000 rows, pair 3, retained
+10000 rows, pair 3, reference
+10000 rows, pair 3, prior
+10000 rows, pair 3, ordinary
+10000 rows, pair 4, reference
+10000 rows, pair 4, prior
+10000 rows, pair 4, ordinary
+10000 rows, pair 4, retained
+10000 rows, pair 5, prior
+10000 rows, pair 5, ordinary
+10000 rows, pair 5, retained
+10000 rows, pair 5, reference
+100000 rows, pair 1, prior
+100000 rows, pair 1, ordinary
+100000 rows, pair 1, retained
+100000 rows, pair 1, reference
+100000 rows, pair 2, ordinary
+100000 rows, pair 2, retained
+100000 rows, pair 2, reference
+100000 rows, pair 2, prior
+100000 rows, pair 3, retained
+100000 rows, pair 3, reference
+100000 rows, pair 3, prior
+100000 rows, pair 3, ordinary
+100000 rows, pair 4, reference
+100000 rows, pair 4, prior
+100000 rows, pair 4, ordinary
+100000 rows, pair 4, retained
+100000 rows, pair 5, prior
+100000 rows, pair 5, ordinary
+100000 rows, pair 5, retained
+100000 rows, pair 5, reference
+10000 rows, prepared pair 1, prior
+10000 rows, prepared pair 1, ordinary
+10000 rows, prepared pair 2, ordinary
+10000 rows, prepared pair 2, prior
+10000 rows, prepared pair 3, prior
+10000 rows, prepared pair 3, ordinary
+10000 rows, prepared pair 4, ordinary
+10000 rows, prepared pair 4, prior
+10000 rows, prepared pair 5, prior
+10000 rows, prepared pair 5, ordinary
+100000 rows, prepared pair 1, prior
+100000 rows, prepared pair 1, ordinary
+100000 rows, prepared pair 2, ordinary
+100000 rows, prepared pair 2, prior
+100000 rows, prepared pair 3, prior
+100000 rows, prepared pair 3, ordinary
+100000 rows, prepared pair 4, ordinary
+100000 rows, prepared pair 4, prior
+100000 rows, prepared pair 5, prior
+100000 rows, prepared pair 5, ordinary
+128 x 3, bulk pair 1, prior
+128 x 3, bulk pair 1, ordinary
+128 x 3, bulk pair 1, intent
+128 x 3, bulk pair 1, reference
+128 x 3, bulk pair 2, ordinary
+128 x 3, bulk pair 2, intent
+128 x 3, bulk pair 2, reference
+128 x 3, bulk pair 2, prior
+128 x 3, bulk pair 3, intent
+128 x 3, bulk pair 3, reference
+128 x 3, bulk pair 3, prior
+128 x 3, bulk pair 3, ordinary
+128 x 3, bulk pair 4, reference
+128 x 3, bulk pair 4, prior
+128 x 3, bulk pair 4, ordinary
+128 x 3, bulk pair 4, intent
+128 x 3, bulk pair 5, prior
+128 x 3, bulk pair 5, ordinary
+128 x 3, bulk pair 5, intent
+128 x 3, bulk pair 5, reference
+100000 x 30, bulk pair 1, prior
+100000 x 30, bulk pair 1, ordinary
+100000 x 30, bulk pair 1, intent
+100000 x 30, bulk pair 1, reference
+100000 x 30, bulk pair 2, ordinary
+100000 x 30, bulk pair 2, intent
+100000 x 30, bulk pair 2, reference
+100000 x 30, bulk pair 2, prior
+100000 x 30, bulk pair 3, intent
+100000 x 30, bulk pair 3, reference
+100000 x 30, bulk pair 3, prior
+100000 x 30, bulk pair 3, ordinary
+100000 x 30, bulk pair 4, reference
+100000 x 30, bulk pair 4, prior
+100000 x 30, bulk pair 4, ordinary
+100000 x 30, bulk pair 4, intent
+100000 x 30, bulk pair 5, prior
+100000 x 30, bulk pair 5, ordinary
+100000 x 30, bulk pair 5, intent
+100000 x 30, bulk pair 5, reference
+1000000 x 30, bulk pair 1, prior
+1000000 x 30, bulk pair 1, ordinary
+1000000 x 30, bulk pair 1, intent
+1000000 x 30, bulk pair 1, reference
+1000000 x 30, bulk pair 2, ordinary
+1000000 x 30, bulk pair 2, intent
+1000000 x 30, bulk pair 2, reference
+1000000 x 30, bulk pair 2, prior
+1000000 x 30, bulk pair 3, intent
+1000000 x 30, bulk pair 3, reference
+1000000 x 30, bulk pair 3, prior
+1000000 x 30, bulk pair 3, ordinary
+1000000 x 30, bulk pair 4, reference
+1000000 x 30, bulk pair 4, prior
+1000000 x 30, bulk pair 4, ordinary
+1000000 x 30, bulk pair 4, intent
+1000000 x 30, bulk pair 5, prior
+1000000 x 30, bulk pair 5, ordinary
+1000000 x 30, bulk pair 5, intent
+1000000 x 30, bulk pair 5, reference
+60 durable probe observations independently validated
+20 same-root prepared-writer observations independently validated
+60 all-cell checked bulk observations independently validated

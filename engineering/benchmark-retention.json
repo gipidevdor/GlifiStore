@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "maximum_retained_campaigns": 2,
+  "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
+  "campaigns": [
+    {
+      "evidence_id": "GFS-EVID-NATIVE-V3-CHECKED-OWNER-RANGES-20261226",
+      "directory": "engineering/evidence/native-v3-checked-owner-ranges-2026-12-26",
+      "accepted_source_manifest": "candidate-source-sha256.txt",
+      "results": [
+        "paired-raw.jsonl.gz",
+        "paired-summary.csv",
+        "pair-raw.jsonl",
+        "pair-summary.csv"
+      ],
+      "accepted_source": "sha256:30c3e1cda1daa526c15bf2669a8e7ac645c8483745ecda349f6fa229104d8320"
+    },
+    {
+      "evidence_id": "GFS-EVID-NATIVE-V3-GENERATION-CHECKPOINT-20261226",
+      "directory": "engineering/evidence/native-v3-generation-checkpoint-2026-12-26",
+      "accepted_source_manifest": "candidate-source-sha256.txt",
+      "results": [
+        "paired-raw.jsonl.gz",
+        "paired-summary.csv",
+        "pair-raw.jsonl",
+        "pair-summary.csv"
+      ],
+      "accepted_source": "sha256:fc0d600945a45f2cfd6536e133caa8b4ecafa8e1bd25c4c246c87a89c6682e44"
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+--- candidate/parser.cpp
++++ baseline/parser.cpp
+@@ -89,27 +89,6 @@
+     return number.ends_with(kMagnitude) && number.find_first_not_of('0') == number.size() - kMagnitude.size();
+ }
+ 
+-std::size_t copy_sparse_escaped_suffix(char* output, std::string_view suffix, char quote,
+-                                       std::size_t pairs) noexcept {
+-    std::size_t written = 0;
+-    for (std::size_t pair = 1; pair < pairs; ++pair) {
+-        output[written++] = quote;
+-        suffix.remove_prefix(2);
+-        const auto run = suffix.find(quote);
+-        if (run != 0) {
+-            std::memcpy(output + written, suffix.data(), run);
+-            written += run;
+-            suffix.remove_prefix(run);
+-        }
+-    }
+-    output[written++] = quote;
+-    suffix.remove_prefix(2);
+-    if (!suffix.empty()) {
+-        std::memcpy(output + written, suffix.data(), suffix.size());
+-    }
+-    return written + suffix.size();
+-}
+-
+ std::string unquote(std::string_view input) {
+     const auto body = input.substr(1, input.size() - 2);
+     const char quote = input.front();
+@@ -118,27 +97,21 @@
+         return std::string(body);
+     }
+     // The lexer only returns a complete quoted token when interior delimiters are paired.
+-    const auto suffix = body.substr(first_quote);
+-    const auto pairs = static_cast<std::size_t>(std::ranges::count(suffix, quote)) / 2;
++    const auto delimiters = static_cast<std::size_t>(std::ranges::count(body.substr(first_quote), quote));
+     std::string result;
+-    result.resize_and_overwrite(body.size() - pairs, [body, quote, first_quote, pairs](char* output,
+-                                                                                       std::size_t) noexcept {
+-        if (first_quote != 0) {
+-            std::memcpy(output, body.data(), first_quote);
+-        }
+-        constexpr std::size_t kMinimumBytesPerSparsePair = 128;
+-        if (pairs <= (body.size() - first_quote) / kMinimumBytesPerSparsePair) {
+-            return first_quote +
+-                   copy_sparse_escaped_suffix(output + first_quote, body.substr(first_quote), quote, pairs);
+-        }
+-        std::size_t written = first_quote;
+-        for (std::size_t index = first_quote; index < body.size();) {
+-            const char byte = body[index];
+-            output[written++] = byte;
+-            index += 1 + static_cast<std::size_t>(byte == quote);
+-        }
+-        return written;
+-    });
++    result.resize_and_overwrite(body.size() - delimiters / 2,
++                                [body, quote, first_quote](char* output, std::size_t) noexcept {
++                                    if (first_quote != 0) {
++                                        std::memcpy(output, body.data(), first_quote);
++                                    }
++                                    std::size_t written = first_quote;
++                                    for (std::size_t index = first_quote; index < body.size();) {
++                                        const char byte = body[index];
++                                        output[written++] = byte;
++                                        index += 1 + static_cast<std::size_t>(byte == quote);
++                                    }
++                                    return written;
++                                });
+     return result;
+ }
+ 

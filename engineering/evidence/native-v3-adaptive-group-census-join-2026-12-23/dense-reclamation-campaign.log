@@ -1,0 +1,25 @@
+accepted 128 rows pair 1/3 prior
+accepted 128 rows pair 1/3 candidate
+accepted 128 rows pair 2/3 candidate
+accepted 128 rows pair 2/3 prior
+accepted 128 rows pair 3/3 prior
+accepted 128 rows pair 3/3 candidate
+accepted 10000 rows pair 1/3 prior
+accepted 10000 rows pair 1/3 candidate
+accepted 10000 rows pair 2/3 candidate
+accepted 10000 rows pair 2/3 prior
+accepted 10000 rows pair 3/3 prior
+accepted 10000 rows pair 3/3 candidate
+accepted 100000 rows pair 1/3 prior
+accepted 100000 rows pair 1/3 candidate
+accepted 100000 rows pair 2/3 candidate
+accepted 100000 rows pair 2/3 prior
+accepted 100000 rows pair 3/3 prior
+accepted 100000 rows pair 3/3 candidate
+accepted 999999 rows pair 1/3 prior
+accepted 999999 rows pair 1/3 candidate
+accepted 999999 rows pair 2/3 candidate
+accepted 999999 rows pair 2/3 prior
+accepted 999999 rows pair 3/3 prior
+accepted 999999 rows pair 3/3 candidate
+{"accepted": 24, "summary_rows_verified": 64, "exact_main_bytes": true, "pinned_rejected": true, "offline_validation": "verified"}

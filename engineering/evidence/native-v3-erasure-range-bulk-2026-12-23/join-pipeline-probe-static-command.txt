@@ -1,0 +1,1 @@
+/opt/homebrew/opt/llvm/bin/clang-tidy --quiet --config-file=/Users/gpicchiarelli/Documents/GlifiStore/.clang-tidy -p /private/var/tmp/glifistore-erasure.OJf4oJ/join-pipeline-analysis /private/var/tmp/glifistore-erasure.OJf4oJ/join-pipeline-probe.cpp

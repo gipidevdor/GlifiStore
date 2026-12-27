@@ -1,0 +1,43 @@
+2026-11-30T18:54:22Z
+Published source baseline da70e112e8fa3ae01e6d316a5f86cd8e52d71900 with the local campaign changes.
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+
+cmake -S . -B "$scratch/tsan" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGLIFISTORE_THREAD_SANITIZER=ON -DGLIFISTORE_SQLITE_REFERENCE=OFF
+
+cmake --build "$scratch/tsan" --target glifistore_race_checks glifistore_concurrent_writer_tests --parallel 3
+
+GLIFISTORE_TEST_DIRECTORY="$scratch/test-data" TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$scratch/tsan" -L concurrency --parallel 3 --output-on-failure --no-tests=error --timeout 120
+Test project /private/tmp/glifistore-core-review.2tgASx/tsan
+    Start 47: native_format
+1/8 Test #47: native_format ....................   Passed    1.26 sec
+    Start 12: engine
+    Start 36: concurrent_writer
+    Start 13: catalog
+2/8 Test #13: catalog ..........................   Passed    1.54 sec
+    Start 16: parallel
+3/8 Test #16: parallel .........................   Passed    0.57 sec
+    Start 15: publication
+4/8 Test #15: publication ......................   Passed    0.34 sec
+    Start 14: concurrency
+5/8 Test #36: concurrent_writer ................   Passed    2.54 sec
+    Start  1: darwin_scheduling
+6/8 Test #14: concurrency ......................   Passed    0.31 sec
+7/8 Test  #1: darwin_scheduling ................   Passed    2.38 sec
+8/8 Test #12: engine ...........................   Passed   11.33 sec
+
+100% tests passed out of 8
+
+Label Time Summary:
+concurrency    =  19.00 sec*proc (7 tests)
+integration    =   2.54 sec*proc (1 test)
+quick          =  20.25 sec*proc (8 tests)
+tooling        =   3.63 sec*proc (2 tests)
+unit           =   1.54 sec*proc (1 test)
+
+Total Test time (real) =  12.59 sec

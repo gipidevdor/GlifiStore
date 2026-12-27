@@ -1,0 +1,29 @@
+Use one native Release build and a detached worktree at
+2a9c8fac94ba20a0662a2275d5cdcc452989b3ec. WORK, BUILD, DATA and EVIDENCE
+are absolute paths. DATA is an empty disposable directory. Export
+CLANG_FORMAT pointing to the project-pinned 21.1.8 formatter.
+
+  cmake -S "$WORK" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+  cmake --build "$BUILD" --target glifistore_engine --parallel 3
+  sh "$EVIDENCE/build-probe.sh" "$WORK" "$BUILD" "$EVIDENCE/point-read.cpp" "$DATA/control"
+  git -C "$WORK" apply "$EVIDENCE/source.patch"
+  (cd "$WORK" && shasum -c "$EVIDENCE/SOURCE_SHA256SUMS")
+  cmake --build "$BUILD" --target glifistore_engine_tests --parallel 3
+  sh "$EVIDENCE/build-probe.sh" "$WORK" "$BUILD" "$EVIDENCE/point-read.cpp" "$DATA/candidate"
+  GLIFISTORE_TEST_DIRECTORY="$DATA" ctest --test-dir "$BUILD" -R '^engine$' --output-on-failure
+
+Set OUTPUT to an existing empty disposable directory. Measure sequentially after
+compilation and standalone verification finish.
+
+  python3 "$EVIDENCE/run-pairs.py" "$DATA/control" "$DATA/candidate" "$DATA" "$OUTPUT"
+
+The isolated patch contains the complete point read, source plumbing and engine
+witness. Release and probe options are C++23, -O3, -DNDEBUG. The benchmark opens
+one participant and uses the ordinary file format. Per-backend checked results
+vary the key and match the typed row or independent absence/COUNT oracle.
+The driver checks the deterministic digest for each of nine alternating
+process pairs. Times include normal parsing, binding and owning result creation.
+The control populations include a 16-row file, a descending key layout, nullable
+payloads, and an existing memory point lookup. A warm reopen and its first
+lookup are timed separately; the combined summary sums within each process
+before taking medians. No physical device cache is flushed.

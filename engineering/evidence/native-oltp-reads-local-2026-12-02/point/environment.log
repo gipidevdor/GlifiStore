@@ -1,0 +1,14 @@
+2026-12-02T07:30:16+01:00
+ 7:30  up 5 days, 17:54, 2 users, load averages: 1.57 1.71 1.81
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+27.2
+hw.model: Mac16,3
+machdep.cpu.brand_string: Apple M4
+2026-12-02T07:30:25+01:00
+ 7:30  up 5 days, 17:54, 2 users, load averages: 1.64 1.72 1.81

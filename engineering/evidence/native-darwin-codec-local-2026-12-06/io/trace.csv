@@ -1,0 +1,15 @@
+variant,shape,fstat_calls,pread_calls,offset_length_pairs
+baseline,snapshot,5,4,0:16384 16384:16384 32768:60001 92769:5535
+baseline,snapshot-eof,2,2,0:16384 16384:16384
+baseline,snapshot-io,2,2,0:16384 16384:16384
+baseline,snapshot-degraded,5,4,0:16384 16384:16384 32768:60001 92769:5535
+baseline,pager,2,2,0:16384 16384:16384
+baseline,pager-io,2,2,0:16384 16384:16384
+baseline,pager-degraded,2,2,0:16384 16384:16384
+candidate,snapshot,4,3,0:32768 32768:60001 92769:5535
+candidate,snapshot-eof,2,2,0:32768 16384:16384
+candidate,snapshot-io,2,2,0:32768 16384:16384
+candidate,snapshot-degraded,4,3,0:32768 32768:60001 92769:5535
+candidate,pager,2,1,0:32768
+candidate,pager-io,2,2,0:32768 16384:16384
+candidate,pager-degraded,2,1,0:32768

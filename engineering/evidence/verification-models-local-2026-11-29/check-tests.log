@@ -1,0 +1,52 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+      Start  4: storage
+      Start  7: catalog
+ 1/20 Test  #7: catalog ..............................   Passed    0.39 sec
+      Start 17: iso_grammar_reproducibility
+ 2/20 Test #17: iso_grammar_reproducibility ..........   Passed    0.24 sec
+      Start  2: scalar
+ 3/20 Test  #4: storage ..............................   Passed    0.84 sec
+      Start 15: iso_grammar_auditor
+ 4/20 Test  #2: scalar ...............................   Passed    0.27 sec
+      Start  6: engine
+ 5/20 Test #15: iso_grammar_auditor ..................   Passed    0.20 sec
+      Start  5: page
+ 6/20 Test  #6: engine ...............................   Passed    0.22 sec
+      Start 21: cpp23_policy_repository
+ 7/20 Test  #5: page .................................   Passed    0.19 sec
+      Start  9: publication
+ 8/20 Test #21: cpp23_policy_repository ..............   Passed    0.10 sec
+      Start  1: foundation
+ 9/20 Test  #1: foundation ...........................   Passed    0.14 sec
+      Start  8: concurrency
+10/20 Test  #9: publication ..........................   Passed    0.19 sec
+      Start  3: sql
+11/20 Test  #8: concurrency ..........................   Passed    0.18 sec
+      Start 18: assurance_parser
+12/20 Test  #3: sql ..................................   Passed    0.16 sec
+      Start 10: parallel
+13/20 Test #18: assurance_parser .....................   Passed    0.16 sec
+      Start 14: grammar_generation_reproducibility
+14/20 Test #10: parallel .............................   Passed    0.17 sec
+      Start 19: assurance_metadata
+15/20 Test #19: assurance_metadata ...................   Passed    0.01 sec
+      Start 13: grammar_check
+16/20 Test #13: grammar_check ........................   Passed    0.01 sec
+      Start 16: iso_grammar_provenance
+17/20 Test #14: grammar_generation_reproducibility ...   Passed    0.04 sec
+      Start 12: grammar_analysis
+18/20 Test #12: grammar_analysis .....................   Passed    0.00 sec
+      Start 20: cpp23_policy_self_test
+19/20 Test #16: iso_grammar_provenance ...............   Passed    0.01 sec
+20/20 Test #20: cpp23_policy_self_test ...............   Passed    0.00 sec
+
+100% tests passed out of 20
+
+Label Time Summary:
+concurrency    =   0.76 sec*proc (4 tests)
+quick          =   3.53 sec*proc (20 tests)
+storage        =   1.02 sec*proc (2 tests)
+tooling        =   0.78 sec*proc (10 tests)
+unit           =   0.97 sec*proc (4 tests)
+
+Total Test time (real) =   1.78 sec

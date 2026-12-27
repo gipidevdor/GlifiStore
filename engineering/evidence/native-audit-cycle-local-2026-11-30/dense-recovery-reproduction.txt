@@ -1,0 +1,57 @@
+Run from the GlifiStore root on macOS with Apple Clang and the native SDK.
+Both arms use the common native headers from the Darwin-only revision
+`da70e11`. At that revision the original storage and checksum source and the
+fixture are byte-identical to their versions in `ac31675`.
+The paired probes use Release C++23 with separate source translation units,
+no LTO, no CPU override, and one shared checksum object. The first run per
+case and process warms the path and is excluded. Fixture setup and result
+checks are outside measuring. The invalid case has a malformed final-frame
+checksum, so it measures late validation without replay writes.
+
+    repo="$PWD"
+    evidence="$repo/engineering/evidence/native-audit-cycle-local-2026-11-30"
+    scratch="$(mktemp -d)"
+    trap 'rm -rf -- "$scratch"' EXIT
+    reference=ac316758f50e7bb3bc3b54e9846788d423d28d26
+    git show "$reference:tests/storage_tests.cpp" > "$scratch/fixture.hpp"
+    git show "$reference:src/storage/snapshot_file.cpp" > "$scratch/base.cpp"
+    cp src/storage/snapshot_file.cpp "$scratch/selected.cpp"
+    shasum -a 256 "$scratch/base.cpp" "$scratch/selected.cpp" "$scratch/fixture.hpp"
+    for input in replay-dense-probe replay-read-fault-probe; do
+        cp "$evidence/$input.cpp" "$scratch/$input.cpp"
+    done
+    mkdir "$scratch/data"
+    export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+    xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc -c "$scratch/replay-dense-probe.cpp" -o "$scratch/probe.o"
+    xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc -c src/platform/snapshot_checksum.cpp -o "$scratch/checksum.o"
+    for arm in base selected; do
+        xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc "$scratch/probe.o" "$scratch/checksum.o" "$scratch/$arm.cpp" -o "$scratch/$arm"
+    done
+    "$scratch/base" setup "$scratch/data"
+    batch=0
+    printf '%s\n' arm,batch,frames,scenario,sample,ns
+    for arm in base selected selected base selected base base selected base selected selected base selected base base selected; do
+        "$scratch/$arm" run "$scratch/data" "$arm" "$batch"
+        batch=$((batch + 1))
+    done
+
+Combine matching samples in successive alternating process pairs. Compare
+per-case arm medians and the median per-pair ratio of base to selected
+elapsed time, using each sample rather than a process median. With successful
+exact native reads, 257 frames use 65 frame transfers and 1025 frames use
+257, excluding the existing header and footer reads. Sync requests and
+the number of replay writes are identical.
+
+Read-fault observation compiles only the selected storage source with the
+private pread name, which the probe defines to forward requests except for
+four ordered fault cases. It does not replace the build or production API.
+
+    xcrun clang++ -std=c++23 -Iinclude -Isrc -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -Dpread=glifistore_observed_pread -c "$scratch/selected.cpp" -o "$scratch/observed.o"
+    xcrun clang++ -std=c++23 -Iinclude -Isrc -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer "$scratch/replay-read-fault-probe.cpp" "$scratch/observed.o" src/platform/snapshot_checksum.cpp -o "$scratch/observed"
+    GLIFISTORE_TEST_DIRECTORY="$scratch/data" ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$scratch/observed"
+
+The frozen hashes are ordered base, selected, fixture.
+
+    0377a76d7850e98bf4be1f55593debc7f5b186bff9692df359e0ecb840c25313
+    d8a9f9a1cededf0099ab52edc5c75aa3bfb2d90e817e8366af35cf13ab10389e
+    5db8b0ec872e36808cf142c800bbda2b8ea2fcd08ba3fc6b08bec25e945e5fd2

@@ -1,0 +1,19 @@
+Test project /tmp/gfs-perf-1205.UaAEeG/release
+    Start 82: native_format
+1/4 Test #82: native_format ....................   Passed    2.25 sec
+    Start  2: metal_bigint_filter
+2/4 Test  #2: metal_bigint_filter ..............   Passed    0.42 sec
+    Start  3: metal_bigint_order
+3/4 Test  #3: metal_bigint_order ...............   Passed    0.39 sec
+    Start  4: metal_bigint_count
+4/4 Test  #4: metal_bigint_count ...............   Passed    0.69 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+experimental    =   1.50 sec*proc (3 tests)
+metal           =   1.50 sec*proc (3 tests)
+quick           =   2.25 sec*proc (1 test)
+tooling         =   2.25 sec*proc (1 test)
+
+Total Test time (real) =   3.76 sec

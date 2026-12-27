@@ -1,0 +1,25 @@
+Apple M4 arm64, macOS 27.2.1, SDK 27.2 and Apple Clang 21.0.0.
+The two baseline translation units are byte-identical to the captured
+preceding working sources and to revision
+86fe0f316a6b3726fe29f76c21ce71899ea038f6. Resolve EVIDENCE and SCRATCH
+to absolute directories and run these commands from the accepted checkout.
+
+  git show 86fe0f316a6b3726fe29f76c21ce71899ea038f6:src/platform/byte_delta_selection.cpp \
+    > "$SCRATCH/byte_delta_selection.cpp"
+  git show 86fe0f316a6b3726fe29f76c21ce71899ea038f6:src/storage/column/bigint_column_block.cpp \
+    > "$SCRATCH/bigint_column_block.cpp"
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc "$EVIDENCE/column-selection-probe.cpp" \
+    "$SCRATCH/bigint_column_block.cpp" "$SCRATCH/byte_delta_selection.cpp" -o "$SCRATCH/baseline"
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc "$EVIDENCE/column-selection-probe.cpp" \
+    src/storage/column/bigint_column_block.cpp src/platform/byte_delta_selection.cpp -o "$SCRATCH/candidate"
+  python3 "$EVIDENCE/run-paired.py" "$SCRATCH/baseline" "$SCRATCH/candidate" "$SCRATCH" 13
+
+The probe builds an unaligned exact-length canonical block for each
+fixture. Its scalar signed oracle checks every selected bit for eight
+partial ranges. Exact digests match across versions in all 13 alternating
+process pairs, including the 3-, 8- and 64-bit controls. The measurements
+cover the range kernel.
+The dense five-row fallback measured 28.61 to 29.75 ns per request.
+The 17-row dense fallback was within 2%. At 79 rows, the measured sparse
+case improved from 42.54 to 40.80 ns. The recorded column block tests also
+exercise all vector tail lengths at 64 through 80 rows.

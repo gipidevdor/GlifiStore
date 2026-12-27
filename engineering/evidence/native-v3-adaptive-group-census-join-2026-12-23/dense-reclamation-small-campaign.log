@@ -1,0 +1,9 @@
+accepted 128 rows pair 1/4 prior
+accepted 128 rows pair 1/4 candidate
+accepted 128 rows pair 2/4 candidate
+accepted 128 rows pair 2/4 prior
+accepted 128 rows pair 3/4 prior
+accepted 128 rows pair 3/4 candidate
+accepted 128 rows pair 4/4 candidate
+accepted 128 rows pair 4/4 prior
+{"accepted": 8, "summary_rows_verified": 16, "exact_main_bytes": true, "pinned_rejected": true, "offline_validation": "verified"}

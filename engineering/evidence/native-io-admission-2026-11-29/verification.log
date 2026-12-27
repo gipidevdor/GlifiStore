@@ -1,0 +1,13 @@
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+Darwin arm64
+27.2.1
+Native VFS contract passed: target=macos, backend=posix; syscall results only, no physical durability qualification
+Native VFS contract passed: target=macos, backend=posix; syscall results only, no physical durability qualification
+macOS full-sync control-flow contract passed; synthetic native results only
+C++23 policy self-tests passed
+C++23 scoped policy passed: 48 owned source files
+-- Checked 68 native source files with clang-format 21.1.8 (write)
+-- Checked 68 native source files with clang-format 21.1.8 (check)

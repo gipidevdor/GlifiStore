@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+# ROOT is the shared source checkout, ITERATION a new private directory,
+# EVIDENCE the retained campaign directory. The storage and foundation
+# archives are from the repository's LLVM 23.1.7 fuzz ASan/UBSan build.
+cmake --fresh --preset fuzz -G Ninja -B "$ITERATION/prior-build" -DCMAKE_CXX_COMPILER=/opt/homebrew/opt/llvm/bin/clang++ -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$ITERATION/prior-build" --parallel 3 --target glifistore_fuzz_checks
+/opt/homebrew/opt/llvm/bin/clang++ -g -O1 -std=c++23 -arch arm64 -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result -I"$ROOT/src" -I"$ROOT/include" "$EVIDENCE/counted_directory_fuzz.cpp" "$ITERATION/prior-build/libglifistore_storage.a" "$ITERATION/prior-build/libglifistore_foundation.a" -framework CoreFoundation -o "$ITERATION/counted-directory-fuzz"
+python3 -B "$EVIDENCE/counted_fuzz_runner.py" --binary "$ITERATION/counted-directory-fuzz" --scratch "$ITERATION" --output "$ITERATION/counted-fuzz-results"

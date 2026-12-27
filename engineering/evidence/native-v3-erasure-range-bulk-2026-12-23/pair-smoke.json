@@ -1,0 +1,29 @@
+{
+  "reopen": {
+    "oracle_rows": 999,
+    "point_hits": 32,
+    "pair_misses": 4,
+    "canonical_first_miss_tested": false,
+    "exact_relation_verified": true,
+    "command_shape": [
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/pair-candidate",
+      "native",
+      "fresh_fixture.gsdb",
+      "1000"
+    ]
+  },
+  "canonical": {
+    "oracle_rows": 999,
+    "point_hits": 32,
+    "pair_misses": 4,
+    "canonical_first_miss_tested": true,
+    "exact_relation_verified": true,
+    "command_shape": [
+      "/private/var/tmp/glifistore-erasure.OJf4oJ/pair-candidate",
+      "native",
+      "fresh_fixture.gsdb",
+      "1000",
+      "canonical"
+    ]
+  }
+}

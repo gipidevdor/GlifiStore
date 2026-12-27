@@ -1,0 +1,8 @@
+e5670d8a9397893adfa3fad0515940d131c6bb0ca9acf4a5a45f096c20d4b0df  docs/adr/0008-incremental-page-wal.md
+91c3b0682d599d9ddb57f4f10ed6d697b34c890a632bd9d9a36559302090fa21  docs/adr/0009-macos-full-sync.md
+4307da25764d810f24625f1df3ce46a1ec51f5a338fa9bb5b3274e9d9c0b6b3c  docs/spec/storage-v2.md
+bfbccddb67817b5f18833520f95133343001c47b7e64e3664afdeb0e7faa300e  docs/spec/models/incremental-page-wal.md
+56970b9a99b0095440df7f95e9d110adc35d37254648a43ba0740c44cebe3424  docs/spec/models/incremental-page-wal-verification.md
+4bd0e836820e000d7a16ca8684b42b63488f3612ae88ad60c6b2a0f64e006620  docs/spec/models/macos-sync.md
+3c8f4cccec9c9564236de7e217fc6e2fa4614fb0fa21904f7f3a1dc5ec568de3  docs/spec/models/snapshot-file-fuzz.md
+6e50b909c9072391618c267c73632da66d829491507bb25c9d01410e38ff077d  docs/development/immutable-verification.md

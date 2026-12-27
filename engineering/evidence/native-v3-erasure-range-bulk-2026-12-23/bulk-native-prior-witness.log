@@ -1,0 +1,4 @@
+100000 x 30, default: 17048072 WAL write bytes, 17047912 WAL read bytes, 17039360 main write bytes, WMW
+400000 x 30, default: 73770528 WAL write bytes, 73770368 WAL read bytes, 73678848 main write bytes, WMW
+1000000 x 30, default: 187248256 WAL write bytes, 187248096 WAL read bytes, 186990592 main write bytes, WMW
+3 actual requested-write and synchronization profiles independently validated

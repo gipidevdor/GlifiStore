@@ -1,0 +1,44 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build/next-gap-iteration.EbFj9zHx/candidate-release
+      Start 112: native_format
+ 1/10 Test #112: native_format ....................   Passed    3.53 sec
+      Start  39: paged_catalog_writer_values
+      Start  31: paged_row_values
+      Start  16: paged_execution
+ 2/10 Test  #31: paged_row_values .................   Passed    0.17 sec
+      Start  22: v3_public_database
+ 3/10 Test  #39: paged_catalog_writer_values ......   Passed    1.24 sec
+      Start  35: paged_storage
+ 4/10 Test  #35: paged_storage ....................   Passed    2.20 sec
+      Start  36: paged_catalog_reader
+ 5/10 Test  #36: paged_catalog_reader .............***Failed    0.55 sec
+a short transfer reaches the original native I/O error
+
+      Start  51: paged_fault
+ 6/10 Test  #16: paged_execution ..................   Passed    6.26 sec
+      Start  55: concurrent_writer_fault
+ 7/10 Test  #51: paged_fault ......................   Passed    3.28 sec
+      Start  57: durable_read_overlap
+ 8/10 Test  #57: durable_read_overlap .............   Passed    0.84 sec
+ 9/10 Test  #22: v3_public_database ...............   Passed    8.75 sec
+10/10 Test  #55: concurrent_writer_fault ..........***Failed    9.55 sec
+stale-disjoint commit boundary events=36 returned-error cases=36
+unchanged-generation commit boundary events=38 returned-error cases=38
+keyed DELETE miss V3 publication: interrupted V3 publication poisons the live authority
+
+
+80% tests passed, 2 tests failed out of 10
+
+Label Time Summary:
+concurrency    =  18.59 sec*proc (5 tests)
+fault          =  13.67 sec*proc (3 tests)
+integration    =  19.13 sec*proc (3 tests)
+quick          =  22.68 sec*proc (7 tests)
+storage        =  32.83 sec*proc (9 tests)
+tooling        =   3.53 sec*proc (1 test)
+
+Total Test time (real) =  19.36 sec
+
+The following tests FAILED:
+	 36 - paged_catalog_reader (Failed)                     concurrency quick storage
+	 55 - concurrent_writer_fault (Failed)                  fault integration storage
+Errors while running CTest

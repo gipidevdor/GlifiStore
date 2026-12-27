@@ -1,0 +1,24 @@
+{
+  "probe_sha256": {
+    "prior": "685f375446c4d27e52e9b37f8441be9d5f170ac6fdaf5fbdc89a6c987564e01c",
+    "candidate": "e90d44767b2f6dfee71532cf47ecd62e278129c968d1c8895065aee154aef595"
+  },
+  "runner_sha256": "249186cfa81f22a62be983bb2b67b9173c294bf6473e8c7536500081785d5c55",
+  "build_identity_sha256": "70bdde528cccb5b2630d9d76a7c4af61f3700bf03b33fb0ac20061cb365c91e3",
+  "sizes": [
+    128,
+    10000,
+    100000,
+    999999
+  ],
+  "pairs_per_size": 3,
+  "columns": 30,
+  "block_bytes": 512,
+  "host": {
+    "system": "Darwin",
+    "node": "iMac-di-GIACOMO",
+    "release": "27.3.0",
+    "version": "Darwin Kernel Version 27.3.0: Sat Nov 14 16:56:10 PST 2026; root:xnu-13432.61.2~6/RELEASE_ARM64_T8132",
+    "machine": "arm64"
+  }
+}

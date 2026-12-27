@@ -1,0 +1,31 @@
+start 2026-12-05T08:19:56Z
+memory/1000/ordered/cold/first: 9 verified triples
+memory/1000/ordered/cold/middle: 9 verified triples
+memory/1000/ordered/cold/last: 9 verified triples
+memory/1000/ordered/cold/miss: 9 verified triples
+memory/1000/indirect/cold/first: 9 verified triples
+memory/1000/indirect/cold/middle: 9 verified triples
+memory/1000/indirect/cold/last: 9 verified triples
+memory/1000/indirect/cold/miss: 9 verified triples
+memory/100000/ordered/cold/first: 9 verified triples
+memory/100000/ordered/cold/middle: 9 verified triples
+memory/100000/ordered/cold/last: 9 verified triples
+memory/100000/ordered/cold/miss: 9 verified triples
+memory/100000/indirect/cold/first: 9 verified triples
+memory/100000/indirect/cold/middle: 9 verified triples
+memory/100000/indirect/cold/last: 9 verified triples
+memory/100000/indirect/cold/miss: 9 verified triples
+file/1000/ordered/cold/first: 9 verified triples
+file/1000/ordered/cold/middle: 9 verified triples
+file/1000/ordered/cold/last: 9 verified triples
+file/1000/ordered/cold/miss: 9 verified triples
+file/100000/ordered/cold/first: 9 verified triples
+file/100000/ordered/cold/middle: 9 verified triples
+file/100000/ordered/cold/last: 9 verified triples
+file/100000/ordered/cold/miss: 9 verified triples
+memory/100000/ordered/warm/first: 9 verified triples
+memory/100000/ordered/warm/middle: 9 verified triples
+memory/100000/ordered/warm/last: 9 verified triples
+memory/100000/ordered/warm/miss: 9 verified triples
+finish 2026-12-05T08:20:35Z
+scratch_empty=true

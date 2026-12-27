@@ -1,0 +1,40 @@
+SQL CPU paired Release measurements
+
+Baseline is commit 0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6. The host was an
+Apple M4, macOS 27.2.1 (26B131), SDK 27.2, Apple Clang 21.0.0 and C++23.
+Build Release with Ninja, GLIFISTORE_BENCHMARKS=ON and the optional SQL
+reference disabled. Use the same compiler and flags for the two variants.
+
+For ORDER BY, link cpu-order-probe.cpp against libglifistore_engine.a,
+libglifistore_storage.a, libglifistore_grammar.a and libglifistore_foundation.a
+in that order. The baseline uses the libraries from the preceding commit.
+The selected route compiles only the new src/execution/executor.cpp with the
+same flags and places that object before the same baseline libraries.
+Each process constructs the fixture before timing. Run the probe with
+positional WIDTH KEYS ITERATIONS from cpu-order-bind.csv in its recorded
+paired order. It checks column names, ordering and every output cell outside
+the timed query. The duration includes parse, name resolution and projection.
+
+For parser timing, build glifistore_sql_parse_benchmark in Release. The
+baseline target uses the preceding commit. Compile the selected
+src/parser/parser.cpp with the same flags and link benchmarks/sql_parse.cpp
+with its object ahead of the original libglifistore_grammar.a and
+libglifistore_foundation.a. Run a fresh process with the `fixture` value from
+cpu-parse.csv for each row. The benchmark checks the warm AST against the
+fixture, then times repeated full parses with success checked each time.
+
+Replacement objects use the recorded CMake Release ABI and flags
+`-std=c++23 -arch arm64 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror
+-Wconversion -Wshadow -Wold-style-cast -Werror=unused-result`, with `include`,
+`src` and the baseline build's generated include directory on the search
+path. No sanitizer instrumentation in the timing probes.
+
+Eight fresh-process pairs per shape, with four pairs per execution order.
+Each row is the aggregate duration of its recorded iterations. Divide
+elapsed_ns by iterations for ns per operation. The reported ratios are
+medians of the baseline/selected ratios within pairs. Disassembly truncates
+the selected `unquote` symbol at the next symbol boundary. `cmeq` performs
+NEON byte equality in delimiter counting, and `cinc` advances by an additional
+byte on a delimiter without a data-dependent control-flow branch. The
+backward loop branch still controls the extent. Hardware misprediction counts
+were not collected by these measurements.

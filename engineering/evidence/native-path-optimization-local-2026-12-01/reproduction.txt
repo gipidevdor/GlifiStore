@@ -1,0 +1,55 @@
+Baseline source revision: 0d528b2d885925858100ade993da0862a59ebf59
+Candidate paths: SOURCE_SHA256SUMS, applied over the baseline revision.
+Use two clean native macOS build inputs, or rebuild the same tree after replacing
+the source and refreshing changed-file timestamps. The thread and I/O controls
+are the standard product defaults unless a fixture sets its participant count.
+
+In each tree configure and build with the repository clang-format 21.1.8 on PATH
+or in CLANG_FORMAT:
+  cmake --preset release -G Ninja -DGLIFISTORE_BENCHMARKS=ON -DBUILD_TESTING=OFF
+  cmake --build build --parallel 3 --target glifistore_engine glifistore_sql_parse_benchmark
+
+Compile probe.cpp and projection.cpp against each tree's include and src paths
+and its Release archives:
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc PROBE_SOURCE \
+    build/libglifistore_engine.a build/libglifistore_grammar.a \
+    build/libglifistore_storage.a build/libglifistore_foundation.a \
+    -framework CoreFoundation -o OUTPUT
+
+Set -DGFS_PROBE_FUSED_CRC only for the candidate probe.cpp. It selects the fused
+call for comparison with the baseline's two-checksum calculation. Preserve
+baseline outputs as controls/probe and controls/projection and candidate outputs
+as probe and projection in one scratch directory. Run:
+  python3 run.py SCRATCH
+
+Build the current benchmarks/sql_parse.cpp fixture in both trees, overlaying
+only that fixture on the baseline. Name the executables parser-base and
+parser-candidate in the scratch directory and run:
+  python3 run-frontend.py SCRATCH
+
+Compile frontend-fields.cpp with src/types/scalars.cpp, -Iinclude and the same
+Release flags on each source revision. Name the outputs fields-base and
+fields-candidate in the scratch directory and run:
+  python3 measure-fields.py SCRATCH candidate
+
+The typed catalog probe isolates the codec. For each revision, compile
+typed-catalog/catalog_key_probe.cpp with -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc
+and the following translation units:
+  src/catalog/catalog_codec.cpp
+  src/catalog/paged_catalog.cpp
+  src/core/memory_primary_key.cpp
+  src/storage/record/row_record_page.cpp
+  src/storage/index/leaf_page.cpp
+  src/platform/snapshot_checksum.cpp
+  src/platform/crc32c_shift.cpp
+  src/types/scalars.cpp
+Link with -Wl,-dead_strip and name the resulting programs baseline and candidate
+in a scratch directory. Run run_key_probe.py from that directory. The output
+compares payload bytes before recording timings.
+
+Reuse the native build tree for the separate verification profiles:
+  scripts/dev.sh format
+  scripts/dev.sh format-check
+  cmake -P scripts/check-documentation.cmake
+  scripts/dev.sh verify
+  scripts/dev.sh races

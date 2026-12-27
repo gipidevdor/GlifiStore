@@ -1,0 +1,5 @@
+Task scratch and regenerable build/site allocation removed: 3833804 KiB
+Repository allocation before cleanup: 4192292 KiB
+Repository allocation after cleanup: 358488 KiB
+Measured decrease: 3833804 KiB
+Previously archived eight historical raw/result files: 51,913 logical bytes, 69,632 allocated bytes.

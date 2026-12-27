@@ -1,0 +1,12 @@
+[1/6] (1/2) Processing file /private/var/tmp/glifistore-durable-refinement.TDf5kf/tail-intent-isolation/src/storage/paged/replay.cpp.
+[1/6] (2/2) Processing file /private/var/tmp/glifistore-durable-refinement.TDf5kf/tail-intent-isolation/src/storage/paged/replay.cpp.
+[2/6] (1/2) Processing file /private/var/tmp/glifistore-durable-refinement.TDf5kf/tail-intent-isolation/src/storage/paged/wire.cpp.
+[2/6] (2/2) Processing file /private/var/tmp/glifistore-durable-refinement.TDf5kf/tail-intent-isolation/src/storage/paged/wire.cpp.
+[3/6] (1/2) Processing file /private/var/tmp/glifistore-durable-refinement.TDf5kf/tail-intent-isolation/src/storage/paged/file.cpp.
+[3/6] (2/2) Processing file /private/var/tmp/glifistore-durable-refinement.TDf5kf/tail-intent-isolation/src/storage/paged/file.cpp.
+[4/6] (1/2) Processing file /private/var/tmp/glifistore-durable-refinement.TDf5kf/tail-intent-isolation/src/platform/paged_file_open.cpp.
+[4/6] (2/2) Processing file /private/var/tmp/glifistore-durable-refinement.TDf5kf/tail-intent-isolation/src/platform/paged_file_open.cpp.
+[5/6] Processing file /private/var/tmp/glifistore-durable-refinement.TDf5kf/tail-intent-isolation/tests/paged_wire_tests.cpp.
+[6/6] (1/2) Processing file /private/var/tmp/glifistore-durable-refinement.TDf5kf/tail-intent-isolation/tests/paged_storage_tests.cpp.
+[6/6] (2/2) Processing file /private/var/tmp/glifistore-durable-refinement.TDf5kf/tail-intent-isolation/tests/paged_storage_tests.cpp.
+Suppressed 24 warnings (24 NOLINT).

@@ -1,0 +1,7 @@
+Disposable functional smoke before accepted campaign; no timings retained.
+256 rows per table, eight writers, eight stale-membership updates, complete live/reopened cell oracle.
+prior-ordinary: oracle=verified, conflicts=8, total_generations=10
+prior-group-cow: oracle=verified, conflicts=8, total_generations=10
+candidate-group-cow: oracle=verified, conflicts=0, total_generations=3
+candidate-group-deferred: oracle=verified, conflicts=0, total_generations=3
+reference: oracle=verified, conflicts=0, total_generations=external

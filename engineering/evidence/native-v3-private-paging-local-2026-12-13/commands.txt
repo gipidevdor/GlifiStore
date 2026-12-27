@@ -1,0 +1,22 @@
+Native verification at implementation revision 990eb55ed1cce149a6e35a098e4d924145d344b8
+
+export CLANG_FORMAT="$PWD/.tools/venv/bin/clang-format"
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build build --parallel 5
+ctest --test-dir build --output-on-failure --no-tests=error -j 3
+
+cmake --build build --target glifistore_reference_scale --parallel 5
+capacity_dir=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-capacity.XXXXXXXX")
+build/glifistore_reference_scale delta durable single 1000000 30 "$capacity_dir/delta" --capacity
+build/glifistore_reference_scale consolidated durable single 1000000 30 "$capacity_dir/consolidated" --capacity
+
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze
+cmake -P scripts/check-documentation.cmake
+cmake -P scripts/build-pages.cmake

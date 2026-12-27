@@ -1,0 +1,47 @@
+# Verification commands
+
+Reconstruct the detached source tree from the parent and binary patch using
+[the immutable verification procedure](../../../docs/development/immutable-verification.md).
+Use a new scratch directory, the pinned formatter, the native compiler and
+the reference development prefix in the recorded configuration. The
+environment record identifies the exact tree and native toolchain.
+
+Set `SOURCE`, `WORK`, `CLANG_FORMAT` and `REFERENCE_PREFIX` to those paths.
+The command shells also used an isolated `GLIFISTORE_TEST_DIRECTORY` for
+each profile. The Release build first built the engine and its transitive
+archives on the published parent and saved the four archives for comparison.
+It then rebuilt after the detached source switched to the frozen candidate.
+
+```sh
+export CLANG_FORMAT
+cmake -S "$SOURCE" -B "$WORK/release" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DCMAKE_PREFIX_PATH="$REFERENCE_PREFIX"
+cmake --build "$WORK/release" --parallel 5
+ctest --test-dir "$WORK/release" --parallel 3 --output-on-failure --timeout 120 --no-tests=error
+
+cmake -S "$SOURCE" -B "$WORK/asan" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DGLIFISTORE_SANITIZERS=ON \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DCMAKE_PREFIX_PATH="$REFERENCE_PREFIX"
+cmake --build "$WORK/asan" --parallel 3
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  ctest --test-dir "$WORK/asan" --parallel 3 --output-on-failure --timeout 120 --no-tests=error
+
+cmake -S "$SOURCE" -B "$WORK/races" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DGLIFISTORE_THREAD_SANITIZER=ON
+cmake --build "$WORK/races" --target glifistore_race_checks glifistore_concurrent_writer_fault_tests --parallel 2
+TSAN_OPTIONS=halt_on_error=1 \
+  ctest --test-dir "$WORK/races" --parallel 1 -L '^concurrency$' --output-on-failure --timeout 120 --no-tests=error
+TSAN_OPTIONS=halt_on_error=1 \
+  ctest --test-dir "$WORK/races" --parallel 1 -R '^concurrent_writer_fault$' --output-on-failure --timeout 120 --no-tests=error
+
+cd "$SOURCE"
+PATH="/opt/homebrew/opt/llvm/bin:$PATH" CXX=/usr/bin/clang++ CMAKE_BUILD_PARALLEL_LEVEL=2 scripts/dev.sh analyze
+cmake -DBUILD_DIR="$WORK/release" -P scripts/verify-install.cmake
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake -P scripts/check-documentation.cmake
+```
+
+The format writer was run on the working sources before freezing.

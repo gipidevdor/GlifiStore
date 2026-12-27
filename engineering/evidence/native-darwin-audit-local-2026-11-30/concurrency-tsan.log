@@ -1,0 +1,32 @@
+Test project /private/tmp/glifistore-next-audit.8t9OEA/tsan
+    Start 48: native_format
+1/9 Test #48: native_format ....................   Passed    1.42 sec
+    Start 12: engine
+    Start 37: concurrent_writer
+2/9 Test #37: concurrent_writer ................   Passed    5.59 sec
+    Start 13: catalog
+3/9 Test #13: catalog ..........................   Passed    1.40 sec
+    Start  1: darwin_scheduling
+4/9 Test  #1: darwin_scheduling ................   Passed    2.22 sec
+    Start 33: parallel_snapshot_pages
+5/9 Test #33: parallel_snapshot_pages ..........   Passed    2.16 sec
+    Start 16: parallel
+6/9 Test #16: parallel .........................   Passed    1.25 sec
+    Start 15: publication
+7/9 Test #15: publication ......................   Passed    0.45 sec
+    Start 14: concurrency
+8/9 Test #14: concurrency ......................   Passed    0.25 sec
+9/9 Test #12: engine ...........................   Passed   13.65 sec
+
+100% tests passed out of 9
+
+Label Time Summary:
+concurrency    =  26.97 sec*proc (8 tests)
+fault          =   2.16 sec*proc (1 test)
+integration    =   5.59 sec*proc (1 test)
+quick          =  26.23 sec*proc (8 tests)
+storage        =   2.16 sec*proc (1 test)
+tooling        =   3.64 sec*proc (2 tests)
+unit           =   1.40 sec*proc (1 test)
+
+Total Test time (real) =  15.12 sec

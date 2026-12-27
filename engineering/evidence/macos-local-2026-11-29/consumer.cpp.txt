@@ -1,0 +1,14 @@
+#include <glifistore/database.hpp>
+#include <glifistore/core/codec.hpp>
+#include <glifistore/memory/arena.hpp>
+#include <glifistore/scalars.hpp>
+#include <glifistore/storage/page_file.hpp>
+#include <glifistore/storage/buffer_pool.hpp>
+#include <glifistore/vector.hpp>
+int main() {
+    auto db = glifistore::Database::open(":memory:");
+    if (!db || !db->execute("CREATE TABLE t (id BIGINT PRIMARY KEY)")) { return 1; }
+    if (!db->execute("INSERT INTO t VALUES (?)", 42U)) { return 2; }
+    auto result = db->query("SELECT COUNT(*) FROM t");
+    return result && result->rows[0].get<std::int64_t>(0) == 1 ? 0 : 3;
+}

@@ -1,0 +1,123 @@
+{
+  "recorded_at_utc": "2026-12-12T10:50:16+00:00",
+  "completed_at_utc": "2026-12-12T10:51:04+00:00",
+  "prior_revision": "9f53a2d284f6dd60db5d911b4b5f6c9a29647252",
+  "candidate_git_head": "9f53a2d284f6dd60db5d911b4b5f6c9a29647252",
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.2.1\nBuildVersion:\t\t26B131",
+  "cpu": "Apple M4",
+  "ram_bytes": 17179869184,
+  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "formatter": {
+    "version": "clang-format version 21.1.8",
+    "command": [
+      "/Users/gpicchiarelli/Documents/GlifiStore/.tools/venv/bin/clang-format",
+      "--style=file:/Users/gpicchiarelli/Documents/GlifiStore/.clang-format",
+      "--dry-run",
+      "--Werror",
+      "--fail-on-incomplete-format",
+      "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/append-probe/append_probe.cpp"
+    ]
+  },
+  "source_sha256": "b9e64eb89ce32adb994661b2f345d0e5ae463645ccdc1a3eec3cc729e07c87f6",
+  "binaries": {
+    "prior": {
+      "path": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/append-probe/append-probes-y29ivo37/prior",
+      "sha256": "60a2a340b9bcc2ca9890d84929f19d969e5d492cacf239378767e3c8a4160d27",
+      "archives_sha256": {
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior-build/libglifistore_engine.a": "0b08b66decf2be2d1a433120bdfa8d96663e64702418323ef5d0d4da799551e8",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior-build/libglifistore_storage.a": "4d2e1b12e8bfca1c1fa889cf7cabc8147df67da5ef8a4ac5fad6c318831fbc42",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior-build/libglifistore_grammar.a": "29992cd9584c42fe7c913cd4a73cc841aa32c6e3e5bdae9b5c1ce439e437abdb",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior-build/libglifistore_foundation.a": "ddd0efaf5826da8264b65c14cf97819bd6be2d528c70673450589e9d08f4986d"
+      },
+      "link_command": [
+        "/usr/bin/c++",
+        "-std=c++23",
+        "-O3",
+        "-DNDEBUG",
+        "-arch",
+        "arm64",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+        "-I",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior/include",
+        "-I",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior/src",
+        "-I",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior-build/generated",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/append-probe/append_probe.cpp",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior-build/libglifistore_engine.a",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior-build/libglifistore_storage.a",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior-build/libglifistore_grammar.a",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/prior-build/libglifistore_foundation.a",
+        "-framework",
+        "CoreFoundation",
+        "-o",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/append-probe/append-probes-y29ivo37/prior"
+      ],
+      "linkage": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/append-probe/append-probes-y29ivo37/prior:\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)",
+      "settings": {
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      }
+    },
+    "candidate": {
+      "path": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/append-probe/append-probes-y29ivo37/candidate",
+      "sha256": "bd3ae89fdc56e7ddca2b49abac88f5577e47953ad26245341a8a98288048a3a3",
+      "archives_sha256": {
+        "/Users/gpicchiarelli/Documents/GlifiStore/build/libglifistore_engine.a": "e5c29cda2576565ef4a2024eb70df249962e738db79f46d5368fadd2127cfd89",
+        "/Users/gpicchiarelli/Documents/GlifiStore/build/libglifistore_storage.a": "ea4cdc117ebc2b4ef1c52312b546f37dcb6caa46bc28060a9f677ecb2ca1939f",
+        "/Users/gpicchiarelli/Documents/GlifiStore/build/libglifistore_grammar.a": "e1ce8f9756c902d38dab87be3a77030d1c96556f2d504dbcb342ebf77582d226",
+        "/Users/gpicchiarelli/Documents/GlifiStore/build/libglifistore_foundation.a": "702ab7cb6d1004a59bbc15aba2c87912538af153149bfba07388d96a10512322"
+      },
+      "link_command": [
+        "/usr/bin/c++",
+        "-std=c++23",
+        "-O3",
+        "-DNDEBUG",
+        "-arch",
+        "arm64",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+        "-I",
+        "/Users/gpicchiarelli/Documents/GlifiStore/include",
+        "-I",
+        "/Users/gpicchiarelli/Documents/GlifiStore/src",
+        "-I",
+        "/Users/gpicchiarelli/Documents/GlifiStore/build/generated",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/append-probe/append_probe.cpp",
+        "/Users/gpicchiarelli/Documents/GlifiStore/build/libglifistore_engine.a",
+        "/Users/gpicchiarelli/Documents/GlifiStore/build/libglifistore_storage.a",
+        "/Users/gpicchiarelli/Documents/GlifiStore/build/libglifistore_grammar.a",
+        "/Users/gpicchiarelli/Documents/GlifiStore/build/libglifistore_foundation.a",
+        "-framework",
+        "CoreFoundation",
+        "-o",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/append-probe/append-probes-y29ivo37/candidate"
+      ],
+      "linkage": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-next-review-4i_tdiza/append-probe/append-probes-y29ivo37/candidate:\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)",
+      "settings": {
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      }
+    }
+  },
+  "schedule": {
+    "seed_rows": [
+      10000,
+      100000,
+      999999
+    ],
+    "columns": 30,
+    "pairs_per_shape": 5
+  }
+}

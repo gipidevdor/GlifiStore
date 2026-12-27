@@ -1,0 +1,50 @@
+Measured source 6b60cf52dea28c5f0b128440863ba8fa62e6517a
+Apple M4, arm64, macOS 27.2.1 (26B131), APFS, Apple Clang 21.0.0, macOS SDK 27.2
+
+In a clean checkout of the measured source with the same installed reference
+headers and library, use a unique owned scratch directory:
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-reference.XXXXXX")
+mkdir -p "$scratch/data" "$scratch/results"
+cmake -S . -B "$scratch/release" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$scratch/release" --target glifistore_sqlite_comparison --parallel 3
+ctest --test-dir "$scratch/release" --parallel 1 -L comparison \
+  --output-on-failure --no-tests=error
+
+runner="$scratch/release/glifistore_sqlite_comparison"
+"$runner" --mode file --rows 50000 --samples 9 --directory "$scratch/data" \
+  > "$scratch/results/bulk-file-50000.jsonl"
+"$runner" --mode memory --rows 50000 --samples 9 \
+  > "$scratch/results/bulk-memory-50000.jsonl"
+for rows in 512 1000 50000 100000; do
+  "$runner" --workload point-update --mode file --rows "$rows" --samples 9 \
+    --directory "$scratch/data" > "$scratch/results/point-file-$rows.jsonl"
+done
+
+For the optional paged fixture, copy only the driver to scratch and apply
+the original adapter. The clean engine archives, compiler flags and linked
+reference library are the same as in the stock comparison:
+
+cp benchmarks/sqlite_comparison.cpp "$scratch/paged-comparison.cpp"
+patch -s "$scratch/paged-comparison.cpp" \
+  < engineering/evidence/native-reference-paired-local-2026-11-30/paged-probe.patch
+
+The two argv arrays in paged-compile-commands.json are the observed compile
+and link invocations. Rebind the recorded checkout, driver and build paths
+to the corresponding local paths. Invoke both from the new Release build
+directory, preserving the flags, link order and normalized patch. Run the
+resulting paged-comparison executable after the six stock cases:
+
+"$scratch/paged-comparison" --workload point-update --mode file --rows 512 \
+  --samples 9 --directory "$scratch/data" > "$scratch/results/paged-point-file-512.jsonl"
+
+The tool alternates engine order across pairs. Each sample has an exact
+result check. Setup and reopen verification are outside timing. For file
+point results the comparable elapsed time is commit through retirement.
+The reference total adds per-sample commit and checkpoint before taking
+medians. Check the original file settings, 126 verified samples, all 19
+summaries, and the empty generated database parent at completion. The
+retained JSON Lines prepend a fixture label to each original observation.

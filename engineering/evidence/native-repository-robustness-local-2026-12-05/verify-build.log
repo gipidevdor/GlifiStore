@@ -1,0 +1,65 @@
+[0/2] Re-checking globbed directories...
+[1/63] Checking mandatory pinned native formatting
+-- Checked 202 native source files with clang-format 21.1.8 (check)
+[2/63] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/memory_primary_key.cpp.o
+[3/63] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+[4/63] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[5/63] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_catalog.cpp.o
+[6/63] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_rows.cpp.o
+[7/63] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/legacy_import_source.cpp.o
+[8/63] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_row_replacements.cpp.o
+[9/63] Building CXX object CMakeFiles/glifistore_cpp23_policy.dir/tools/cpp23_policy/main.cpp.o
+[10/63] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/offline_catalog_import.cpp.o
+[11/63] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/core/memory_primary_key.cpp.o
+[12/63] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/core/database.cpp.o
+[13/63] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/catalog_codec.cpp.o
+[14/63] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[15/63] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_catalog.cpp.o
+[16/63] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_rows.cpp.o
+[17/63] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/legacy_import_source.cpp.o
+[18/63] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_row_replacements.cpp.o
+[19/63] Linking CXX static library libglifistore_engine.a
+[20/63] Building CXX object CMakeFiles/glifistore.dir/cli/main.cpp.o
+[21/63] Linking CXX executable glifistore_cpp23_policy
+[22/63] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/offline_catalog_import.cpp.o
+[23/63] Building CXX object CMakeFiles/glifistore_scalar_tests.dir/tests/scalar_tests.cpp.o
+[24/63] Building CXX object CMakeFiles/glifistore_index_branch_tests.dir/tests/index_branch_tests.cpp.o
+[25/63] Building CXX object CMakeFiles/glifistore_relational_integration_tests.dir/tests/relational_integration_tests.cpp.o
+[26/63] Building CXX object CMakeFiles/glifistore_engine_tests.dir/tests/engine_tests.cpp.o
+[27/63] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/execution/executor.cpp.o
+[28/63] Building CXX object CMakeFiles/glifistore_parallel_tests.dir/tests/parallel_tests.cpp.o
+[29/63] Linking CXX static library libglifistore_fault_engine.a
+[30/63] Building CXX object CMakeFiles/glifistore_property_tests.dir/tests/property_tests.cpp.o
+[31/63] Building CXX object CMakeFiles/glifistore_catalog_tests.dir/tests/catalog_tests.cpp.o
+[32/63] Linking CXX executable glifistore
+[33/63] Linking CXX executable glifistore_foundation_tests
+[34/63] Linking CXX executable glifistore_scalar_tests
+[35/63] Linking CXX executable glifistore_sql_tests
+[36/63] Linking CXX executable glifistore_storage_tests
+[37/63] Linking CXX executable glifistore_page_tests
+[38/63] Linking CXX executable glifistore_buffer_index_tests
+[39/63] Linking CXX executable glifistore_index_branch_tests
+[40/63] Linking CXX executable glifistore_index_insert_tests
+[41/63] Building CXX object CMakeFiles/glifistore_fault_tests.dir/tests/fault_tests.cpp.o
+[42/63] Linking CXX executable glifistore_row_record_tests
+[43/63] Linking CXX executable glifistore_column_block_tests
+[44/63] Linking CXX executable glifistore_engine_tests
+[45/63] Linking CXX executable glifistore_relational_integration_tests
+[46/63] Building CXX object CMakeFiles/glifistore_offline_import_tests.dir/tests/offline_import_tests.cpp.o
+[47/63] Linking CXX executable glifistore_catalog_tests
+[48/63] Linking CXX executable glifistore_concurrency_tests
+[49/63] Linking CXX executable glifistore_publication_tests
+[50/63] Linking CXX executable glifistore_parallel_tests
+[51/63] Linking CXX executable glifistore_property_tests
+[52/63] Linking CXX executable glifistore_vfs_tests
+[53/63] Linking CXX executable glifistore_paged_catalog_reader_tests
+[54/63] Linking CXX executable glifistore_paged_catalog_identity_tests
+[55/63] Linking CXX executable glifistore_fault_tests
+[56/63] Linking CXX executable glifistore_paged_fault_tests
+[57/63] Linking CXX executable glifistore_offline_import_tests
+[58/63] Linking CXX executable glifistore_capacity_tests
+[59/63] Linking CXX executable glifistore_sqllogictest
+[60/63] Linking CXX executable glifistore_concurrent_writer_tests
+[61/63] Linking CXX executable glifistore_concurrent_writer_fault_tests
+[62/63] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 156 owned source files

@@ -1,0 +1,4 @@
+-- coverage: configure (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/coverage-configure.log)
+-- coverage: build (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/coverage-build.log)
+-- coverage: report (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/coverage-report.log)
+-- coverage: all selected checks passed; logs: /Users/gpicchiarelli/Documents/GlifiStore/build/verification

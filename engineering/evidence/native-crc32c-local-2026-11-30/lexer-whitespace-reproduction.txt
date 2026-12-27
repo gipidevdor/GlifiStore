@@ -1,0 +1,51 @@
+SQL whitespace scanning on Apple M4 arm64, macOS 27.2.1 (26B131)
+Apple Clang 21.0.0 (clang-2100.4.1.1), optimized native C++23
+Baseline lexer: 2d50b3124a359ba39245f769c74b802f7ef91624
+Baseline lexer SHA-256: 1763b1ed31761c3185708e1ad8b35c00bb28d55d2d7d38f00eb34c310a9184d2
+
+From the repository root:
+
+lexer_tmp=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-lexer-bench.XXXXXX")
+lexer_probe=engineering/evidence/native-crc32c-local-2026-11-30/lexer-whitespace-probe.cpp
+git show 2d50b3124a359ba39245f769c74b802f7ef91624:src/lexer/lexer.cpp > "$lexer_tmp/baseline.cpp"
+for lexer_variant in before after; do
+  if [ "$lexer_variant" = before ]; then
+    set -- "$lexer_tmp/baseline.cpp" src/platform/sql_quote_scan.cpp
+  else
+    set -- src/lexer/lexer.cpp src/platform/sql_quote_scan.cpp src/platform/sql_space_scan.cpp
+  fi
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror \
+    -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result -Iinclude -Isrc \
+    "$lexer_probe" "$@" -o "$lexer_tmp/$lexer_variant"
+done
+
+Run 11 pairs of processes, with the original first in even pairs and
+the selected path first in odd pairs. Each process runs all six fixtures.
+The compiler uses the default arm64 target, with no CPU-specific flags.
+Every fixture performs one verified complete tokenization before timing,
+then calls the whole tokenizer for the stated iteration count. The
+token count and terminal offset are checked on each call. The untimed
+record includes a digest of every token's type, borrowed text and offset.
+The original and selected digests, SQL lengths and token totals agree
+for every fixture and pair. Divide elapsed_ns by iterations and take
+the median across runs. Paired ratios divide before by after within
+each pair and take the median across those ratios.
+
+Fixture                     Original ns    Selected ns   Paired speedup    Wins
+point                            412.36         401.68           1.018x    7/11
+compact                         4046.26        4022.80           1.011x    7/11
+four-space indentation          4393.17        4251.65           1.056x   11/11
+sixteen-space indentation       5330.91        4282.57           1.245x   11/11
+mixed space/tab indentation      6446.29        4354.40           1.491x   11/11
+4 KiB padding                   4316.83         542.25           7.954x   11/11
+
+These are tokenizer timings including token creation and allocation.
+The compact and indented cases are the same 64-column SELECT with
+different formatting. The mixed fixture uses a 34-byte gap at each
+projection, including its initial line feed. Point and compact cases
+are controls and show no material difference at this sample scale.
+
+Disassemble the selected binary with xcrun llvm-objdump -d. The
+sql_ascii_space_prefix symbol contains a q-register load, CMHI/CMEQ,
+SHRN and RBIT/CLZ. These are native instruction witnesses without
+observations of hardware misprediction counters.

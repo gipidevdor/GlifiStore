@@ -1,0 +1,3 @@
+tsan-initial-tests.log 33 distinct passed
+tsan-split-tests.log 6 distinct passed
+Final inventory fully covered: 38 distinct cases. Repeated fixture: native_format

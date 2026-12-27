@@ -1,0 +1,6 @@
+tree 4225aba688ff26eca6e1be91c46e899964b242ca
+parent 66d028b801992ffdd960a44f2c1494009d8442ba
+author GlifiStore local comparison <local-comparison@invalid> 1797636792 +0100
+committer GlifiStore local comparison <local-comparison@invalid> 1797636792 +0100
+
+Snapshot of measured local V3 baseline

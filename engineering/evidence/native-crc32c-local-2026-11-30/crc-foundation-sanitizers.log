@@ -1,0 +1,23 @@
+Apple M4, arm64, Apple Clang 21.0.0 (clang-2100.4.1.1), C++23.
+From the checkout, with scratch an owned temporary directory:
+
+xcrun clang++ -std=c++23 -O0 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result \
+  -Iinclude -Isrc tests/foundation_tests.cpp src/memory/arena.cpp \
+  src/platform/snapshot_checksum.cpp src/platform/crc32c_shift.cpp -o "$scratch/foundation"
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "$scratch/foundation"
+
+Native build output:
+foundation tests passed
+
+A second build added -U__ARM_FEATURE_CRC32 to select the portable checksum and
+shift bodies on this same host. Its sanitized execution also returned:
+foundation tests passed
+
+The 108 exact-end bulk fixtures include 256- and 1024-byte group boundaries,
+repeated groups, page and frame extents, offsets 0/1/7, noninitial incremental
+updates and zeroed field substitution. The expected CRC comes from the bitwise
+oracle. Zero-advance tests use five raw initial remainders and 18 counts across
+literal zero buffers, the top size_t bit and SIZE_MAX; each also checks
+composition. Large expected values use an independent matrix built directly
+from the bitwise oracle.

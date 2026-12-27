@@ -1,0 +1,32 @@
+34d1c27e942083af5a7c7341c21f395bdc09f690
+adb0d66a1869804ff86eaebb34ffc994acfb6bb4
+698fa2b7b91a3f9e35a7f9fcfbbc0c679ac41974
+refs/verification/native-efficiency-followup-local-2026-12-06
+Reconstructed tree adb0d66a1869804ff86eaebb34ffc994acfb6bb4
+Detached worktree before verification
+Darwin arm64
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Mac16,3
+17179869184
+Apple M4
+Xcode 27.2
+Build version 27B52
+27.2
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+Homebrew LLVM version 23.1.6
+  Optimized build.
+clang-format version 21.1.8
+cmake version 4.5.1
+
+CMake suite maintained and supported by Kitware (kitware.com/cmake).
+1.13.2
+Now drawing from 'AC Power'
+Detached worktree after verification
+34d1c27e942083af5a7c7341c21f395bdc09f690
+adb0d66a1869804ff86eaebb34ffc994acfb6bb4
+Delivered runtime, tests and models match the frozen source

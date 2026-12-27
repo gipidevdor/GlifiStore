@@ -1,0 +1,23 @@
+Test project /private/var/tmp/glifistore-durable-refinement.TDf5kf/candidate-build
+    Start 117: native_format
+1/6 Test #117: native_format ....................   Passed    4.23 sec
+    Start  17: paged_execution
+    Start  22: paged_join_coordinates
+2/6 Test  #17: paged_execution ..................   Passed   32.95 sec
+    Start  19: paged_join_parity
+3/6 Test  #22: paged_join_coordinates ...........   Passed   38.88 sec
+    Start  20: paged_compound_keys
+4/6 Test  #20: paged_compound_keys ..............   Passed    4.50 sec
+    Start  21: paged_compound_on
+5/6 Test  #19: paged_join_parity ................   Passed   28.51 sec
+6/6 Test  #21: paged_compound_on ................   Passed   44.23 sec
+
+100% tests passed out of 6
+
+Label Time Summary:
+concurrency    = 149.07 sec*proc (5 tests)
+quick          = 153.30 sec*proc (6 tests)
+storage        = 149.07 sec*proc (5 tests)
+tooling        =   4.23 sec*proc (1 test)
+
+Total Test time (real) =  91.88 sec

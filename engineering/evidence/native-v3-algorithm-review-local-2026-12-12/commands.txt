@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# From the checkout matching SOURCE_SHA256SUMS on native macOS.
+set -eu
+root=$PWD
+evidence="$root/engineering/evidence/native-v3-algorithm-review-local-2026-12-12"
+previous="$root/engineering/evidence/native-v3-critical-review-local-2026-12-12"
+prior_revision=9f53a2d284f6dd60db5d911b4b5f6c9a29647252
+reference_prefix=/opt/homebrew/opt/sqlite
+export CLANG_FORMAT="$root/.tools/venv/bin/clang-format"
+stage=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-algorithm.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+
+mkdir "$stage/prior" "$stage/scale" "$stage/oracle"
+git archive "$prior_revision" | tar -xf - -C "$stage/prior"
+(cd "$stage/prior" && git apply "$evidence/prior-source.patch" &&
+  shasum -a 256 -c "$evidence/PRIOR_SOURCE_SHA256SUMS")
+shasum -a 256 -c "$evidence/SOURCE_SHA256SUMS"
+
+configure_release() {
+  cmake -S "$1" -B "$2" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+    -DSQLite3_INCLUDE_DIR="$reference_prefix/include" -DSQLite3_LIBRARY="$reference_prefix/lib/libsqlite3.dylib"
+  cmake --build "$2" --parallel 5 --target glifistore_reference_scale glifistore_sqlite_comparison
+}
+configure_release "$stage/prior" "$stage/prior-build"
+configure_release "$root" "$root/build"
+
+# Run timed processes serially.
+python3 "$evidence/append/measure.py" \
+  --prior-source "$stage/prior" --prior-build "$stage/prior-build" \
+  --candidate-source "$root" --candidate-build "$root/build" --prior-revision "$prior_revision" \
+  --scratch "$stage" --output "$stage/append"
+python3 "$previous/measure.py" \
+  --prior "$stage/prior-build/glifistore_reference_scale" --revised "$root/build/glifistore_reference_scale" \
+  --prior-point "$stage/prior-build/glifistore_sqlite_comparison" --revised-point "$root/build/glifistore_sqlite_comparison" \
+  --scratch "$stage" --output "$stage/scale"
+
+cp "$evidence/index-oracle/"* "$stage/oracle/"
+sh "$stage/oracle/run.sh" "$stage/prior" "$stage/prior-build"
+
+# The historical contract stops on the changed pinned RSS input.
+python3 engineering/qualify_native_performance.py --prior-build "$stage/prior-build" \
+  --candidate-build "$root/build" --candidate-revision "$prior_revision" \
+  --output "$stage/protected" || test "$?" -eq 2
+
+cmake --build "$root/build" --parallel 6
+ctest --test-dir "$root/build" -j 3 --output-on-failure --no-tests=error
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake -P scripts/check-documentation.cmake
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze

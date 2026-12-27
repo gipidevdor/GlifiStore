@@ -1,0 +1,35 @@
+Native target Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2 and Apple Clang 21.0.0.
+The previous checkout already contained the preceding frontend optimizations.
+Only the prefix dispatch changed between these two native parser binaries.
+
+Copy src/parser/parser.cpp to SCRATCH/parser-base.cpp and apply
+prefix-control.patch to the copy:
+  patch SCRATCH/parser-base.cpp < prefix-control.patch
+
+Parser SHA256:
+  a2f4d1f773a89fad49c49a8e7002dd1105b0b98caa5849950612a93099daa847 baseline
+  4ddd84bd263af011d165eb3839376d0989cfdc358f6d364d87f53c2f41fef4b3 candidate
+
+Generate the grammar using the pinned checkout grammar compiler and grammar:
+  mkdir -p SCRATCH/generated/glifistore/sql
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG tools/grammar_compiler/main.cpp -o SCRATCH/grammar
+  SCRATCH/grammar grammar/sql.ebnf SCRATCH/generated/glifistore/sql/generated_grammar.hpp
+
+Compile bench.cpp twice, changing PARSER between SCRATCH/parser-base.cpp and
+src/parser/parser.cpp, and name the outputs parser-base and parser-candidate:
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc -ISCRATCH/generated \
+    -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result \
+    bench.cpp PARSER src/lexer/lexer.cpp src/types/scalars.cpp src/platform/sql_quote_scan.cpp \
+    src/platform/sql_space_scan.cpp -o OUTPUT
+
+Run python3 measure.py SCRATCH. Each fixture alternates first variant over 13
+process pairs. Both executables check accepted AST and exact parameter ordinals
+or typed coordinates for each corresponding fixture before measurement.
+
+A separate deterministic 14,966-statement comparison matched exact AST shape,
+value bytes or canonical values, and the complete diagnostic triples. It
+included prefix words, mixed case, quoted identifiers, unary signs, parameter
+ordinals, malformed tokens and expression depth and node limits.
+Input SHA256: 5511133040ed22dfac4ce4df03d0d431f54bac73b78a29ccef6fe914238938c2
+Identical output SHA256: bb4c68f1c070c783c567da67d345cf56a1fd12f84e270dbe12a7ecd574d1e71a
+The native SQL lexer, Pratt AST and generated grammar suite passed ASan/UBSan.

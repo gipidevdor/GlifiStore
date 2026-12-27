@@ -1,0 +1,296 @@
+{
+  "schema": 1,
+  "architecture": "arm64",
+  "identities": {
+    "binary": {
+      "path": "/private/var/tmp/glifistore-cow-next.YoW7c0/cow-commit-final-probe",
+      "sha256": "945d295efe36145874d4ab3de4d25ac619b2bf71dcc57bed82f51a28a0cfe83a"
+    },
+    "source": {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-group-cow-2026-12-22/cow_commit_probe.cpp",
+      "sha256": "bbfa3e09ec5a9c61d7e1df425c4f91653ef070260a6c1bec6cbb6a8739ae930f"
+    },
+    "validator": {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-group-cow-2026-12-22/cow_protocol_witness.py",
+      "sha256": "96ca148cce844d775364326d9ca55d7e63a9a15186d68db0d60c211a7d4360f4"
+    },
+    "fault_engine": {
+      "path": "/private/var/tmp/glifistore-cow-next.YoW7c0/candidate-build/libglifistore_fault_engine.a",
+      "sha256": "06e42cc23a69a68d987b7bd570ddc95b8a2df49f1341288b46146697f5879f20"
+    },
+    "grammar": {
+      "path": "/private/var/tmp/glifistore-cow-next.YoW7c0/candidate-build/libglifistore_grammar.a",
+      "sha256": "1bc5225db9546d9ac1fd31fb12369de8401d4d779c78d5ea03c5b604b165a117"
+    },
+    "foundation": {
+      "path": "/private/var/tmp/glifistore-cow-next.YoW7c0/candidate-build/libglifistore_foundation.a",
+      "sha256": "4159c87fa11f0d2b266faa692bc617c56707c4918d82d9c37e34390ad7d2fb15"
+    }
+  },
+  "records": [
+    {
+      "mode": "ordinary",
+      "rows": 128,
+      "columns": 3,
+      "main_bytes": 229376,
+      "wal_write_bytes": 11242,
+      "main_write_bytes": 131072,
+      "private_write_bytes": 0,
+      "private_syncs": 0,
+      "wal_extent_at_sync": 11242,
+      "sync_order": "WMW",
+      "header_hex": "474c49465730303303000000004000000100000000000000020000000000000005000000000000000c00000000000000050000000000000001000000000000000c000000000000000200000000000000070000000000000008a63d2ff1c4eaa88f8bd87d9df9f0364c93922a010101004a2b0000000000000000000000000000",
+      "footer_hex": "474c4946454e443302000000000000000700000000000000246afc2bcd06ebef",
+      "oracle": "all-cells-verified",
+      "command": [
+        "/private/var/tmp/glifistore-cow-next.YoW7c0/cow-commit-final-probe",
+        "ordinary",
+        "128",
+        "3",
+        "/private/var/tmp/glifistore-cow-next.YoW7c0/cow-protocol-kt5kyhbd/db.gsdb"
+      ],
+      "geometry": {
+        "base": {
+          "generation": 1,
+          "high_water": 5,
+          "root": 5,
+          "identity": "08a63d2ff1c4eaa88f8bd87d9df9f036",
+          "mode": 1
+        },
+        "target": {
+          "generation": 2,
+          "high_water": 12,
+          "root": 12,
+          "identity": "08a63d2ff1c4eaa88f8bd87d9df9f036",
+          "mode": 1
+        },
+        "fresh_frames": 7,
+        "empty_credit_sets": true,
+        "old_births_preserved": true,
+        "root_is_final": true,
+        "alternating_anchors": true,
+        "retired_wal": true
+      }
+    },
+    {
+      "mode": "cow",
+      "rows": 128,
+      "columns": 3,
+      "main_bytes": 229376,
+      "wal_write_bytes": 160,
+      "main_write_bytes": 131072,
+      "private_write_bytes": 0,
+      "private_syncs": 0,
+      "wal_extent_at_sync": 160,
+      "sync_order": "WMW",
+      "header_hex": "474c49465730303303000000004000000100000000000000020000000000000005000000000000000c00000000000000050000000000000001000000000000000c0000000000000002000000000000000700000000000000c43c5cb9978c9afa7d17e4ab8865406da2deb6520101000300000000000000000000000000000000",
+      "footer_hex": "474c4946454e443302000000000000000700000000000000a17d1de61ad17d0e",
+      "oracle": "all-cells-verified",
+      "command": [
+        "/private/var/tmp/glifistore-cow-next.YoW7c0/cow-commit-final-probe",
+        "cow",
+        "128",
+        "3",
+        "/private/var/tmp/glifistore-cow-next.YoW7c0/cow-protocol-xhn0igxn/db.gsdb"
+      ],
+      "geometry": {
+        "base": {
+          "generation": 1,
+          "high_water": 5,
+          "root": 5,
+          "identity": "c43c5cb9978c9afa7d17e4ab8865406d",
+          "mode": 1
+        },
+        "target": {
+          "generation": 2,
+          "high_water": 12,
+          "root": 12,
+          "identity": "c43c5cb9978c9afa7d17e4ab8865406d",
+          "mode": 1
+        },
+        "fresh_frames": 7,
+        "empty_credit_sets": true,
+        "old_births_preserved": true,
+        "root_is_final": true,
+        "alternating_anchors": true,
+        "retired_wal": true
+      }
+    },
+    {
+      "mode": "ordinary",
+      "rows": 100000,
+      "columns": 30,
+      "main_bytes": 17137664,
+      "wal_write_bytes": 17048072,
+      "main_write_bytes": 17039360,
+      "private_write_bytes": 16785334,
+      "private_syncs": 0,
+      "wal_extent_at_sync": 17048072,
+      "sync_order": "WMW",
+      "header_hex": "474c4946573030330300000000400000010000000000000002000000000000000500000000000000140400000000000005000000000000000100000000000000140400000000000002000000000000000f04000000000000590d0567c0689e671b6e207ac075778f3e3d9a9c0101000000000000000000000000000000000000",
+      "footer_hex": "474c4946454e443302000000000000000f0400000000000016f69b112a405948",
+      "oracle": "all-cells-verified",
+      "command": [
+        "/private/var/tmp/glifistore-cow-next.YoW7c0/cow-commit-final-probe",
+        "ordinary",
+        "100000",
+        "30",
+        "/private/var/tmp/glifistore-cow-next.YoW7c0/cow-protocol-pa9h1mrj/db.gsdb"
+      ],
+      "geometry": {
+        "base": {
+          "generation": 1,
+          "high_water": 5,
+          "root": 5,
+          "identity": "590d0567c0689e671b6e207ac075778f",
+          "mode": 1
+        },
+        "target": {
+          "generation": 2,
+          "high_water": 1044,
+          "root": 1044,
+          "identity": "590d0567c0689e671b6e207ac075778f",
+          "mode": 1
+        },
+        "fresh_frames": 1039,
+        "empty_credit_sets": true,
+        "old_births_preserved": true,
+        "root_is_final": true,
+        "alternating_anchors": true,
+        "retired_wal": true
+      }
+    },
+    {
+      "mode": "cow",
+      "rows": 100000,
+      "columns": 30,
+      "main_bytes": 17137664,
+      "wal_write_bytes": 160,
+      "main_write_bytes": 17039360,
+      "private_write_bytes": 16785334,
+      "private_syncs": 0,
+      "wal_extent_at_sync": 160,
+      "sync_order": "WMW",
+      "header_hex": "474c4946573030330300000000400000010000000000000002000000000000000500000000000000140400000000000005000000000000000100000000000000140400000000000002000000000000000f04000000000000dc2cdb34da195426a822faecd2a6b9d72a34a7cb0101000300000000000000000000000000000000",
+      "footer_hex": "474c4946454e443302000000000000000f0400000000000001ce4424fbf5caa1",
+      "oracle": "all-cells-verified",
+      "command": [
+        "/private/var/tmp/glifistore-cow-next.YoW7c0/cow-commit-final-probe",
+        "cow",
+        "100000",
+        "30",
+        "/private/var/tmp/glifistore-cow-next.YoW7c0/cow-protocol-a7fm5wn5/db.gsdb"
+      ],
+      "geometry": {
+        "base": {
+          "generation": 1,
+          "high_water": 5,
+          "root": 5,
+          "identity": "dc2cdb34da195426a822faecd2a6b9d7",
+          "mode": 1
+        },
+        "target": {
+          "generation": 2,
+          "high_water": 1044,
+          "root": 1044,
+          "identity": "dc2cdb34da195426a822faecd2a6b9d7",
+          "mode": 1
+        },
+        "fresh_frames": 1039,
+        "empty_credit_sets": true,
+        "old_births_preserved": true,
+        "root_is_final": true,
+        "alternating_anchors": true,
+        "retired_wal": true
+      }
+    },
+    {
+      "mode": "ordinary",
+      "rows": 1000000,
+      "columns": 30,
+      "main_bytes": 187072512,
+      "wal_write_bytes": 187231848,
+      "main_write_bytes": 186974208,
+      "private_write_bytes": 186727840,
+      "private_syncs": 0,
+      "wal_extent_at_sync": 187231848,
+      "sync_order": "WMW",
+      "header_hex": "474c4946573030330300000000400000010000000000000002000000000000000500000000000000982c00000000000005000000000000000100000000000000982c0000000000000200000000000000932c0000000000001e0392c1acc104cdd816b0388f960eafc6e824ff0101000000000000000000000000000000000000",
+      "footer_hex": "474c4946454e44330200000000000000932c000000000000deeb3b3b73665f1f",
+      "oracle": "all-cells-verified",
+      "command": [
+        "/private/var/tmp/glifistore-cow-next.YoW7c0/cow-commit-final-probe",
+        "ordinary",
+        "1000000",
+        "30",
+        "/private/var/tmp/glifistore-cow-next.YoW7c0/cow-protocol-vf7h2xxj/db.gsdb"
+      ],
+      "geometry": {
+        "base": {
+          "generation": 1,
+          "high_water": 5,
+          "root": 5,
+          "identity": "1e0392c1acc104cdd816b0388f960eaf",
+          "mode": 1
+        },
+        "target": {
+          "generation": 2,
+          "high_water": 11416,
+          "root": 11416,
+          "identity": "1e0392c1acc104cdd816b0388f960eaf",
+          "mode": 1
+        },
+        "fresh_frames": 11411,
+        "empty_credit_sets": true,
+        "old_births_preserved": true,
+        "root_is_final": true,
+        "alternating_anchors": true,
+        "retired_wal": true
+      }
+    },
+    {
+      "mode": "cow",
+      "rows": 1000000,
+      "columns": 30,
+      "main_bytes": 187072512,
+      "wal_write_bytes": 160,
+      "main_write_bytes": 186974208,
+      "private_write_bytes": 186727840,
+      "private_syncs": 0,
+      "wal_extent_at_sync": 160,
+      "sync_order": "WMW",
+      "header_hex": "474c4946573030330300000000400000010000000000000002000000000000000500000000000000982c00000000000005000000000000000100000000000000982c0000000000000200000000000000932c00000000000021b635904a317aea048172bba657a0a6b96009e10101000300000000000000000000000000000000",
+      "footer_hex": "474c4946454e44330200000000000000932c0000000000008000c96b04bbd600",
+      "oracle": "all-cells-verified",
+      "command": [
+        "/private/var/tmp/glifistore-cow-next.YoW7c0/cow-commit-final-probe",
+        "cow",
+        "1000000",
+        "30",
+        "/private/var/tmp/glifistore-cow-next.YoW7c0/cow-protocol-adjp29ce/db.gsdb"
+      ],
+      "geometry": {
+        "base": {
+          "generation": 1,
+          "high_water": 5,
+          "root": 5,
+          "identity": "21b635904a317aea048172bba657a0a6",
+          "mode": 1
+        },
+        "target": {
+          "generation": 2,
+          "high_water": 11416,
+          "root": 11416,
+          "identity": "21b635904a317aea048172bba657a0a6",
+          "mode": 1
+        },
+        "fresh_frames": 11411,
+        "empty_credit_sets": true,
+        "old_births_preserved": true,
+        "root_is_final": true,
+        "alternating_anchors": true,
+        "retired_wal": true
+      }
+    }
+  ]
+}

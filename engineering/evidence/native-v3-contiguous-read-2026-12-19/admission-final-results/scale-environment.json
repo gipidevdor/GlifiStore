@@ -1,0 +1,121 @@
+{
+  "started": "2026-12-19T17:01:17.473612+01:00",
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3\nBuildVersion:\t\t26C62",
+  "cpu": "Apple M4",
+  "filesystem": "apfs",
+  "translation_macros": {
+    "sdk": "270300",
+    "libcxx": "220106",
+    "apple_clang": "21000503",
+    "hardening": "_LIBCPP_HARDENING_MODE_DEFAULT"
+  },
+  "toolchain": "Apple clang version 21.0.0 (clang-2100.5.3.3)\nTarget: arm64-apple-darwin27.3.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "shapes": [
+    [
+      256,
+      3,
+      5,
+      true
+    ],
+    [
+      256,
+      30,
+      3,
+      true
+    ],
+    [
+      512,
+      3,
+      5,
+      true
+    ],
+    [
+      512,
+      30,
+      3,
+      true
+    ],
+    [
+      1000,
+      3,
+      5,
+      true
+    ],
+    [
+      1000,
+      30,
+      3,
+      true
+    ],
+    [
+      10000,
+      3,
+      3,
+      true
+    ],
+    [
+      10000,
+      30,
+      3,
+      true
+    ]
+  ],
+  "arms": {
+    "prior": {
+      "revision": "085408cc8f5500aad824b50e36341d01e8ca40d3",
+      "tree": "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.q4mnyb1e/prior-source",
+      "build": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      },
+      "binary": {
+        "path": "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.q4mnyb1e/prior-release/glifistore_reference_scale",
+        "sha256": "7c085bce95fb4dd44f52ee6e1c34e9ba2828eb7705218088aa27bc7ef17bfbc4",
+        "linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.q4mnyb1e/prior-release/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+      },
+      "archives": {
+        "libglifistore_engine.a": "71288b976b0c8fead43d37127dc36bcdbaa179dea480cd6c088bc9b24ca4e9dd",
+        "libglifistore_storage.a": "2e737f2d8dfcf12b89eb96b933c2490509df65c1b067826e3c197f45734e9584",
+        "libglifistore_grammar.a": "b4de0887fdfed7d6382cb8062d18709a60aef97f515a98bea338da7aa607131b",
+        "libglifistore_foundation.a": "1716a701392b83e31a0daa1a80f9f7cd946f0165bf78f694dc144a53cfd09ae5"
+      },
+      "compile_commands_sha256": "aefd7b3a1cad2faa4aa9220b553666b3b2729c021c76662ce473489ecf9dd867"
+    },
+    "candidate": {
+      "revision": "085408cc8f5500aad824b50e36341d01e8ca40d3",
+      "tree": "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.q4mnyb1e/candidate-source",
+      "build": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      },
+      "binary": {
+        "path": "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.q4mnyb1e/release/glifistore_reference_scale",
+        "sha256": "17b033685c56456857432f55bb419dcaf0d40df04eae8cad2512e7211f1ae9eb",
+        "linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/native-next.q4mnyb1e/release/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+      },
+      "archives": {
+        "libglifistore_engine.a": "b765fbb9c6d8a5879a2e91a55e5e27de7d83e18ea725c236d95c92ea10151979",
+        "libglifistore_storage.a": "905221dc121e3af2d5807737f9461213f4275015bc774c53e5a55f7e14a68371",
+        "libglifistore_grammar.a": "db1a0c388f4f9ef291eccf60fe7b154f72f7246462ed6c3361a700a7b74f2c8b",
+        "libglifistore_foundation.a": "b97a20448e2c15eca8cddbedf92b6c9f8f16e0d7098e5ee5e3487a116ec5ff90"
+      },
+      "compile_commands_sha256": "e90e1240b2b73c5d0f153681f1eff26a182241ded4d293a6470cffee6bdcc4fb"
+    }
+  },
+  "inputs_sha256": {
+    "runner": "6fd7b1d1312608bf364b32c13000bc790cae35659976cb6abb59d3a28faac8e5",
+    "scale_oracle": "73e1f24fa333bf34653e4f4888b1f3238ca9d844125fcb20e74fe98504182f51",
+    "support": "750aa45439ea9f8ea1b60a69a190328881ba7c30f880435b5352586deab7bfa2"
+  },
+  "finished": "2026-12-19T17:01:28.058166+01:00"
+}

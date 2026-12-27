@@ -1,0 +1,14 @@
+Darwin arm64
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+9f53a2d284f6dd60db5d911b4b5f6c9a29647252
+6087a36841189bd363b3d055b4b56821ab09ffee4f328cba4b79c010a460218f  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-critical.aRNrcuwO/prior/build/libglifistore_engine.a
+6869d2adf7b7e305012f5c046495924eb43a4766809e2d71cd65e0ddfcc48c28  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-critical.aRNrcuwO/prior/build/libglifistore_storage.a
+8fa7aec1c0eea92e597dd745d42059cd61fd73bb19d514a2ce6475306c19f669  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-critical.aRNrcuwO/prior/build/libglifistore_grammar.a
+069e261a7e12e39e0c584642fdd9168dfd8815761dac5411575b0520959bf195  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-critical.aRNrcuwO/prior/build/libglifistore_foundation.a
+94e5d28ed7df935c230a166c0fae76d49395912bfad09d562579a30d62431927  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-critical.aRNrcuwO/revised/libglifistore_engine.a
+ea177cf2527675ae9c24bdd4162de7ae2b2e5d900b91ac09645824b30a4b61b9  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-critical.aRNrcuwO/revised/libglifistore_storage.a
+ef51804013db75dd51edfc65dfaf81b6bd944bea623aaa2fc787a2adba282f78  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-critical.aRNrcuwO/revised/libglifistore_grammar.a
+950dd5c9cf536878cc55d0f2f990465ab777f5156ed88d70dc812ceae5e8a4d0  /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-critical.aRNrcuwO/revised/libglifistore_foundation.a

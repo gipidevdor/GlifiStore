@@ -1,0 +1,36 @@
+Test project /tmp/glifistore-native-opt.9DlyctMh/build
+      Start 63: native_format
+ 1/11 Test #63: native_format ....................   Passed    1.83 sec
+      Start 52: concurrent_writer
+      Start 12: engine
+ 2/11 Test #52: concurrent_writer ................   Passed    2.89 sec
+      Start 47: parallel_snapshot_pages
+ 3/11 Test #47: parallel_snapshot_pages ..........   Passed    4.84 sec
+      Start 30: paged_storage
+ 4/11 Test #30: paged_storage ....................   Passed    2.04 sec
+      Start 16: parallel
+ 5/11 Test #16: parallel .........................   Passed    3.20 sec
+      Start 13: catalog
+ 6/11 Test #13: catalog ..........................   Passed    1.83 sec
+      Start 15: publication
+ 7/11 Test #15: publication ......................   Passed    0.46 sec
+      Start 14: concurrency
+ 8/11 Test #14: concurrency ......................   Passed    0.41 sec
+      Start  1: darwin_scheduling
+ 9/11 Test #12: engine ...........................   Passed   17.97 sec
+      Start 21: paged_epoch
+10/11 Test  #1: darwin_scheduling ................   Passed    2.38 sec
+11/11 Test #21: paged_epoch ......................   Passed    0.22 sec
+
+100% tests passed out of 11
+
+Label Time Summary:
+concurrency    =  36.24 sec*proc (10 tests)
+fault          =   4.84 sec*proc (1 test)
+integration    =   2.89 sec*proc (1 test)
+quick          =  33.22 sec*proc (10 tests)
+storage        =   7.10 sec*proc (3 tests)
+tooling        =   4.21 sec*proc (2 tests)
+unit           =   1.83 sec*proc (1 test)
+
+Total Test time (real) =  20.02 sec

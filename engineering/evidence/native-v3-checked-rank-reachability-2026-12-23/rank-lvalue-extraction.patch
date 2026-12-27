@@ -1,0 +1,20 @@
+--- a/src/catalog/paged_catalog_writer.cpp
++++ b/src/catalog/paged_catalog_writer.cpp
+@@ -253,7 +253,7 @@
+         ranked_directories_.push_back({table, directory, complete});
+     }
+ 
+-    [[nodiscard]] std::vector<PagedDirectoryRankCandidate> release_ranked_directories() && noexcept {
++    [[nodiscard]] std::vector<PagedDirectoryRankCandidate> release_ranked_directories() & noexcept {
+         return std::move(ranked_directories_);
+     }
+ 
+@@ -4013,7 +4013,7 @@
+     if (!target) {
+         return std::unexpected(std::move(target.error()));
+     }
+-    auto ranked_directories = std::move(writer).release_ranked_directories();
++    auto ranked_directories = writer.release_ranked_directories();
+     return PagedCatalogCommitPlan(file, *base, *target, std::move(writer).release_images(), constructions,
+                                   std::move(ranked_directories));
+ } catch (const std::bad_alloc&) {

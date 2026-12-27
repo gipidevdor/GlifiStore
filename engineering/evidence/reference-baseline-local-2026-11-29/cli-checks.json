@@ -1,0 +1,129 @@
+[
+  {
+    "arguments": [
+      "--rows",
+      "0"
+    ],
+    "status": 2,
+    "stderr": "rows must be between 1 and 100000"
+  },
+  {
+    "arguments": [
+      "--rows",
+      "100001"
+    ],
+    "status": 2,
+    "stderr": "rows must be between 1 and 100000"
+  },
+  {
+    "arguments": [
+      "--rows",
+      "-1"
+    ],
+    "status": 2,
+    "stderr": "expected an unsigned decimal integer"
+  },
+  {
+    "arguments": [
+      "--rows",
+      "184467440737095516160"
+    ],
+    "status": 2,
+    "stderr": "expected an unsigned decimal integer"
+  },
+  {
+    "arguments": [
+      "--samples",
+      "0"
+    ],
+    "status": 2,
+    "stderr": "samples must be odd and between 1 and 9"
+  },
+  {
+    "arguments": [
+      "--samples",
+      "2"
+    ],
+    "status": 2,
+    "stderr": "samples must be odd and between 1 and 9"
+  },
+  {
+    "arguments": [
+      "--samples",
+      "11"
+    ],
+    "status": 2,
+    "stderr": "samples must be odd and between 1 and 9"
+  },
+  {
+    "arguments": [
+      "--rows",
+      "1",
+      "--rows",
+      "2"
+    ],
+    "status": 2,
+    "stderr": "duplicate benchmark option"
+  },
+  {
+    "arguments": [
+      "--mode",
+      "invalid"
+    ],
+    "status": 2,
+    "stderr": "mode must be memory or file"
+  },
+  {
+    "arguments": [
+      "--mode",
+      "file"
+    ],
+    "status": 2,
+    "stderr": "file mode requires --directory; memory mode does not accept it"
+  },
+  {
+    "arguments": [
+      "--bogus",
+      "1"
+    ],
+    "status": 2,
+    "stderr": "unknown benchmark option"
+  },
+  {
+    "arguments": [
+      "--rows"
+    ],
+    "status": 2,
+    "stderr": "missing benchmark option value"
+  },
+  {
+    "arguments": [
+      "--mode",
+      "memory",
+      "--directory",
+      "/Users/gpicchiarelli/Library/Caches/glifistore-sqlite-v7ms8lwh/cli-scratch"
+    ],
+    "status": 2,
+    "stderr": "file mode requires --directory; memory mode does not accept it"
+  },
+  {
+    "rows": 1,
+    "status": 0,
+    "oracle": "checked by both backends"
+  },
+  {
+    "rows": 997,
+    "status": 0,
+    "oracle": "checked by both backends"
+  },
+  {
+    "rows": 998,
+    "status": 0,
+    "oracle": "checked by both backends"
+  },
+  {
+    "file_rows": 17,
+    "status": 0,
+    "sentinel_and_cleanup": "passed"
+  }
+]

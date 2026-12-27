@@ -1,0 +1,57 @@
+{
+  "revision_before": "1b75825e7243ea8493a4c88719c7b9432eba7581",
+  "binaries": {
+    "before": {
+      "path": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-optimize.6g4noqy9/prior/build/glifistore_reference_scale",
+      "sha256": "ffcba9a9ba0900fe1f7b562e65c639adbaf1e4778dc8dcf8b121a56c20f4e7e3",
+      "linkage": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-optimize.6g4noqy9/prior/build/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    "after": {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_scale",
+      "sha256": "6903d50fe650ae1a9b51ecdae5ef5ccb2a1c667ec2895aa8df5a9ceaa9170192",
+      "linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    "reference": {
+      "path": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-optimize.6g4noqy9/prior/build/glifistore_reference_scale",
+      "sha256": "ffcba9a9ba0900fe1f7b562e65c639adbaf1e4778dc8dcf8b121a56c20f4e7e3",
+      "linkage": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-optimize.6g4noqy9/prior/build/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    }
+  },
+  "point_binaries": {
+    "before": {
+      "path": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-optimize.6g4noqy9/prior/build/glifistore_sqlite_comparison",
+      "sha256": "38414694d613c03bd5e3f2a6d789cb6900262af2d3d1a60ec307db15b9a8d9cb",
+      "linkage": "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-optimize.6g4noqy9/prior/build/glifistore_sqlite_comparison:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    "after": {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_sqlite_comparison",
+      "sha256": "7c4f63f6ff55f7ac704d9f6a4e919b5f97d650c883bd363d060cd234fb2c1c50",
+      "linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_sqlite_comparison:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    }
+  },
+  "release": {
+    "before": {
+      "CMAKE_BUILD_TYPE": "Release",
+      "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+      "CMAKE_CXX_FLAGS": "",
+      "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+      "CMAKE_OSX_ARCHITECTURES": "",
+      "CMAKE_OSX_SYSROOT": "",
+      "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+    },
+    "after": {
+      "CMAKE_BUILD_TYPE": "Release",
+      "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+      "CMAKE_CXX_FLAGS": "",
+      "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+      "CMAKE_OSX_ARCHITECTURES": "",
+      "CMAKE_OSX_SYSROOT": "",
+      "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+    }
+  },
+  "trials": 39,
+  "hardware": "Apple M4",
+  "os": "ProductName:\t\tmacOS\nProductVersion:\t\t27.2.1\nBuildVersion:\t\t26B131",
+  "scratch_allocated_bytes_cumulative": 8092975104,
+  "oracle_sha256": "73e1f24fa333bf34653e4f4888b1f3238ca9d844125fcb20e74fe98504182f51"
+}

@@ -1,0 +1,25 @@
+Test project /private/var/tmp/glifistore-predicate.7oVtYm/candidate-build
+    Start 128: native_format
+1/4 Test #128: native_format ....................   Passed    4.16 sec
+    Start  43: paged_primary_index
+2/4 Test  #43: paged_primary_index ..............   Passed    0.20 sec
+    Start  46: paged_catalog_reader
+3/4 Test  #46: paged_catalog_reader .............   Passed    1.85 sec
+    Start  48: paged_catalog_writer
+4/4 Test  #48: paged_catalog_writer .............***Failed    2.50 sec
+ORDER BY key is not a projected column name or alias: b
+
+
+75% tests passed, 1 tests failed out of 4
+
+Label Time Summary:
+concurrency    =   4.55 sec*proc (3 tests)
+quick          =   8.71 sec*proc (4 tests)
+storage        =   4.55 sec*proc (3 tests)
+tooling        =   4.16 sec*proc (1 test)
+
+Total Test time (real) =   8.72 sec
+
+The following tests FAILED:
+	 48 - paged_catalog_writer (Failed)                     concurrency quick storage
+Errors while running CTest

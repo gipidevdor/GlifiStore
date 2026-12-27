@@ -1,0 +1,14 @@
+sql_frontend
+INFO: Seed: 475344
+INFO: Loaded 1 modules   (25282 inline 8-bit counters): 25282 [0x100dc3eb0, 0x100dca172), 
+Done 10000 runs in 2 second(s)
+
+catalog_decoder
+INFO: Seed: 475344
+INFO: Loaded 1 modules   (293443 inline 8-bit counters): 293443 [0x103e6ed00, 0x103eb6743), 
+Done 10000 runs in 5 second(s)
+
+snapshot_file
+INFO: Seed: 475344
+INFO: Loaded 1 modules   (17565 inline 8-bit counters): 17565 [0x104f74df0, 0x104f7928d), 
+Done 3886 runs in 21 second(s)

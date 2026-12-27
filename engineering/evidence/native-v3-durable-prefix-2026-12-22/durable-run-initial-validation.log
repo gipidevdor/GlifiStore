@@ -1,0 +1,41 @@
+128 rows, pair 1, prior
+128 rows, pair 1, ordinary
+128 rows, pair 1, retained
+128 rows, pair 1, reference
+128 rows, pair 2, ordinary
+128 rows, pair 2, retained
+128 rows, pair 2, reference
+128 rows, pair 2, prior
+128 rows, pair 3, retained
+128 rows, pair 3, reference
+128 rows, pair 3, prior
+128 rows, pair 3, ordinary
+128 rows, pair 4, reference
+128 rows, pair 4, prior
+128 rows, pair 4, ordinary
+128 rows, pair 4, retained
+128 rows, pair 5, prior
+128 rows, pair 5, ordinary
+128 rows, pair 5, retained
+128 rows, pair 5, reference
+10000 rows, pair 1, prior
+10000 rows, pair 1, ordinary
+10000 rows, pair 1, retained
+10000 rows, pair 1, reference
+10000 rows, pair 2, ordinary
+10000 rows, pair 2, retained
+10000 rows, pair 2, reference
+Traceback (most recent call last):
+  File "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-durable-prefix-2026-12-22/durable_campaign.py", line 386, in <module>
+    main()
+  File "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-durable-prefix-2026-12-22/durable_campaign.py", line 380, in main
+    run(args)
+  File "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-durable-prefix-2026-12-22/durable_campaign.py", line 318, in run
+    record = validate(json.loads(result.stdout), arm, rows, operations)
+  File "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-durable-prefix-2026-12-22/durable_campaign.py", line 49, in validate
+    require(type(record[field]) is int and record[field] > 0, "missing measured boundary")
+  File "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-durable-prefix-2026-12-22/durable_campaign.py", line 30, in require
+    raise ValueError(detail)
+ValueError: missing measured boundary
+
+Discarded 27 partial observations before clean retry. The no-op empty-WAL checkpoint can legitimately measure 0 ns at clock granularity. No source binary, measured boundary, fixture or workload was changed.

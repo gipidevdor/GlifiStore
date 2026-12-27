@@ -1,0 +1,1 @@
+["/opt/homebrew/opt/llvm/bin/clang-tidy", "--quiet", "--config-file=/Users/gpicchiarelli/Documents/GlifiStore/.clang-tidy", "-p", "/private/var/tmp/glifistore-next.wne1hy2y/adaptive-group-analysis", "/private/var/tmp/glifistore-next.wne1hy2y/adaptive-group-probe.cpp"]

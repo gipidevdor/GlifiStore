@@ -1,0 +1,7 @@
+[0/2] Re-checking globbed directories...
+[1/7] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[2/7] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+[3/7] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[4/7] Linking CXX static library libglifistore_engine.a
+[5/7] Building CXX object CMakeFiles/glifistore_select_rss_benchmark.dir/benchmarks/select_rss.cpp.o
+[6/7] Linking CXX executable glifistore_select_rss_benchmark

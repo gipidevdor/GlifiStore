@@ -1,0 +1,26 @@
+Test project /tmp/glifistore-point-refine.lfMBRD2k/build
+    Start 66: native_format
+1/7 Test #66: native_format ....................   Passed    1.79 sec
+    Start  4: sql
+    Start 12: engine
+    Start 13: catalog
+2/7 Test  #4: sql ..............................   Passed    0.17 sec
+    Start 62: sqlite_comparison_smoke
+3/7 Test #13: catalog ..........................   Passed    0.17 sec
+    Start 63: sqlite_point_update_memory
+4/7 Test #62: sqlite_comparison_smoke ..........   Passed    0.15 sec
+    Start 64: sqlite_point_update_file
+5/7 Test #63: sqlite_point_update_memory .......   Passed    0.15 sec
+6/7 Test #64: sqlite_point_update_file .........   Passed    0.20 sec
+7/7 Test #12: engine ...........................   Passed    0.97 sec
+
+100% tests passed out of 7
+
+Label Time Summary:
+comparison     =   0.50 sec*proc (3 tests)
+concurrency    =   1.14 sec*proc (2 tests)
+quick          =   3.09 sec*proc (4 tests)
+tooling        =   2.28 sec*proc (4 tests)
+unit           =   0.34 sec*proc (2 tests)
+
+Total Test time (real) =   2.76 sec

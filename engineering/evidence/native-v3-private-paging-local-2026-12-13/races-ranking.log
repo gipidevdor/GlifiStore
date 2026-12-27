@@ -1,0 +1,15 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+    Start 85: native_format
+1/2 Test #85: native_format ....................   Passed    3.00 sec
+    Start 17: paged_ranking_coordinates
+2/2 Test #17: paged_ranking_coordinates ........   Passed   13.57 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+concurrency    =  13.57 sec*proc (1 test)
+quick          =  16.57 sec*proc (2 tests)
+storage        =  13.57 sec*proc (1 test)
+tooling        =   3.00 sec*proc (1 test)
+
+Total Test time (real) =  16.58 sec

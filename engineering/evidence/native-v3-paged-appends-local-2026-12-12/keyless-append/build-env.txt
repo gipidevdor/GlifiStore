@@ -1,0 +1,36 @@
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+arm64
+hw.model: Mac16,3
+hw.logicalcpu: 10
+hw.memsize: 17179869184
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+cmake version 4.5.1
+
+CMake suite maintained and supported by Kitware (kitware.com/cmake).
+1.13.2
+clang-format version 21.1.8
+-- Checked 198 native source files with clang-format 21.1.8 (check)
+-- Documentation policy passed: 447 source files checked
+18:BUILD_TESTING:BOOL=OFF
+28:CMAKE_BUILD_TYPE:STRING=Release
+31:CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/c++
+34:CMAKE_CXX_FLAGS:STRING=
+43:CMAKE_CXX_FLAGS_RELEASE:STRING=-O3 -DNDEBUG
+273:GLIFISTORE_BENCHMARKS:BOOL=OFF
+285:GLIFISTORE_SANITIZERS:BOOL=OFF
+297:GLIFISTORE_THREAD_SANITIZER:BOOL=OFF
+369:CMAKE_GENERATOR:INTERNAL=Ninja
+28:CMAKE_BUILD_TYPE:STRING=Release
+34:CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/c++
+37:CMAKE_CXX_FLAGS:STRING=
+305:GLIFISTORE_SANITIZERS:BOOL=FALSE
+317:GLIFISTORE_THREAD_SANITIZER:BOOL=FALSE
+420:CMAKE_GENERATOR:INTERNAL=Unix Makefiles
+C++23 scoped policy passed: 198 owned source files
+prior revision 63c8411f8d7a45d85b4f17d1d92c4c211926e0df
+candidate base 63c8411f8d7a45d85b4f17d1d92c4c211926e0df

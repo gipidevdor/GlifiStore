@@ -1,0 +1,8 @@
+128 x 3, ordinary: 11242 WAL bytes, 131072 main bytes, WMW
+128 x 3, cow: 160 WAL bytes, 131072 main bytes, WMW
+100000 x 30, ordinary: 17048072 WAL bytes, 17039360 main bytes, WMW
+100000 x 30, cow: 160 WAL bytes, 17039360 main bytes, WMW
+1000000 x 30, ordinary: 187231848 WAL bytes, 186974208 main bytes, WMW
+1000000 x 30, cow: 160 WAL bytes, 186974208 main bytes, WMW
+6 actual requested-write and synchronization profiles independently validated
+6 actual requested-write and synchronization profiles independently validated

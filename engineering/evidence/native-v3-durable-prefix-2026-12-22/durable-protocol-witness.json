@@ -1,0 +1,184 @@
+{
+  "schema": 1,
+  "architecture": "arm64",
+  "identities": {
+    "probe": {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-durable-prefix-2026-12-22/durable_probe.cpp",
+      "sha256": "9c1e707860922792f36f32ee2310cd2eab0be00d17cf06eef864755e32f6069d"
+    },
+    "validator": {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-v3-durable-prefix-2026-12-22/durable_protocol_witness.py",
+      "sha256": "668d8ae0c2f6eeb5a8abe0d9453889d656deae85610b8fc680512df47361c1b3"
+    },
+    "binary": {
+      "path": "/private/var/tmp/glifistore-durable-refinement.TDf5kf/fault-durable-final-probe",
+      "sha256": "dde81fd39653d4426a4597693e73862933d4526f04241214f5bf68c0f83ee083"
+    },
+    "fault_engine": {
+      "path": "/private/var/tmp/glifistore-durable-refinement.TDf5kf/candidate-build/libglifistore_fault_engine.a",
+      "sha256": "ca41069096dad14082ea3e88f9afd9d544b76299b44d157bc28684ac9046e32a"
+    },
+    "grammar": {
+      "path": "/private/var/tmp/glifistore-durable-refinement.TDf5kf/candidate-build/libglifistore_grammar.a",
+      "sha256": "6adef089a324edb33ac755a64ef48c0a01212fbb59a6c7df57d1a737deea430f"
+    },
+    "foundation": {
+      "path": "/private/var/tmp/glifistore-durable-refinement.TDf5kf/candidate-build/libglifistore_foundation.a",
+      "sha256": "da52f3a5559742bb0e2b2fc2a38e65d729a5e6d2eab9e98b55ecbf18be894c27"
+    }
+  },
+  "records": [
+    {
+      "profile": [
+        "bulk-intent",
+        128,
+        3,
+        "fallback"
+      ],
+      "command": [
+        "/private/var/tmp/glifistore-durable-refinement.TDf5kf/fault-durable-final-probe",
+        "bulk-intent",
+        "128",
+        "3",
+        "/private/var/tmp/glifistore-durable-refinement.TDf5kf/bulk-protocol-witness-uqgsaf3v/db"
+      ],
+      "oracle": "all-cells-verified",
+      "main_bytes": 229376,
+      "wal_before_checkpoint_bytes": 0,
+      "geometry": {
+        "base_high_water": 5,
+        "target_high_water": 12,
+        "fresh_frames": 7,
+        "fresh_payload_bytes": 10466,
+        "root_is_final": true,
+        "empty_credit_sets": true,
+        "old_births_preserved": true,
+        "alternating_anchors": true
+      },
+      "protocol_witness": {
+        "wal_write_bytes": 11242,
+        "main_write_bytes": 131072,
+        "private_write_bytes": 0,
+        "wal_syncs": 2,
+        "main_syncs": 1,
+        "private_syncs": 0,
+        "sync_order": "WMW",
+        "sync_order_overflow": false
+      }
+    },
+    {
+      "profile": [
+        "bulk-intent",
+        100000,
+        30,
+        "fallback"
+      ],
+      "command": [
+        "/private/var/tmp/glifistore-durable-refinement.TDf5kf/fault-durable-final-probe",
+        "bulk-intent",
+        "100000",
+        "30",
+        "/private/var/tmp/glifistore-durable-refinement.TDf5kf/bulk-protocol-witness-bllbyx9x/db"
+      ],
+      "oracle": "all-cells-verified",
+      "main_bytes": 17137664,
+      "wal_before_checkpoint_bytes": 0,
+      "geometry": {
+        "base_high_water": 5,
+        "target_high_water": 1044,
+        "fresh_frames": 1039,
+        "fresh_payload_bytes": 16800130,
+        "root_is_final": true,
+        "empty_credit_sets": true,
+        "old_births_preserved": true,
+        "alternating_anchors": true
+      },
+      "protocol_witness": {
+        "wal_write_bytes": 17048072,
+        "main_write_bytes": 17039360,
+        "private_write_bytes": 16785334,
+        "wal_syncs": 2,
+        "main_syncs": 1,
+        "private_syncs": 0,
+        "sync_order": "WMW",
+        "sync_order_overflow": false
+      }
+    },
+    {
+      "profile": [
+        "bulk-ordinary",
+        1000000,
+        30,
+        "ordinary"
+      ],
+      "command": [
+        "/private/var/tmp/glifistore-durable-refinement.TDf5kf/fault-durable-final-probe",
+        "bulk-ordinary",
+        "1000000",
+        "30",
+        "/private/var/tmp/glifistore-durable-refinement.TDf5kf/bulk-protocol-witness-a1w92j0o/db"
+      ],
+      "oracle": "all-cells-verified",
+      "main_bytes": 187072512,
+      "wal_before_checkpoint_bytes": 0,
+      "geometry": {
+        "base_high_water": 5,
+        "target_high_water": 11416,
+        "fresh_frames": 11411,
+        "fresh_payload_bytes": 185468814,
+        "root_is_final": true,
+        "empty_credit_sets": true,
+        "old_births_preserved": true,
+        "alternating_anchors": true
+      },
+      "protocol_witness": {
+        "wal_write_bytes": 187231848,
+        "main_write_bytes": 186974208,
+        "private_write_bytes": 186727840,
+        "wal_syncs": 2,
+        "main_syncs": 1,
+        "private_syncs": 0,
+        "sync_order": "WMW",
+        "sync_order_overflow": false
+      }
+    },
+    {
+      "profile": [
+        "bulk-intent",
+        1000000,
+        30,
+        "intent"
+      ],
+      "command": [
+        "/private/var/tmp/glifistore-durable-refinement.TDf5kf/fault-durable-final-probe",
+        "bulk-intent",
+        "1000000",
+        "30",
+        "/private/var/tmp/glifistore-durable-refinement.TDf5kf/bulk-protocol-witness-9kf0jnif/db"
+      ],
+      "oracle": "all-cells-verified",
+      "main_bytes": 187072512,
+      "wal_before_checkpoint_bytes": 0,
+      "geometry": {
+        "base_high_water": 5,
+        "target_high_water": 11416,
+        "fresh_frames": 11411,
+        "fresh_payload_bytes": 185468814,
+        "root_is_final": true,
+        "empty_credit_sets": true,
+        "old_births_preserved": true,
+        "alternating_anchors": true
+      },
+      "protocol_witness": {
+        "wal_write_bytes": 208,
+        "main_write_bytes": 186974208,
+        "private_write_bytes": 186727840,
+        "wal_syncs": 3,
+        "main_syncs": 2,
+        "private_syncs": 0,
+        "sync_order": "WMWMW",
+        "sync_order_overflow": false
+      }
+    }
+  ]
+}

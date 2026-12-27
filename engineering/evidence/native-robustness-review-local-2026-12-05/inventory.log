@@ -1,0 +1,17 @@
+Inventory contains 2557 files
+asset_or_metadata: 52
+build_tooling_site_grammar: 44
+logic_fixture: 10
+markdown: 205
+native_code: 191
+retained_evidence: 2048
+upstream: 7
+.json parsed: 144
+.jsonl parsed: 6
+.py parsed: 77
+.sh parsed: 14
+.svg parsed: 13
+.xml parsed: 1
+.yml parsed: 9
+Owned executable/grammar source SPDX preambles examined: 224
+Items requiring review: 0

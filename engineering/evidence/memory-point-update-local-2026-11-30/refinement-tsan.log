@@ -1,0 +1,36 @@
+Test project /tmp/glifistore-point-refine.lfMBRD2k/build
+      Start 63: native_format
+ 1/11 Test #63: native_format ....................   Passed    1.82 sec
+      Start 12: engine
+      Start 52: concurrent_writer
+ 2/11 Test #52: concurrent_writer ................   Passed    2.90 sec
+      Start 47: parallel_snapshot_pages
+ 3/11 Test #47: parallel_snapshot_pages ..........   Passed    4.79 sec
+      Start 16: parallel
+ 4/11 Test #16: parallel .........................   Passed    3.64 sec
+      Start 30: paged_storage
+ 5/11 Test #30: paged_storage ....................   Passed    2.05 sec
+      Start  1: darwin_scheduling
+ 6/11 Test  #1: darwin_scheduling ................   Passed    2.38 sec
+      Start 13: catalog
+ 7/11 Test #12: engine ...........................   Passed   16.31 sec
+      Start 15: publication
+ 8/11 Test #15: publication ......................   Passed    0.45 sec
+      Start 14: concurrency
+ 9/11 Test #14: concurrency ......................   Passed    0.39 sec
+      Start 21: paged_epoch
+10/11 Test #21: paged_epoch ......................   Passed    0.19 sec
+11/11 Test #13: catalog ..........................   Passed    1.81 sec
+
+100% tests passed out of 11
+
+Label Time Summary:
+concurrency    =  34.90 sec*proc (10 tests)
+fault          =   4.79 sec*proc (1 test)
+integration    =   2.90 sec*proc (1 test)
+quick          =  31.93 sec*proc (10 tests)
+storage        =   7.03 sec*proc (3 tests)
+tooling        =   4.20 sec*proc (2 tests)
+unit           =   1.81 sec*proc (1 test)
+
+Total Test time (real) =  19.39 sec

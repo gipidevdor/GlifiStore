@@ -1,0 +1,36 @@
+/tmp/glifistore-core-guidelines.kCeUpc3n/evidence/analyzer-rejection.cpp:6:6: error: enum 'Mode' is unscoped, use 'enum class' instead [cppcoreguidelines-use-enum-class,-warnings-as-errors]
+    6 | enum Mode { idle };
+      |      ^
+/tmp/glifistore-core-guidelines.kCeUpc3n/evidence/analyzer-rejection.cpp:9:5: error: single-argument constructors must be marked explicit to avoid unintentional implicit conversions [google-explicit-constructor,-warnings-as-errors]
+    9 |     Implicit(int) {}
+      |     ^
+      |     explicit 
+/tmp/glifistore-core-guidelines.kCeUpc3n/evidence/analyzer-rejection.cpp:12:8: error: destructor of 'Base' is public and non-virtual [cppcoreguidelines-virtual-class-destructor,-warnings-as-errors]
+   12 | struct Base {
+      |        ^
+/tmp/glifistore-core-guidelines.kCeUpc3n/evidence/analyzer-rejection.cpp:12:8: note: make it public and virtual
+   12 | struct Base {
+      |        ^     
+/tmp/glifistore-core-guidelines.kCeUpc3n/evidence/analyzer-rejection.cpp:19:33: error: noexcept specifier on the destructor evaluates to 'false' [cppcoreguidelines-noexcept-destructor,-warnings-as-errors]
+   19 |     ~ThrowingCleanup() noexcept(kNonthrowing) {}
+      |                                 ^
+/tmp/glifistore-core-guidelines.kCeUpc3n/evidence/analyzer-rejection.cpp:23:5: error: object destroyed immediately after creation; did you mean to name the object? [bugprone-unused-raii,-warnings-as-errors]
+   23 |     std::lock_guard{mutex};
+      |     ^              
+      |                     give_me_a_name
+/tmp/glifistore-core-guidelines.kCeUpc3n/evidence/analyzer-rejection.cpp:28:12: error: do not use const_cast to remove const qualifier [cppcoreguidelines-pro-type-const-cast,-warnings-as-errors]
+   28 |     return const_cast<int*>(&value);
+      |            ^
+/tmp/glifistore-core-guidelines.kCeUpc3n/evidence/analyzer-rejection.cpp:31:8: error: destructor of 'Derived' is public and non-virtual [cppcoreguidelines-virtual-class-destructor,-warnings-as-errors]
+   31 | struct Derived : Base {
+      |        ^
+/tmp/glifistore-core-guidelines.kCeUpc3n/evidence/analyzer-rejection.cpp:31:8: note: make it public and virtual
+   31 | struct Derived : Base {
+      |        ^               
+/tmp/glifistore-core-guidelines.kCeUpc3n/evidence/analyzer-rejection.cpp:36:12: error: do not use static_cast to downcast from a base to a derived class; use dynamic_cast instead [cppcoreguidelines-pro-type-static-cast-downcast,-warnings-as-errors]
+   36 |     return static_cast<Derived&>(value);
+      |            ^~~~~~~~~~~
+      |            dynamic_cast
+/tmp/glifistore-core-guidelines.kCeUpc3n/evidence/analyzer-rejection.cpp:45:18: error: do not access members of unions; consider using (boost::)variant instead [cppcoreguidelines-pro-type-union-access,-warnings-as-errors]
+   45 |     return value.floating;
+      |                  ^

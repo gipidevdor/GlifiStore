@@ -1,0 +1,79 @@
+UpdateCTestConfiguration  from :/tmp/glifistore-v3-offline.iq9uq6P5/build/DartConfiguration.tcl
+Parse Config file:/tmp/glifistore-v3-offline.iq9uq6P5/build/DartConfiguration.tcl
+Test project /tmp/glifistore-v3-offline.iq9uq6P5/build
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added setup test native_format required by fixture native_formatting
+Added 1 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 74
+    Start 74: native_format
+
+74: Test command: /opt/homebrew/bin/cmake "-DROOT=/tmp/glifistore-v3-offline.iq9uq6P5/work" "-DMODE=check" "-P" "/tmp/glifistore-v3-offline.iq9uq6P5/work/scripts/format.cmake"
+74: Working Directory: /tmp/glifistore-v3-offline.iq9uq6P5/build
+74: Test timeout computed to be: 120
+74: -- Checked 176 native source files with clang-format 21.1.8 (check)
+1/6 Test #74: native_format ....................   Passed    1.77 sec
+test 52
+    Start 52: offline_import
+
+52: Test command: /tmp/glifistore-v3-offline.iq9uq6P5/build/glifistore_offline_import_tests
+52: Working Directory: /tmp/glifistore-v3-offline.iq9uq6P5/build
+52: Test timeout computed to be: 60
+test 51
+    Start 51: paged_fault
+
+51: Test command: /tmp/glifistore-v3-offline.iq9uq6P5/build/glifistore_paged_fault_tests
+51: Working Directory: /tmp/glifistore-v3-offline.iq9uq6P5/build
+51: Test timeout computed to be: 60
+51: Paged WAL ownership admission preserves a shared empty sidecar
+51: Paged create directory retry passed at both namespace boundaries
+51: Paged exact old or target recovery passed at 15 native failure points
+51: Paged credit consumption recovery passed at 4 native failure points
+51: Paged create, append commit, root-only open, lazy checks, redo and rejection passed
+2/6 Test #51: paged_fault ......................   Passed    1.40 sec
+test 32
+    Start 32: paged_row_update
+
+32: Test command: /tmp/glifistore-v3-offline.iq9uq6P5/build/glifistore_paged_row_update_tests
+32: Working Directory: /tmp/glifistore-v3-offline.iq9uq6P5/build
+32: Test timeout computed to be: 60
+32: paged row update tests passed
+3/6 Test #32: paged_row_update .................   Passed    0.07 sec
+test 35
+    Start 35: paged_catalog_identity
+
+35: Test command: /tmp/glifistore-v3-offline.iq9uq6P5/build/glifistore_paged_catalog_identity_tests
+35: Working Directory: /tmp/glifistore-v3-offline.iq9uq6P5/build
+35: Test timeout computed to be: 60
+4/6 Test #35: paged_catalog_identity ...........   Passed    0.02 sec
+test 22
+    Start 22: paged_wire
+
+22: Test command: /tmp/glifistore-v3-offline.iq9uq6P5/build/glifistore_paged_wire_tests
+22: Working Directory: /tmp/glifistore-v3-offline.iq9uq6P5/build
+22: Test timeout computed to be: 60
+22: paged wire address, page, anchor, RootSet and WAL codec checks passed
+5/6 Test #22: paged_wire .......................   Passed    0.02 sec
+52: Offline legacy source and paged publication tests passed
+6/6 Test #52: offline_import ...................   Passed    3.94 sec
+
+The following tests passed:
+	native_format
+	paged_fault
+	paged_row_update
+	paged_catalog_identity
+	paged_wire
+	offline_import
+
+100% tests passed out of 6
+
+Label Time Summary:
+fault      =   5.34 sec*proc (2 tests)
+quick      =   1.88 sec*proc (4 tests)
+storage    =   5.45 sec*proc (5 tests)
+tooling    =   1.77 sec*proc (1 test)
+
+Total Test time (real) =   5.71 sec

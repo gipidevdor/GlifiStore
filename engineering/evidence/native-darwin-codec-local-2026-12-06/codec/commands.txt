@@ -1,0 +1,18 @@
+Build the same checked native codec and reopen probe with the frozen baseline
+and integrated candidate archives. The source tree used for the headers must
+match the archive interfaces. Build each arm with this retained helper.
+
+    sh SOURCE/engineering/evidence/native-rationalized-rss-local-2026-12-05/probes/build-engine-probe.sh SOURCE ARCHIVES tall_codec_probe.cpp EXECUTABLE
+
+Run the exact pair driver on the two binaries from a fresh scratch directory.
+
+    python3 run_tall_codec.py PRIOR CANDIDATE OUT --pairs 7 --scratch SCRATCH --shape base-tall-short --shape base-tall-min --shape base-tall --shape base-wide --phase codec --phase file
+
+The tall column shapes contain one ordered BIGINT PRIMARY KEY. Each observed
+process verifies all decoded cells on the codec path. Public reopen verifies
+row count and point queries at the first, middle and last keys. The driver
+alternates four arms with one or four participants. The first call and median
+of five warm calls are reported separately. A single-column control
+below the default cell threshold stays on the ordinary route. The existing
+wide shape checks the whole-column schedule. Fixture generation is outside
+each observed process. RSS is Darwin's process high-water mark.

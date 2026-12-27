@@ -1,0 +1,12 @@
+Baseline 86fe0f316a6b3726fe29f76c21ce71899ea038f6.
+Build the same publication-probe.cpp against both versions of the header.
+Use a scratch include overlay for the baseline, before the current include path.
+  git show 86fe0f316a6b3726fe29f76c21ce71899ea038f6:include/glifistore/concurrency/immutable_publication.hpp > OVERLAY/glifistore/concurrency/immutable_publication.hpp
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -I OVERLAY -I include publication-probe.cpp -o SCRATCH/baseline/publication
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -I include publication-probe.cpp -o SCRATCH/candidate/publication
+  python3 run-publication.py SCRATCH
+
+The same process checks no hazards, one paused hazard in the final slot, and all
+128 slots protecting distinct generations. The probe checks retired count,
+ownership retention and release, exact generations and busy on saturation.
+Generation allocation and oracle checks are outside the timed publish loop.

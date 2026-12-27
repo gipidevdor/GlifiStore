@@ -1,0 +1,88 @@
+Evidence id: GFS-EVID-NATIVE-V3-CHECKED-STREAMS-20261219
+Measured published base: 66d028b801992ffdd960a44f2c1494009d8442ba
+Exact local paired baseline: ead0ad65f4474d56cec16434dadbf3f7211893ab
+Baseline production manifest SHA-256: c5a0d1dcc00bef09204bccf883eed0fa25050f1ccf5a4852e391a0d9cac985b7
+
+The local immutable archive ref codex/benchmark-archive-v3-range-sum-reuse-20261218
+preserves the full baseline including the preceding two campaigns and their
+original results. Clone that exact revision into two distinct disposable
+source trees; apply candidate-source.patch.gz to the candidate tree without
+changing its HEAD. Alternatively reconstruct the baseline production source
+from 66d028b using prior-worktree.patch.gz and the two preceding campaign
+records. The retained prior-snapshot-commit.txt describes the full baseline
+commit. Check both measured source manifests before compiling.
+
+Set source, prior_source, candidate_source, prior_release, candidate_release,
+evidence, scratch, scale_results and join_results to absolute paths. The
+scratch parent exists and result directories must be new. Set formatter to the
+pinned native formatter. The upstream technical build identifiers below are
+required by the existing build interface.
+
+For each source and corresponding release_build:
+
+CLANG_FORMAT="$formatter" cmake --preset release -G Ninja -S "$source" -B "$release_build" \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include \
+  -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+CLANG_FORMAT="$formatter" cmake --build "$prior_release" --parallel 3 --target glifistore_reference_scale
+CLANG_FORMAT="$formatter" cmake --build "$candidate_release" --parallel 3 --target all glifistore_reference_scale
+
+Run the paired Release observations sequentially, without competing builds,
+tests or timed processes. The stock scale runner and JOIN control reuse the
+exact prior fixture and oracle. The scale runner tests 5 pairs at 1,000×3,
+3 at 100,000×30 and 3 at 1,000,000×30, with both layouts and the reference.
+
+python3 -B "$evidence/native-scale.py" \
+  --repo "$candidate_source" --prior-source "$prior_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$scale_results"
+python3 -B "$evidence/paired-join.py" \
+  --repo "$candidate_source" --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$join_results" \
+  --probe "$evidence/join-control.cpp" --pairs 5
+
+Run the pinned contract without changing native-performance-invariants.json:
+python3 -B "$candidate_source/engineering/qualify_native_performance.py" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --candidate-revision ead0ad65f4474d56cec16434dadbf3f7211893ab \
+  --output "$scratch/protected"
+
+For each native correctness profile, configure a distinct build from the
+frozen candidate with the same formatter and library paths. Use preset
+sanitizers and target all, tsan and target glifistore_race_checks, analyze
+and target glifistore_static_checks. Pass GLIFISTORE_SQLITE_REFERENCE=ON and
+both library/include settings above. The native analyzer runs the enabled
+target inventory with the recorded tool version, with the C++23 gate.
+
+CLANG_FORMAT="$formatter" ctest --test-dir "$candidate_release" --output-on-failure --timeout 120 --no-tests=error --parallel 2
+CLANG_FORMAT="$formatter" ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  ctest --test-dir "$sanitizers_build" --output-on-failure --timeout 120 --no-tests=error --parallel 2
+CLANG_FORMAT="$formatter" TSAN_OPTIONS=halt_on_error=1 \
+  ctest --test-dir "$tsan_build" --output-on-failure --timeout 120 --no-tests=error --parallel 1 -L concurrency
+
+cmake -DBUILD_DIR="$candidate_release" -DCONFIG=Release -P "$candidate_source/scripts/verify-install.cmake"
+cmake -DBUILD_DIR="$sanitizers_build" -DCONFIG=Debug -P "$candidate_source/scripts/verify-install.cmake"
+(cd "$repo" && CLANG_FORMAT="$formatter" scripts/dev.sh format)
+(cd "$repo" && CLANG_FORMAT="$formatter" scripts/dev.sh format-check)
+(cd "$repo" && cmake -P scripts/check-documentation.cmake)
+(cd "$repo" && cmake -P scripts/check-workflows.cmake)
+(cd "$repo" && cmake -P scripts/build-pages.cmake)
+
+Separate planner control with the same admitted private table source, an
+exact complete reopened row and key oracle, and byte-identical main/WAL:
+python3 -B "$evidence/private-planner-pairs.py" --repo "$candidate_source" \
+  --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$planner_results" --probe "$evidence/private-planner.cpp"
+
+The independently implemented scale and JOIN validator recomputes the
+fixture, output digests and complete summary statistics:
+python3 -B "$evidence/validate-native-results.py" --scale "$scale_results" --join "$join_results"
+
+Separate rollback diagnostic on the same stock fixture and native arms:
+python3 -B "$evidence/paired-rollback.py" --repo "$candidate_source" \
+  --prior-source "$prior_source" --candidate-source "$candidate_source" \
+  --prior-build "$prior_release" --candidate-build "$candidate_release" \
+  --scratch "$scratch" --output "$rollback_results" --probe "$evidence/rollback-control.cpp" --pairs 5

@@ -1,0 +1,90 @@
+--- a/src/storage/snapshot_file.cpp
++++ b/src/storage/snapshot_file.cpp
+@@ -212,17 +211,0 @@
+-
+-[[nodiscard]] Result<void> check_main_padding(const NativeFile& main, std::uint64_t length,
+-                                              const char* diagnostic) {
+-    const auto used = static_cast<std::size_t>(length % kPageBytes);
+-    if (used == 0) {
+-        return {};
+-    }
+-    PageImage storage;
+-    const auto padding = std::span{storage}.first(storage.size() - used);
+-    if (auto read = main.read(kDataOffset + length, padding); !read) {
+-        return read;
+-    }
+-    if (!padding_is_zero(padding)) {
+-        return std::unexpected(error(ErrorCode::corruption, diagnostic));
+-    }
+-    return {};
+-}
+@@ -339,3 +322,10 @@
+-        if (auto padding = check_main_padding(main, header.length, "checkpoint page padding is nonzero");
+-            !padding) {
+-            return padding;
++        if (header.length % kPageBytes != 0) {
++            std::array<std::byte, kPageBytes> last{};
++            if (auto read = main.read(kDataOffset + (page_count(header.length) - 1) * kPageBytes, last);
++                !read) {
++                return read;
++            }
++            if (!padding_is_zero(
++                    std::span{last}.subspan(static_cast<std::size_t>(header.length % kPageBytes)))) {
++                return std::unexpected(error(ErrorCode::corruption, "checkpoint page padding is nonzero"));
++            }
+@@ -410,4 +399,0 @@
+-            if (!same_snapshot(header, transaction.base)) {
+-                return std::unexpected(
+-                    error(ErrorCode::corruption, "incomplete WAL disagrees with base root"));
+-            }
+@@ -438,0 +425 @@
++        std::array<bool, kMaxPages> framed{};
+@@ -458,0 +446 @@
++            framed[static_cast<std::size_t>(page)] = true;
+@@ -471,3 +459,6 @@
+-        const auto base_pages = page_count(transaction.base.length);
+-        const auto load_gap = [&](std::uint64_t first, std::uint64_t last) -> Result<void> {
+-            if (last > base_pages || *main_bytes < kDataOffset + last * kPageBytes) {
++        for (std::uint64_t page = 0; page != target_pages; ++page) {
++            if (framed[static_cast<std::size_t>(page)]) {
++                continue;
++            }
++            if (page >= page_count(transaction.base.length) ||
++                *main_bytes < kDataOffset + (page + 1) * kPageBytes) {
+@@ -476,6 +467,2 @@
+-            // Ordered framed ordinals delimit immutable, disjoint gaps in the target.
+-            const auto offset = static_cast<std::size_t>(first * kPageBytes);
+-            const auto end = static_cast<std::size_t>(std::min(last * kPageBytes, transaction.target.length));
+-            if (auto read = main.read(kDataOffset + offset,
+-                                      std::span{candidate.payload}.subspan(offset, end - offset));
+-                !read) {
++            std::array<std::byte, kPageBytes> image{};
++            if (auto read = main.read(kDataOffset + page * kPageBytes, image); !read) {
+@@ -484,14 +471,5 @@
+-            return {};
+-        };
+-        std::uint64_t first = 0;
+-        for (const auto page : pages) {
+-            if (first != page) {
+-                if (auto loaded = load_gap(first, page); !loaded) {
+-                    return loaded;
+-                }
+-            }
+-            first = page + 1;
+-        }
+-        if (first != target_pages) {
+-            if (auto loaded = load_gap(first, target_pages); !loaded) {
+-                return loaded;
++            const auto offset = static_cast<std::size_t>(page * kPageBytes);
++            const auto length = std::min(image.size(), candidate.payload.size() - offset);
++            if (!padding_is_zero(std::span{image}.subspan(length))) {
++                return std::unexpected(
++                    error(ErrorCode::corruption, "unframed target page padding is nonzero"));
+@@ -499,5 +477,2 @@
+-            if (auto padding = check_main_padding(main, transaction.target.length,
+-                                                  "unframed target page padding is nonzero");
+-                !padding) {
+-                return padding;
+-            }
++            std::copy_n(image.begin(), length,
++                        candidate.payload.begin() + static_cast<std::ptrdiff_t>(offset));

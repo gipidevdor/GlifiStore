@@ -1,0 +1,86 @@
+2026-12-23 02:22:09 +0100 load={ 2.47 5.18 5.00 }
+2026-12-23 02:22:24 +0100 load={ 2.36 5.02 4.95 }
+46875   0.0   7104 /private/var/tmp/glifistore-deferred.WPEkmf/candidate-multi-table-probe
+2026-12-23 02:22:39 +0100 load={ 2.29 4.88 4.90 }
+2026-12-23 02:22:54 +0100 load={ 2.23 4.73 4.85 }
+46937   0.0   5712 /private/var/tmp/glifistore-deferred.WPEkmf/prior-multi-table-probe
+2026-12-23 02:23:09 +0100 load={ 2.17 4.60 4.80 }
+47001  26.9  14688 /private/var/tmp/glifistore-deferred.WPEkmf/prior-multi-table-probe
+2026-12-23 02:23:24 +0100 load={ 2.29 4.50 4.76 }
+47030  20.3  16352 /private/var/tmp/glifistore-deferred.WPEkmf/prior-multi-table-probe
+2026-12-23 02:23:39 +0100 load={ 1.99 4.33 4.69 }
+47062  38.4  14640 /private/var/tmp/glifistore-deferred.WPEkmf/candidate-multi-table-probe
+2026-12-23 02:23:54 +0100 load={ 1.86 4.19 4.63 }
+47078   0.0   6992 /private/var/tmp/glifistore-deferred.WPEkmf/prior-multi-table-probe
+2026-12-23 02:24:09 +0100 load={ 1.60 4.01 4.56 }
+47104  24.6  15728 /private/var/tmp/glifistore-deferred.WPEkmf/prior-multi-table-probe
+2026-12-23 02:24:24 +0100 load={ 1.61 3.90 4.51 }
+47134  23.8  15696 /private/var/tmp/glifistore-deferred.WPEkmf/prior-multi-table-probe
+2026-12-23 02:24:39 +0100 load={ 1.46 3.75 4.45 }
+2026-12-23 02:24:55 +0100 load={ 1.50 3.65 4.40 }
+47187  33.4   8224 /private/var/tmp/glifistore-deferred.WPEkmf/mixed-probe/prior-probe
+2026-12-23 02:25:10 +0100 load={ 1.53 3.55 4.35 }
+47195 100.0  13712 /private/var/tmp/glifistore-deferred.WPEkmf/mixed-probe/candidate-probe
+2026-12-23 02:25:25 +0100 load={ 1.64 3.48 4.31 }
+47208  97.0  14992 /private/var/tmp/glifistore-deferred.WPEkmf/mixed-probe/prior-probe
+2026-12-23 02:25:40 +0100 load={ 1.63 3.39 4.26 }
+2026-12-23 02:25:55 +0100 load={ 1.56 3.28 4.21 }
+2026-12-23 02:26:10 +0100 load={ 1.67 3.22 4.17 }
+2026-12-23 02:26:25 +0100 load={ 1.52 3.11 4.12 }
+2026-12-23 02:26:40 +0100 load={ 1.71 3.07 4.08 }
+47320   0.0   6256 /opt/homebrew/bin/ninja
+47424   0.0  16912 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++
+47426   0.0  16880 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++
+47440   0.0  16960 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++
+2026-12-23 02:26:55 +0100 load={ 2.22 3.12 4.08 }
+47320   0.3   6448 /opt/homebrew/bin/ninja
+47459   0.0  16848 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++
+47496   0.3  16912 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++
+47498   3.0  16912 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++
+2026-12-23 02:27:10 +0100 load={ 2.09 3.05 4.04 }
+47320   0.0   6448 /opt/homebrew/bin/ninja
+47459   0.0  16816 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++
+2026-12-23 02:27:25 +0100 load={ 1.93 2.96 3.99 }
+2026-12-23 02:27:40 +0100 load={ 1.78 2.88 3.94 }
+47706   8.1  11968 /private/var/tmp/glifistore-deferred.WPEkmf/candidate-build/glifistore_reference_concurrency
+2026-12-23 02:27:55 +0100 load={ 2.04 2.89 3.93 }
+47781   8.0   9008 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_concurrency
+2026-12-23 02:28:10 +0100 load={ 2.18 2.87 3.90 }
+47958   0.0   9248 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_scale
+2026-12-23 02:28:26 +0100 load={ 2.06 2.81 3.86 }
+48007  98.2  14672 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_scale
+2026-12-23 02:28:41 +0100 load={ 1.90 2.74 3.82 }
+48036  97.0   8368 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_scale
+2026-12-23 02:28:56 +0100 load={ 1.92 2.70 3.79 }
+48045  98.2   8288 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_scale
+2026-12-23 02:29:11 +0100 load={ 1.93 2.67 3.75 }
+48050 100.0   9680 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_scale
+2026-12-23 02:29:26 +0100 load={ 2.17 2.68 3.74 }
+48065  17.5  10048 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_workloads
+2026-12-23 02:29:41 +0100 load={ 2.21 2.67 3.72 }
+48100  21.4  10304 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_workloads
+2026-12-23 02:29:56 +0100 load={ 2.10 2.62 3.68 }
+48105   5.5   7216 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_workloads
+2026-12-23 02:30:11 +0100 load={ 2.08 2.58 3.65 }
+48110  22.4  10320 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_workloads
+2026-12-23 02:30:26 +0100 load={ 1.84 2.51 3.60 }
+48115   6.9   7104 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_workloads
+2026-12-23 02:30:41 +0100 load={ 1.95 2.50 3.58 }
+48128  19.1  10288 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_workloads
+2026-12-23 02:30:56 +0100 load={ 1.74 2.42 3.53 }
+48143   5.4   7200 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_workloads
+2026-12-23 02:31:11 +0100 load={ 1.88 2.42 3.51 }
+48147  21.7   9952 /private/var/tmp/glifistore-deferred.WPEkmf/candidate-build/glifistore_reference_workloads
+2026-12-23 02:31:26 +0100 load={ 1.77 2.37 3.47 }
+48157  11.6  10912 /private/var/tmp/glifistore-deferred.WPEkmf/candidate-build/glifistore_reference_workloads
+2026-12-23 02:31:41 +0100 load={ 1.67 2.31 3.43 }
+48179  14.5  14368 /private/var/tmp/glifistore-deferred.WPEkmf/candidate-build/glifistore_reference_workloads
+2026-12-23 02:31:57 +0100 load={ 1.60 2.27 3.40 }
+48308  17.1   9808 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_workloads
+2026-12-23 02:32:12 +0100 load={ 1.71 2.25 3.37 }
+48336   5.5   7728 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_workloads
+2026-12-23 02:32:27 +0100 load={ 1.84 2.26 3.35 }
+48372  73.5  20288 /private/var/tmp/glifistore-deferred.WPEkmf/prior-build/glifistore_reference_large
+2026-12-23 02:32:42 +0100 load={ 1.88 2.24 3.33 }
+48386  44.9  20128 /private/var/tmp/glifistore-deferred.WPEkmf/candidate-build/glifistore_reference_large
+2026-12-23 02:32:57 +0100 load={ 1.91 2.23 3.30 }

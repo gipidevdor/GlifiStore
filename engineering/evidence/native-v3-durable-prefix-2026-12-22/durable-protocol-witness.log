@@ -1,0 +1,5 @@
+128 x 3, fallback, {'wal_write_bytes': 11242, 'main_write_bytes': 131072, 'private_write_bytes': 0, 'wal_syncs': 2, 'main_syncs': 1, 'private_syncs': 0, 'sync_order': 'WMW', 'sync_order_overflow': False}
+100000 x 30, fallback, {'wal_write_bytes': 17048072, 'main_write_bytes': 17039360, 'private_write_bytes': 16785334, 'wal_syncs': 2, 'main_syncs': 1, 'private_syncs': 0, 'sync_order': 'WMW', 'sync_order_overflow': False}
+1000000 x 30, ordinary, {'wal_write_bytes': 187231848, 'main_write_bytes': 186974208, 'private_write_bytes': 186727840, 'wal_syncs': 2, 'main_syncs': 1, 'private_syncs': 0, 'sync_order': 'WMW', 'sync_order_overflow': False}
+1000000 x 30, intent, {'wal_write_bytes': 208, 'main_write_bytes': 186974208, 'private_write_bytes': 186727840, 'wal_syncs': 3, 'main_syncs': 2, 'private_syncs': 0, 'sync_order': 'WMWMW', 'sync_order_overflow': False}
+4 actual bulk dispatch and ordered full-sync witnesses validated

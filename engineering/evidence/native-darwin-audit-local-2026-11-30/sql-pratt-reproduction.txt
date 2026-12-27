@@ -1,0 +1,33 @@
+Apple M4 arm64, macOS 27.2.1 (26B131), Apple Clang 21.0.0, SDK 27.2.
+Run from the root of the candidate repository. Set pratt_evidence to the absolute
+path of the directory containing sql-pratt-malformed-probe.cpp.
+
+pratt_scratch=$(mktemp -d /private/tmp/glifistore-pratt-repro.XXXXXXXX)
+cmake -S . -B "$pratt_scratch/release" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake --build "$pratt_scratch/release" --target glifistore_grammar
+flags=(-std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Wconversion \
+       -Wshadow -Wold-style-cast -Werror=unused-result -Iinclude -Isrc -I"$pratt_scratch/release/generated")
+git show 6a4de7fd1b1cd8e6fb3f57aad0b1517dfb8766ca:src/parser/parser.cpp > "$pratt_scratch/reference.cpp"
+c++ "${flags[@]}" -c src/lexer/lexer.cpp -o "$pratt_scratch/lexer.o"
+c++ "${flags[@]}" -c src/platform/sql_quote_scan.cpp -o "$pratt_scratch/quote.o"
+c++ "${flags[@]}" -c src/platform/sql_space_scan.cpp -o "$pratt_scratch/space.o"
+for route in reference selected; do
+    source=src/parser/parser.cpp
+    if [[ "$route" == reference ]]; then source="$pratt_scratch/reference.cpp"; fi
+    c++ "${flags[@]}" -c "$source" -o "$pratt_scratch/parser-$route.o"
+    c++ "${flags[@]}" benchmarks/sql_parse.cpp "$pratt_scratch/parser-$route.o" \
+        "$pratt_scratch"/{lexer,quote,space}.o -o "$pratt_scratch/valid-$route"
+    c++ "${flags[@]}" "$pratt_evidence/sql-pratt-malformed-probe.cpp" "$pratt_scratch/parser-$route.o" \
+        "$pratt_scratch"/{lexer,quote,space}.o -o "$pratt_scratch/malformed-$route"
+done
+
+For each real SQL fixture, run valid-reference and valid-selected with the same
+one positional argument (mixed_select, bulk_insert, short_text, long_text or
+doubled_text). Run malformed-reference and malformed-selected with no arguments.
+Run eight fresh process pairs per shape, alternating which route runs first.
+Each valid sample checks its expected AST attributes in the warm parse and
+acceptance for every timed parse. Each malformed parse checks error code, byte
+offset and diagnostic text. The timed interval includes lexer, parser and AST
+destruction. This compares complete native parse time rather than storage queries.
+For machine code use otool -tvV on the two malformed executables and isolate
+__ZN10glifistore3sql12_GLOBAL__N_16Parser10expressionEi.

@@ -1,0 +1,35 @@
+Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2 and Apple Clang 21.0.0.
+The preceding working header SHA-256 is
+51a383ffda34f4a2941b6b333a958f40117e0ae10ebc4365c823555d187bd7d2.
+The refined header SHA-256 is
+7a5915a117d695e2bea7ca71b3aff359c29b8eed478e14a204b17083ec09f551.
+The staged publication test SHA-256 is
+d3bf876f19474165f89fb1e346654d0a98851dfe1fa6c94b881d41c950893656.
+
+Run from the accepted checkout with absolute EVIDENCE and disposable SCRATCH.
+
+  mkdir -p "$SCRATCH/control/include/glifistore/concurrency"
+  cp include/glifistore/concurrency/immutable_publication.hpp \
+    "$SCRATCH/control/include/glifistore/concurrency/"
+  (cd "$SCRATCH/control" && patch -p1 < "$EVIDENCE/control.patch")
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -I"$SCRATCH/control/include" -Iinclude \
+    -S "$EVIDENCE/snapshot.cpp" -o "$SCRATCH/control.s"
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude \
+    -S "$EVIDENCE/snapshot.cpp" -o "$SCRATCH/candidate.s"
+  cmp "$SCRATCH/control.s" "$SCRATCH/candidate.s"
+
+The complete native assembly for the snapshot wrapper was byte-identical.
+Source review distinguishes the validating pointer's allocation from the
+first address load. The staged tests check lifetime across publication
+boundaries with distinct allocations. Forced same-address allocation is
+outside this witness.
+
+  for profile in address,undefined thread; do
+    xcrun clang++ -std=c++23 -O0 -g -fno-omit-frame-pointer "-fsanitize=$profile" \
+      -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast \
+      -Werror=unused-result -Iinclude tests/publication_tests.cpp -o "$SCRATCH/test"
+    ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+      TSAN_OPTIONS=halt_on_error=1 "$SCRATCH/test"
+  done
+
+The standalone native suite passed in both sanitizer configurations.

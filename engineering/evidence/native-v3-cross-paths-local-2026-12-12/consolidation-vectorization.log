@@ -1,0 +1,5 @@
+/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-all-aspects-kwvy3vcb/prior/src/core/state.hpp:96:9: remark: vectorized loop (vectorization width: 2, interleaved count: 4) [-Rpass=loop-vectorize]
+/Users/gpicchiarelli/Documents/GlifiStore/src/core/database.cpp:1147:21: remark: vectorized loop (vectorization width: 2, interleaved count: 4) [-Rpass=loop-vectorize]
+/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-all-aspects-kwvy3vcb/prior/src/core/state.hpp:96:9: remark: vectorized loop (vectorization width: 2, interleaved count: 4) [-Rpass=loop-vectorize]
+/Users/gpicchiarelli/Documents/GlifiStore/src/core/database.cpp:1147:21: remark: vectorized loop (vectorization width: 2, interleaved count: 4) [-Rpass=loop-vectorize]
+/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-all-aspects-kwvy3vcb/prior/src/core/state.hpp:96:9: remark: vectorized loop (vectorization width: 2, interleaved count: 4) [-Rpass=loop-vectorize]

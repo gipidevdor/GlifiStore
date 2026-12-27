@@ -1,0 +1,4 @@
+302470ae7b8e69df77ff23c643cae66985e73580
+2e59316711af114d7ac9102a760492f53514557de026bba82800d68686430302  HEAD:src/catalog/legacy_import_source.cpp
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0

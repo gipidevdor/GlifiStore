@@ -1,0 +1,1301 @@
+diff --git a/include/glifistore/concurrency/immutable_publication.hpp b/include/glifistore/concurrency/immutable_publication.hpp
+index cec9f41..1303a77 100644
+--- a/include/glifistore/concurrency/immutable_publication.hpp
++++ b/include/glifistore/concurrency/immutable_publication.hpp
+@@ -7,6 +7,7 @@
+ #include <atomic>
+ #include <cassert>
+ #include <cstddef>
++#include <functional>
+ #include <memory>
+ #include <new>
+ #include <utility>
+@@ -188,12 +189,23 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
+             }
+         }
+         // Only the initialized prefix participates in membership checks.
+-        const auto end = protected_nodes.data() + protected_count;
++        const auto begin = protected_nodes.data();
++        const auto end = begin + protected_count;
++        constexpr std::size_t kMinimumSortedMembership = 64;
++        if (protected_count >= kMinimumSortedMembership && retired_count_ >= kMinimumSortedMembership) {
++            const std::less<Node*> address_order;
++            std::sort(begin, end, address_order);
++            reclaim_unprotected(
++                [=](Node* address) { return std::binary_search(begin, end, address, address_order); });
++        } else {
++            reclaim_unprotected([=](const Node* address) { return std::find(begin, end, address) != end; });
++        }
++    }
++
++    template <typename ContainsAddress> void reclaim_unprotected(ContainsAddress contains) noexcept {
+         std::size_t retained = 0;
+         for (std::size_t index = 0; index < retired_count_; ++index) {
+-            const auto* const address = retired_[index].get();
+-            const auto protected_node = std::find(protected_nodes.data(), end, address) != end;
+-            if (protected_node) {
++            if (contains(retired_[index].get())) {
+                 if (retained != index) {
+                     retired_[retained] = std::move(retired_[index]);
+                 }
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index 1ea63c6..6e23cb1 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -1,3 +1,4 @@
++#include "catalog/bounded_borrowed_keys.hpp"
+ #include "catalog/row_record_codec.hpp"
+ #include "core/memory_primary_key.hpp"
+ #include "core/state.hpp"
+@@ -23,7 +24,6 @@
+ #include <string>
+ #include <string_view>
+ #include <type_traits>
+-#include <unordered_set>
+ #include <utility>
+ #include <variant>
+ #include <vector>
+@@ -468,20 +468,6 @@ void account_cells(std::size_t rows, std::size_t columns, std::size_t& total_cel
+     total_cells += rows * columns;
+ }
+ 
+-using BorrowedKey = std::reference_wrapper<const Value>;
+-
+-struct KeyHash {
+-    std::size_t operator()(BorrowedKey key) const {
+-        return std::hash<Value>{}(key.get());
+-    }
+-};
+-
+-struct KeyEqual {
+-    bool operator()(BorrowedKey left, BorrowedKey right) const {
+-        return left.get() == right.get();
+-    }
+-};
+-
+ class PrimaryKeys {
+   public:
+     PrimaryKeys(const Table& table, std::optional<std::size_t> primary)
+@@ -513,15 +499,10 @@ class PrimaryKeys {
+             if (order == 0) {
+                 fail("duplicate persisted PRIMARY KEY");
+             }
+-            constexpr std::size_t kMinimumReplayReserve = 64;
+-            if (prefix_size_ >= kMinimumReplayReserve) {
+-                // The admitted row limit bounds the checked prefix and the current key.
+-                keys_.reserve(prefix_size_ + 1);
+-            }
+             replay(table, *ordered_scalar_column_);
+             ordered_scalar_column_.reset();
+         }
+-        if (!keys_.insert(value).second) {
++        if (!keys_.insert(value)) {
+             fail("duplicate persisted PRIMARY KEY");
+         }
+     }
+@@ -548,15 +529,17 @@ class PrimaryKeys {
+         const auto base =
+             table.base ? std::span<const Value>(table.base->columns[column]) : std::span<const Value>{};
+         const auto base_prefix = std::min(base.size(), prefix_size_);
++        keys_.start(prefix_size_ + 1);
++        // The admitted prefix is strictly increasing across both segments.
+         for (const auto& value : base.first(base_prefix)) {
+-            keys_.insert(value);
++            static_cast<void>(keys_.insert(value));
+         }
+         for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
+-            keys_.insert(table.delta[row][column]);
++            static_cast<void>(keys_.insert(table.delta[row][column]));
+         }
+     }
+ 
+-    std::unordered_set<BorrowedKey, KeyHash, KeyEqual> keys_;
++    BoundedBorrowedKeys<> keys_;
+     std::optional<std::size_t> ordered_bigint_column_;
+     std::optional<std::size_t> ordered_scalar_column_;
+     std::optional<std::int64_t> last_integer_;
+diff --git a/src/core/state.hpp b/src/core/state.hpp
+index 5bc55d2..23c7fe4 100644
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -29,7 +29,6 @@
+ namespace glifistore::detail {
+ 
+ inline constexpr std::size_t kMaxTables = 128;
+-inline constexpr std::size_t kMaxColumns = 10000;
+ inline constexpr std::size_t kMaxRows = 100000;
+ inline constexpr std::size_t kMaxTextBytes = 1024 * 1024;
+ inline constexpr std::size_t kMaxSnapshotBytes = 64 * 1024 * 1024;
+diff --git a/src/core/table_columns.hpp b/src/core/table_columns.hpp
+index c840652..ada2245 100644
+--- a/src/core/table_columns.hpp
++++ b/src/core/table_columns.hpp
+@@ -2,21 +2,29 @@
+ 
+ #include "glifistore/types.hpp"
+ 
++#include <algorithm>
+ #include <cstddef>
++#include <cstdint>
++#include <limits>
+ #include <memory>
++#include <numeric>
++#include <optional>
+ #include <span>
++#include <string_view>
+ #include <utility>
+ #include <vector>
+ 
+ namespace glifistore::detail {
+ 
++inline constexpr std::size_t kMaxColumns = 10000;
++
+ class TableColumns {
+   public:
+     TableColumns& operator=(std::vector<Column> columns) {
+         if (columns.empty()) {
+             owner_.reset();
+         } else {
+-            owner_ = std::make_shared<const std::vector<Column>>(std::move(columns));
++            owner_ = std::make_shared<const Schema>(std::move(columns));
+         }
+         return *this;
+     }
+@@ -41,12 +49,51 @@ class TableColumns {
+         return view().end();
+     }
+ 
++    [[nodiscard]] std::optional<std::size_t> find_ordinal(std::string_view name) const noexcept {
++        const auto columns = view();
++        if (owner_ && owner_->ordered_names) {
++            const auto ordered = std::span<const NameOrdinal>{owner_->ordered_names.get(), columns.size()};
++            const auto name_at = [columns](NameOrdinal ordinal) -> std::string_view {
++                return columns[ordinal].name;
++            };
++            const auto found = std::ranges::lower_bound(ordered, name, {}, name_at);
++            if (found != ordered.end() && name_at(*found) == name) {
++                return *found;
++            }
++        } else if (const auto found = std::ranges::find(columns, name, &Column::name);
++                   found != columns.end()) {
++            return static_cast<std::size_t>(found - columns.begin());
++        }
++        return std::nullopt;
++    }
++
+   private:
++    using NameOrdinal = std::uint16_t;
++    static_assert(kMaxColumns - 1 <= std::numeric_limits<NameOrdinal>::max());
++
++    struct Schema {
++        explicit Schema(std::vector<Column> definitions) : columns(std::move(definitions)) {
++            constexpr std::size_t kMinimumIndexedWidth = 257;
++            if (columns.size() < kMinimumIndexedWidth || !std::in_range<NameOrdinal>(columns.size() - 1)) {
++                return;
++            }
++            ordered_names = std::make_unique_for_overwrite<NameOrdinal[]>(columns.size());
++            const auto ordered = std::span{ordered_names.get(), columns.size()};
++            std::iota(ordered.begin(), ordered.end(), NameOrdinal{0});
++            std::ranges::sort(ordered, {}, [this](NameOrdinal ordinal) {
++                return std::pair{std::string_view{columns[ordinal].name}, ordinal};
++            });
++        }
++
++        std::vector<Column> columns;
++        std::unique_ptr<NameOrdinal[]> ordered_names;
++    };
++
+     [[nodiscard]] std::span<const Column> view() const noexcept {
+-        return owner_ ? std::span<const Column>{*owner_} : std::span<const Column>{};
++        return owner_ ? std::span<const Column>{owner_->columns} : std::span<const Column>{};
+     }
+ 
+-    std::shared_ptr<const std::vector<Column>> owner_;
++    std::shared_ptr<const Schema> owner_;
+ };
+ 
+ } // namespace glifistore::detail
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 581fec7..b6256a3 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -362,7 +362,6 @@ Decimal add_or_subtract_decimal(const Decimal& left, const Decimal& right, bool
+ }
+ 
+ struct ExpressionBindings {
+-    std::map<std::string_view, std::size_t, std::less<>> columns;
+     std::map<std::string_view, NamedZone, std::less<>> zones;
+ 
+     void bind_zone(std::string_view name) {
+@@ -384,18 +383,9 @@ struct ExpressionBindings {
+     }
+ };
+ 
+-std::size_t find_column(const Table& table, std::string_view name,
+-                        const ExpressionBindings* bindings = nullptr) {
+-    if (bindings && !bindings->columns.empty()) {
+-        if (const auto found = bindings->columns.find(name); found != bindings->columns.end()) {
+-            return found->second;
+-        }
+-        fail("unknown column: " + std::string(name));
+-    }
+-    for (std::size_t index = 0; index < table.columns.size(); ++index) {
+-        if (table.columns[index].name == name) {
+-            return index;
+-        }
++std::size_t find_column(const Table& table, std::string_view name) {
++    if (const auto ordinal = table.columns.find_ordinal(name)) {
++        return *ordinal;
+     }
+     fail("unknown column: " + std::string(name));
+ }
+@@ -486,7 +476,7 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
+         if (!table) {
+             fail("column references are not valid in VALUES");
+         }
+-        return column_type(table->columns[find_column(*table, node.name, &bindings)].type);
++        return column_type(table->columns[find_column(*table, node.name)].type);
+     }
+     if (node.kind == Kind::parameter) {
+         if (node.parameter_index >= parameters.size()) {
+@@ -798,8 +788,7 @@ const Value* borrow_leaf(const sql::Expression& node, const Evaluation& context,
+         if (!context.rows || context.row == kNoRow || !context.table) {
+             fail("column expression has no row context");
+         }
+-        return &context.rows->value(context.row, find_column(*context.table, node.name, context.bindings),
+-                                    scratch);
++        return &context.rows->value(context.row, find_column(*context.table, node.name), scratch);
+     }
+     return nullptr;
+ }
+@@ -914,7 +903,7 @@ std::int64_t count_direct_column(const sql::Expression& operand, const Evaluatio
+     if (context.work_budget) {
+         consume_work(*context.work_budget, context.group->count * kWorkPerRow);
+     }
+-    const auto column = find_column(*context.table, operand.name, context.bindings);
++    const auto column = find_column(*context.table, operand.name);
+     if (!context.table->columns[column].nullable) {
+         return static_cast<std::int64_t>(context.group->count);
+     }
+@@ -1011,7 +1000,7 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
+         if (node.name == "sum" && operand.kind == Kind::column && depth < kMaxExpressionDepth - 1 &&
+             context.group->count != 0 && context.rows && context.rows->base_size() == 0 &&
+             context.rows->delta && context.rows->delta->stores_bigints()) {
+-            const auto column = find_column(*context.table, operand.name, context.bindings);
++            const auto column = find_column(*context.table, operand.name);
+             const auto& delta = *context.rows->delta;
+             const auto& group = *context.group;
+             if (group.members.empty()) {
+@@ -1280,10 +1269,8 @@ std::optional<BigintMatch> bind_bigint_comparison(std::string_view operation, bo
+ }
+ 
+ // Ordinary predicate binding has already verified every operand and parameter.
+-[[nodiscard]] std::optional<BoundBigintWhere> bind_bigint_where(const Table& table,
+-                                                                const sql::Expr& predicate,
+-                                                                std::span<const Value> parameters,
+-                                                                const ExpressionBindings* bindings) {
++[[nodiscard]] std::optional<BoundBigintWhere>
++bind_bigint_where(const Table& table, const sql::Expr& predicate, std::span<const Value> parameters) {
+     using Kind = sql::Expression::Kind;
+     if (!predicate || predicate->kind != Kind::binary) {
+         return std::nullopt;
+@@ -1296,7 +1283,7 @@ std::optional<BigintMatch> bind_bigint_comparison(std::string_view operation, bo
+     if (column.kind != Kind::column || (constant.kind != Kind::literal && constant.kind != Kind::parameter)) {
+         return std::nullopt;
+     }
+-    const auto index = find_column(table, column.name, bindings);
++    const auto index = find_column(table, column.name);
+     if (table.columns[index].type != SqlType::bigint) {
+         return std::nullopt;
+     }
+@@ -1957,13 +1944,11 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+     using Kind = sql::Expression::Kind;
+     std::size_t projection_count = 0;
+     bool oversized = false;
+-    bool has_explicit_projection = false;
+     for (std::size_t index = 0; index < statement.projections.size(); ++index) {
+         const bool star = statement.projections[index]->kind == Kind::star;
+         if (star && !statement.aliases[index].empty()) {
+             fail("SELECT * cannot have an alias");
+         }
+-        has_explicit_projection = has_explicit_projection || !star;
+         const auto width = star ? table.columns.size() : 1;
+         if (width <= kMaxColumns - projection_count) {
+             projection_count += width;
+@@ -1976,16 +1961,8 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+     }
+ 
+     std::size_t work_budget = kStatementWorkBudget;
+-    // The retained table and statement own the names through all synchronous evaluation.
+-    // Keep previously admitted narrow queries on their existing lookup/allocation path.
+     ExpressionBindings expression_bindings;
+     const auto* bindings = &expression_bindings;
+-    if (table.columns.size() > 256 &&
+-        (has_explicit_projection || statement.where || !statement.group_by.empty())) {
+-        for (std::size_t column = 0; column < table.columns.size(); ++column) {
+-            expression_bindings.columns.emplace(table.columns[column].name, column);
+-        }
+-    }
+ 
+     QueryResult result;
+     std::vector<SelectProjection> projections;
+@@ -2023,7 +2000,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+         }
+         const auto& expression = *projection.expression;
+         if (expression->kind == Kind::column) {
+-            projection.column = find_column(table, expression->name, bindings);
++            projection.column = find_column(table, expression->name);
+             static_cast<void>(column_type(table.columns[projection.column].type));
+             projection.expression = nullptr;
+         } else {
+@@ -2036,7 +2013,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+     std::set<std::string> group_columns;
+     std::vector<std::size_t> group_indices;
+     for (const auto& column : statement.group_by) {
+-        group_indices.push_back(find_column(table, column, bindings));
++        group_indices.push_back(find_column(table, column));
+         if (!group_columns.insert(column).second) {
+             fail("duplicate GROUP BY column");
+         }
+@@ -2067,15 +2044,14 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+                                     : nullptr;
+     const bool filtered_star = count_operand && count_operand->kind == Kind::star;
+     const bool filtered_count =
+-        filtered_star ||
+-        (count_operand && !table.columns[find_column(table, count_operand->name, bindings)].nullable);
++        filtered_star || (count_operand && !table.columns[find_column(table, count_operand->name)].nullable);
+     const bool direct_counts = scan_workers && aggregates && !statement.where && group_indices.empty() &&
+                                std::ranges::all_of(statement.projections, direct_count_operand);
+     const bool materialize = materialization_workers && !direct_counts;
+     const bool has_bounds = table.base && !table.base->bigint_bounds.empty();
+     const auto bigint_where =
+         (ordinary_rows && statement.where) || filtered_count || (!materialize && has_bounds)
+-            ? bind_bigint_where(table, statement.where, parameters, bindings)
++            ? bind_bigint_where(table, statement.where, parameters)
+             : std::nullopt;
+     const bool materialize_input = materialize && !(scan_workers && filtered_star && bigint_where);
+     std::vector<Row> materialized;
+@@ -2626,8 +2602,8 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
+     }
+     const auto* key = std::get_if<std::int64_t>(point_key_expression(*right, parameters));
+     const auto& assignment = statement.assignments.front();
+-    const auto column = std::ranges::find(table.columns, assignment.column, &Column::name);
+-    if (!key || column == table.columns.end() || column->primary_key) {
++    const auto column_index = table.columns.find_ordinal(assignment.column);
++    if (!key || !column_index || table.columns[*column_index].primary_key) {
+         return std::nullopt;
+     }
+ 
+@@ -2640,7 +2616,6 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
+         return std::nullopt;
+     }
+     const auto ordinal = static_cast<std::size_t>(match - rows.begin());
+-    const auto column_index = static_cast<std::size_t>(column - table.columns.begin());
+     const auto row_offset = core::checked_multiply(ordinal, layout->stride);
+     if (!row_offset) {
+         return std::nullopt;
+@@ -2652,7 +2627,7 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
+     static_assert(kMaxColumns <= (std::numeric_limits<std::size_t>::max() - kCatalogValueTagBytes) /
+                                      kCatalogBigintCellBytes);
+     const auto offset =
+-        core::checked_add(*row_begin, column_index * kCatalogBigintCellBytes + kCatalogValueTagBytes);
++        core::checked_add(*row_begin, *column_index * kCatalogBigintCellBytes + kCatalogValueTagBytes);
+     if (!offset || *offset > kMaxSnapshotBytes - kCatalogBigintBytes) {
+         return std::nullopt;
+     }
+@@ -2671,13 +2646,13 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
+         consume_work(work_budget, kComparisonPredicateWork * (ordinal + 1));
+         const InputRows input{nullptr, table.delta};
+         const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal, &bindings};
+-        const auto updated = coerce(evaluate(assignment.value, context), *column);
++        const auto updated = coerce(evaluate(assignment.value, context), table.columns[*column_index]);
+         consume_work(work_budget, kComparisonPredicateWork * (table.delta.size() - ordinal - 1));
+         if (parameter_count != parameters.size()) {
+             fail("SQL parameter count mismatch");
+         }
+-        return FixedPointMutation{ordinal, column_index, *offset,
+-                                  std::get<std::int64_t>((*match)[column_index]),
++        return FixedPointMutation{ordinal, *column_index, *offset,
++                                  std::get<std::int64_t>((*match)[*column_index]),
+                                   std::get<std::int64_t>(updated)};
+     } catch (const ExecutionFailure& failure) {
+         return std::unexpected(failure.error);
+diff --git a/tests/capacity_tests.cpp b/tests/capacity_tests.cpp
+index 5c8b638..776eada 100644
+--- a/tests/capacity_tests.cpp
++++ b/tests/capacity_tests.cpp
+@@ -95,6 +95,80 @@ void check_sparse_rows(const glifistore::QueryResult& result) {
+     require(saw_first && saw_second, "wide results contain both distinct expected primary keys");
+ }
+ 
++void wide_mutation_bindings(const glifistore::Database& database, std::string_view table) {
++    using namespace glifistore;
++    auto transaction = take(database.begin_transaction());
++    const std::string target{table};
++    const std::string insert = "INSERT INTO " + target + " ";
++    const std::string update = "UPDATE " + target + " SET ";
++    const std::string erase = "DELETE FROM " + target + " WHERE ";
++    const auto rejects = [](const Result<QueryResult>& result, std::string_view message) {
++        require(!result && result.error().code == ErrorCode::invalid_argument &&
++                    result.error().message == message,
++                message);
++    };
++
++    std::string targets = "(C0, \"c9999\"";
++    std::string values = "(314, 10";
++    std::string assignments = "\"c9999\" = c9999 + 1";
++    for (std::size_t index = 1; index < 64; ++index) {
++        const auto column = "c" + std::to_string(kColumnBoundary - 1 - index);
++        targets += ", " + column;
++        values += ", " + std::to_string(index);
++        assignments += ", " + column + " = " + column + " + 2";
++    }
++    const auto insert_row = insert + targets + ") VALUES " + values + ")";
++    require(take(transaction.execute(insert_row)).affected_rows == 1, "wide INSERT resolves named targets");
++    rejects(transaction.execute(insert + "(C0, c0, missing) VALUES (1, 2, 1 / 0)"),
++            "duplicate INSERT column");
++    rejects(transaction.execute(insert + "(C0, \"C9999\", c0) VALUES (1, 2, 1 / 0)"),
++            "unknown column: C9999");
++    rejects(transaction.execute(update + "missing = 1 WHERE \"C0\" = 314"), "unknown column: C0");
++    rejects(transaction.execute(update + "c9999 = missing, c9999 = 1 WHERE c0 = 314"),
++            "unknown column: missing");
++    rejects(transaction.execute(update + "c9999 = 1, c9999 = missing WHERE c0 = 314"),
++            "duplicate UPDATE assignment");
++    require(take(transaction.execute(update + assignments + " WHERE c0 = 314")).affected_rows == 1,
++            "wide UPDATE evaluates its bound target assignments");
++    const auto selected =
++        take(transaction.query("SELECT c0, \"c9999\", c9998, c9936 FROM " + target + " WHERE c0 = 314"));
++    require(selected.rows.size() == 1 &&
++                selected.rows.front().values == std::vector<Value>{std::int64_t{314}, std::int64_t{11},
++                                                                   std::int64_t{3}, std::int64_t{65}},
++            "wide mutated values preserve column ordinals and exact RHS evaluation");
++    rejects(transaction.execute(erase + "\"C9999\" > 0"), "unknown column: C9999");
++    require(take(transaction.execute(erase + "c0 = 314 AND \"c9999\" = 11")).affected_rows == 1,
++            "wide DELETE uses the same predicate bindings");
++    require(take(transaction.query("SELECT c0 FROM " + target + " WHERE c0 = 314")).rows.empty(),
++            "wide DELETE removes only the chosen row");
++    require(take(transaction.execute(insert_row)).affected_rows == 1,
++            "prepared wide INSERT shares the same target bindings");
++    transaction.rollback();
++}
++
++void name_lookup_threshold() {
++    using namespace glifistore;
++    for (const auto width : {256U, 257U}) {
++        std::vector<Column> columns(width);
++        for (std::size_t index = 0; index < columns.size(); ++index) {
++            columns[index].name = "c" + std::to_string(columns.size() - index);
++        }
++        columns.back().name = "Quoted";
++        detail::TableColumns owned;
++        owned = std::move(columns);
++        const auto pinned = owned;
++        require(pinned.find_ordinal("Quoted") == width - 1 && pinned.find_ordinal("c2") == width - 2 &&
++                    !pinned.find_ordinal("quoted") && !pinned.find_ordinal("c1"),
++                "name resolution preserves physical ordinals and exact spelling on both sides of threshold");
++        std::vector<Column> replacement(owned.begin(), owned.end());
++        replacement.back().name = "Replaced";
++        owned = std::move(replacement);
++        require(!owned.find_ordinal("Quoted") && owned.find_ordinal("Replaced") == width - 1 &&
++                    pinned.find_ordinal("Quoted") == width - 1 && !pinned.find_ordinal("Replaced"),
++                "name resolution follows the retained schema owner");
++    }
++}
++
+ void memory_capacity_boundary() {
+     using namespace glifistore;
+     auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+@@ -107,6 +181,7 @@ void memory_capacity_boundary() {
+             "failed memory CREATE preserves the admitted wide schema");
+     require(!database.query("SELECT COUNT(*) FROM memory_excess"),
+             "failed memory CREATE exposes no partial schema");
++    wide_mutation_bindings(database, "memory_wide");
+ }
+ 
+ void wide_insert_shape_boundary() {
+@@ -272,6 +347,7 @@ void sql_capacity_and_reopen(const Scratch& scratch) {
+     auto reopened = take(Database::open(path));
+     check_sparse_rows(take(reopened.query("SELECT * FROM wide")));
+     wide_select_bindings(reopened);
++    wide_mutation_bindings(reopened, "wide");
+     const auto narrow = take(reopened.query("SELECT label FROM narrow WHERE id = 1"));
+     require(narrow.rows.size() == 1 && take(narrow.rows[0].get<std::string>(0)).get() == "unchanged",
+             "narrow schemas retain their ordinary persistence behavior");
+@@ -328,6 +404,7 @@ void catalog_capacity_roundtrip() {
+ int main() {
+     try {
+         const Scratch scratch;
++        name_lookup_threshold();
+         memory_capacity_boundary();
+         wide_insert_shape_boundary();
+         catalog_capacity_roundtrip();
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index d431b29..cc52238 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -1,3 +1,4 @@
++#include "catalog/bounded_borrowed_keys.hpp"
+ #include "catalog/paged_catalog.hpp"
+ #include "catalog/paged_rows.hpp"
+ #include "catalog/row_record_codec.hpp"
+@@ -1339,6 +1340,19 @@ void borrowed_text_catalog_keys() {
+     duplicate(1, 2);
+     duplicate(1, last);
+     duplicate(base_rows, last);
++
++    auto disordered = original;
++    auto& changed = disordered.tables.at("keyed_text");
++    changed.delta.mutable_at(0)[0] = key(base_rows + 1);
++    changed.delta.mutable_at(1)[0] = key(base_rows);
++    const auto disordered_bytes = take(encode_catalog(disordered));
++    require(take(encode_catalog(take(decode_catalog(disordered_bytes)))) == disordered_bytes &&
++                take(validate_catalog(disordered)) == disordered_bytes.size(),
++            "TEXT fallback preserves bytes after an actual inversion");
++    changed.delta.mutable_at(delta_rows - 1)[0] = key(base_rows);
++    const auto rejected = validate_catalog(disordered);
++    require(!rejected && rejected.error().message == "duplicate persisted PRIMARY KEY",
++            "TEXT fallback rejects a borrowed key containing an embedded zero");
+ }
+ 
+ void ordered_double_catalog_keys() {
+@@ -1382,6 +1396,96 @@ void ordered_double_catalog_keys() {
+     duplicate(3);
+ }
+ 
++struct ConstantPrimaryKeyHash {
++    inline static std::size_t calls = 0;
++
++    std::size_t operator()(const glifistore::Value&) const {
++        ++calls;
++        return 0;
++    }
++};
++
++void bounded_catalog_key_probe() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++
++    std::array<Value, 40> keys;
++    BoundedBorrowedKeys<ConstantPrimaryKeyHash> membership;
++    membership.start(1);
++    ConstantPrimaryKeyHash::calls = 0;
++    for (std::size_t ordinal = 0; ordinal < keys.size(); ++ordinal) {
++        keys[ordinal] = static_cast<std::int64_t>(ordinal);
++        require(membership.insert(keys[ordinal]), "admit a unique colliding key through promotion");
++    }
++    require(ConstantPrimaryKeyHash::calls == 33, "growth reuses hashes and promotion caps the probe work");
++    for (const auto& key : keys) {
++        require(!membership.insert(key), "promotion retains every previously admitted key");
++    }
++    require(ConstantPrimaryKeyHash::calls == 33, "balanced membership never returns to probing");
++}
++
++void disordered_decimal_and_temporal_catalog_keys() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++
++    const auto duplicate_after_disorder = [](Column primary, const std::array<Value, 4>& keys,
++                                             Value equivalent, std::size_t key_bytes) {
++        CatalogState state;
++        auto& table = state.tables["disordered"];
++        table.columns = {primary, {"flag", SqlType::boolean, false, false}};
++        for (const auto& key : keys) {
++            table.delta.push_back(Row{{key, true}});
++        }
++        const auto bytes = take(encode_catalog(state));
++        require(take(validate_catalog(state)) == bytes.size() &&
++                    take(encode_catalog(take(decode_catalog(bytes)))) == bytes,
++                "disordered scalar keys retain canonical encode and decode bytes");
++
++        constexpr std::size_t kFlagBytes = 2;
++        const auto row_bytes = key_bytes + kFlagBytes;
++        auto malformed = bytes;
++        auto rows = std::span(malformed).last(keys.size() * row_bytes);
++        std::ranges::copy(rows.first(key_bytes), rows.last(row_bytes).begin());
++        rows.back() = std::byte{2};
++        table.delta.mutable_at(keys.size() - 1)[0] = std::move(equivalent);
++        table.delta.mutable_at(keys.size() - 1)[1] = std::monostate{};
++        const auto duplicates = [](const auto& result) {
++            return !result && result.error().code == ErrorCode::corruption &&
++                   result.error().message == "duplicate persisted PRIMARY KEY";
++        };
++        require(duplicates(encode_catalog(state)) && duplicates(validate_catalog(state)) &&
++                    duplicates(decode_catalog(malformed)),
++                "membership rejects an equivalent key before a later malformed flag");
++
++        if (primary.type == SqlType::decimal) {
++            constexpr std::size_t kTagBytes = 1;
++            const auto offset = malformed.size() - row_bytes;
++            require(core::write_le<std::uint64_t>(malformed, offset + kTagBytes, 10).has_value(),
++                    "write the equivalent DECIMAL coefficient at a different scale");
++            malformed[offset + key_bytes - 1] = std::byte{1};
++            table.delta.mutable_at(keys.size() - 1)[0] = take(Decimal::parse("1.0"));
++            const auto wrong_scale = [](const auto& result) {
++                return !result && result.error().code == ErrorCode::corruption &&
++                       result.error().message == "persisted DECIMAL violates column precision or scale";
++            };
++            require(wrong_scale(encode_catalog(state)) && wrong_scale(validate_catalog(state)) &&
++                        wrong_scale(decode_catalog(malformed)),
++                    "schema rejects an equivalent key at a different scale before membership");
++        }
++    };
++
++    const auto decimal = take(Decimal::parse("1.00"));
++    duplicate_after_disorder(
++        {"key", SqlType::decimal, true, false, 0, 4, 2},
++        {decimal, take(Decimal::parse("3.00")), take(Decimal::parse("0.00")), take(Decimal::parse("2.00"))},
++        decimal, 10);
++    duplicate_after_disorder(
++        {"key", SqlType::timestamp_with_zone, true, false},
++        {take(TimestampWithZone::from_coordinate(0)), take(TimestampWithZone::from_coordinate(3)),
++         take(TimestampWithZone::from_coordinate(-1)), take(TimestampWithZone::from_coordinate(2))},
++        take(TimestampWithZone::parse("1969-12-31 10:00:00-14:00")), 9);
++}
++
+ void ordered_bigint_catalog_keys() {
+     using namespace glifistore;
+     using namespace glifistore::detail;
+@@ -1709,6 +1813,8 @@ int main() {
+         fixed_point_catalog_coordinates();
+         borrowed_text_catalog_keys();
+         ordered_double_catalog_keys();
++        bounded_catalog_key_probe();
++        disordered_decimal_and_temporal_catalog_keys();
+         ordered_bigint_catalog_keys();
+         blocked_value_catalog_reopen();
+         shared_delta_row_blocks();
+diff --git a/tests/publication_tests.cpp b/tests/publication_tests.cpp
+index de09af7..2d033e1 100644
+--- a/tests/publication_tests.cpp
++++ b/tests/publication_tests.cpp
+@@ -8,6 +8,7 @@
+ #include <iostream>
+ #include <limits>
+ #include <memory>
++#include <optional>
+ #include <stdexcept>
+ #include <string>
+ #include <string_view>
+@@ -432,6 +433,47 @@ void paused_hazards_and_bounded_retirement() {
+             "all retired nodes are reclaimed after their hazards leave");
+ }
+ 
++void dense_hazard_membership_and_selective_reclamation() {
++    using Access = glifistore::concurrency::detail::ImmutablePublicationTestAccess;
++    constexpr std::size_t kRetired = 65;
++    constexpr std::size_t kReleased = 7;
++    Publication publication;
++    using Guard = decltype(Access::protect(publication, 0));
++    std::array<std::optional<Guard>, kRetired> guards;
++    std::array<std::weak_ptr<const Generation>, kRetired> values;
++    publication.publish(take(Publication::prepare(std::make_shared<const Generation>(0))));
++    auto duplicate = Access::protect(publication, kRetired);
++    for (std::size_t index = 0; index < kRetired; ++index) {
++        guards[index].emplace(Access::protect(publication, index));
++        values[index] = publication.current_for_writer();
++        publication.publish(take(Publication::prepare(std::make_shared<const Generation>(index + 1))));
++    }
++    require(publication.retired_count_for_writer() == kRetired, "dense retirement keeps all protected nodes");
++
++    guards.front().reset();
++    guards[kReleased].reset();
++    publication.publish(take(Publication::prepare(std::make_shared<const Generation>(kRetired + 1))));
++    for (std::size_t index = 0; index < kRetired; ++index) {
++        require(values[index].expired() == (index == kReleased),
++                "membership reclaims only the unprotected node and honors duplicate hazards");
++    }
++    require(publication.retired_count_for_writer() == kRetired - 1,
++            "selective reclamation compacts the owners");
++
++    duplicate.release();
++    publication.publish(take(Publication::prepare(std::make_shared<const Generation>(kRetired + 2))));
++    require(values.front().expired() && publication.retired_count_for_writer() == kRetired - 2,
++            "releasing the last duplicate permits reclamation across the membership crossover");
++    for (auto& guard : guards) {
++        guard.reset();
++    }
++    publication.publish(take(Publication::prepare(std::make_shared<const Generation>(kRetired + 3))));
++    require(publication.retired_count_for_writer() == 0, "all dense retirement owners can be reclaimed");
++    for (const auto& value : values) {
++        require(value.expired(), "released hazard does not keep its generation alive");
++    }
++}
++
+ void concurrent_publication_and_reclamation() {
+     constexpr std::size_t kReaders = 8;
+     constexpr std::uint64_t kGenerations = 10000;
+@@ -488,6 +530,7 @@ int main() {
+         controlled_acquisition(ReaderPause::before_copy);
+         claimed_null_slot_admission_and_reuse();
+         paused_hazards_and_bounded_retirement();
++        dense_hazard_membership_and_selective_reclamation();
+         concurrent_publication_and_reclamation();
+         require(Generation::live.load() == 0, "no generations leaked after publication teardown");
+         std::cout << "immutable publication tests passed\n";
+diff --git a/tools/assurance/main.cpp b/tools/assurance/main.cpp
+index 4803857..8ebccc5 100644
+--- a/tools/assurance/main.cpp
++++ b/tools/assurance/main.cpp
+@@ -1,12 +1,14 @@
++#include <algorithm>
++#include <array>
+ #include <charconv>
+ #include <cstddef>
+ #include <cstdint>
+ #include <filesystem>
+ #include <fstream>
+ #include <iostream>
+-#include <iterator>
+ #include <map>
+ #include <set>
++#include <sstream>
+ #include <stdexcept>
+ #include <string>
+ #include <string_view>
+@@ -163,12 +165,18 @@ class Parser {
+             }
+             return Json{std::move(array)};
+         }
+-        for (const auto& [word, result] : std::vector<std::pair<std::string_view, Json>>{
+-                 {"true", Json{true}}, {"false", Json{false}}, {"null", Json{nullptr}}}) {
+-            if (input_.substr(offset_, word.size()) == word) {
+-                offset_ += word.size();
+-                return result;
+-            }
++        const auto remaining = input_.substr(offset_);
++        if (remaining.starts_with("true")) {
++            offset_ += 4;
++            return Json{true};
++        }
++        if (remaining.starts_with("false")) {
++            offset_ += 5;
++            return Json{false};
++        }
++        if (remaining.starts_with("null")) {
++            offset_ += 4;
++            return Json{nullptr};
+         }
+         const auto begin = offset_;
+         while (offset_ < input_.size() && input_[offset_] >= '0' && input_[offset_] <= '9') {
+@@ -189,20 +197,42 @@ class Parser {
+     std::size_t offset_ = 0;
+ };
+ 
++constexpr std::size_t kMaximumCatalogBytes = 1024 * 1024;
++
++[[noreturn]] void reject_size(const std::filesystem::path& path) {
++    throw std::runtime_error("catalog/evidence input exceeds 1 MiB: " + path.string());
++}
++
++std::string read_bounded(std::istream& stream, const std::filesystem::path& path) {
++    std::string result;
++    std::array<char, 4096> buffer;
++    for (;;) {
++        const auto remaining = kMaximumCatalogBytes - result.size();
++        const auto request = std::min(buffer.size(), remaining + 1);
++        stream.read(buffer.data(), static_cast<std::streamsize>(request));
++        if (stream.bad() || (stream.fail() && !stream.eof())) {
++            throw std::runtime_error("read error: " + path.string());
++        }
++        const auto count = static_cast<std::size_t>(stream.gcount());
++        if (count > remaining) {
++            reject_size(path);
++        }
++        result.append(buffer.data(), count);
++        if (stream.eof()) {
++            return result;
++        }
++    }
++}
++
+ std::string read_file(const std::filesystem::path& path) {
++    if (std::filesystem::file_size(path) > kMaximumCatalogBytes) {
++        reject_size(path);
++    }
+     std::ifstream stream(path, std::ios::binary);
+     if (!stream) {
+         throw std::runtime_error("cannot read " + path.string());
+     }
+-    constexpr std::uintmax_t kMaximumCatalogBytes = 1024 * 1024;
+-    if (std::filesystem::file_size(path) > kMaximumCatalogBytes) {
+-        throw std::runtime_error("catalog/evidence input exceeds 1 MiB: " + path.string());
+-    }
+-    std::string result{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+-    if (stream.bad()) {
+-        throw std::runtime_error("read error: " + path.string());
+-    }
+-    return result;
++    return read_bounded(stream, path);
+ }
+ 
+ void require(bool condition, const std::string& message) {
+@@ -342,6 +372,25 @@ void self_test() {
+         }
+         require(rejected, std::string("accepted malformed JSON: ") + malformed);
+     }
++    const std::string full_input(kMaximumCatalogBytes, 'x');
++    std::istringstream exact(full_input);
++    require(read_bounded(exact, "test") == full_input, "rejected exact byte limit");
++    const std::string partial_input(4097, 'x');
++    std::istringstream partial(partial_input);
++    require(read_bounded(partial, "test") == partial_input, "lost partial final read");
++    std::istringstream excess(full_input + 'x');
++    std::istringstream bad;
++    bad.setstate(std::ios::badbit);
++    const auto rejects = [](std::istream& input, std::string_view message) {
++        try {
++            static_cast<void>(read_bounded(input, "test"));
++        } catch (const std::runtime_error& failure) {
++            return failure.what() == message;
++        }
++        return false;
++    };
++    require(rejects(excess, "catalog/evidence input exceeds 1 MiB: test"), "accepted excess input");
++    require(rejects(bad, "read error: test"), "accepted failed input");
+ }
+ 
+ } // namespace
+diff --git a/tools/grammar_compiler/main.cpp b/tools/grammar_compiler/main.cpp
+index acfffcf..d4cdddd 100644
+--- a/tools/grammar_compiler/main.cpp
++++ b/tools/grammar_compiler/main.cpp
+@@ -3,6 +3,7 @@
+ #include <cctype>
+ #include <cstddef>
+ #include <cstdint>
++#include <deque>
+ #include <filesystem>
+ #include <fstream>
+ #include <functional>
+@@ -21,6 +22,7 @@ namespace {
+ struct Symbol {
+     bool terminal;
+     std::string name;
++    std::size_t rule = 0;
+ };
+ 
+ using Sequence = std::vector<Symbol>;
+@@ -113,7 +115,8 @@ std::vector<Token> tokenize(std::string_view source) {
+ 
+ class GrammarParser {
+   public:
+-    explicit GrammarParser(std::string_view source) : tokens_(tokenize(source)) {}
++    GrammarParser(std::string_view source, std::map<std::string, std::size_t>& indices)
++        : tokens_(tokenize(source)), indices_(indices) {}
+ 
+     std::vector<Rule> run() {
+         while (current().kind != Token::Kind::end) {
+@@ -157,7 +160,7 @@ class GrammarParser {
+         if (rules_.size() >= 2048) {
+             error("grammar exceeds 2048 expanded productions", current().offset);
+         }
+-        if (std::ranges::any_of(rules_, [&](const Rule& rule) { return rule.name == name; })) {
++        if (!indices_.emplace(name, rules_.size()).second) {
+             error("duplicate production '" + name + "'", current().offset);
+         }
+         rules_.push_back({std::move(name), std::move(alternatives)});
+@@ -205,6 +208,7 @@ class GrammarParser {
+     }
+ 
+     std::vector<Token> tokens_;
++    std::map<std::string, std::size_t>& indices_;
+     std::vector<Rule> rules_;
+     std::size_t cursor_ = 0;
+     std::size_t synthetic_count_ = 0;
+@@ -213,7 +217,6 @@ class GrammarParser {
+ 
+ struct Analysis {
+     std::vector<Rule> rules;
+-    std::map<std::string, std::size_t> indices;
+     std::vector<bool> nullable;
+     std::vector<std::set<std::string>> first;
+     std::vector<std::set<std::string>> follow;
+@@ -225,7 +228,7 @@ struct Analysis {
+                 result.insert(symbol.name);
+                 return {result, false};
+             }
+-            const auto index = indices.at(symbol.name);
++            const auto index = symbol.rule;
+             result.insert(first[index].begin(), first[index].end());
+             if (!nullable[index]) {
+                 return {result, false};
+@@ -243,67 +246,171 @@ struct Analysis {
+     }
+ };
+ 
+-bool merge(std::set<std::string>& target, const std::set<std::string>& source) {
+-    const auto previous = target.size();
+-    target.insert(source.begin(), source.end());
+-    return target.size() != previous;
++using Dependencies = std::vector<std::vector<std::size_t>>;
++constexpr std::size_t kAnalysisBudget = 16 * 1024 * 1024;
++constexpr std::size_t kFactOverheadWeight = 64;
++
++void find_nullable_rules(Analysis& analysis) {
++    struct Pending {
++        std::size_t parent;
++        std::size_t remaining;
++    };
++
++    Dependencies dependents(analysis.rules.size());
++    std::vector<Pending> pending;
++    std::vector<std::size_t> ready;
++    auto admit = [&](std::size_t rule) {
++        if (!analysis.nullable[rule]) {
++            analysis.nullable[rule] = true;
++            ready.push_back(rule);
++        }
++    };
++    for (std::size_t parent = 0; parent < analysis.rules.size(); ++parent) {
++        for (const auto& sequence : analysis.rules[parent].alternatives) {
++            if (sequence.empty()) {
++                admit(parent);
++                continue;
++            }
++            if (std::ranges::any_of(sequence, &Symbol::terminal)) {
++                continue;
++            }
++            for (const auto& symbol : sequence) {
++                dependents[symbol.rule].push_back(pending.size());
++            }
++            pending.push_back({parent, sequence.size()});
++        }
++    }
++    for (std::size_t position = 0; position < ready.size(); ++position) {
++        for (const auto dependency : dependents[ready[position]]) {
++            auto& alternative = pending[dependency];
++            if (--alternative.remaining == 0) {
++                admit(alternative.parent);
++            }
++        }
++    }
+ }
+ 
+-Analysis analyze(std::string_view source) {
+-    Analysis analysis;
+-    analysis.rules = GrammarParser(source).run();
+-    const auto count = analysis.rules.size();
+-    analysis.nullable.resize(count, false);
+-    analysis.first.resize(count);
+-    analysis.follow.resize(count);
+-    for (std::size_t index = 0; index < count; ++index) {
+-        analysis.indices.emplace(analysis.rules[index].name, index);
++class SetPropagation {
++  public:
++    SetPropagation(std::vector<std::set<std::string>>& sets, std::size_t& remaining)
++        : sets_(sets), remaining_(remaining), dependents_(sets.size()) {}
++
++    void add(std::size_t rule, const std::string& terminal) {
++        auto& set = sets_[rule];
++        const auto position = set.lower_bound(terminal);
++        if (position != set.end() && *position == terminal) {
++            return;
++        }
++        const auto weight = kFactOverheadWeight + terminal.size();
++        if (weight > remaining_) {
++            throw std::runtime_error("grammar exceeds FIRST/FOLLOW fact budget");
++        }
++        const auto inserted = set.emplace_hint(position, terminal);
++        ready_.emplace_back(rule, &*inserted);
++        remaining_ -= weight;
+     }
+-    for (const auto& rule : analysis.rules) {
+-        for (const auto& sequence : rule.alternatives) {
++
++    void connect(std::size_t source, std::size_t target) {
++        if (source != target) {
++            dependents_[source].push_back(target);
++        }
++    }
++
++    void run() {
++        while (!ready_.empty()) {
++            const auto [source, terminal] = ready_.front();
++            ready_.pop_front();
++            for (const auto target : dependents_[source]) {
++                add(target, *terminal);
++            }
++        }
++    }
++
++  private:
++    std::vector<std::set<std::string>>& sets_;
++    std::size_t& remaining_;
++    Dependencies dependents_;
++    std::deque<std::pair<std::size_t, const std::string*>> ready_;
++};
++
++void find_first_sets(Analysis& analysis, std::size_t& budget) {
++    SetPropagation facts(analysis.first, budget);
++    for (std::size_t parent = 0; parent < analysis.rules.size(); ++parent) {
++        for (const auto& sequence : analysis.rules[parent].alternatives) {
+             for (const auto& symbol : sequence) {
+-                if (!symbol.terminal && !analysis.indices.contains(symbol.name)) {
+-                    throw std::runtime_error("undefined production '" + symbol.name + "'");
++                if (symbol.terminal) {
++                    facts.add(parent, symbol.name);
++                    break;
++                }
++                const auto source = symbol.rule;
++                facts.connect(source, parent);
++                if (!analysis.nullable[source]) {
++                    break;
+                 }
+             }
+         }
+     }
+-    bool changed = true;
+-    while (changed) {
+-        changed = false;
+-        for (std::size_t index = 0; index < count; ++index) {
+-            for (const auto& sequence : analysis.rules[index].alternatives) {
+-                auto [first, empty] = analysis.sequence_first(sequence);
+-                changed = merge(analysis.first[index], first) || changed;
+-                if (empty && !analysis.nullable[index]) {
+-                    analysis.nullable[index] = true;
+-                    changed = true;
++    facts.run();
++}
++
++void find_follow_sets(Analysis& analysis, std::size_t& budget) {
++    SetPropagation facts(analysis.follow, budget);
++    facts.add(0, "$end");
++    for (std::size_t parent = 0; parent < analysis.rules.size(); ++parent) {
++        for (const auto& sequence : analysis.rules[parent].alternatives) {
++            std::set<std::string> suffix_first;
++            bool suffix_nullable = true;
++            for (auto symbol = sequence.rbegin(); symbol != sequence.rend(); ++symbol) {
++                if (symbol->terminal) {
++                    suffix_first.clear();
++                    suffix_first.insert(symbol->name);
++                    suffix_nullable = false;
++                    continue;
++                }
++                const auto target = symbol->rule;
++                for (const auto& terminal : suffix_first) {
++                    facts.add(target, terminal);
+                 }
++                if (suffix_nullable) {
++                    facts.connect(parent, target);
++                }
++                if (!analysis.nullable[target]) {
++                    suffix_first.clear();
++                    suffix_nullable = false;
++                }
++                suffix_first.insert(analysis.first[target].begin(), analysis.first[target].end());
+             }
+         }
+     }
+-    analysis.follow[0].insert("$end");
+-    changed = true;
+-    while (changed) {
+-        changed = false;
+-        for (std::size_t index = 0; index < count; ++index) {
+-            for (const auto& sequence : analysis.rules[index].alternatives) {
+-                for (std::size_t position = 0; position < sequence.size(); ++position) {
+-                    if (sequence[position].terminal) {
+-                        continue;
+-                    }
+-                    const auto target = analysis.indices.at(sequence[position].name);
+-                    const Sequence suffix(sequence.begin() + static_cast<std::ptrdiff_t>(position + 1),
+-                                          sequence.end());
+-                    const auto [first, empty] = analysis.sequence_first(suffix);
+-                    changed = merge(analysis.follow[target], first) || changed;
+-                    if (empty) {
+-                        changed = merge(analysis.follow[target], analysis.follow[index]) || changed;
+-                    }
++    facts.run();
++}
++
++Analysis analyze(std::string_view source) {
++    Analysis analysis;
++    std::map<std::string, std::size_t> indices;
++    analysis.rules = GrammarParser(source, indices).run();
++    const auto count = analysis.rules.size();
++    analysis.nullable.resize(count, false);
++    analysis.first.resize(count);
++    analysis.follow.resize(count);
++    for (auto& rule : analysis.rules) {
++        for (auto& sequence : rule.alternatives) {
++            for (auto& symbol : sequence) {
++                if (symbol.terminal) {
++                    continue;
++                }
++                const auto found = indices.find(symbol.name);
++                if (found == indices.end()) {
++                    throw std::runtime_error("undefined production '" + symbol.name + "'");
+                 }
++                symbol.rule = found->second;
+             }
+         }
+     }
++    find_nullable_rules(analysis);
++    auto budget = kAnalysisBudget;
++    find_first_sets(analysis, budget);
++    find_follow_sets(analysis, budget);
+     std::vector<int> colors(count, 0);
+     std::function<void(std::size_t)> visit = [&](std::size_t index) {
+         if (colors[index] == 1) {
+@@ -319,7 +426,7 @@ Analysis analyze(std::string_view source) {
+                 if (symbol.terminal) {
+                     break;
+                 }
+-                const auto target = analysis.indices.at(symbol.name);
++                const auto target = symbol.rule;
+                 visit(target);
+                 if (!analysis.nullable[target]) {
+                     break;
+@@ -439,7 +546,7 @@ void generate(const Analysis& analysis, std::ostream& output) {
+                 if (symbol.terminal) {
+                     output << " && state.accept(" << quote(symbol.name) << ')';
+                 } else {
+-                    output << " && parse_" << analysis.indices.at(symbol.name) << "(state)";
++                    output << " && parse_" << symbol.rule << "(state)";
+                 }
+             }
+             output << "; --state.depth; return result; }\n";
+@@ -458,6 +565,27 @@ void self_test() {
+         !example.first[0].contains("z") || !example.follow[0].contains("$end")) {
+         throw std::runtime_error("FIRST/FOLLOW/NULLABLE self-test failed");
+     }
++    const auto nullable = analyze(R"(start = a a a "end" ; a = b ; b = ;)");
++    if (!nullable.nullable[1] || !nullable.nullable[2] || nullable.first[0] != std::set<std::string>{"end"} ||
++        nullable.follow[1] != std::set<std::string>{"end"} ||
++        nullable.follow[2] != std::set<std::string>{"end"}) {
++        throw std::runtime_error("repeated nullable dependency self-test failed");
++    }
++    std::vector<std::set<std::string>> sets(2);
++    std::size_t budget = kFactOverheadWeight + 1;
++    SetPropagation facts(sets, budget);
++    facts.add(0, "x");
++    facts.add(0, "x");
++    facts.connect(0, 1);
++    bool budget_rejected = false;
++    try {
++        facts.run();
++    } catch (const std::runtime_error& failure) {
++        budget_rejected = std::string_view(failure.what()) == "grammar exceeds FIRST/FOLLOW fact budget";
++    }
++    if (!budget_rejected || budget != 0 || !sets[1].empty()) {
++        throw std::runtime_error("FIRST/FOLLOW fact budget self-test failed");
++    }
+     const std::array invalid = {"start = \"x\" | \"x\" ;", "start = start \"x\" ;", "start = missing ;",
+                                 "start = [\"x\"] \"x\" ;", "start = {[\"x\"]} ;",   "start = (\"x\" ;"};
+     for (const auto* source : invalid) {
+diff --git a/src/catalog/bounded_borrowed_keys.hpp b/src/catalog/bounded_borrowed_keys.hpp
+new file mode 100644
+index 0000000..dc060cd
+--- /dev/null
++++ b/src/catalog/bounded_borrowed_keys.hpp
+@@ -0,0 +1,111 @@
++#pragma once
++
++#include "core/state.hpp"
++
++#include <algorithm>
++#include <bit>
++#include <cassert>
++#include <concepts>
++#include <cstddef>
++#include <functional>
++#include <limits>
++#include <memory>
++#include <set>
++#include <span>
++#include <type_traits>
++#include <vector>
++
++namespace glifistore::detail {
++
++// Every admitted key has the same validated, non-null type and a stable owner.
++template <typename Hash = std::hash<Value>>
++    requires std::default_initializable<Hash> && std::invocable<Hash, const Value&> &&
++             std::same_as<std::invoke_result_t<Hash, const Value&>, std::size_t>
++class BoundedBorrowedKeys {
++  public:
++    // Called once, at the inversion, with the admitted prefix and current key.
++    void start(std::size_t count) {
++        assert(count > 0 && count <= kMaxRows && slots_.empty() && tree_.empty());
++        slots_.resize(std::bit_ceil(2 * count));
++    }
++
++    [[nodiscard]] bool insert(const Value& key) {
++        if (slots_.empty()) {
++            return tree_.insert(key).second;
++        }
++        const Slot entry{std::addressof(key), Hash{}(key)};
++        if (size_ < slots_.size() / 2 || grow()) {
++            if (auto* position = probe(slots_, entry, true)) {
++                if (position->key != nullptr) {
++                    return false;
++                }
++                *position = entry;
++                ++size_;
++                return true;
++            }
++        }
++        promote();
++        return tree_.insert(key).second;
++    }
++
++  private:
++    struct Slot {
++        const Value* key = nullptr;
++        std::size_t hash = 0;
++    };
++
++    using BorrowedKey = std::reference_wrapper<const Value>;
++
++    struct KeyLess {
++        bool operator()(BorrowedKey left, BorrowedKey right) const {
++            return left.get() < right.get();
++        }
++    };
++
++    static Slot* probe(std::span<Slot> slots, const Slot& entry, bool check_duplicate) {
++        constexpr std::size_t kMaxProbes = 32;
++        const auto mask = slots.size() - 1;
++        const auto step = std::rotr(entry.hash, std::numeric_limits<std::size_t>::digits / 2) | 1U;
++        auto index = entry.hash & mask;
++        for (auto remaining = std::min(kMaxProbes, slots.size()); remaining != 0; --remaining) {
++            auto& current = slots[index];
++            if (current.key == nullptr ||
++                (check_duplicate && current.hash == entry.hash && *current.key == *entry.key)) {
++                return &current;
++            }
++            index = (index + step) & mask;
++        }
++        return nullptr;
++    }
++
++    [[nodiscard]] bool grow() {
++        // The admitted row count bounds both this size and every replacement allocation.
++        std::vector<Slot> grown(2 * slots_.size());
++        for (const auto& entry : slots_) {
++            if (entry.key != nullptr) {
++                auto* position = probe(grown, entry, false);
++                if (!position) {
++                    return false;
++                }
++                *position = entry;
++            }
++        }
++        slots_.swap(grown);
++        return true;
++    }
++
++    void promote() {
++        for (const auto& entry : slots_) {
++            if (entry.key != nullptr) {
++                tree_.emplace(*entry.key);
++            }
++        }
++        std::vector<Slot>{}.swap(slots_);
++    }
++
++    std::vector<Slot> slots_;
++    std::set<BorrowedKey, KeyLess> tree_;
++    std::size_t size_ = 0;
++};
++
++} // namespace glifistore::detail

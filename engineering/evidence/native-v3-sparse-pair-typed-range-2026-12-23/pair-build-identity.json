@@ -1,0 +1,104 @@
+{
+  "prior": {
+    "command": [
+      "/usr/bin/c++",
+      "-O3",
+      "-DNDEBUG",
+      "-std=c++23",
+      "-arch",
+      "arm64",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-Wconversion",
+      "-Wshadow",
+      "-Wold-style-cast",
+      "-Wimplicit-fallthrough",
+      "-Werror=unused-result",
+      "-I/private/var/tmp/glifistore-sparse.8OtT4A/prior/include",
+      "-I/private/var/tmp/glifistore-sparse.8OtT4A/prior/src",
+      "-I/private/var/tmp/glifistore-sparse.8OtT4A/prior/benchmarks",
+      "-isystem",
+      "/opt/homebrew/opt/sqlite/include",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/pair_probe.cpp",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/prior-build/libglifistore_engine.a",
+      "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/prior-build/libglifistore_storage.a",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/prior-build/libglifistore_grammar.a",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/prior-build/libglifistore_foundation.a",
+      "-framework",
+      "CoreFoundation",
+      "-o",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/pair-prior"
+    ],
+    "binary_sha256": "ecbb13e4aa0b2818bc32a2b72eaa812c81742fbdf2e22155cba34942ac95582c",
+    "archive_sha256": {
+      "/private/var/tmp/glifistore-sparse.8OtT4A/prior-build/libglifistore_engine.a": "d5b5ecd8e34c727ba99e63ecd6aa8bfcde30d6906dc3c152cdd5b70e22e9a309",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/prior-build/libglifistore_storage.a": "a54500b38eb70c8c7604a61cd9bd72a4be6e1e17935229e791d86b3cc13d75b6",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/prior-build/libglifistore_grammar.a": "b3a00f6a2cc6bca1863ac3e4affa8aed94c42feead0be88ea423f8abe0f07abf",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/prior-build/libglifistore_foundation.a": "c9921829c9605a0510d4f759ac5445abb5e11e0b1ea001aa4da57f62668fcef4"
+    },
+    "production_source_manifest": {
+      "name": "prior-source-sha256.txt",
+      "sha256": "86eb584f362e50c4515c1c225589b4af52970d489d2eab086289659bf08392ba"
+    },
+    "included_header_sha256": {
+      "benchmarks/reference_measurement.hpp": "913629d7167b3d322d036ce170bce8aee572a10927e4422d3f54163fb69802bc",
+      "benchmarks/reference_scale_sql.hpp": "c6a6d54617661d03061b0c268d48b1315435e65714fa5f63d06d0a9d044d2fe5",
+      "include/glifistore/database.hpp": "c1ccfb558ddca1156d4fed15c999ffd8256a4e3bbcc4cf066bb66d9f46225873"
+    }
+  },
+  "candidate": {
+    "command": [
+      "/usr/bin/c++",
+      "-O3",
+      "-DNDEBUG",
+      "-std=c++23",
+      "-arch",
+      "arm64",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-Wconversion",
+      "-Wshadow",
+      "-Wold-style-cast",
+      "-Wimplicit-fallthrough",
+      "-Werror=unused-result",
+      "-I/Users/gpicchiarelli/Documents/GlifiStore/include",
+      "-I/Users/gpicchiarelli/Documents/GlifiStore/src",
+      "-I/Users/gpicchiarelli/Documents/GlifiStore/benchmarks",
+      "-isystem",
+      "/opt/homebrew/opt/sqlite/include",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/pair_probe.cpp",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/libglifistore_engine.a",
+      "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/libglifistore_storage.a",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/libglifistore_grammar.a",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/libglifistore_foundation.a",
+      "-framework",
+      "CoreFoundation",
+      "-o",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/pair-candidate"
+    ],
+    "binary_sha256": "e85c75180cf9b705f490fd3e8bc308e70c590d2026441e602005b975f9e290ea",
+    "archive_sha256": {
+      "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/libglifistore_engine.a": "96b87da801271ffb8314102935a473ff7d2e04be62e7e5d32d2c9b62472a8cd5",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/libglifistore_storage.a": "8be53978f8922474fdbf9c4e9131086501d9f763425f833e5996dd0d816729fa",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/libglifistore_grammar.a": "27b341fa8dff6a58d52d7d6ba413469fd2aee66e0561f75a8e107a85f4c16fae",
+      "/private/var/tmp/glifistore-sparse.8OtT4A/candidate-build/libglifistore_foundation.a": "051e7a2987def6f9720ecf1bb438c8acd5be3a3f613d0b113322517956abe0a2"
+    },
+    "production_source_manifest": {
+      "name": "candidate-source-sha256.txt",
+      "sha256": "297cc4a108455078b89fb259212ce25342cca2f5e17f910aa25864ab80859a8c"
+    },
+    "included_header_sha256": {
+      "benchmarks/reference_measurement.hpp": "913629d7167b3d322d036ce170bce8aee572a10927e4422d3f54163fb69802bc",
+      "benchmarks/reference_scale_sql.hpp": "c6a6d54617661d03061b0c268d48b1315435e65714fa5f63d06d0a9d044d2fe5",
+      "include/glifistore/database.hpp": "31c8a231ff7e23bad00574a3476a23573f404c75de47e7aba8149b7000839dbf"
+    },
+    "archive_revalidation": "Benchmark-only source manifest update. The linked four native archives, pair probe executable and included benchmark headers were rehashed unchanged after the rebuilt Release inventory; no relink needed."
+  },
+  "probe_source_sha256": "ba4f18c35eb619f12cccf37495f9fb42a948c36e3d94122378643e08bd5a9b04"
+}

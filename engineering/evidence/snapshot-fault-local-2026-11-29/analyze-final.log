@@ -1,0 +1,13 @@
+[0/2] Re-checking globbed directories...
+[1/12] Linking CXX executable glifistore_cpp23_policy
+[2/12] Building CXX object CMakeFiles/glifistore.dir/cli/main.cpp.o
+[3/12] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/snapshot_file.cpp.o
+[4/12] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+[5/12] Linking CXX static library libglifistore_engine.a
+[6/12] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/core/database.cpp.o
+[7/12] Linking CXX executable glifistore
+[8/12] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 37 owned source files
+[9/12] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/catalog_codec.cpp.o
+[10/12] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/execution/executor.cpp.o
+[11/12] Linking CXX static library libglifistore_fault_engine.a

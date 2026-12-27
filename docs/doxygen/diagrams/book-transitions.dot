@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph book_transitions {
+    graph [bgcolor="#f8fafc", pad=0.25, nodesep=0.38, ranksep=0.46];
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12,
+          fillcolor="#eff6ff", color="#1d4ed8", fontcolor="#0f172a", margin="0.13,0.1"];
+    edge [fontname="Helvetica", fontsize=10, fontcolor="#334155", color="#64748b"];
+    unadmitted [label="Requested\nInput + authority"];
+    admitted [label="Admitted\nShape, identity, extent"];
+    prepared [label="Prepared\nSettled work + candidate"];
+    read [label="Return checked result\nRetain required owner", color="#0f766e", fillcolor="#f0fdfa"];
+    rejected [label="Definite rejection\nPrior committed view retained", color="#64748b", fillcolor="#f1f5f9"];
+    armed [label="Durable transfer\nWAL arm and barriers", color="#a16207", fillcolor="#fffbeb"];
+    publish [label="Publish successor\nAcknowledge commit", color="#0f766e", fillcolor="#ccfbf1"];
+    poison [label="Indeterminate\nPoison, release and reopen", color="#b91c1c", fillcolor="#fef2f2"];
+
+    unadmitted -> admitted [label=" guard holds"];
+    admitted -> prepared [label=" checked operation"];
+    unadmitted -> rejected [label=" invalid input", style=dashed];
+    admitted -> rejected [label=" preparation rejects", style=dashed];
+    prepared -> read [label=" read-only"];
+    prepared -> publish [label=" memory commit"];
+    prepared -> rejected [label=" commit guard rejects", style=dashed];
+    prepared -> armed [label=" file commit"];
+    armed -> publish [label=" persistence succeeds"];
+    armed -> poison [label=" failure after arm", color="#b91c1c"];
+    {rank=same; admitted; rejected;}
+    {rank=same; read; armed;}
+    {rank=same; publish; poison;}
+}

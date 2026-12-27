@@ -1,0 +1,18 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+    Start 86: native_format
+1/4 Test #86: native_format ....................   Passed    2.55 sec
+    Start 23: paged_rows
+2/4 Test #23: paged_rows .......................   Passed    0.74 sec
+    Start 29: paged_primary_index
+3/4 Test #29: paged_primary_index ..............   Passed    0.58 sec
+    Start 30: paged_row_update
+4/4 Test #30: paged_row_update .................   Passed    0.43 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+quick      =   4.31 sec*proc (4 tests)
+storage    =   1.76 sec*proc (3 tests)
+tooling    =   2.55 sec*proc (1 test)
+
+Total Test time (real) =   4.32 sec

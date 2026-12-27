@@ -1,0 +1,20 @@
+cmake --preset release -G Ninja -DSQLite3_ROOT=/opt/homebrew/opt/sqlite -DGLIFISTORE_SQLITE_REFERENCE=ON
+cmake --build --preset release --parallel 6 --target glifistore_concurrent_writer_tests
+ctest --preset release -R '^concurrent_writer$'
+cmake --build --preset release --parallel 7 --target glifistore_fault_tests
+build/glifistore_fault_tests --witnesses
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake --build --preset release --parallel 7
+ctest --preset release
+cmake --preset sanitizers -DGLIFISTORE_SQLITE_REFERENCE=ON
+cmake --build --preset sanitizers --parallel 6
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --preset sanitizers
+build/glifistore_assurance . --write-generated
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --preset sanitizers -R '^assurance_metadata$'
+cmake --preset tsan -DGLIFISTORE_SQLITE_REFERENCE=OFF
+cmake --build --preset tsan --parallel 6
+TSAN_OPTIONS=halt_on_error=1 ctest --preset tsan
+cmake -P scripts/check-documentation.cmake
+cmake -P scripts/build-pages.cmake
+actionlint

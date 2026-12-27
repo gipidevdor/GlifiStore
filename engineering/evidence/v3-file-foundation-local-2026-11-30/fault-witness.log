@@ -1,0 +1,14 @@
+35/55 Testing: v3_fault
+35/55 Test: v3_fault
+Command: "/tmp/glifistore-v3.3fiqiKM3/native/glifistore_v3_fault_tests"
+Directory: /private/tmp/glifistore-v3.3fiqiKM3/native
+"v3_fault" start time: Nov 30 18:37 CET
+Output:
+----------------------------------------------------------
+V3 exact old or target recovery passed at 15 native failure points
+V3 create, append commit, root-only open, lazy checks, redo and rejection passed
+<end of output>
+Test time =   1.49 sec
+----------------------------------------------------------
+Test Passed.
+"v3_fault" end time: Nov 30 18:37 CET

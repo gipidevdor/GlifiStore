@@ -1,0 +1,22 @@
+PASS duplicate comparison control
+PASS missing arm
+PASS duplicate arm
+PASS reversed pair order
+PASS additional observation
+PASS Boolean metric
+PASS Boolean pair number
+PASS exact trace pairs and arm order
+PASS wrong source revision
+PASS instrumented Release command
+PASS mixed arm archives
+PASS stale executable output
+PASS repeated revision definition
+PASS modified collector digest
+PASS incompatible host
+PASS pinned Release link provenance and input digests
+PASS duplicate protected case
+PASS reads file single point_hit 1.1000 against 1.1000
+PASS rss mixed page_bigint_null peak_rss_bytes 1.0100 against 1.0100
+REGRESSION reads file single point_hit 1.1000 against 1.1000
+REGRESSION rss mixed page_bigint_null peak_rss_bytes 1.0100 against 1.0100
+PASS both exact limits accepted, one additional unit rejected

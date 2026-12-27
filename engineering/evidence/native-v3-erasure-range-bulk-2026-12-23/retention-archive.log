@@ -1,0 +1,18 @@
+Verified 185 historical checksums in immutable local revision 88e0d233f87a8a6aced32d72fda8927cdc5b089a.
+Raw population: 9 files, 1371353 logical bytes, 1388544 allocated bytes.
+Historical link update: /Users/gpicchiarelli/Documents/GlifiStore/docs/README.md
+Historical link update: /Users/gpicchiarelli/Documents/GlifiStore/docs/adr/0094-v3-independent-exact-hit-publication.md
+Historical link update: /Users/gpicchiarelli/Documents/GlifiStore/docs/adr/0095-v3-bigint-pair-primary-index.md
+Historical link update: /Users/gpicchiarelli/Documents/GlifiStore/docs/adr/0096-v3-mixed-coordinate-consolidation.md
+Historical link update: /Users/gpicchiarelli/Documents/GlifiStore/docs/development/reference-comparison.md
+Historical link update: /Users/gpicchiarelli/Documents/GlifiStore/docs/doxygen/book-storage.md
+Historical link update: /Users/gpicchiarelli/Documents/GlifiStore/docs/doxygen/book-verification.md
+Historical link update: /Users/gpicchiarelli/Documents/GlifiStore/docs/doxygen/performance.md
+Historical link update: /Users/gpicchiarelli/Documents/GlifiStore/docs/spec/models/v3-bounded-group-commit.md
+Historical link update: /Users/gpicchiarelli/Documents/GlifiStore/docs/spec/models/v3-incremental-column-groups.md
+Historical link update: /Users/gpicchiarelli/Documents/GlifiStore/docs/spec/models/v3-row-version-validation.md
+Historical link update: engineering/evidence/native-v3-deferred-home-2026-12-23/README.md
+Historical link update: engineering/evidence/native-v3-deferred-home-2026-12-23/mixed-results.md
+Historical link update: engineering/evidence/native-v3-deferred-home-2026-12-23/pair-results.md
+Historical link update: engineering/evidence/native-v3-deferred-home-2026-12-23/results.md
+Retired 9 registered raw and summary files; preserved 176 checksums.

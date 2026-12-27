@@ -1,0 +1,76 @@
+{
+  "probe": {
+    "path": "/private/var/tmp/glifistore-erasure.OJf4oJ/bounded-erasure-probe.cpp",
+    "sha256": "7d1659232f76e5b9616940b96e260bfbc3de53b268b32000ba323e5630f9773f"
+  },
+  "runner_sha256": "e8041f85bf19e68c05ce63482c6f0dabf26af03a2ce655d74afe517a948d1f6e",
+  "source_manifest": {
+    "path": "engineering/evidence/native-v3-erasure-range-bulk-2026-12-23/candidate-source-sha256.txt",
+    "sha256": "86eb584f362e50c4515c1c225589b4af52970d489d2eab086289659bf08392ba",
+    "verified_files": 206
+  },
+  "build_cache": {
+    "GLIFISTORE_THREAD_SANITIZER": "TRUE",
+    "GLIFISTORE_SANITIZERS": "FALSE",
+    "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+    "CMAKE_BUILD_TYPE": "Debug"
+  },
+  "compiler": "Apple clang version 21.0.0 (clang-2100.5.3.3)\nTarget: arm64-apple-darwin27.3.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "archives": {
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/race-build/libglifistore_engine.a": "42cae25d33ea173a59aee16adf172d38d9072095d694090b0b3e0d4c26014bc7",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/race-build/libglifistore_storage.a": "0747878262b8e2cdbdf981e34df1e21d99316435036c6fb94dd6f8bc37ce3289",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/race-build/libglifistore_grammar.a": "ed03fc68202c3505463edea6930207aa03f8155c1f714823dba043c9c902ce7d",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/race-build/libglifistore_foundation.a": "ca44738ce1dd30dad79049736b45a0a3ea210ee0253e6a11b363bdf9781e5e24"
+  },
+  "reference_library": {
+    "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib": "71fe46b392955c6149b0b35d8d5008989dc41457c8c7d0091201d11d9a2a0d6b"
+  },
+  "fixture": {
+    "rows": 1000,
+    "mixed_operations": 32,
+    "participants": 8,
+    "mode": "group-deferred",
+    "max_attempts_per_shape": 4
+  },
+  "instrumentation": "undefined TSan runtime symbols present in each linked native archive",
+  "link_argv": [
+    "/usr/bin/c++",
+    "-std=c++23",
+    "-O1",
+    "-g",
+    "-arch",
+    "arm64",
+    "-fsanitize=thread",
+    "-fno-omit-frame-pointer",
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror",
+    "-Wconversion",
+    "-Wshadow",
+    "-Wold-style-cast",
+    "-Wimplicit-fallthrough",
+    "-Werror=unused-result",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/src",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/include",
+    "-I/Users/gpicchiarelli/Documents/GlifiStore/benchmarks",
+    "-isystem",
+    "/opt/homebrew/opt/sqlite/include",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/bounded-erasure-probe.cpp",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/race-build/libglifistore_engine.a",
+    "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/race-build/libglifistore_storage.a",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/race-build/libglifistore_grammar.a",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/race-build/libglifistore_foundation.a",
+    "-framework",
+    "CoreFoundation",
+    "-o",
+    "/private/var/tmp/glifistore-erasure.OJf4oJ/erasure-tsan-probe"
+  ],
+  "binary": {
+    "path": "/private/var/tmp/glifistore-erasure.OJf4oJ/erasure-tsan-probe",
+    "sha256": "95509eaec67b7558bff435712f4d6d391b0581ec928c3a3c5de00fc59ea7a8fd",
+    "format": "/private/var/tmp/glifistore-erasure.OJf4oJ/erasure-tsan-probe: Mach-O 64-bit executable arm64",
+    "dependencies": "/private/var/tmp/glifistore-erasure.OJf4oJ/erasure-tsan-probe:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.2.9)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t@rpath/libclang_rt.tsan_osx_dynamic.dylib (compatibility version 0.0.0, current version 0.0.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+  }
+}

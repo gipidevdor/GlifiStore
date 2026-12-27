@@ -1,0 +1,6 @@
+Paged WAL ownership admission preserves a shared empty sidecar
+Paged create directory retry and allocation failure witnesses passed
+Paged exact old or target recovery passed at 16 native failure points
+V3 COW commit witness: 160 WAL bytes, 65536 main bytes, WMW
+Paged credit consumption recovery passed at 4 native failure points
+Paged create, append commit, root-only open, lazy checks, redo and rejection passed

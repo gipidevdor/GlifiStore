@@ -1,0 +1,1 @@
+: && /usr/bin/clang++ -g -arch arm64 -Wl,-search_paths_first -Wl,-headerpad_max_install_names -fsanitize=address,undefined CMakeFiles/glifistore_fault_tests.dir/tests/fault_tests.cpp.o -o glifistore_fault_tests  libglifistore_fault_engine.a  libglifistore_grammar.a  libglifistore_foundation.a && :

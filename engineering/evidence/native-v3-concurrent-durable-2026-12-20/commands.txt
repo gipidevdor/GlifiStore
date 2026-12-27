@@ -1,0 +1,49 @@
+# Reconstruct the measured native sources and all final test fixtures from
+# the published immediate predecessor and candidate-source.patch.gz.
+# Retain the exact dependency identifiers in these reproduction commands.
+git worktree add --detach "$PRIOR_SOURCE" 93773cc7d82d485f4101a90e3c3742e0a5db51c7
+# In an independent candidate checkout at the same revision:
+gzip -dc "$CAMPAIGN/candidate-source.patch.gz" | git apply --binary
+# For the initial verification-only test fixture use initial-verification-source.patch.gz
+# in an independent clean candidate reconstruction instead of candidate-source.patch.gz.
+# Copy the paired-system runner/report and the updated validation helper from
+# the retained publication to the candidate checkout. Verify tooling-sha256.txt.
+# Configure in each checkout with its corresponding path BUILD. The candidate
+# formatter is pinned by .clang-format-version.
+export CLANG_FORMAT="$PWD/.tools/venv/bin/clang-format"
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake --preset release -G Ninja -B "$BUILD" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$PRIOR_BUILD" --parallel 5 --target glifistore_reference_scale glifistore_reference_workloads glifistore_reference_concurrency glifistore_reference_large
+cmake --build "$CANDIDATE_BUILD" --parallel 5 --target all glifistore_reference_scale
+ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 3
+
+# Quiescent native Release measurements; smoke then the complete matrix.
+python3 -B engineering/paired_system_campaign.py run --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" --candidate-build "$CANDIDATE_BUILD" --scratch /private/var/tmp --output "$ITERATION/final-smoke-results" --mode smoke
+python3 -B engineering/paired_system_campaign.py verify "$ITERATION/final-smoke-results" --prior-source "$PRIOR_SOURCE"
+python3 -B engineering/paired_system_campaign.py run --prior-source "$PRIOR_SOURCE" --prior-build "$PRIOR_BUILD" --candidate-build "$CANDIDATE_BUILD" --scratch /private/var/tmp --output "$ITERATION/paired-results" --mode full --large-mib 17408
+python3 -B engineering/paired_system_campaign.py verify "$ITERATION/paired-results" --prior-source "$PRIOR_SOURCE"
+python3 -B engineering/paired_system_report.py "$ITERATION/paired-results"
+
+# Distinct quality configurations after performance measurement.
+cmake --preset sanitizers -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target all glifistore_reference_scale
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure --no-tests=error -j 3
+cmake --preset analyze -G Ninja -B "$ITERATION/analysis" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$ITERATION/analysis" --parallel 4 --target glifistore_static_checks
+cmake --preset tsan -B "$CANDIDATE_BUILD" -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DSQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build "$CANDIDATE_BUILD" --parallel 4 --target glifistore_race_checks
+# Inventory the full integrated label, then run its two disjoint subsets.
+ctest --test-dir "$CANDIDATE_BUILD" -L concurrency -N
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$CANDIDATE_BUILD" -L concurrency -E 'paged_(ranking|group)_coordinates' --output-on-failure --no-tests=error -j 1
+
+# Final test-only refinement: use the same SQL literal directly in the reader
+# lambda to remove a dead-store warning, keeping all assertions. The candidate
+# manifest is unchanged; preserve both source patches and rerun the gates.
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake --build "$ITERATION/analysis" --parallel 4 --target glifistore_static_checks
+ctest --test-dir "$ITERATION/analysis" -R '^v3_public_database$' --output-on-failure --no-tests=error -j 1
+cmake --build "$CANDIDATE_BUILD" --parallel 3 --target glifistore_v3_public_database_tests
+# Run the two expensive independent cases and changed fixture when analysis has settled.
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$CANDIDATE_BUILD" -L concurrency -R 'paged_(ranking|group)_coordinates|v3_public_database' --output-on-failure --no-tests=error -j 1

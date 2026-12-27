@@ -1,0 +1,541 @@
+
+column_block src/platform/byte_delta_selection.cpp 169–239
+  169|  91.0k|                                                      std::uint8_t lower, std::uint8_t upper) noexcept {
+  170|  91.0k|    constexpr auto plan = split_byte_lanes(Width);
+  171|  91.0k|    constexpr auto kDeltaMask = (1U << Width) - 1;
+  172|  91.0k|    constexpr std::size_t kGroupBytes = kSplitDeltaVectorRows * Width / 8;
+  173|  91.0k|    const auto index = vld1q_u8(plan.byte.data());
+  174|  91.0k|    const auto next = vaddq_u8(index, vdupq_n_u8(1));
+  175|  91.0k|    const auto right = vld1q_s8(plan.right.data());
+  176|  91.0k|    const auto left = vld1q_s8(plan.left.data());
+  177|  91.0k|    const auto mask = vdupq_n_u8(kDeltaMask);
+  178|  91.0k|    BigintBlockSelection selection{};
+  179|  91.0k|    std::size_t row = 0;
+  180|   699k|    for (; rows - row >= kSplitDeltaVectorRows; row += kSplitDeltaVectorRows) {
+                                                              ^608k
+  ------------------
+  |  Branch (180:12): [True: 10.5k, False: 1.58k]
+  ------------------
+  |  Branch (180:12): [True: 126k, False: 18.8k]
+  ------------------
+  |  Branch (180:12): [True: 471k, False: 70.5k]
+  ------------------
+  181|   608k|        uint8x16_t packed{};
+  182|   608k|        std::memcpy(&packed, bytes.data() + row * Width / 8, kGroupBytes);
+  183|   608k|        const auto low = vshlq_u8(vqtbl1q_u8(packed, index), right);
+  184|   608k|        const auto high = vshlq_u8(vqtbl1q_u8(packed, next), left);
+  185|   608k|        const auto deltas = vandq_u8(vorrq_u8(low, high), mask);
+  186|   608k|        selection[row / 64] |= select_vector(deltas, lower, upper) << (row % 64);
+  187|   608k|    }
+  188|  91.0k|    const auto extent = static_cast<unsigned>(upper - lower);
+  189|   546k|    for (; row < rows; ++row) {
+                                     ^455k
+  ------------------
+  |  Branch (189:12): [True: 7.89k, False: 1.58k]
+  ------------------
+  |  Branch (189:12): [True: 94.2k, False: 18.8k]
+  ------------------
+  |  Branch (189:12): [True: 352k, False: 70.5k]
+  ------------------
+  190|   455k|        const auto start = row * Width;
+  191|   455k|        const auto shift = start % 8;
+  192|   455k|        auto value = std::to_integer<unsigned>(bytes[start / 8]);
+  193|   455k|        if (Width > 8 - shift) {
+  ------------------
+  |  Branch (193:13): [True: 1.97k, False: 5.91k]
+  ------------------
+  |  Branch (193:13): [True: 47.1k, False: 47.1k]
+  ------------------
+  |  Branch (193:13): [True: 176k, False: 176k]
+  ------------------
+  194|   225k|            value |= std::to_integer<unsigned>(bytes[start / 8 + 1]) << 8;
+  195|   225k|        }
+  196|   455k|        const auto delta = (value >> shift) & kDeltaMask;
+  197|   455k|        selection[row / 64] |= static_cast<std::uint64_t>(delta - lower <= extent) << (row % 64);
+  198|   455k|    }
+  199|  91.0k|    return selection;
+  200|  91.0k|}
+  ------------------
+  | byte_delta_selection.cpp:_ZN10glifistore7storage6detail12_GLOBAL__N_118select_split_wordsILj3EEENSt3__15arrayIyLm4EEENS4_4spanIKSt4byteLm18446744073709551615EEEmhh:
+  |  169|  1.58k|                                                      std::uint8_t lower, std::uint8_t upper) noexcept {
+  |  170|  1.58k|    constexpr auto plan = split_byte_lanes(Width);
+  |  171|  1.58k|    constexpr auto kDeltaMask = (1U << Width) - 1;
+  |  172|  1.58k|    constexpr std::size_t kGroupBytes = kSplitDeltaVectorRows * Width / 8;
+  |  173|  1.58k|    const auto index = vld1q_u8(plan.byte.data());
+  |  174|  1.58k|    const auto next = vaddq_u8(index, vdupq_n_u8(1));
+  |  175|  1.58k|    const auto right = vld1q_s8(plan.right.data());
+  |  176|  1.58k|    const auto left = vld1q_s8(plan.left.data());
+  |  177|  1.58k|    const auto mask = vdupq_n_u8(kDeltaMask);
+  |  178|  1.58k|    BigintBlockSelection selection{};
+  |  179|  1.58k|    std::size_t row = 0;
+  |  180|  12.1k|    for (; rows - row >= kSplitDeltaVectorRows; row += kSplitDeltaVectorRows) {
+  |                                                              ^10.5k
+  |  ------------------
+  |  |  Branch (180:12): [True: 10.5k, False: 1.58k]
+  |  ------------------
+  |  181|  10.5k|        uint8x16_t packed{};
+  |  182|  10.5k|        std::memcpy(&packed, bytes.data() + row * Width / 8, kGroupBytes);
+  |  183|  10.5k|        const auto low = vshlq_u8(vqtbl1q_u8(packed, index), right);
+  |  184|  10.5k|        const auto high = vshlq_u8(vqtbl1q_u8(packed, next), left);
+  |  185|  10.5k|        const auto deltas = vandq_u8(vorrq_u8(low, high), mask);
+  |  186|  10.5k|        selection[row / 64] |= select_vector(deltas, lower, upper) << (row % 64);
+  |  187|  10.5k|    }
+  |  188|  1.58k|    const auto extent = static_cast<unsigned>(upper - lower);
+  |  189|  9.48k|    for (; row < rows; ++row) {
+  |                                     ^7.89k
+  |  ------------------
+  |  |  Branch (189:12): [True: 7.89k, False: 1.58k]
+  |  ------------------
+  |  190|  7.89k|        const auto start = row * Width;
+  |  191|  7.89k|        const auto shift = start % 8;
+  |  192|  7.89k|        auto value = std::to_integer<unsigned>(bytes[start / 8]);
+  |  193|  7.89k|        if (Width > 8 - shift) {
+  |  ------------------
+  |  |  Branch (193:13): [True: 1.97k, False: 5.91k]
+  |  ------------------
+  |  194|  1.97k|            value |= std::to_integer<unsigned>(bytes[start / 8 + 1]) << 8;
+  |  195|  1.97k|        }
+  |  196|  7.89k|        const auto delta = (value >> shift) & kDeltaMask;
+  |  197|  7.89k|        selection[row / 64] |= static_cast<std::uint64_t>(delta - lower <= extent) << (row % 64);
+  |  198|  7.89k|    }
+  |  199|  1.58k|    return selection;
+  |  200|  1.58k|}
+  ------------------
+  | byte_delta_selection.cpp:_ZN10glifistore7storage6detail12_GLOBAL__N_118select_split_wordsILj5EEENSt3__15arrayIyLm4EEENS4_4spanIKSt4byteLm18446744073709551615EEEmhh:
+  |  169|  18.8k|                                                      std::uint8_t lower, std::uint8_t upper) noexcept {
+  |  170|  18.8k|    constexpr auto plan = split_byte_lanes(Width);
+  |  171|  18.8k|    constexpr auto kDeltaMask = (1U << Width) - 1;
+  |  172|  18.8k|    constexpr std::size_t kGroupBytes = kSplitDeltaVectorRows * Width / 8;
+  |  173|  18.8k|    const auto index = vld1q_u8(plan.byte.data());
+  |  174|  18.8k|    const auto next = vaddq_u8(index, vdupq_n_u8(1));
+  |  175|  18.8k|    const auto right = vld1q_s8(plan.right.data());
+  |  176|  18.8k|    const auto left = vld1q_s8(plan.left.data());
+  |  177|  18.8k|    const auto mask = vdupq_n_u8(kDeltaMask);
+  |  178|  18.8k|    BigintBlockSelection selection{};
+  |  179|  18.8k|    std::size_t row = 0;
+  |  180|   144k|    for (; rows - row >= kSplitDeltaVectorRows; row += kSplitDeltaVectorRows) {
+  |                                                              ^126k
+  |  ------------------
+  |  |  Branch (180:12): [True: 126k, False: 18.8k]
+  |  ------------------
+  |  181|   126k|        uint8x16_t packed{};
+  |  182|   126k|        std::memcpy(&packed, bytes.data() + row * Width / 8, kGroupBytes);
+  |  183|   126k|        const auto low = vshlq_u8(vqtbl1q_u8(packed, index), right);
+  |  184|   126k|        const auto high = vshlq_u8(vqtbl1q_u8(packed, next), left);
+  |  185|   126k|        const auto deltas = vandq_u8(vorrq_u8(low, high), mask);
+  |  186|   126k|        selection[row / 64] |= select_vector(deltas, lower, upper) << (row % 64);
+  |  187|   126k|    }
+  |  188|  18.8k|    const auto extent = static_cast<unsigned>(upper - lower);
+  |  189|   113k|    for (; row < rows; ++row) {
+  |                                     ^94.2k
+  |  ------------------
+  |  |  Branch (189:12): [True: 94.2k, False: 18.8k]
+  |  ------------------
+  |  190|  94.2k|        const auto start = row * Width;
+  |  191|  94.2k|        const auto shift = start % 8;
+  |  192|  94.2k|        auto value = std::to_integer<unsigned>(bytes[start / 8]);
+  |  193|  94.2k|        if (Width > 8 - shift) {
+  |  ------------------
+  |  |  Branch (193:13): [True: 47.1k, False: 47.1k]
+  |  ------------------
+  |  194|  47.1k|            value |= std::to_integer<unsigned>(bytes[start / 8 + 1]) << 8;
+  |  195|  47.1k|        }
+  |  196|  94.2k|        const auto delta = (value >> shift) & kDeltaMask;
+  |  197|  94.2k|        selection[row / 64] |= static_cast<std::uint64_t>(delta - lower <= extent) << (row % 64);
+  |  198|  94.2k|    }
+  |  199|  18.8k|    return selection;
+  |  200|  18.8k|}
+  ------------------
+  | byte_delta_selection.cpp:_ZN10glifistore7storage6detail12_GLOBAL__N_118select_split_wordsILj6EEENSt3__15arrayIyLm4EEENS4_4spanIKSt4byteLm18446744073709551615EEEmhh:
+  |  169|  70.5k|                                                      std::uint8_t lower, std::uint8_t upper) noexcept {
+  |  170|  70.5k|    constexpr auto plan = split_byte_lanes(Width);
+  |  171|  70.5k|    constexpr auto kDeltaMask = (1U << Width) - 1;
+  |  172|  70.5k|    constexpr std::size_t kGroupBytes = kSplitDeltaVectorRows * Width / 8;
+  |  173|  70.5k|    const auto index = vld1q_u8(plan.byte.data());
+  |  174|  70.5k|    const auto next = vaddq_u8(index, vdupq_n_u8(1));
+  |  175|  70.5k|    const auto right = vld1q_s8(plan.right.data());
+  |  176|  70.5k|    const auto left = vld1q_s8(plan.left.data());
+  |  177|  70.5k|    const auto mask = vdupq_n_u8(kDeltaMask);
+  |  178|  70.5k|    BigintBlockSelection selection{};
+  |  179|  70.5k|    std::size_t row = 0;
+  |  180|   542k|    for (; rows - row >= kSplitDeltaVectorRows; row += kSplitDeltaVectorRows) {
+  |                                                              ^471k
+  |  ------------------
+  |  |  Branch (180:12): [True: 471k, False: 70.5k]
+  |  ------------------
+  |  181|   471k|        uint8x16_t packed{};
+  |  182|   471k|        std::memcpy(&packed, bytes.data() + row * Width / 8, kGroupBytes);
+  |  183|   471k|        const auto low = vshlq_u8(vqtbl1q_u8(packed, index), right);
+  |  184|   471k|        const auto high = vshlq_u8(vqtbl1q_u8(packed, next), left);
+  |  185|   471k|        const auto deltas = vandq_u8(vorrq_u8(low, high), mask);
+  |  186|   471k|        selection[row / 64] |= select_vector(deltas, lower, upper) << (row % 64);
+  |  187|   471k|    }
+  |  188|  70.5k|    const auto extent = static_cast<unsigned>(upper - lower);
+  |  189|   423k|    for (; row < rows; ++row) {
+  |                                     ^352k
+  |  ------------------
+  |  |  Branch (189:12): [True: 352k, False: 70.5k]
+  |  ------------------
+  |  190|   352k|        const auto start = row * Width;
+  |  191|   352k|        const auto shift = start % 8;
+  |  192|   352k|        auto value = std::to_integer<unsigned>(bytes[start / 8]);
+  |  193|   352k|        if (Width > 8 - shift) {
+  |  ------------------
+  |  |  Branch (193:13): [True: 176k, False: 176k]
+  |  ------------------
+  |  194|   176k|            value |= std::to_integer<unsigned>(bytes[start / 8 + 1]) << 8;
+  |  195|   176k|        }
+  |  196|   352k|        const auto delta = (value >> shift) & kDeltaMask;
+  |  197|   352k|        selection[row / 64] |= static_cast<std::uint64_t>(delta - lower <= extent) << (row % 64);
+  |  198|   352k|    }
+  |  199|  70.5k|    return selection;
+  |  200|  70.5k|}
+  ------------------
+  201|       |
+  202|       |} // namespace
+  203|       |
+  204|       |std::optional<BigintBlockSelection> select_byte_deltas(std::span<const std::byte> bytes, unsigned width_bytes,
+  205|  1.91k|                                                       std::uint64_t lower, std::uint64_t upper) noexcept {
+  206|  1.91k|    switch (width_bytes) {
+  ------------------
+  |  Branch (206:13): [True: 1.91k, False: 0]
+  ------------------
+  207|    618|    case 1:
+  ------------------
+  |  Branch (207:5): [True: 618, False: 1.29k]
+  ------------------
+  208|    618|        return select_words<std::uint8_t>(bytes, lower, upper);
+  209|    402|    case 2:
+  ------------------
+  |  Branch (209:5): [True: 402, False: 1.51k]
+  ------------------
+  210|    402|        return select_words<std::uint16_t>(bytes, lower, upper);
+  211|    402|    case 4:
+  ------------------
+  |  Branch (211:5): [True: 402, False: 1.51k]
+  ------------------
+  212|    402|        return select_words<std::uint32_t>(bytes, lower, upper);
+  213|    490|    case 8:
+  ------------------
+  |  Branch (213:5): [True: 490, False: 1.42k]
+  ------------------
+  214|    490|        return select_words<std::uint64_t>(bytes, lower, upper);
+  215|  1.91k|    }
+  216|      0|    std::unreachable();
+  217|      0|}
+  218|       |
+  219|       |std::optional<BigintBlockSelection> select_subbyte_deltas(std::span<const std::byte> bytes, std::size_t rows,
+  220|       |                                                          unsigned width_bits, std::uint8_t lower,
+  221|  6.89k|                                                          std::uint8_t upper) noexcept {
+  222|  6.89k|    return width_bits == 2 ? select_packed_words<2>(bytes, rows, lower, upper)
+                                           ^603
+  ------------------
+  |  Branch (222:12): [True: 603, False: 6.28k]
+  ------------------
+  223|  6.89k|                           : select_packed_words<4>(bytes, rows, lower, upper);
+                                           ^6.28k
+  224|  6.89k|}
+  225|       |
+  226|       |std::optional<BigintBlockSelection> select_split_byte_deltas(std::span<const std::byte> bytes,
+  227|       |                                                             std::size_t rows, unsigned width,
+  228|       |                                                             std::uint8_t lower,
+  229|  91.0k|                                                             std::uint8_t upper) noexcept {
+  230|  91.0k|    switch (width) {
+  ------------------
+  |  Branch (230:13): [True: 91.0k, False: 0]
+  ------------------
+  231|  1.58k|    case 3:
+  ------------------
+  |  Branch (231:5): [True: 1.58k, False: 89.4k]
+  ------------------
+  232|  1.58k|        return select_split_words<3>(bytes, rows, lower, upper);
+  233|  18.8k|    case 5:
+  ------------------
+  |  Branch (233:5): [True: 18.8k, False: 72.1k]
+  ------------------
+  234|  18.8k|        return select_split_words<5>(bytes, rows, lower, upper);
+  235|  70.5k|    case 6:
+  ------------------
+  |  Branch (235:5): [True: 70.5k, False: 20.4k]
+  ------------------
+  236|  70.5k|        return select_split_words<6>(bytes, rows, lower, upper);
+  237|  91.0k|    }
+  238|      0|    std::unreachable();
+  239|      0|}
+
+v3_storage src/storage/v3/replay.cpp 108–137
+  108|     17|    std::array<std::byte, kFramesPerInspectionRead * kWalFrameBytes> bytes;
+  109|     35|    for (std::uint64_t ordinal = 0; ordinal < header->frame_count;) {
+  ------------------
+  |  Branch (109:37): [True: 22, False: 13]
+  ------------------
+  110|     22|        const auto count = static_cast<std::size_t>(
+  111|     22|            std::min<std::uint64_t>(kFramesPerInspectionRead, header->frame_count - ordinal));
+  112|     22|        const auto offset = wal_frame_offset(ordinal);
+  113|     22|        if (!offset) {
+  ------------------
+  |  Branch (113:13): [True: 0, False: 22]
+  ------------------
+  114|      0|            return std::unexpected(std::move(offset.error()));
+  115|      0|        }
+  116|     22|        const auto batch = std::span{bytes}.first(count * kWalFrameBytes);
+  117|     22|        auto read_batch = wal.read(*offset, batch);
+  118|     22|        if (!read_batch && count == 1) {
+                                         ^0
+  ------------------
+  |  Branch (118:13): [True: 0, False: 22]
+  |  Branch (118:28): [True: 0, False: 0]
+  ------------------
+  119|      0|            return std::unexpected(std::move(read_batch.error()));
+  120|      0|        }
+  121|     80|        for (std::size_t position = 0; position < batch.size(); position += kWalFrameBytes) {
+                      ^22                                                     ^58
+  ------------------
+  |  Branch (121:40): [True: 62, False: 18]
+  ------------------
+  122|     62|            const auto frame = batch.subspan(position).first<kWalFrameBytes>();
+  123|       |            // Recover the original error order if a bulk read failed in a later frame.
+  124|     62|            if (!read_batch) {
+  ------------------
+  |  Branch (124:17): [True: 0, False: 62]
+  ------------------
+  125|      0|                if (auto read = wal.read(*offset + position, frame); !read) {
+  ------------------
+  |  Branch (125:70): [True: 0, False: 0]
+  ------------------
+  126|      0|                    return std::unexpected(std::move(read.error()));
+  127|      0|                }
+  128|      0|            }
+  129|     62|            if (auto inspected = inspect_frame(frame); !inspected) {
+  ------------------
+  |  Branch (129:56): [True: 4, False: 58]
+  ------------------
+  130|      4|                return std::unexpected(std::move(inspected.error()));
+  131|      4|            }
+  132|     62|        }
+  133|     18|        if (!read_batch) {
+  ------------------
+  |  Branch (133:13): [True: 0, False: 18]
+  ------------------
+  134|      0|            return std::unexpected(std::move(read_batch.error()));
+  135|      0|        }
+  136|     18|        ordinal += count;
+  137|     18|    }
+
+sql src/parser/parser.cpp 382–410
+  382|  2.02k|    InfixOperation infix() const {
+  383|  2.02k|        const auto& token = current();
+  384|  2.02k|        if (token.kind == TokenKind::identifier) {
+  ------------------
+  |  Branch (384:13): [True: 187, False: 1.83k]
+  ------------------
+  385|    187|            if (matches("or")) {
+  ------------------
+  |  Branch (385:17): [True: 6, False: 181]
+  ------------------
+  386|      6|                return {"or", 1};
+  387|      6|            }
+  388|    181|            if (matches("and")) {
+  ------------------
+  |  Branch (388:17): [True: 4, False: 177]
+  ------------------
+  389|      4|                return {"and", 2};
+  390|      4|            }
+  391|    177|            if (matches("is")) {
+  ------------------
+  |  Branch (391:17): [True: 5, False: 172]
+  ------------------
+  392|      5|                return {"is", 3};
+  393|      5|            }
+  394|    172|            return {};
+  395|    177|        }
+  396|  1.83k|        if (token.kind != TokenKind::symbol) {
+  ------------------
+  |  Branch (396:13): [True: 264, False: 1.57k]
+  ------------------
+  397|    264|            return {};
+  398|    264|        }
+  399|  1.57k|        const auto operation = token.text;
+  400|  1.57k|        if (operation == "=" || operation == "!=" || operation == "<>" || operation == "<" ||
+                                              ^1.57k               ^1.56k               ^1.56k
+  ------------------
+  |  Branch (400:13): [True: 4, False: 1.57k]
+  |  Branch (400:33): [True: 1, False: 1.56k]
+  |  Branch (400:54): [True: 2, False: 1.56k]
+  |  Branch (400:75): [True: 1, False: 1.56k]
+  ------------------
+  401|  1.57k|            operation == "<=" || operation == ">" || operation == ">=") {
+                          ^1.56k               ^1.56k              ^1.56k
+  ------------------
+  |  Branch (401:13): [True: 2, False: 1.56k]
+  |  Branch (401:34): [True: 3, False: 1.56k]
+  |  Branch (401:54): [True: 1, False: 1.56k]
+  ------------------
+  402|     14|            return {operation, 3};
+  403|     14|        }
+  404|  1.56k|        if (operation == "+" || operation == "-") {
+                                              ^35
+  ------------------
+  |  Branch (404:13): [True: 1.52k, False: 35]
+  |  Branch (404:33): [True: 1, False: 34]
+  ------------------
+  405|  1.52k|            return {operation, 4};
+  406|  1.52k|        }
+  407|     34|        if (operation == "*" || operation == "/") {
+                                              ^32
+  ------------------
+  |  Branch (407:13): [True: 2, False: 32]
+  |  Branch (407:33): [True: 1, False: 31]
+  ------------------
+  408|      3|            return {operation, 5};
+  409|      3|        }
+  410|     31|        return {};
+
+sql src/parser/parser.cpp 436–451
+  436|  2.02k|            const auto operation = infix();
+  437|  2.02k|            if (operation.power < minimum_power) {
+  ------------------
+  |  Branch (437:17): [True: 1.23k, False: 793]
+  ------------------
+  438|  1.23k|                break;
+  439|  1.23k|            }
+  440|    793|            ++cursor_;
+  441|    793|            auto combined = node(Expression::Kind::binary, std::string{operation.name});
+  442|    793|            ParsedExpression right;
+  443|    793|            if (operation.name == "is") {
+  ------------------
+  |  Branch (443:17): [True: 4, False: 789]
+  ------------------
+  444|      4|                if (take("not")) {
+  ------------------
+  |  Branch (444:21): [True: 2, False: 2]
+  ------------------
+  445|      2|                    combined->name = "is not";
+  446|      2|                }
+  447|      4|                expect("null");
+  448|      4|                right.tree = node(Expression::Kind::literal);
+  449|    789|            } else {
+  450|    789|                right = expression(operation.power + 1);
+  451|    789|            }
+
+scalar src/types/scalars.cpp 105–115
+  105|  1.88k|        if (!decimal_digit(value)) {
+  ------------------
+  |  Branch (105:13): [True: 5, False: 1.88k]
+  ------------------
+  106|      5|            return std::unexpected(Error{ErrorCode::invalid_argument, "invalid DECIMAL character", offset});
+  107|      5|        }
+  108|  1.88k|        const auto digit = static_cast<std::uint64_t>(value - '0');
+  109|  1.88k|        if (coefficient > kMaximumCoefficient / 10) {
+  ------------------
+  |  Branch (109:13): [True: 12, False: 1.87k]
+  ------------------
+  110|     12|            return std::unexpected(Error{ErrorCode::limit, "DECIMAL exceeds 18 coefficient digits"});
+  111|     12|        }
+  112|  1.87k|        coefficient = coefficient * 10 + digit;
+  113|  1.87k|        if (fractional && ++scale > 18) {
+                                        ^733
+  ------------------
+  |  Branch (113:13): [True: 733, False: 1.13k]
+  |  Branch (113:27): [True: 1, False: 732]
+  ------------------
+  114|      1|            return std::unexpected(Error{ErrorCode::limit, "DECIMAL scale exceeds 18"});
+  115|      1|        }
+
+capacity src/execution/executor.cpp 1420–1434
+ 1420|      8|    const auto previous_rows = table.delta.size() + (table.base ? table.base->row_count : 0);
+                                                                                ^1                      ^7
+  ------------------
+  |  Branch (1420:54): [True: 1, False: 3]
+  ------------------
+  |  Branch (1420:54): [True: 0, False: 4]
+  ------------------
+ 1421|      8|    if (previous_rows > kMaxRows || statement.rows.size() > kMaxRows - previous_rows) {
+  ------------------
+  |  Branch (1421:9): [True: 0, False: 4]
+  |  Branch (1421:37): [True: 0, False: 4]
+  ------------------
+  |  Branch (1421:9): [True: 0, False: 4]
+  |  Branch (1421:37): [True: 0, False: 4]
+  ------------------
+ 1422|      0|        fail("table exceeds row limit", ErrorCode::limit);
+ 1423|      0|    }
+ 1424|       |    // The admitted schema has positive width, including for a sparse INSERT.
+ 1425|      8|    const auto cell_row_limit = kMaxCells / table.columns.size();
+ 1426|      8|    if (previous_rows > cell_row_limit || statement.rows.size() > cell_row_limit - previous_rows) {
+  ------------------
+  |  Branch (1426:9): [True: 0, False: 4]
+  |  Branch (1426:43): [True: 2, False: 2]
+  ------------------
+  |  Branch (1426:9): [True: 0, False: 4]
+  |  Branch (1426:43): [True: 0, False: 4]
+  ------------------
+ 1427|      2|        fail("table exceeds row or cell limit", ErrorCode::limit);
+ 1428|      2|    }
+ 1429|      8|    for (const auto& source : statement.rows) {
+  ------------------
+  |  Branch (1429:29): [True: 2, False: 4]
+  ------------------
+  |  Branch (1429:29): [True: 4, False: 4]
+  ------------------
+ 1430|      6|        if (source.size() != indices.size()) {
+  ------------------
+  |  Branch (1430:13): [True: 0, False: 2]
+  ------------------
+  |  Branch (1430:13): [True: 0, False: 4]
+  ------------------
+ 1431|      0|            fail("VALUES count does not match INSERT columns");
+ 1432|      0|        }
+ 1433|      6|        Row row;
+ 1434|      6|        row.values.resize(table.columns.size());
+
+concurrent_writer src/execution/executor.cpp 106–111
+  106|  3.48k|void validate_value(const Value& value) {
+  107|  3.48k|    if (value.valueless_by_exception()) {
+  ------------------
+  |  Branch (107:9): [True: 4, False: 3.48k]
+  ------------------
+  108|      4|        fail("SQL value has no active alternative");
+  109|      4|    }
+  110|  3.48k|    if (const auto* text = std::get_if<std::string>(&value); text && text->size() > kMaxTextBytes) {
+                                                                                   ^34
+  ------------------
+  |  Branch (110:62): [True: 34, False: 3.45k]
+  |  Branch (110:70): [True: 0, False: 34]
+  ------------------
+  111|      0|        fail("text exceeds 1 MiB limit", ErrorCode::limit);
+
+fault src/storage/snapshot_file.cpp 731–750
+  731|     12|                                                        std::min(shared_pages, executor->worker_count())};
+  732|     12|            try {
+  733|     12|                compared = executor
+  734|     12|                               ->parallel_for(ranges.count,
+  735|     36|                                              [&](std::size_t task) noexcept {
+  736|     36|                                                  const auto range = ranges.range(task);
+  737|    120|                                                  for (auto page = range.begin; page < range.end; ++page) {
+                                                                                                                ^84
+  ------------------
+  |  Branch (737:81): [True: 84, False: 36]
+  ------------------
+  738|     84|                                                      marks[page] = changed(page);
+  739|     84|                                                  }
+  740|     36|                                              })
+  741|     12|                               .has_value();
+  742|     12|            } catch (const std::bad_alloc&) {
+  743|       |                // Serial discovery can proceed if the executor cannot report an error.
+  744|      0|            }
+  745|     12|        }
+  746|  1.27k|        for (std::uint64_t page = 0; page < shared; ++page) {
+                      ^310                                        ^961
+  ------------------
+  |  Branch (746:38): [True: 961, False: 310]
+  ------------------
+  747|       |            // Successful completion guarantees that every compared mark was written.
+  748|    961|            if (compared ? marks[page] != 0 : changed(page)) {
+                                         ^84                ^877
+  ------------------
+  |  Branch (748:17): [True: 84, False: 877]
+  |  Branch (748:17): [True: 261, False: 700]
+  ------------------
+  749|    261|                pages.push_back(page);
+  750|    261|            }

@@ -1,0 +1,37 @@
+-- Documentation policy scope, source ownership and staged publication passed
+-- Documentation policy passed: 428 source files checked
+Root README and docs: 224 Markdown files, 1,553 local targets and 9 references to 4 immutable commits.
+All repository targets resolved. Five references to generated SVGs were verified in the Doxygen output.
+All five distinct records linked via historical GitHub paths resolved at their full SHA.
+Archive cleanup: 103187 bytes of generated compile commands removed from the working tree.
+The immutable GitHub file has verified Git blob 8b6d06c8deb53c575a6870383c7cb3db014f6826.
+README.md: OK
+SOURCE_SHA256SUMS: OK
+configure.log: OK
+environment.log: OK
+extended/extended.build-argv.json: OK
+extended/extended.cpp: OK
+extended/paged-comparison.build-argv.json: OK
+extended/paged-comparison.cpp: OK
+extended/run-rss.py: OK
+extended/run-variable-width.py: OK
+extended/single-backend.build-argv.json: OK
+extended/single-backend.cpp: OK
+extended/variable-width.build-argv.json: OK
+extended/variable-width.cpp: OK
+predicates/README.md: OK
+predicates/build.sh: OK
+predicates/predicate-compare.cpp: OK
+predicates/reference-version.txt: OK
+predicates/run-pairs.py: OK
+prepared/prepared-insert.build-argv.json: OK
+reads/README.md: OK
+reads/run.py: OK
+reads/top16-program.json: OK
+reads/warm-reads.build-argv.json: OK
+reads/warm-reads.cpp: OK
+release-tests.log: OK
+reproduce.sh: OK
+stock/run-stock.py: OK
+Assurance metadata valid; all release gates remain open
+-- Documentation policy passed: 428 source files checked

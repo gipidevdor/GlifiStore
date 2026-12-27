@@ -1,0 +1,18 @@
+Homebrew clang version 23.1.5
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /opt/homebrew/Cellar/llvm/23.1.5_1/bin
+
+sql_frontend
+INFO: seed corpus: files: 4 min: 62b max: 97b total: 323b rss: 36Mb
+#10000	DONE   cov: 4827 ft: 11788 corp: 228/14486b lim: 97 exec/s: 2000 rss: 98Mb
+Done 10000 runs in 5 second(s)
+
+catalog_decoder
+INFO: seed corpus: files: 1 min: 20b max: 20b total: 20b rss: 41Mb
+#10000	DONE   cov: 7385 ft: 15406 corp: 69/460b lim: 20 exec/s: 909 rss: 96Mb
+Done 10000 runs in 11 second(s)
+
+snapshot_file
+#1162	DONE   cov: 3211 ft: 5733 corp: 23/77b lim: 8 exec/s: 55 rss: 187Mb
+Done 1162 runs in 21 second(s)

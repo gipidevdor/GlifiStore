@@ -1,0 +1,6 @@
+-- Compiler changed: regenerating CMake cache/object state in the same build tree
+-- fuzz: configure (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/fuzz-configure.log)
+-- fuzz: build (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/fuzz-build.log)
+-- fuzz: sql_frontend (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/fuzz-sql_frontend.log)
+-- fuzz: catalog_decoder (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/fuzz-catalog_decoder.log)
+-- fuzz: all selected checks passed; logs: /Users/gpicchiarelli/Documents/GlifiStore/build/verification

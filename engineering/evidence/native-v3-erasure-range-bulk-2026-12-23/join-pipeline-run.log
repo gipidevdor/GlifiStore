@@ -1,0 +1,13 @@
+1000 rows narrow: 15 observed
+1000 rows broad: 30 observed
+1000 rows narrow_projected_join: 45 observed
+1000 rows narrow_ordered_projection: 60 observed
+10000 rows narrow: 75 observed
+10000 rows broad: 90 observed
+10000 rows narrow_projected_join: 105 observed
+10000 rows narrow_ordered_projection: 120 observed
+100000 rows narrow: 135 observed
+100000 rows broad: 150 observed
+100000 rows narrow_projected_join: 165 observed
+100000 rows narrow_ordered_projection: 180 observed
+{"accepted": 180, "summary_rows_verified": 84, "status": "verified"}

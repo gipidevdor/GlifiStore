@@ -1,0 +1,165 @@
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -723,6 +723,7 @@
+ };
+ 
+ constexpr auto kNoRow = std::numeric_limits<std::size_t>::max();
++constexpr std::size_t kStatementWorkBudget = 10'000'000;
+ 
+ struct GroupRows {
+     std::span<const std::size_t> members;
+@@ -1842,6 +1843,16 @@
+                                                        : probe_memory_primary_key(table, key);
+ }
+ 
++const sql::Expression* direct_count_operand(const sql::Expr& projection) noexcept {
++    using Kind = sql::Expression::Kind;
++    if (projection->kind != Kind::call || projection->name != "count") {
++        return nullptr;
++    }
++    // Binding has checked the operand count.
++    const auto* operand = projection->children.front().get();
++    return operand->kind == Kind::column || operand->kind == Kind::star ? operand : nullptr;
++}
++
+ QueryResult select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
+                    std::size_t& parameter_count, DatabaseState* materialization_workers = nullptr,
+                    std::optional<PagedSelectSource> paged = std::nullopt,
+@@ -1867,7 +1878,7 @@
+         fail("projection count exceeds limit", ErrorCode::limit);
+     }
+ 
+-    std::size_t work_budget = 10000000;
++    std::size_t work_budget = kStatementWorkBudget;
+     // The retained table and statement own the names through all synchronous evaluation.
+     // Keep previously admitted narrow queries on their existing lookup/allocation path.
+     ExpressionBindings expression_bindings;
+@@ -1954,24 +1965,15 @@
+         return result;
+     }
+     const bool ordinary_rows = !aggregates && group_indices.empty();
+-    const auto& first_projection = *statement.projections.front();
+-    const auto* count_operand = statement.where && group_indices.empty() && projections.size() == 1 &&
+-                                        first_projection.kind == Kind::call &&
+-                                        first_projection.name == "count"
+-                                    ? first_projection.children.front().get()
++    const auto* count_operand = statement.where && group_indices.empty() && projections.size() == 1
++                                    ? direct_count_operand(statement.projections.front())
+                                     : nullptr;
+     const bool filtered_star = count_operand && count_operand->kind == Kind::star;
+     const bool filtered_count =
+-        filtered_star || (count_operand && count_operand->kind == Kind::column &&
+-                          !table.columns[find_column(table, count_operand->name, bindings)].nullable);
++        filtered_star ||
++        (count_operand && !table.columns[find_column(table, count_operand->name, bindings)].nullable);
+     const bool direct_counts = scan_workers && aggregates && !statement.where && group_indices.empty() &&
+-                               std::ranges::all_of(statement.projections, [](const auto& projection) {
+-                                   if (projection->kind != Kind::call || projection->name != "count") {
+-                                       return false;
+-                                   }
+-                                   const auto kind = projection->children[0]->kind;
+-                                   return kind == Kind::column || kind == Kind::star;
+-                               });
++                               std::ranges::all_of(statement.projections, direct_count_operand);
+     const bool materialize = materialization_workers && !direct_counts;
+     const bool has_bounds = table.base && !table.base->bigint_bounds.empty();
+     const auto bigint_where =
+@@ -2246,7 +2248,7 @@
+     requires std::invocable<Append&, Row&&>
+ void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std::span<const Value> parameters,
+                           std::size_t& parameter_count, Append append) {
+-    std::size_t work_budget = 10000000;
++    std::size_t work_budget = kStatementWorkBudget;
+     ExpressionBindings bindings;
+     std::vector<std::size_t> indices;
+     if (statement.columns.empty()) {
+@@ -2348,7 +2350,7 @@
+ 
+ QueryResult update(const sql::Update& statement, Table& table, std::span<const Value> parameters,
+                    std::size_t& parameter_count) {
+-    std::size_t work_budget = 10000000;
++    std::size_t work_budget = kStatementWorkBudget;
+     ExpressionBindings bindings;
+     std::vector<std::size_t> indices;
+     bind_update(statement, table, parameters, parameter_count, bindings,
+@@ -2396,7 +2398,7 @@
+ 
+ QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Value> parameters,
+                   std::size_t& parameter_count) {
+-    std::size_t work_budget = 10000000;
++    std::size_t work_budget = kStatementWorkBudget;
+     ExpressionBindings bindings;
+     bind_predicate(statement.where, table, parameters, parameter_count, bindings);
+     const InputRows input{table.base.get(), table.delta};
+@@ -2501,13 +2503,7 @@
+     if (!left || !right || left->kind != Kind::column || left->name != table.columns[layout->primary].name) {
+         return std::nullopt;
+     }
+-    const Value* key_value = nullptr;
+-    if (right->kind == Kind::literal) {
+-        key_value = &right->literal;
+-    } else if (right->kind == Kind::parameter && right->parameter_index < parameters.size()) {
+-        key_value = &parameters[right->parameter_index];
+-    }
+-    const auto* key = std::get_if<std::int64_t>(key_value);
++    const auto* key = std::get_if<std::int64_t>(point_key_expression(*right, parameters));
+     const auto& assignment = statement.assignments.front();
+     const auto column = std::ranges::find(table.columns, assignment.column, &Column::name);
+     if (!key || column == table.columns.end() || column->primary_key) {
+@@ -2550,14 +2546,12 @@
+         static_cast<void>(
+             bind_expression(assignment.value, &table, parameters, parameter_count, bindings, false));
+ 
+-        constexpr std::size_t predicate_steps = 3;
+-        static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / predicate_steps);
+-        std::size_t work_budget = 10000000;
+-        consume_work(work_budget, predicate_steps * (ordinal + 1));
++        std::size_t work_budget = kStatementWorkBudget;
++        consume_work(work_budget, kComparisonPredicateWork * (ordinal + 1));
+         const InputRows input{nullptr, table.delta};
+         const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal, &bindings};
+         const auto updated = coerce(evaluate(assignment.value, context), *column);
+-        consume_work(work_budget, predicate_steps * (table.delta.size() - ordinal - 1));
++        consume_work(work_budget, kComparisonPredicateWork * (table.delta.size() - ordinal - 1));
+         if (parameter_count != parameters.size()) {
+             fail("SQL parameter count mismatch");
+         }
+@@ -2603,18 +2597,16 @@
+         return std::nullopt;
+     }
+ 
+-    constexpr std::size_t kPredicateSteps = 3;
+-    static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / kPredicateSteps);
+     static_assert(kMaxColumns <= std::numeric_limits<std::size_t>::max() /
+                                      (kCatalogValueTagBytes + sizeof(std::uint32_t) + kMaxTextBytes));
+-    std::size_t work_budget = 10000000;
++    std::size_t work_budget = kStatementWorkBudget;
+     const auto row_count = table.delta.size();
+     plan.row = probe.row;
+     const auto edits = plan.edits();
+     std::size_t prefix = 0;
+     if (plan.row) {
+         prefix = *plan.row + 1;
+-        consume_work(work_budget, kPredicateSteps * prefix);
++        consume_work(work_budget, kComparisonPredicateWork * prefix);
+         const InputRows input{nullptr, table.delta};
+         const Evaluation context{&table, &input, parameters, nullptr, &work_budget, *plan.row, &bindings};
+         auto replacement_text_budget = kMaxSnapshotBytes;
+@@ -2624,7 +2616,7 @@
+                                                  context, replacement_text_budget);
+         }
+     }
+-    consume_work(work_budget, kPredicateSteps * (row_count - prefix));
++    consume_work(work_budget, kComparisonPredicateWork * (row_count - prefix));
+     if (parameter_count != parameters.size()) {
+         fail("SQL parameter count mismatch");
+     }
+@@ -2650,7 +2642,7 @@
+ std::optional<std::vector<std::int64_t>>
+ prepare_bigint_append(const sql::Insert& statement, std::span<const Value> parameters, std::size_t width) {
+     // The checked geometry bounds the multiplication and each leaf charges one step.
+-    static_assert(kMaxCells <= 10000000);
++    static_assert(kMaxCells <= kStatementWorkBudget);
+     if (!statement.columns.empty() || statement.rows.empty() ||
+         parameters.size() != statement.rows.size() * width ||
+         !std::ranges::all_of(statement.rows, [width](const auto& row) { return row.size() == width; })) {

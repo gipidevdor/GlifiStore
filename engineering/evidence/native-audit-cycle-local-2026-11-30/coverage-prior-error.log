@@ -1,0 +1,4 @@
+-- Collecting fresh profiles from 59 native tests (two jobs, 60 seconds per test)
+CMake Error at scripts/coverage.cmake:200 (message):
+  Unassigned coverage profile; map its test to a binary:
+  /private/tmp/glifistore-audit-cycle.W0sikn/native/verification/coverage/raw/unassigned/77868-15800859066623084677_0.profraw

@@ -1,0 +1,62 @@
+Captured workspace tree e214206bfca4b61392f960e19eca5d731125caef
+Parent 1f7968ffb8094be8cede1e7c5733d68aa57165f8
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+-- Checked 126 native source files with clang-format 21.1.8 (write)
+-- Checked 126 native source files with clang-format 21.1.8 (check)
+-- Documentation policy passed: 171 Markdown files checked
+-- Checked 126 native source files with clang-format 21.1.8 (check)
+C++23 scoped policy passed: 96 owned source files
+CMakeLists.txt: OK
+benchmarks/column_delta_selection.cpp: OK
+benchmarks/metal_bigint_count_batch.cpp: OK
+engineering/evidence/native-review-iteration-local-2026-11-30/column-short-reference.patch: OK
+engineering/evidence/native-review-iteration-local-2026-11-30/core-read-probe.cpp: OK
+engineering/evidence/native-review-iteration-local-2026-11-30/metal-placement-probe.cpp: OK
+engineering/evidence/native-review-iteration-local-2026-11-30/sql-delete-probe.cpp: OK
+engineering/evidence/native-review-iteration-local-2026-11-30/sql-delete-reference.patch: OK
+engineering/evidence/native-review-iteration-local-2026-11-30/storage-v3-commit-probe.cpp: OK
+include/glifistore/database.hpp: OK
+src/core/database.cpp: OK
+src/execution/executor.cpp: OK
+src/parser/parser.cpp: OK
+src/platform/byte_delta_selection.cpp: OK
+src/platform/metal_bigint_count.hpp: OK
+src/platform/metal_bigint_count.mm: OK
+src/storage/column/bigint_column_block.cpp: OK
+src/storage/column/byte_delta_selection.hpp: OK
+src/storage/index/branch_page.cpp: OK
+src/storage/index/leaf_page.cpp: OK
+src/storage/index/page_keys.hpp: OK
+src/storage/pager/page_file.cpp: OK
+src/storage/record/row_record_page.cpp: OK
+src/storage/snapshot_file.cpp: OK
+src/storage/v3/file.cpp: OK
+src/storage/v3/wire.cpp: OK
+src/storage/v3/wire.hpp: OK
+tests/capacity_tests.cpp: OK
+tests/column_block_tests.cpp: OK
+tests/concurrent_writer_tests.cpp: OK
+tests/engine_tests.cpp: OK
+tests/fault_tests.cpp: OK
+tests/index_branch_tests.cpp: OK
+tests/metal_bigint_count_tests.cpp: OK
+tests/row_record_tests.cpp: OK
+tests/sql_tests.cpp: OK
+tests/v3_storage_tests.cpp: OK
+ 3/58 Test  #1: metal_bigint_filter ................................   Passed    0.45 sec
+ 8/58 Test  #2: metal_bigint_order .................................   Passed    3.45 sec
+15/58 Test  #3: metal_bigint_count .................................   Passed    6.57 sec
+36/58 Test #35: v3_fault ...........................................   Passed    1.75 sec
+47/58 Test #38: concurrent_writer ..................................   Passed    3.55 sec
+57/58 Test #39: concurrent_writer_fault ............................   Passed    8.70 sec
+58/58 Test #34: fault ..............................................   Passed   29.62 sec
+100% tests passed out of 58
+Test project /tmp/glifistore-publish-all.nhe3KKyg/build/install-smoke-6d5a9ca79410/consumer
+    Start 1: quickstart
+1/1 Test #1: quickstart .......................   Passed    0.27 sec
+
+100% tests passed out of 1
+
+Total Test time (real) =   0.27 sec
+-- Installed-package smoke test passed; temporary workspace removed

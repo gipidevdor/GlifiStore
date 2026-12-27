@@ -1,0 +1,10 @@
+Verified identical retained benchmark bytes in published ac316758f50e7bb3bc3b54e9846788d423d28d26:
+3386 bytes c637ee6d243da12163cea1f5b79da9c31bf4804724f18aa70c86e632817738f7 engineering/evidence/native-review-followup-local-2026-11-30/decimal-order-paired.csv
+14489 bytes 84b1f43cc1ef5604d8273473e95e762331479e06645aae8b0bad36eb7261de34 engineering/evidence/native-review-followup-local-2026-11-30/metal-ordered-paired.csv
+620 bytes 614792e09bd53ac8eab4cc7d40bc80eb074ad1f0cc4a56d809174da68affd569 engineering/evidence/native-review-followup-local-2026-11-30/metal-ordered-summary.txt
+3674 bytes 967f41f7714282ad7bf253bc4dda6e6dcd7c45c4022865b72834f0eb014fe092 engineering/evidence/native-review-followup-local-2026-11-30/replay-paired.csv
+595 bytes fec54918a7b911a0b71e8f44da18f7ef41f636ec3345352bdc66b0494ad24fbe engineering/evidence/native-review-followup-local-2026-11-30/replay-summary.txt
+2728 bytes 9f65f93c8537240789a486a0102061e8250e84e9d33c925b76402c4f96a31f0f engineering/evidence/native-review-followup-local-2026-11-30/sql-text-compare.csv
+253 bytes 8d4e698eba9491b862fa0f317a4abd2a3a4d42de616941f2cc1672d6b06fde77 engineering/evidence/native-review-followup-local-2026-11-30/sql-text-compare-summary.txt
+1830 bytes 1a5ef38311193b3b64dcd16e8b61993d0141377ef597a9a5dd58f99466ba6523 engineering/evidence/native-review-followup-local-2026-11-30/v2-reopen-paired.csv
+124 bytes 3360114534db2fe5a7d2ffd080004902d4a6e5ff974cd7911b30b78ad5d31c24 engineering/evidence/native-review-followup-local-2026-11-30/v2-reopen-summary.txt

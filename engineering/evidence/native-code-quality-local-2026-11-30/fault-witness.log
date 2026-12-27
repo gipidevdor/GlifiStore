@@ -1,0 +1,4 @@
+V3 create directory retry passed at both namespace boundaries
+V3 exact old or target recovery passed at 15 native failure points
+V2 WAL namespace retry binds an existing sidecar before writable admission
+Fault campaign passed: returned_errors=388, process_cuts=312, sampled_prefix_cases=328; native process interruption only, not physical power loss

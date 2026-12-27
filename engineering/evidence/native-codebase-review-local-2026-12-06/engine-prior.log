@@ -1,0 +1,7 @@
+Compile only the authenticated preceding database translation unit with the current Release flags.
+97005f07ab814d9f28cd8746ab87508bfcf9dcfe06228b380d473e44801081d0 preceding src/core/database.cpp
+/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/src -I/Users/gpicchiarelli/Documents/GlifiStore/include -O3 -DNDEBUG -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result -o /tmp/glifistore-code-iteration.qK2yjAuN/prior-database.o -c /tmp/glifistore-code-iteration.qK2yjAuN/prior-src/src/core/database.cpp
+Link the current engine fixture and remaining archives.
+/usr/bin/c++ -arch arm64 /tmp/glifistore-code-iteration.qK2yjAuN/release/CMakeFiles/glifistore_engine_tests.dir/tests/engine_tests.cpp.o /tmp/glifistore-code-iteration.qK2yjAuN/prior-database.o -o /tmp/glifistore-code-iteration.qK2yjAuN/prior-engine-tests /tmp/glifistore-code-iteration.qK2yjAuN/release/libglifistore_engine.a /tmp/glifistore-code-iteration.qK2yjAuN/release/libglifistore_storage.a /tmp/glifistore-code-iteration.qK2yjAuN/release/libglifistore_grammar.a /tmp/glifistore-code-iteration.qK2yjAuN/release/libglifistore_foundation.a -framework CoreFoundation
+invalid path and options survive diagnostic exhaustion
+Preceding database plus current engine fixture exit status: 1

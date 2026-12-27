@@ -1,0 +1,7 @@
+$ cmake -S /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source -B /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build -DBUILD_TESTING=OFF
+-- GlifiStore target: macos; architecture(s): arm64; VFS: posix; current optimization and verification priority
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES - Success
+-- Configuring done (0.5s)
+-- Generating done (0.2s)
+-- Build files have been written to: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build

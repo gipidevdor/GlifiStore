@@ -1,0 +1,44 @@
+Use a detached worktree at the exact control
+2a9c8fac94ba20a0662a2275d5cdcc452989b3ec. The candidate uses the
+SOURCE_SHA256SUMS in this record and the same CMake configuration.
+Set CLANG_FORMAT to the project's pinned formatter. Set BUILD, EVIDENCE,
+SCRATCH and HISTORY to absolute paths. HISTORY points to the
+engineering/evidence/native-reference-current-local-2026-11-30 directory.
+PRIOR points to the native-reference-complete-local-2026-12-01 directory.
+
+In each tree configure and build:
+
+  cmake -S . -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DBUILD_TESTING=ON \
+    -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+    -DSQLite3_INCLUDE_DIR=/opt/homebrew/opt/sqlite/include \
+    -DSQLite3_LIBRARY=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+  cmake --build "$BUILD" --parallel 3 --target glifistore_sqlite_comparison \
+    glifistore_engine_tests glifistore_catalog_tests glifistore_foundation_tests
+
+Build the two adapters against the control and candidate, substituting
+VARIANT with control or candidate. Use a disposable SCRATCH, not an
+application database or evidence directory.
+
+  mkdir -p "$SCRATCH/data" "$SCRATCH/results"
+  cp "$PRIOR/warm-reads.cpp" "$HISTORY/extended.cpp" "$SCRATCH/"
+  python3 "$PRIOR/build-adapter.py" "$BUILD" \
+    "$SCRATCH/warm-reads.cpp" "$SCRATCH/VARIANT-warm-reads"
+  python3 "$PRIOR/build-adapter.py" "$BUILD" \
+    "$SCRATCH/extended.cpp" "$SCRATCH/VARIANT-extended"
+
+Finish builds and tests before timing. Then run:
+
+  python3 "$EVIDENCE/run-oltp-paired.py" "$SCRATCH" "$SCRATCH/results"
+  ctest --test-dir "$BUILD" -R '^(engine|catalog|foundation|native_format)$' \
+    --output-on-failure --parallel 2
+
+The independent oracles in the inherited adapters check every timed
+read and every reopened row. The runner compares exact per-case digests
+and uses nine rotations. The reference shared library is the same one
+used by the preceding comparison. The raw startup scope and the warm
+query scope are reported separately.
+
+Integrated sanitizer and race logs are produced by scripts/dev.sh verify
+and scripts/dev.sh races in the accepted source tree with one reused build
+directory.

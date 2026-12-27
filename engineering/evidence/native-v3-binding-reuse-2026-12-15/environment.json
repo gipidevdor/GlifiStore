@@ -1,0 +1,122 @@
+{
+  "started": "2026-12-15T15:37:07.878596+01:00",
+  "cpu": "Apple M4",
+  "memory_bytes": 17179869184,
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3\nBuildVersion:\t\t26C62",
+  "toolchain": "Apple clang version 21.0.0 (clang-2100.4.1.1)\nTarget: arm64-apple-darwin27.3.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "workloads": [
+    [
+      "point_hit",
+      1000,
+      3
+    ],
+    [
+      "point_miss",
+      1000,
+      3
+    ],
+    [
+      "point_hit",
+      100000,
+      7
+    ],
+    [
+      "point_miss",
+      100000,
+      7
+    ],
+    [
+      "count",
+      100000,
+      3
+    ],
+    [
+      "fetch_zero",
+      100000,
+      3
+    ]
+  ],
+  "iterations": 1024,
+  "input_sha256": {
+    "fixture": "9a2562eebec2b802a6d3df7e83d7d6efa86bac1af5b4d6a2cc51676b8fafa0ad",
+    "keys": "e6edae433e8bcbe8e763c08a79300a87503439932d4dd976d6f0a22b5e2fd7c9",
+    "patched_fixture": "c5181de0c57e5d5d5457e3c7ed3df673edc42fcc71eb4561603855735656d7db",
+    "isolation_patch": "613dc1656cbb72150a2870daa0f2dff2eb5db6bec5add813b90689d89d1adae0",
+    "runner": "2b46bfb486d4b67e1fe2dc7a396e03c324ded3970a658d61aed14e999b1e6772",
+    "link_helper": "750aa45439ea9f8ea1b60a69a190328881ba7c30f880435b5352586deab7bfa2",
+    "prior_manifest": "e99a950943939d5ca4c9516ad055fdc9d5ea85eb1a649559afb8b2c2af4446d5",
+    "adapter": "a7e88d5f10b378ca062b157b8eb2a732c71fa90bfc285c266b7434885b4d727f",
+    "release_verifier": "73e1f24fa333bf34653e4f4888b1f3238ca9d844125fcb20e74fe98504182f51"
+  },
+  "arms": {
+    "prior": {
+      "source": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bind.3o2UYjx8/prior",
+      "revision": "911bf5a97cd1f82f45d8d5760e9c5120e424402c",
+      "dirty_production": true,
+      "release": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      },
+      "source_manifest_sha256": "e99a950943939d5ca4c9516ad055fdc9d5ea85eb1a649559afb8b2c2af4446d5",
+      "archive_sha256": {
+        "libglifistore_engine.a": "d0f4da3bf8a1ef097d61083b57ce1165b5fd1d613d94d138dde2dcedb9d09c70",
+        "libglifistore_storage.a": "6763b408bd432cb2e95a0cb4714bd1d888612f9443543df3922b3436f9711b80",
+        "libglifistore_grammar.a": "1c2513436399faf1862501d05a11e428a885bf5b5944772fe5bb270246378616",
+        "libglifistore_foundation.a": "323d743c90288a70df6dba335e3edfa65a524d08bf18c3c6cb7364f0067b5bb9"
+      },
+      "adapter_command": [
+        "/Applications/Xcode.app/Contents/Developer/usr/bin/python3",
+        "-B",
+        "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-reference-complete-local-2026-12-01/build-adapter.py",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bind.3o2UYjx8/prior/build",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bind.3o2UYjx8/binding-trials/native-binding-probes-byfjz4db/prior/reads/text-reads.cpp",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bind.3o2UYjx8/binding-trials/native-binding-probes-byfjz4db/prior/run"
+      ],
+      "probe": {
+        "path": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bind.3o2UYjx8/binding-trials/native-binding-probes-byfjz4db/prior/run",
+        "sha256": "33448f0729b6a683740b7a8a90a9b0b6e75ef2137628ad09e5d872b27bccc684",
+        "linkage": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bind.3o2UYjx8/binding-trials/native-binding-probes-byfjz4db/prior/run:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+      }
+    },
+    "candidate": {
+      "source": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bind.3o2UYjx8/final",
+      "revision": "911bf5a97cd1f82f45d8d5760e9c5120e424402c",
+      "dirty_production": true,
+      "release": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_CXX_FLAGS": "",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_SYSROOT": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": ""
+      },
+      "source_manifest_sha256": "eaf308f1f63cbffa6a0b244834ed6d4762c967482b9d7b9447695c2060364369",
+      "archive_sha256": {
+        "libglifistore_engine.a": "81d8a2285265324a7a18fccb3f77ca31efbc598e4a8da314c6d787acea3def40",
+        "libglifistore_storage.a": "12df1e047f6cfa518e66e6c12d3c95f63044c6ddfc05e37ad513ddc231c7834e",
+        "libglifistore_grammar.a": "5434925f950db3d95b32d7978cb395f3819ce1dc8c99fd4d74a4458e0dc15181",
+        "libglifistore_foundation.a": "6b5b1b4d6b1839ed577b98efb511cd898d1e602e252b1af227445513fdc9af0e"
+      },
+      "adapter_command": [
+        "/Applications/Xcode.app/Contents/Developer/usr/bin/python3",
+        "-B",
+        "/Users/gpicchiarelli/Documents/GlifiStore/engineering/evidence/native-reference-complete-local-2026-12-01/build-adapter.py",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bind.3o2UYjx8/final/build",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bind.3o2UYjx8/binding-trials/native-binding-probes-byfjz4db/candidate/reads/text-reads.cpp",
+        "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bind.3o2UYjx8/binding-trials/native-binding-probes-byfjz4db/candidate/run"
+      ],
+      "probe": {
+        "path": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bind.3o2UYjx8/binding-trials/native-binding-probes-byfjz4db/candidate/run",
+        "sha256": "39d70b53d18524cab3721a9de09ba7e11942d716a986f911daf4b89b084e9a45",
+        "linkage": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bind.3o2UYjx8/binding-trials/native-binding-probes-byfjz4db/candidate/run:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+      }
+    }
+  },
+  "finished": "2026-12-15T15:37:17.846275+01:00"
+}

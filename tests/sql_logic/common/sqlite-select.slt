@@ -1,0 +1,206 @@
+# Selected public-domain SQLite select1.test cases; independent fixture statements replace Tcl setup.
+# Executable SQL logic records; each file starts with an independent database.
+
+# select1-1.1
+statement error
+SELECT * FROM test1;
+
+# select1-fixture-create
+statement ok
+CREATE TABLE test1(f1 INTEGER,f2 INTEGER);
+
+# select1-fixture-insert
+statement ok
+INSERT INTO test1 VALUES(11,22);
+
+# select1-1.4
+query I rowsort select1-1.4
+SELECT f1 FROM test1;
+----
+11
+
+# select1-1.5
+query I rowsort select1-1.5
+SELECT f2 FROM test1;
+----
+22
+
+# select1-1.6
+query II rowsort select1-1.6
+SELECT f2,f1 FROM test1;
+----
+22
+11
+
+# select1-1.7
+query II rowsort select1-1.7
+SELECT f1,f2 FROM test1;
+----
+11
+22
+
+# select1-1.8
+query II rowsort select1-1.8
+SELECT * FROM test1;
+----
+11
+22
+
+# select1-1.8.1
+query IIII rowsort select1-1.8.1
+SELECT *,* FROM test1;
+----
+11
+22
+11
+22
+
+# select1-1.8.3
+query TIITII rowsort select1-1.8.3
+SELECT 'one',*,'two',* FROM test1;
+----
+one
+11
+22
+two
+11
+22
+
+# select1-2.0-fixture-second-row
+statement ok
+INSERT INTO test1 VALUES(33,44);
+
+# select1-2.2
+query I rowsort select1-2.2
+SELECT count(f1) FROM test1;
+----
+2
+
+# select1-2.4
+query I rowsort select1-2.4
+SELECT COUNT(*) FROM test1;
+----
+2
+
+# select1-2.5
+query I rowsort select1-2.5
+SELECT COUNT(*)+1 FROM test1;
+----
+3
+
+# select1-2.15
+query I rowsort select1-2.15
+SELECT Sum(f1) FROM test1;
+----
+44
+
+# select1-2.17
+query I rowsort select1-2.17
+SELECT SUM(f1)+1 FROM test1;
+----
+45
+
+# select1-2.1
+statement error
+SELECT count(f1,f2) FROM test1;
+
+# select1-2.14
+statement error
+SELECT SUM(*) FROM test1;
+
+# select1-2.16
+statement error
+SELECT sum(f1,f2) FROM test1;
+
+# select1-2.18
+statement error
+SELECT XYZZY(f1) FROM test1;
+
+# select1-3.9
+statement error
+SELECT f1 FROM test1 WHERE count(f1,f2)!=11;
+
+# select1-3.1
+query I rowsort select1-3.1
+SELECT f1 FROM test1 WHERE f1<11;
+----
+
+# select1-3.2
+query I rowsort select1-3.2
+SELECT f1 FROM test1 WHERE f1<=11;
+----
+11
+
+# select1-3.3
+query I rowsort select1-3.3
+SELECT f1 FROM test1 WHERE f1=11;
+----
+11
+
+# select1-3.4
+query I rowsort select1-3.4
+SELECT f1 FROM test1 WHERE f1>=11;
+----
+11
+33
+
+# select1-3.5
+query I rowsort select1-3.5
+SELECT f1 FROM test1 WHERE f1>11;
+----
+33
+
+# select1-3.6
+query I rowsort select1-3.6
+SELECT f1 FROM test1 WHERE f1!=11;
+----
+33
+
+# select1-4.1
+query I nosort select1-4.1
+SELECT f1 FROM test1 ORDER BY f1;
+----
+11
+33
+
+# select1-4.8-fixture-schema
+statement ok
+CREATE TABLE t5(a INTEGER,b INTEGER);
+
+# select1-4.8-and-4.11-fixture-rows
+statement ok
+INSERT INTO t5 VALUES(1,10),(2,9),(3,10);
+
+# select1-4.11-named-order
+query II nosort select1-4.11-named-order
+SELECT * FROM t5 ORDER BY b,a DESC;
+----
+2
+9
+3
+10
+1
+10
+
+# select1-4.12-named-order
+query II nosort select1-4.12-named-order
+SELECT * FROM t5 ORDER BY a DESC,b;
+----
+3
+10
+2
+9
+1
+10
+
+# select1-4.13-named-order
+query II nosort select1-4.13-named-order
+SELECT * FROM t5 ORDER BY b DESC,a;
+----
+1
+10
+3
+10
+2
+9
+

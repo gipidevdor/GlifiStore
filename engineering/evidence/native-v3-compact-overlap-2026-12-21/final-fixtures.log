@@ -1,0 +1,18 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build/major-gap-iteration.pSQBczcv/candidate-release
+    Start 112: native_format
+1/3 Test #112: native_format ....................   Passed    3.49 sec
+    Start  22: v3_public_database
+    Start  38: paged_catalog_writer
+2/3 Test  #38: paged_catalog_writer .............   Passed    2.77 sec
+3/3 Test  #22: v3_public_database ...............   Passed    4.29 sec
+
+100% tests passed out of 3
+
+Label Time Summary:
+concurrency    =   7.06 sec*proc (2 tests)
+integration    =   4.29 sec*proc (1 test)
+quick          =  10.56 sec*proc (3 tests)
+storage        =   7.06 sec*proc (2 tests)
+tooling        =   3.49 sec*proc (1 test)
+
+Total Test time (real) =   7.79 sec

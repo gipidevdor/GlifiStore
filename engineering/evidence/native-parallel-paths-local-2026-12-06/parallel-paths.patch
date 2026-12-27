@@ -1,0 +1,2422 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b0a305c..0965980 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -227,6 +227,7 @@ if(BUILD_TESTING)
+         glifistore_native(glifistore_${suite}_tests)
+         add_test(NAME ${suite} COMMAND glifistore_${suite}_tests)
+     endforeach()
++    add_test(NAME adaptive_execution COMMAND glifistore_engine_tests --adaptive-execution)
+     target_include_directories(glifistore_foundation_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+     target_include_directories(glifistore_sql_tests PRIVATE "${GENERATED_INCLUDE}" "${PROJECT_SOURCE_DIR}/src")
+     target_include_directories(glifistore_catalog_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+diff --git a/cmake/QualityChecks.cmake b/cmake/QualityChecks.cmake
+index c8a84ce..a61773c 100644
+--- a/cmake/QualityChecks.cmake
++++ b/cmake/QualityChecks.cmake
+@@ -48,7 +48,7 @@ if(BUILD_TESTING)
+     if(TEST macos_sync)
+         set_tests_properties(macos_sync PROPERTIES LABELS "quick;storage")
+     endif()
+-    set_tests_properties(engine concurrency publication parallel PROPERTIES LABELS "quick;concurrency")
++    set_tests_properties(engine adaptive_execution concurrency publication parallel PROPERTIES LABELS "quick;concurrency")
+     set_tests_properties(relational_integration PROPERTIES LABELS "quick;concurrency;integration")
+     set_tests_properties(property PROPERTIES LABELS "property")
+     set_tests_properties(grammar_analysis grammar_check grammar_generation_reproducibility
+diff --git a/docs/spec/client-semantics-v1.md b/docs/spec/client-semantics-v1.md
+index 2ea38e6..bf445c1 100644
+--- a/docs/spec/client-semantics-v1.md
++++ b/docs/spec/client-semantics-v1.md
+@@ -171,7 +171,9 @@ one lazy per-database executor.
+ 
+ - `enable_parallel_select_scans` builds eligible fixed-width projections,
+   evaluates bound BIGINT comparisons and NULL tests, and counts present values
+-  for direct `COUNT(column)` expressions, including in large groups. The caller
++  for direct `COUNT(column)` expressions, including in large groups. It can
++  reduce direct fixed-width extrema and use checked summaries for BIGINT
++  sums, and prepare cardinalities for eligible packed keyed joins. The caller
+   retains SQL work charging, pagination and expression error ordering.
+ - `enable_parallel_consolidation_ranges` splits tall columns into disjoint row
+   ranges when there are spare worker slots, including on one-column tables.
+@@ -179,9 +181,9 @@ one lazy per-database executor.
+   a full file commit. The caller collects changed pages in ascending order and
+   performs the existing persistence sequence.
+ - `enable_parallel_snapshot_checksum` computes the CRC32C of a full file
+-  snapshot in byte ranges, including on the first commit. The caller combines
+-  the partial checksums in byte order to produce the exact snapshot CRC32C.
+-  When page comparison also qualifies, both operations share one batch.
++  snapshot in byte ranges during preparation and database reopen. The caller
++  combines partial checksums in byte order after synchronization. On commit,
++  page comparison and checksumming share one batch when both qualify.
+ - `enable_parallel_wal_frames` computes frame CRC32C for eligible full commits
+   in bounded windows of changed pages. The caller encodes and writes each
+   frame in order using one reusable buffer, then performs synchronization.
+@@ -209,11 +211,11 @@ returns `invalid_argument`.
+ | --- | ---: | --- |
+ | `select_materialization_min_rows` | 256 | Rows in the consolidated base |
+ | `select_materialization_min_cells` | 4,096 | Cells in the consolidated base |
+-| `select_scan_min_rows` | 32,768 | Rows requiring comparison or a NULL test, including members of one group |
++| `select_scan_min_rows` | 32,768 | Rows requiring a scan, including members of one group |
+ | `consolidation_min_rows` | 256 | Rows for per-table consolidation, or rows per job when splitting a column |
+ | `catalog_consolidation_min_cells` | 512 | Cells across eligible tables |
+ | `snapshot_min_shared_pages` | 256 | Logical pages shared by the old and new extents |
+-| `snapshot_checksum_min_bytes` | 4 MiB | Logical bytes in the successor snapshot |
++| `snapshot_checksum_min_bytes` | 4 MiB | Logical bytes in the snapshot being prepared or verified |
+ | `consolidation_range_min_rows` | 32,768 | Total rows in a table eligible to split its columns |
+ | `select_projection_min_cells` | 65,536 | Fixed-width SELECT result cells in the selected window |
+ | `snapshot_wal_min_frames` | 256 | Changed pages in a full snapshot commit |
+diff --git a/docs/spec/models/borrowed-select-input.md b/docs/spec/models/borrowed-select-input.md
+index 2d3d3d4..17cefaf 100644
+--- a/docs/spec/models/borrowed-select-input.md
++++ b/docs/spec/models/borrowed-select-input.md
+@@ -399,12 +399,12 @@ order, with the work check ahead of the same selected addition. A rejected
+ aggregate releases the private result and does not change the immutable input.
+ For `R` rows, `B` native live runs and `H` deletion gaps, the packed scan has
+ `O(R + B * (1 + log(1 + H)))` worst-case work. The dense scan reads `O(R)` cells,
+-or uses `O(1)` work with admitted constant bounds and summary. Both layouts
+-take `O(1)` auxiliary and retained space. No I/O or participants are added.
+-The admission checks use the bound expression, filter and current input owner.
+-Wide row strides require strided loads and checked partial sums depend on their
+-predecessors. Keep the scalar fold unless a later native witness proves a faster
+-equivalent kernel.
++or uses `O(1)` work with admitted constant bounds and summary. The serial
++layouts take `O(1)` auxiliary space. Eligible batches use the [parallel BIGINT
++sum model](parallel-bigint-sum.md) to prove all prefixes with bounded worker
++slots, then replay ordered additions if the proof cannot admit the result.
++Both schedules add no retained storage or I/O. The admission checks use the
++bound expression, filter and current input owner.
+ 
+ ## Borrowed DELETE input [I]
+ 
+diff --git a/docs/spec/models/catalog-codec-bounds.md b/docs/spec/models/catalog-codec-bounds.md
+index a82376b..bc75579 100644
+--- a/docs/spec/models/catalog-codec-bounds.md
++++ b/docs/spec/models/catalog-codec-bounds.md
+@@ -385,6 +385,12 @@ Malformed tags beyond the earliest unsettled cell can affect only private
+ speculative bytes. The existing catalog rejection destroys that owner.
+ Executor admission failures carry no catalog ownership or checked data errors.
+ 
++The admitted prefix and the ordinary scalar tail have separate caller
++transitions. The common complete-prefix path settles keys without invoking
++scalar tag handling. The scalar tail serves short unbatched rows and the first
++differing tag after a decoded prefix. This factoring preserves the same
++cursor and error order for both worker modes.
++
+ For `N` native rows and width `W`, per-cell work remains `O(N*W)` plus the
+ existing checked key traversal. Retained storage is the same `N*W` native
+ words. Auxiliary span records are bounded by 256, independent of total
+@@ -399,3 +405,38 @@ ordinary diagnostic for a malformed earlier cell. Exercise busy fallback,
+ private allocation rejection and both unary and composite key validation.
+ Qualify default admission with native packed-delta widths and sizes, cold
+ executor setup, the narrow and short controls and process RSS.
++
++## Independent dense base column runs
++
++The base reader can borrow the same optional executor for a contiguous run
++of independently owned non-nullable BIGINT columns. Each selected column
++has exactly nine wire bytes per admitted row. The caller discovers runs
++from the current wire frontier after any earlier boxed column has settled
++and rechecks the full fixed-width extent at that frontier.
++An eligible run has at least two columns with at least 4,096 rows each,
++the configured cell threshold and at least two available participants.
++
++| State and guard | Transition and outcome |
++| --- | --- |
++| `Admitted → Prepared`, a native column run has enough work | Reserve each existing column owner's exact row extent on the caller. Admit at most 16 columns and 1,048,576 cells in one run. |
++| `Prepared → Joined`, the executor accepts the batch | Workers construct and fill disjoint column vectors and update only their distinct column bounds. Each worker records the exact admitted prefix as the column vector's live extent. The wire slice and cursor remain immutable for the batch. |
++| `Joined → Settled`, a column is reached in schema order | Charge its admitted wire prefix and settle its unary key checks before visiting the next column. If the prefix is incomplete, the ordinary scalar reader owns the first unsettled cell. Composite validation still occurs after all admitted base columns. |
++| `Prepared → Settled`, optional worker admission fails or work stays beneath the threshold | After worker acknowledgement clear any private worker outputs. Reuse the reserved column capacity through the ordinary per-column decoder. |
++| `Preparing → Rejected`, a later column allocation fails | Settle the already reserved earlier columns in their ordinary order. Any earlier data error keeps its precedence. Otherwise return the present allocation failure. |
++
++Each worker writes only its pre-reserved column extent and corresponding bounds.
++Its work cannot advance or expose the catalog. Resizing uses the caller's
++reserved capacity and constructs the live cells before writing decoded words.
++The exact canonical native prefix and bounds remain unchanged. Output storage
++belongs to the final segment. Additional batch metadata has at most 16 slots,
++and optional early column reservations are bounded to 1,048,576 native words.
++For `N` admitted cells, worker and caller work total `O(N)` in addition to
++the existing key checks. Failed worker admission may repeat at most the
++prepared column run. No wire extent, publication transition or heap-owned
++copy of the decoded payload changes.
++
++Verify canonical bytes, bounds, signed values, mixed runs, an earlier key
++error competing with a malformed later column, and unavailable worker
++fallback. Compare narrow and short files and wide consolidated bases
++against the exact prior native source. Qualify the RSS and latency of the
++real public reopen separately from the checked codec alone.
+diff --git a/docs/spec/models/default-parallel-admission.md b/docs/spec/models/default-parallel-admission.md
+index 2cf169d..ba146be 100644
+--- a/docs/spec/models/default-parallel-admission.md
++++ b/docs/spec/models/default-parallel-admission.md
+@@ -11,7 +11,7 @@ owner retains fixed flags, thresholds, the resolved participant count and one
+ lazily owned executor. A transaction or committing caller retains that owner
+ and the operator's immutable inputs through synchronous completion.
+ 
+-The options for eligible SELECT projection, filters and exact counts,
++The options for eligible SELECT projection, filters and exact reductions,
+ consolidation by row ranges, snapshot page discovery, CRC32C, WAL frame
+ preparation, bulk write preparation and packed catalog decode default to enabled for
+ both `Database::open(path)` and value-initialized options. Explicit options
+@@ -20,7 +20,7 @@ and comparison. `max_workers = 1` is available as a serial engine control.
+ Full SELECT input materialization and catalog-wide scheduling have independent
+ options and admission models.
+ 
+-Default eligibility for a count or predicate scan begins at 32,768 inspected
++Default eligibility for an aggregate or predicate scan begins at 32,768 inspected
+ rows. A direct projection requires at least 65,536 output cells. A
+ consolidation range split requires at least 32,768 total rows in its table,
+ in addition to the pre-existing per-range grain and spare-participant guards.
+@@ -45,6 +45,8 @@ cell threshold and its own bounded tile shape before acquiring workers.
+ ## Invariants and refinement
+ 
+ - The [SELECT scan](parallel-select-scans.md), [SELECT output](parallel-select-output.md),
++  [signed SUM](parallel-bigint-sum.md), [fixed-width extrema](sql-min-max.md),
++  [packed keyed join counts](relational-joins.md#parallel-packed-key-cardinality),
+   [consolidation range](parallel-consolidation-ranges.md),
+   [page discovery](parallel-snapshot-page-discovery.md) and
+   [snapshot checksum](parallel-snapshot-checksum.md), and
+diff --git a/docs/spec/models/parallel-bigint-sum.md b/docs/spec/models/parallel-bigint-sum.md
+new file mode 100644
+index 0000000..3a6e486
+--- /dev/null
++++ b/docs/spec/models/parallel-bigint-sum.md
+@@ -0,0 +1,40 @@
++# Parallel exact BIGINT sums
++
++- Requirements GFS-PARALLEL-001, GFS-SQL-001 and GFS-DETERMINISM-001
++- Authorities [SELECT counts](parallel-select-scans.md),
++  [borrowed SELECT input](borrowed-select-input.md) and
++  [consolidated BIGINT SUM](consolidated-bigint-sum.md)
++
++A SELECT caller owns an ordered group of at most the checked table row limit and
++borrows its immutable base, delta or materialized input through completion. The
++admitted modes are a depth-checked direct BIGINT column and the existing direct
++filtered BIGINT sum. A shaped dense column summary may settle the result first.
++Only the existing SELECT scan option, row threshold and bounded executor admit
++workers. Other numeric domains retain their original evaluation order.
++
++| State and guard | Action and successor |
++| --- | --- |
++| `Bound`, the direct column is typed and the whole group's member charge fits, or the native filter's WHERE and SUM visits have settled and the maximal matching member charge fits | Choose contiguous positions in the original group order. The group supplies live row ordinals, including sparse and mixed layouts. The filtered mode uses the existing checked comparison on native cells. |
++| `Bound`, insufficient worst-case member work, one participant, small input or an unavailable scheduler | Enter the original caller-side fold with its original budget and first checked error. |
++| `Scanning`, total reads admitted | Each worker counts present or matching cells, adds their bit patterns modulo 2^64 and ORs the unsigned magnitudes into a private slot. NULLs are absent, and a matched zero remains present. |
++| `Joined`, every ordered range passes its signed bound | Charge the members in aggregate at the original evaluation point and return its exact BIGINT or SQL NULL. Direct sums charge NULL members too. Filtered sums charge only matched members. |
++| `Joined`, any range cannot prove all signed prefixes or any optional worker execution fails | Wait for all started work and discard its slots. Resume the original checked fold with the untouched member budget, preserving work-versus-overflow precedence. |
++
++For `m` present cells and their bitwise-OR magnitude `b` in a range, every
++local prefix has absolute value at most `m*b`. Compute the product only after
++`b <= INT64_MAX/m`. If the preceding signed total `s` is between
++`INT64_MIN+m*b` and `INT64_MAX-m*b`, each concatenated prefix, including the
++range total, fits. The unsigned subtotal then determines the exact signed
++range contribution. In particular, a range containing `INT64_MIN` may need
++serial replay. A rejected proof never rejects a SQL query on its own.
++
++Only the caller installs a result or changes a work budget. No callback sees
++mutable SQL state. Group owners and capture lifetimes span task acknowledgment.
++For `R` members, `B` native live runs and `P` tasks, work is `O(R + P)` plus
++the input's existing row lookup cost (one lookup per live run in packed
++contiguous mode, plus one per range that can start mid-run). Scratch is `O(P)`
++fixed subtotals for `P <= 64`. On failed admission or proof there is at most
++one original ordered traversal in addition to the speculative traversal.
++There is no added retained storage or I/O. Verify sparse groups, mixed base
++and delta, all-NULL and zero totals, both extrema, early overflow with later
++compensation, exact work limits and one-worker or busy fallback.
+diff --git a/docs/spec/models/parallel-snapshot-checksum.md b/docs/spec/models/parallel-snapshot-checksum.md
+index c20c90d..d0628c6 100644
+--- a/docs/spec/models/parallel-snapshot-checksum.md
++++ b/docs/spec/models/parallel-snapshot-checksum.md
+@@ -61,3 +61,30 @@ modes, with injected WAL write and recovery failures on the integrated path.
+ Verify quiescence and busy fallback on the shared executor. These witnesses
+ bound local verification. [Default admission](default-parallel-admission.md)
+ connects the selected threshold to the paired native evidence.
++
++## Checkpoint and redo open
++
++The database factory optionally lends the same lazily owned executor to the
++private snapshot factory. Standalone storage open and deferred cache restoration
++retain the serial route. After the applicable native read and extent checks,
++the candidate owns the complete checkpoint or reconstructed redo payload. The
++factory can request a checksum batch only when its byte extent meets the positive
++snapshot checksum threshold and at least two participants are configured.
++
++| State and guard | Transition and outcome |
++| --- | --- |
++| `Read`, checkpoint bytes complete or all redo ranges initialized and earlier checks pass | Read-only ranges compute the existing CRC32C. The factory retains the payload owner and exclusive file handles across acknowledgment. |
++| `Read`, scheduling unavailable, fails or below threshold | Compute the serial CRC on the identical logical extent after quiescence. |
++| `Joined` | Fold the disjoint partial CRCs in increasing byte order with the commit identity above. Check the same expected CRC at the same transition. |
++| `Verified`, checkpoint | Check final physical padding and cache the admitted owner. If an incomplete WAL must be cleared, clear it in the existing order. |
++| `Verified`, redo | Continue with WAL synchronization, target publication and WAL retirement in the existing order. |
++
++No worker reads or writes files, owns a database, changes a root or observes
++unfinished payload bytes. The executor borrow is confined to the open call.
++Each accepted schedule computes one `O(B)` logical-byte checksum and folds at
++most 16 ranges. An unavailable or failed batch can add at most one serial
++checksum pass. There is no additional payload copy, allocation proportional to
++input, persisted encoding or I/O. Root/frame checks, checkpoint CRC versus
++padding diagnostics and the redo storage fault sequence retain their order.
++Compare standalone and database factory opens, a partial range and corrupted
++bytes, and reuse the integrated commit/reopen fault witnesses.
+diff --git a/docs/spec/models/parallel-write-preparation.md b/docs/spec/models/parallel-write-preparation.md
+index e8e4a9b..3151a52 100644
+--- a/docs/spec/models/parallel-write-preparation.md
++++ b/docs/spec/models/parallel-write-preparation.md
+@@ -8,44 +8,58 @@
+ `Q = {Bound, Preparing, Joined, Settling, Validated, Rejected}` and
+ `Q0 = {Bound}`. The statement caller owns an unpublished catalog candidate.
+ It borrows its ordered base and delta while preparing the matches. Workers
+-read a checked, total BIGINT predicate and write disjoint words of a private
++read a checked, total scalar predicate and write disjoint words of a private
+ mask. The caller retains the candidate and the mask through synchronous
+ acknowledgment. Each published older generation keeps its own row owner.
+ 
+ | Source and guard | Action and successor |
+ | --- | --- |
+ | `Bound`, targets and predicate bind through ordinary SQL | Check the combined row extent and choose preparation or the existing serial scan. Scalar and composite point routes precede this step. |
+-| `Preparing`, write preparation is enabled, multiple participants are available, and the threshold and row cap admit the extent | For an exact BIGINT column compared with a direct admitted BIGINT or NULL value, or a BIGINT NULL test, derive the total typed predicate. Use each schema fact that proves the predicate constant. Other shapes use the existing scan. |
++| `Preparing`, write preparation is enabled, multiple participants are available, and the threshold and row cap admit the extent | Recognize direct column NULL tests, BOOLEAN truth tests, and an ordinary or null-safe comparison between one column and one checked literal or parameter. Settle comparison direction and domain once. Use validated nullability and BIGINT bounds to bypass constant tests. Other shapes use the existing scan. |
+ | `Preparing`, a total predicate still requires reading rows | Acquire the shared executor. Divide ceiling `R / 64` mask words into at most four ranges per participant, with a maximum of 64 tasks. Each task reads only validated cells and initializes all words in its range. Enter `Joined` after successful acknowledgment. |
+ | `Preparing`, mask allocation or executor admission fails | Discard private mask data after any started callbacks have acknowledged completion. Evaluate through the serial scan. |
+-| `Joined` | Keep the read phase complete before a caller can detach a block or move an owning value. In `Settling`, charge the two or three original expression visits before each row's selection effect. |
++| `Joined` | Keep the read phase complete before a caller can detach a block or move an owning value. In `Settling`, charge the two or three original expression visits before each row's selection effect, followed by any TEXT debit from that row's original cell length. |
+ | `Settling`, UPDATE visits a selected row | Evaluate and coerce its right-hand sides in source order using the remaining statement work, then install the prepared replacements in its private row. Final row and key validation keep their checked order. |
+ | `Settling`, DELETE visits a row | Preserve survivor encounter order. Follow the existing geometry and checked installation contract. |
+ | `Settling` or `Validated`, a checked expression, extent or constraint fails | Reject the private candidate. The transaction's last successful state retains its row owners and exact diagnostics. |
+ 
+ ## Bounds and refinement
+ 
+-Only direct bound BIGINT leaf expressions enter the mask route. Signed
+-comparisons, NULL membership and the SQL UNKNOWN result agree with the
+-ordinary comparison. A comparison with NULL and a NULL test on a declared
+-non-null column settle without worker tasks. Workers perform no expression
+-evaluation, assignment, constraint validation, work accounting or file I/O.
++Only direct bound leaf expressions enter the mask route. Same-domain values
++follow the ordinary SQL scalar ordering, including typed numeric and temporal
++coordinates. A BIGINT and DOUBLE pair uses the existing checked mixed
++comparison. NULL tests and truth tests visit their column once and charge
++two visits. Ordinary and null-safe comparisons visit both operands and
++charge three visits. An ordinary comparison with NULL produces UNKNOWN.
++Null-safe comparisons and truth tests retain their distinct NULL outcomes.
++A test proven constant by NULL semantics or checked schema facts can settle
++without worker tasks. Workers perform no expression evaluation, assignment,
++constraint validation, work accounting or file I/O.
+ One active task owns a whole 64-bit word at a time, and unused tail bits stay
+ clear. Cancellation cannot release an input or mask before acknowledgment.
+ 
+-For `R` rows the mask costs `8 ceil(R / 64)` bytes and reads one checked
+-column per row. The catalog limit bounds the mask at 125,000 bytes. Preparing
+-a constant predicate uses constant space and no scan. Failed speculation
+-adds at most one bounded mask preparation and row traversal before serial
+-execution. UPDATE can reject after a shorter logical prefix even when workers
+-already read the entire admitted column. Its ordered debit and assignment
+-sequencing preserve the first error. Worker scheduling changes no catalog,
+-transaction or persistence contract.
+-
+-Check native and boxed rows, base/delta boundaries, signed extremes, nullable
+-cells, partial mask words, zero matches, unsupported expressions, every
+-threshold mode, and a pinned snapshot while preparing a later mutation. Compare
+-affected counts, first checked errors and exact rows with a single participant.
+-Exercise mask allocation failure and the shared executor's busy fallback.
++TEXT comparisons use the existing byte order. They charge one unit per 64
++bytes of the shorter operand when both operands are present. A short key or
++short declared column limit proves this debit is zero. Otherwise the caller
++reads the current row's cell length before its effect, without storing a
++per-row cost or copying text. Earlier row edits leave that cell unchanged.
++
++For `R` rows and `B` total bytes of the shorter present TEXT operands, the
++mask costs `8 ceil(R / 64)` bytes and the speculative traversal takes
++`O(R + B)` work. The validated catalog extent bounds `B` by the stored bytes
++of one TEXT column. The row cap bounds the mask at 125,000 bytes. A constant
++predicate uses constant space and no scan. Failed speculation adds at most
++one bounded traversal before serial execution. UPDATE can reject after a
++shorter logical prefix even when workers already read the entire admitted
++column. Its ordered debit and assignment sequencing preserve the first
++error. Worker scheduling preserves catalog, transaction and persistence
++contracts.
++
++Check native and boxed rows, base/delta boundaries, signed extremes, mixed
++numeric precision, nullable cells and truth values. Exercise TEXT byte order
++and nonzero debits, partial mask words, zero matches, unsupported expressions,
++threshold modes, and a pinned snapshot while preparing a later mutation.
++Compare affected counts, first checked errors and exact rows with a single
++participant. Exercise mask allocation failure and shared executor contention.
+ Qualify default admission with paired native Release observations and retain
+ the measured workload bounds.
+diff --git a/docs/spec/models/relational-joins.md b/docs/spec/models/relational-joins.md
+index 7825f6d..4cface6 100644
+--- a/docs/spec/models/relational-joins.md
++++ b/docs/spec/models/relational-joins.md
+@@ -206,6 +206,35 @@ error and I/O costs. Check duplicates, empty operands, nested stages, work/cell
+ rejection order, arbitrary ON errors, and pagination. Compare with a materialized
+ reference and keep nullable or mixed shapes on the existing schedule.
+ 
++#### Parallel packed key cardinality
++
++The bound packed terminal COUNT qualifies when the independent join has
++exactly one signed BIGINT equality key, a nonempty right index, and a left
++extent that meets the configured SELECT scan threshold. The pinned or
++statement-private operands outlive the synchronous batch. Both key cells
++are present by the packed schema and the existing sorted right ordinal
++owner becomes immutable after its ordinary, charged sort.
++
++| State and guard | Transition and outcome |
++| --- | --- |
++| `Indexed`, eligible scan with spare participants | Attempt a bounded batch through the SELECT scan executor. Give each task a disjoint left interval and its own subtotal slot. |
++| `Probing`, a left ordinal is available | Use the same binary lower bound and count its comparisons locally. Find the end of the equal run, using constant lookahead for a short run or a logarithmic upper bound. Settle the virtual one-unit left visit, one comparison per equal pair plus the ordinary terminal mismatch when present, and one unit per emitted cell. A task may stop when its subtotal would exceed the original row or work cap. |
++| `Joined`, every subtotal is available and the sum fits both original limits | Debit the complete logical work and return the exact cardinality on the caller. The predicate, lookup and count operations are total, so a successful combined check proves that no intervening comparator, row or work guard can fail. |
++| `Indexed` or `Joined`, unavailable batch or incomplete/over-budget total | Keep the count and post-sort work unchanged and replay the existing scalar left traversal. It owns the diagnostic when row and work limits compete. |
++
++No callback allocates, evaluates arbitrary SQL, touches the shared budget or
++publishes a row. The comparator and logical lower bound use the same search
++implementation and key order as the scalar route. There is no output row
++buffer. For `L` left rows, `R` right rows and `P` task slots with `P <= 64`,
++the additional probe work is `O(L log(R + 1))` and its scratch is `O(P)`.
++Each task and the caller check subtotals before adding, including skewed
++inputs. A failed attempt can add one bounded search of each admitted left
++ordinal before scalar replay. No new retained state or I/O is introduced.
++Check one and multiple participants, empty and missing keys, short and long
++duplicate runs, signed endpoints, mixed operands, and independent work and
++row-limit failures. Measure native end-to-end cardinality against the
++ordinary implementation and retain a short one-participant control.
++
+ For dimensions L and R input rows, K key pairs, M emitted rows, C physical
+ output slots and B emitted payload bytes, an arbitrary condition can require
+ L times R evaluations plus its expression and compared-text costs. A bound
+diff --git a/docs/spec/models/sql-min-max.md b/docs/spec/models/sql-min-max.md
+index 89da0c3..8e9fdf6 100644
+--- a/docs/spec/models/sql-min-max.md
++++ b/docs/spec/models/sql-min-max.md
+@@ -42,3 +42,29 @@ column names, invalid contexts, checked operand failures, packed BIGINT scratch
+ and the exact TEXT work boundary. The engine fixture also compares results
+ across consolidation with an older snapshot pinned.
+ [Native engine tests](../../../tests/engine_tests.cpp)
++
++## Adaptive fixed-width column reduction
++
++After binding and the existing depth guard, a direct non-TEXT column can
++enter `Admitting` when the SELECT scan option, row threshold and bounded
++executor permit it. The caller must be able to pay two work units per
++group member at the original aggregate location. A column read, NULL
++exclusion and a comparison within one fixed-width scalar domain incur no
++other SQL charge and cannot produce a semantic error. TEXT and expression
++operands retain their checked ordinary comparisons and work order.
++
++`Admitting → Scanning` borrows the same immutable input and group order.
++Each range retains one owning non-TEXT value or NULL, using strict
++improvement in encounter order. `Scanning → Joined` waits for every
++worker. The caller folds the range winners by the same strict comparison
++in increasing range order. Both levels keep the earliest representation
++when values compare equal, including signed DOUBLE zero and equal DECIMAL
++representations. `Joined → Emit` charges the exact two visits per row and
++returns the owning value. Any failed acquisition or callback has a serial
++successor after acknowledgment with the original budget and input intact.
++
++The batch takes `O(R)` comparisons plus existing input addressing and
++`O(P)` fixed-size scratch for `R` group members and `P <= 64` tasks. It
++adds no retained storage or I/O. Failed optional work adds at most one
++reference traversal. Compare all-NULL, equal representations on opposite
++partition sides, live group ordinals, native scratch and mixed layouts.
+diff --git a/docs/spec/operational-model-v1.md b/docs/spec/operational-model-v1.md
+index 2872e7e..1ed721f 100644
+--- a/docs/spec/operational-model-v1.md
++++ b/docs/spec/operational-model-v1.md
+@@ -101,6 +101,7 @@ source line, allocation failure or memory-model interleaving has been verified.
+ | Batch defaults and serial controls | [Default parallel admission](models/default-parallel-admission.md); `include/glifistore/database.hpp` |
+ | Opt-in SELECT materialization | [Parallel SELECT input](models/parallel-select-materialization.md); `src/execution/executor.cpp` |
+ | Parallel SELECT counts | [Parallel SELECT scans](models/parallel-select-scans.md); `src/execution/executor.cpp` |
++| Parallel exact column reductions | [BIGINT SUM](models/parallel-bigint-sum.md), [MIN/MAX](models/sql-min-max.md); `src/execution/executor.cpp` |
+ | Parallel SELECT projection, predicate marking and grouped counts | [Parallel SELECT output](models/parallel-select-output.md); `src/execution/executor.cpp` |
+ | Default borrowed SELECT input and aggregate groups | [Borrowed SELECT input](models/borrowed-select-input.md); `src/execution/executor.cpp` |
+ | Bound SELECT range predicates | [Bound SELECT ranges](models/bound-select-range.md); `src/execution/executor.cpp` |
+diff --git a/include/glifistore/database.hpp b/include/glifistore/database.hpp
+index d446355..02bf460 100644
+--- a/include/glifistore/database.hpp
++++ b/include/glifistore/database.hpp
+@@ -194,7 +194,7 @@ struct ParallelThresholds {
+     std::size_t select_materialization_min_rows = 256;
+     /// Minimum consolidated base cells for SELECT row materialization.
+     std::size_t select_materialization_min_cells = 4096;
+-    /// Minimum rows for eligible predicate and COUNT scans.
++    /// Minimum rows for eligible predicate and aggregate scans.
+     std::size_t select_scan_min_rows = 32768;
+     /// Minimum table rows for per-column consolidation and minimum rows per range task.
+     std::size_t consolidation_min_rows = 256;
+@@ -202,7 +202,7 @@ struct ParallelThresholds {
+     std::size_t catalog_consolidation_min_cells = 512;
+     /// Minimum logical pages shared by the old and new extents for parallel comparison.
+     std::size_t snapshot_min_shared_pages = 256;
+-    /// Minimum successor snapshot bytes for parallel CRC32C.
++    /// Minimum snapshot bytes for parallel CRC32C during preparation or reopen.
+     std::size_t snapshot_checksum_min_bytes = 4 * 1024 * 1024;
+     /// Minimum table rows for consolidation that splits columns into ranges.
+     std::size_t consolidation_range_min_rows = 32768;
+@@ -235,7 +235,7 @@ struct DatabaseOptions {
+     /// primary key. Ineligible catalogs use ordinary encoding. Reopening a paged
+     /// catalog retains the preference.
+     bool enable_paged_bigint_rows = false;
+-    /// Enable parallel projections, bound predicates, and counts for eligible SELECTs.
++    /// Enable parallel projections, bound predicates, and exact reductions for eligible SELECTs.
+     bool enable_parallel_select_scans = true;
+     /// Split tall columns into row ranges during explicit consolidation.
+     bool enable_parallel_consolidation_ranges = true;
+@@ -243,7 +243,7 @@ struct DatabaseOptions {
+     bool enable_parallel_snapshot_pages = true;
+     /// Positive workload cutoffs fixed for the lifetime of the database owner.
+     ParallelThresholds parallel_thresholds{};
+-    /// Compute CRC32C in parallel for eligible full snapshot commits.
++    /// Compute CRC32C in parallel for eligible full snapshot commits and reopen.
+     bool enable_parallel_snapshot_checksum = true;
+     /// Prepare frames in parallel for eligible full snapshot WAL writes.
+     bool enable_parallel_wal_frames = true;
+diff --git a/include/glifistore/storage/snapshot_file.hpp b/include/glifistore/storage/snapshot_file.hpp
+index 9960a02..5b15807 100644
+--- a/include/glifistore/storage/snapshot_file.hpp
++++ b/include/glifistore/storage/snapshot_file.hpp
+@@ -154,14 +154,24 @@ class SnapshotFile {
+     friend struct ::glifistore::detail::DatabaseState;
+     friend class ::glifistore::detail::LegacyImportSource;
+ 
++    using AcquireExecutor = concurrency::ParallelExecutor* (*)(::glifistore::detail::DatabaseState&) noexcept;
++
++    struct OpenChecksum {
++        std::size_t minimum_bytes = 0;
++        ::glifistore::detail::DatabaseState* database = nullptr;
++        AcquireExecutor acquire = nullptr;
++
++        /// Read only the initialized payload and return its exact logical CRC.
++        [[nodiscard]] std::uint32_t compute(std::span<const std::byte> payload) const;
++    };
++
+     struct ParallelPreparation {
+         concurrency::ParallelExecutor* executor = nullptr;
+         bool compare_pages = false;
+         bool checksum = false;
+         std::size_t minimum_wal_frames = 0;
+         ::glifistore::detail::DatabaseState* database = nullptr;
+-        concurrency::ParallelExecutor* (*try_executor)(::glifistore::detail::DatabaseState&) noexcept =
+-            nullptr;
++        AcquireExecutor try_executor = nullptr;
+     };
+ 
+     struct OpenedSnapshot {
+@@ -171,6 +181,9 @@ class SnapshotFile {
+ 
+     /// Borrow only during database admission or private legacy import before publication.
+     [[nodiscard]] OpenedSnapshot opened_snapshot() const noexcept;
++    /// Borrow optional worker admission only through completed recovery.
++    [[nodiscard]] static Result<std::unique_ptr<SnapshotFile>>
++    open_with_checksum(const std::filesystem::path& path, const OpenChecksum& checksum);
+     /// Defer large ordinary SQL payloads after the factory-only decode borrow has ended.
+     void enable_deferred_sql_payload() noexcept;
+     /// The caller retains the file and executor owners until all preparation callbacks join.
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index 9408d02..ba38e96 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -419,9 +419,10 @@ class Reader {
+         if (cells.size() > remaining() / kCatalogBigintCellBytes) {
+             return 0;
+         }
+-        const auto valid = platform::decode_tagged_bigint_prefix(native_bigint_bytes(cells.size()), cells,
+-                                                                 static_cast<std::byte>(CellTag::bigint));
+-        consume_native_bigint_prefix(valid);
++        const auto encoded = input_.subspan(cursor_, cells.size() * kCatalogBigintCellBytes);
++        const auto valid =
++            platform::decode_tagged_bigint_prefix(encoded, cells, static_cast<std::byte>(CellTag::bigint));
++        cursor_ += valid * kCatalogBigintCellBytes;
+         return valid;
+     }
+ 
+@@ -814,14 +815,12 @@ struct NativeDecodeBlock {
+     std::size_t valid = 0;
+ };
+ 
+-/// Acquire the optional shared executor after the complete packed extent is admitted.
+-[[nodiscard]] concurrency::ParallelExecutor* packed_decode_executor(DatabaseState* database,
+-                                                                    std::size_t width, std::size_t rows) {
+-    constexpr std::size_t kMinimumWidth = 8;
++/// Acquire the optional shared executor after the complete native extent is admitted.
++[[nodiscard]] concurrency::ParallelExecutor* native_decode_executor(DatabaseState* database,
++                                                                    std::size_t cells) {
+     if (!database || !database->enable_parallel_catalog_codec || database->max_workers < 2 ||
+-        width < kMinimumWidth ||
+-        rows * width < std::max(database->parallel_thresholds.catalog_codec_min_cells,
+-                                2 * kNativeDecodeCellsPerWorker)) {
++        cells < std::max(database->parallel_thresholds.catalog_codec_min_cells,
++                         2 * kNativeDecodeCellsPerWorker)) {
+         return nullptr;
+     }
+     try {
+@@ -838,7 +837,7 @@ struct NativeDecodeBlock {
+ 
+ /// Fill disjoint private blocks and report their exact prefixes without advancing the reader.
+ [[nodiscard]] bool decode_native_window(Reader& reader, concurrency::ParallelExecutor& executor,
+-                                        std::span<NativeDecodeBlock> blocks, std::size_t cells) {
++                                        std::span<NativeDecodeBlock> blocks, std::size_t cells) try {
+     const auto workers =
+         std::min({executor.worker_count(), blocks.size(), cells / kNativeDecodeCellsPerWorker});
+     if (workers < 2) {
+@@ -859,6 +858,10 @@ struct NativeDecodeBlock {
+                           }
+                       })
+         .has_value();
++} catch (const std::bad_alloc&) {
++
++    // Optional scheduling diagnostics have no authority over the next pending cell.
++    return false;
+ }
+ 
+ /// Prepares stable private windows and settles each one in the original wire order.
+@@ -903,6 +906,180 @@ void decode_native_delta_parallel(Reader& reader, Table& table, concurrency::Par
+     }
+ }
+ 
++/// Settle the ordinary scalar suffix only when a native prefix leaves unchecked cells.
++void decode_native_delta_tail(Reader& reader, const Table& table, PrimaryKeys& keys, auto* composite_keys,
++                              std::optional<std::size_t> primary, std::span<std::int64_t> cells,
++                              std::size_t first_row, std::size_t valid) {
++    const auto width = table.columns.size();
++    for (auto cell = valid; cell < cells.size(); ++cell) {
++        const auto column = cell % width;
++        cells[cell] = reader.native_bigint(table.columns[column]);
++        if (primary == column) {
++            keys.check_bigint(cells[cell], table);
++        } else if (composite_keys && column + 1 == width) {
++            check_composite_row(*composite_keys, first_row + cell / width);
++        }
++    }
++}
++
++/// Settle one base column and its key witness at the caller's current wire cursor.
++void decode_base_column(Reader& reader, const Table& table, ColumnSegment& segment, std::size_t index,
++                        PrimaryKeys& keys, std::optional<std::size_t> primary) {
++    const auto& descriptor = table.columns[index];
++    auto* bounds = segment.build_bounds(index, descriptor.type);
++    const bool key_column = primary == index;
++    if (ColumnSegment::stores_dense_bigints(descriptor)) {
++        decode_dense_base_column(reader, table, segment, index, key_column ? &keys : nullptr, bounds);
++        if (key_column && keys.ordered_bigint()) {
++            segment.ordered_bigint_primary = index;
++        }
++        return;
++    }
++
++    auto& cells = segment.columns[index];
++    cells.reserve(segment.row_count);
++    for (std::size_t row = 0; row < segment.row_count; ++row) {
++        auto value = reader.value();
++        check_value(value, descriptor);
++        cells.push_back(std::move(value));
++        if (key_column) {
++            keys.check(cells.back(), table);
++        }
++        if (bounds) {
++            bounds->include(cells.back());
++        }
++    }
++}
++
++/// Fill one pre-reserved column and leave its exact admitted prefix as the live size.
++void prepare_dense_base_column(std::span<const std::byte> wire, DenseBigintColumn& cells, std::size_t rows,
++                               BigintColumnBounds* bounds) {
++    assert(cells.empty() && cells.capacity() >= rows);
++    cells.resize(rows);
++    const auto output = std::span(cells);
++    constexpr std::size_t kTile = 512;
++    std::size_t first = 0;
++    while (first < rows) {
++        const auto count = std::min(kTile, rows - first);
++        const auto destination = output.subspan(first, count);
++        const auto source = wire.subspan(first * kCatalogBigintCellBytes, count * kCatalogBigintCellBytes);
++        const auto valid = platform::decode_tagged_bigint_prefix(source, destination,
++                                                                 static_cast<std::byte>(CellTag::bigint));
++        if (bounds) {
++            include_dense_tile(*bounds, destination.first(valid));
++        }
++        first += valid;
++        if (valid < count) {
++            cells.resize(first);
++            return;
++        }
++    }
++}
++
++/// Reserve native owners, fill disjoint columns and settle their keys in canonical order.
++void decode_dense_base_run(Reader& reader, const Table& table, ColumnSegment& segment, std::size_t first,
++                           std::size_t count, PrimaryKeys& keys, std::optional<std::size_t> primary,
++                           concurrency::ParallelExecutor& executor) {
++    const auto rows = segment.row_count;
++    std::size_t prepared = 0;
++    try {
++        for (; prepared < count; ++prepared) {
++            segment.dense_bigints[first + prepared].reserve(rows);
++        }
++    } catch (const std::bad_alloc&) {
++        // The scalar reader still owns any earlier key or malformed value.
++        for (std::size_t index = 0; index < prepared; ++index) {
++            decode_base_column(reader, table, segment, first + index, keys, primary);
++        }
++        throw;
++    }
++
++    const auto wire = reader.native_bigint_bytes(rows * count);
++    const auto column_bytes = rows * kCatalogBigintCellBytes;
++    bool decoded = false;
++    try {
++        decoded =
++            executor
++                .parallel_for(count,
++                              [&, wire](std::size_t offset) {
++                                  const auto column = first + offset;
++                                  prepare_dense_base_column(wire.subspan(offset * column_bytes, column_bytes),
++                                                            segment.dense_bigints[column], rows,
++                                                            segment.build_bounds(column, SqlType::bigint));
++                              })
++                .has_value();
++    } catch (const std::bad_alloc&) {
++        // The synchronous call has retained no borrower. Resume ordinary checking.
++    }
++
++    for (std::size_t column = first; column < first + count; ++column) {
++        auto& cells = segment.dense_bigints[column];
++        auto* bounds = segment.build_bounds(column, SqlType::bigint);
++        if (!decoded) {
++            cells.clear();
++            if (bounds) {
++                *bounds = {};
++            }
++            decode_base_column(reader, table, segment, column, keys, primary);
++            continue;
++        }
++        const bool key_column = primary == column;
++        const auto valid = cells.size();
++        reader.consume_native_bigint_prefix(valid);
++        if (key_column && valid != 0) {
++            keys.check_bigint_span(cells, 0, 1, table);
++        }
++        if (valid < rows) {
++            // Return to the scalar cursor at the first differing tag.
++            decode_dense_base_column(reader, table, segment, column, key_column ? &keys : nullptr, bounds);
++            decoded = false;
++        }
++        if (key_column && keys.ordered_bigint()) {
++            segment.ordered_bigint_primary = column;
++        }
++    }
++}
++
++/// Detect fixed-width runs without predicting offsets beyond a boxed column.
++void decode_base_columns(Reader& reader, const Table& table, ColumnSegment& segment, PrimaryKeys& keys,
++                         std::optional<std::size_t> primary, DatabaseState* codec_workers) {
++    constexpr std::size_t kMinimumRows = 4 * 1024;
++    constexpr std::size_t kMaximumColumns = 16;
++    constexpr std::size_t kMaximumCells = 1024 * 1024;
++    const auto rows = segment.row_count;
++    const auto max_run = std::min(kMaximumColumns, kMaximumCells / rows);
++    bool consider_parallel = max_run >= 2 && rows >= kMinimumRows && codec_workers &&
++                             codec_workers->enable_parallel_catalog_codec && codec_workers->max_workers > 1;
++    concurrency::ParallelExecutor* executor = nullptr;
++    for (std::size_t column = 0; column < table.columns.size();) {
++        std::size_t count = 0;
++        if (consider_parallel) {
++            const auto upper = std::min(max_run, table.columns.size() - column);
++            while (count < upper && ColumnSegment::stores_dense_bigints(table.columns[column + count])) {
++                ++count;
++            }
++            const auto threshold = std::max(codec_workers->parallel_thresholds.catalog_codec_min_cells,
++                                            2 * kNativeDecodeCellsPerWorker);
++            const auto cells = count * rows;
++            if (count >= 2 && cells >= threshold && cells <= reader.remaining() / kCatalogBigintCellBytes) {
++                if (!executor) {
++                    executor = native_decode_executor(codec_workers, cells);
++                }
++                if (executor) {
++                    decode_dense_base_run(reader, table, segment, column, count, keys, primary, *executor);
++                    column += count;
++                    continue;
++                }
++                consider_parallel = false;
++            }
++        }
++        const auto end = column + std::max(std::size_t{1}, count);
++        for (; column < end; ++column) {
++            decode_base_column(reader, table, segment, column, keys, primary);
++        }
++    }
++}
++
+ /// Rebuilds base and delta rows while checking widths, tags and key uniqueness.
+ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> primary,
+                        std::size_t& total_cells, DatabaseState* codec_workers) {
+@@ -931,32 +1108,7 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+         segment->row_count = static_cast<std::size_t>(base_rows);
+         segment->prepare_columns(table.columns);
+         table.base = segment;
+-        for (std::size_t column = 0; column < table.columns.size(); ++column) {
+-            const auto& descriptor = table.columns[column];
+-            auto* bounds = segment->build_bounds(column, descriptor.type);
+-            const bool key_column = primary == column;
+-            if (ColumnSegment::stores_dense_bigints(descriptor)) {
+-                decode_dense_base_column(reader, table, *segment, column, key_column ? &keys : nullptr,
+-                                         bounds);
+-                if (key_column && keys.ordered_bigint()) {
+-                    segment->ordered_bigint_primary = column;
+-                }
+-                continue;
+-            }
+-            auto& cells = segment->columns[column];
+-            cells.reserve(segment->row_count);
+-            for (std::size_t row = 0; row < segment->row_count; ++row) {
+-                auto value = reader.value();
+-                check_value(value, descriptor);
+-                cells.push_back(std::move(value));
+-                if (key_column) {
+-                    keys.check(cells.back(), table);
+-                }
+-                if (bounds) {
+-                    bounds->include(cells.back());
+-                }
+-            }
+-        }
++        decode_base_columns(reader, table, *segment, keys, primary, codec_workers);
+         if (composite) {
+             for (std::size_t row = 0; row < base_rows; ++row) {
+                 check_composite_row(composite_keys, row);
+@@ -986,19 +1138,16 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+                     check_composite_row(composite_keys, first_row + row);
+                 }
+             }
+-            // Report the earlier admitted key even when a later tag leaves a partial row.
+-            for (auto cell = valid; cell < cells.size(); ++cell) {
+-                const auto column = cell % width;
+-                cells[cell] = reader.native_bigint(table.columns[column]);
+-                if (primary == column) {
+-                    keys.check_bigint(cells[cell], table);
+-                } else if (composite && column + 1 == width) {
+-                    check_composite_row(composite_keys, first_row + cell / width);
+-                }
++            if (valid < cells.size()) {
++                decode_native_delta_tail(reader, table, keys, composite ? &composite_keys : nullptr, primary,
++                                         cells, first_row, valid);
+             }
+         };
+         const auto rows = static_cast<std::size_t>(delta_rows);
+-        auto* executor = block_decode ? packed_decode_executor(codec_workers, width, rows) : nullptr;
++        constexpr std::size_t kMinimumParallelPackedWidth = 8;
++        auto* executor = block_decode && width >= kMinimumParallelPackedWidth
++                             ? native_decode_executor(codec_workers, width * rows)
++                             : nullptr;
+         if (executor) {
+             decode_native_delta_parallel(reader, table, *executor, rows, settle);
+         } else {
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index 521e96f..ef45a1c 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -967,23 +967,24 @@ detail::acquire_executor(detail::DatabaseState& database) {
+     return database.executor.get();
+ }
+ 
++/// Contain optional scheduling failures before the caller selects the serial path.
++static concurrency::ParallelExecutor* try_database_executor(detail::DatabaseState& state) noexcept {
++    try {
++        if (const auto acquired = detail::acquire_executor(state); acquired) {
++            return *acquired;
++        }
++    } catch (const std::bad_alloc&) {
++        // Constructing a scheduling diagnostic can exhaust memory.
++    } catch (const std::system_error&) {
++        // Optional admission can fail while obtaining the pool lock.
++    }
++    return nullptr;
++}
++
+ /// Admits optional parallel preparation before transferring the snapshot to storage.
+ [[nodiscard]] Result<void> detail::DatabaseState::commit_snapshot(storage::Snapshot&& next) {
+     storage::SnapshotFile::ParallelPreparation preparation;
+     if (max_workers > 1) {
+-        const auto try_executor =
+-            [](detail::DatabaseState& state) noexcept -> concurrency::ParallelExecutor* {
+-            try {
+-                if (const auto acquired = detail::acquire_executor(state); acquired) {
+-                    return *acquired;
+-                }
+-            } catch (const std::bad_alloc&) {
+-                // Constructing a scheduling diagnostic can exhaust memory.
+-            } catch (const std::system_error&) {
+-                // Optional admission can fail while obtaining the pool lock.
+-            }
+-            return nullptr;
+-        };
+         const auto payload_bytes = next.payload.size();
+         preparation.checksum =
+             enable_parallel_snapshot_checksum &&
+@@ -998,12 +999,12 @@ detail::acquire_executor(detail::DatabaseState& database) {
+             }
+         }
+         if (preparation.compare_pages || preparation.checksum) {
+-            preparation.executor = try_executor(*this);
++            preparation.executor = try_database_executor(*this);
+         }
+         if (enable_parallel_wal_frames) {
+             preparation.minimum_wal_frames = parallel_thresholds.snapshot_wal_min_frames;
+             preparation.database = this;
+-            preparation.try_executor = try_executor;
++            preparation.try_executor = try_database_executor;
+         }
+     }
+     return file->commit_owned_with_executor(std::move(next), preparation);
+@@ -1053,7 +1054,11 @@ detail::acquire_executor(detail::DatabaseState& database) {
+     state->parallel_thresholds = thresholds;
+     auto catalog = std::make_shared<detail::CatalogState>();
+     if (path != ":memory:") {
+-        auto file = storage::SnapshotFile::open(path);
++        storage::SnapshotFile::OpenChecksum checksum;
++        if (state->enable_parallel_snapshot_checksum && state->max_workers > 1) {
++            checksum = {thresholds.snapshot_checksum_min_bytes, state.get(), try_database_executor};
++        }
++        auto file = storage::SnapshotFile::open_with_checksum(path, checksum);
+         if (!file) {
+             return std::unexpected(file.error());
+         }
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index b78c3f7..670a42e 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -41,6 +41,7 @@
+ #include <span>
+ #include <string>
+ #include <string_view>
++#include <system_error>
+ #include <type_traits>
+ #include <utility>
+ #include <variant>
+@@ -420,6 +421,7 @@ struct SubqueryScope {
+     std::size_t& parameter_count;
+     std::size_t& work;
+     bool published_file;
++    DatabaseState* scan_workers;
+     std::map<const sql::Select*, SubqueryEntry> entries{};
+     std::size_t retained_rows = 0;
+     std::size_t retained_bytes = 0;
+@@ -2678,6 +2680,8 @@ template <typename Fill>
+         }
+     } catch (const std::bad_alloc&) {
+         // A scheduling diagnostic may allocate. Private batch outputs are discardable.
++    } catch (const std::system_error&) {
++        // Executor acquisition may fail while locking before admission.
+     }
+     return 0;
+ }
+@@ -2750,6 +2754,151 @@ std::int64_t count_direct_column(const sql::Expression& operand, const Evaluatio
+ 
+ constexpr std::size_t kSumWorkPerRow = 2;
+ 
++/// Fold fixed-width extrema by strict improvement, keeping earlier equal representations.
++void keep_column_extremum(Value& best, const Value& candidate, bool minimum) {
++    if (!std::holds_alternative<std::monostate>(candidate)) {
++        if (std::holds_alternative<std::monostate>(best)) {
++            best = candidate;
++        } else {
++            const auto order = compare(candidate, best);
++            if (minimum ? order < 0 : order > 0) {
++                best = candidate;
++            }
++        }
++    }
++}
++
++/// Admit only an already bound fixed-width column and retain the original checked aggregate debit.
++std::optional<Value> try_direct_extremum(const sql::Expression& operand, const Evaluation& context,
++                                         bool minimum) {
++    const auto& group = *context.group;
++    if (group.count > kMaxRows || !admits_parallel_scan(group.scan_workers, group.count)) {
++        return std::nullopt;
++    }
++    const auto column = find_column(*context.table, operand.name);
++    if (context.table->columns[column].type == SqlType::text ||
++        (context.work_budget && group.count > *context.work_budget / kCountWorkPerRow)) {
++        return std::nullopt;
++    }
++    std::array<Value, kMaxSelectTasks> winners;
++    const auto tasks =
++        try_select_batch(*group.scan_workers, group.count, [&](std::size_t index, WorkRange range) {
++            auto& winner = winners[index];
++            Value scratch;
++            for (auto position = range.begin; position < range.end; ++position) {
++                keep_column_extremum(winner, context.rows->value(group.row(position), column, scratch),
++                                     minimum);
++            }
++        });
++    if (tasks == 0) {
++        return std::nullopt;
++    }
++    Value total;
++    for (const auto& winner : std::span(winners).first(tasks)) {
++        keep_column_extremum(total, winner, minimum);
++    }
++    if (context.work_budget) {
++        consume_work(*context.work_budget, group.count * kCountWorkPerRow);
++    }
++    return total;
++}
++
++struct BigintSumProof {
++    std::uint64_t modular_sum = 0;
++    std::uint64_t magnitudes = 0;
++    std::size_t present = 0;
++
++    /// Keep a signed-prefix bound without overflowing on INT64_MIN.
++    void add(std::int64_t value) noexcept {
++        const auto bits = std::bit_cast<std::uint64_t>(value);
++        modular_sum += bits;
++        magnitudes |= value < 0 ? std::uint64_t{0} - bits : bits;
++        ++present;
++    }
++
++    /// Admit all prefixes of this worker's range after the preceding signed total.
++    [[nodiscard]] bool fits_after(std::int64_t total) const noexcept {
++        constexpr auto lowest = std::numeric_limits<std::int64_t>::min();
++        constexpr auto highest = std::numeric_limits<std::int64_t>::max();
++        if (present == 0) {
++            return true;
++        }
++        if (magnitudes > static_cast<std::uint64_t>(highest) / present) {
++            return false;
++        }
++        const auto bound = static_cast<std::int64_t>(magnitudes * present);
++        return total >= lowest + bound && total <= highest - bound;
++    }
++};
++
++/// Speculate on private exact summaries and charge work only after proving every signed prefix.
++template <typename Scan>
++    requires std::is_nothrow_invocable_r_v<BigintSumProof, const Scan&, WorkRange>
++std::optional<Value> try_sum_bigint_ranges(DatabaseState* workers, std::size_t rows, std::size_t* work_budget,
++                                           bool filtered, const Scan& scan) {
++    static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / kSumWorkPerRow);
++    if (rows > kMaxRows || !admits_parallel_scan(workers, rows) ||
++        (work_budget && rows > *work_budget / kSumWorkPerRow)) {
++        return std::nullopt;
++    }
++    std::array<BigintSumProof, kMaxSelectTasks> partials;
++    const auto tasks = try_select_batch(
++        *workers, rows, [&](std::size_t index, WorkRange range) noexcept { partials[index] = scan(range); });
++    if (tasks == 0) {
++        return std::nullopt;
++    }
++    std::int64_t total = 0;
++    std::size_t present = 0;
++    for (const auto& partial : std::span(partials).first(tasks)) {
++        if (!partial.fits_after(total)) {
++            return std::nullopt;
++        }
++        total += std::bit_cast<std::int64_t>(partial.modular_sum);
++        present += partial.present;
++    }
++    if (work_budget) {
++        consume_work(*work_budget, (filtered ? present : rows) * kSumWorkPerRow);
++    }
++    return present != 0 ? Value{total} : Value{};
++}
++
++/// Scan native contiguous blocks where possible and otherwise follow checked group ordinals.
++BigintSumProof prove_bigint_members(const InputRows& input, const GroupRows& group, WorkRange range,
++                                    std::size_t width, std::size_t column) noexcept {
++    BigintSumProof proof;
++    if (group.members.empty()) {
++        if (input.base && range.end <= input.base_size()) {
++            if (const auto dense = input.base->bigint_cells(column); !dense.empty()) {
++                for (const auto value : dense.subspan(range.begin, range.end - range.begin)) {
++                    proof.add(value);
++                }
++                return proof;
++            }
++        }
++        if (input.delta && input.delta->stores_bigints() && range.begin >= input.base_size()) {
++            const auto end = range.end - input.base_size();
++            for (auto row = range.begin - input.base_size(); row < end;) {
++                const auto block = input.delta->bigint_block_at(row);
++                const auto count = std::min(end - row, block.size() / width);
++                assert(count != 0);
++                for (std::size_t index = 0; index < count; ++index) {
++                    proof.add(block[index * width + column]);
++                }
++                row += count;
++            }
++            return proof;
++        }
++    }
++    Value scratch;
++    for (auto position = range.begin; position < range.end; ++position) {
++        if (const auto* value =
++                std::get_if<std::int64_t>(&input.value(group.row(position), column, scratch))) {
++            proof.add(*value);
++        }
++    }
++    return proof;
++}
++
+ /// Prove every signed prefix fits before using the stored modular subtotal.
+ std::optional<Value> sum_complete_bigint_column(const BigintColumnBounds& bounds, std::size_t rows,
+                                                 std::size_t* work_budget) {
+@@ -2986,30 +3135,42 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
+             context.group->count != 0 && context.rows) {
+             const auto& input = *context.rows;
+             const auto& group = *context.group;
+-            const bool packed_delta = input.base_size() == 0 && input.delta && input.delta->stores_bigints();
+-            const auto* base_only = input.delta_size() == 0 ? input.base : nullptr;
+-            if (packed_delta || base_only) {
+-                const auto column = find_column(*context.table, operand.name);
+-                if (packed_delta) {
+-                    return sum_packed_bigint_delta(*input.delta, group, context.table->columns.size(), column,
+-                                                   context.work_budget);
+-                }
+-                if (!base_only->bigint_bounds.empty() && group.members.empty() &&
+-                    group.count == input.base_size() &&
+-                    context.table->columns[column].type == SqlType::bigint) {
+-                    if (const auto total = sum_complete_bigint_column(base_only->bigint_bounds[column],
++            const auto column = find_column(*context.table, operand.name);
++            const auto width = context.table->columns.size();
++            const auto* base = input.delta_size() == 0 ? input.base : nullptr;
++            if (context.table->columns[column].type == SqlType::bigint) {
++                if (base && !base->bigint_bounds.empty() && group.members.empty() &&
++                    group.count == input.base_size()) {
++                    if (const auto total = sum_complete_bigint_column(base->bigint_bounds[column],
+                                                                       group.count, context.work_budget)) {
+                         return *total;
+                     }
+                 }
+-                if (const auto integers = base_only->bigint_cells(column); !integers.empty()) {
+-                    return sum_bigint_members(group, context.work_budget,
+-                                              [&](std::size_t row) { return integers[row]; });
++                if (const auto total = try_sum_bigint_ranges(
++                        group.scan_workers, group.count, context.work_budget, false,
++                        [&](WorkRange range) noexcept {
++                            return prove_bigint_members(input, group, range, width, column);
++                        })) {
++                    return *total;
++                }
++                if (!input.base && input.delta && input.delta->stores_bigints()) {
++                    return sum_packed_bigint_delta(*input.delta, group, width, column, context.work_budget);
++                }
++                if (base) {
++                    if (const auto integers = base->bigint_cells(column); !integers.empty()) {
++                        return sum_bigint_members(group, context.work_budget,
++                                                  [&](std::size_t row) { return integers[row]; });
++                    }
+                 }
+             }
+         }
+         const bool minimum = node.name == "min";
+         const bool extrema = minimum || node.name == "max";
++        if (extrema && operand.kind == Kind::column && depth < kMaxExpressionDepth - 1 && context.rows) {
++            if (auto total = try_direct_extremum(operand, context, minimum)) {
++                return std::move(*total);
++            }
++        }
+         std::int64_t count = 0;
+         Value total;
+         const Value* extremum = nullptr;
+@@ -3533,36 +3694,57 @@ auto select_native_bigint_comparison(BigintMatch match, Select select) noexcept
+     std::unreachable();
+ }
+ 
+-/// Fold matching cells directly in live row order, preserving each checked SUM prefix.
+-template <typename Compare>
+-    requires std::predicate<Compare, std::int64_t, std::int64_t>
+-Value sum_native_bigint_matches(const InputRows& input, std::size_t width, const BoundBigintWhere& where,
+-                                std::size_t column, std::size_t& work_budget) {
++/// Visit each matching value in its native dense span or live packed run.
++template <typename Compare, typename Visit>
++    requires std::predicate<Compare, std::int64_t, std::int64_t> && std::invocable<const Visit&, std::int64_t>
++void visit_native_bigint_matches(const InputRows& input, WorkRange range, std::size_t width,
++                                 const BoundBigintWhere& where, std::size_t column, const Visit& visit) {
+     constexpr Compare compare;
+     assert(where.column < width && column < width);
+-    std::int64_t total = 0;
+-    bool matched = false;
+-    const auto fold = [&](std::span<const std::int64_t> keys, std::span<const std::int64_t> values,
++    const auto scan = [&](std::span<const std::int64_t> keys, std::span<const std::int64_t> values,
+                           std::size_t rows, std::size_t stride) {
+         for (std::size_t row = 0, offset = 0; row < rows; ++row, offset += stride) {
+             if (compare(keys[offset], where.key)) {
+-                consume_work(work_budget, kSumWorkPerRow);
+-                total = checked_add(total, values[offset]);
+-                matched = true;
++                visit(values[offset]);
+             }
+         }
+     };
+     if (input.base) {
+-        fold(input.base->bigint_cells(where.column), input.base->bigint_cells(column), input.base_size(), 1);
++        scan(input.base->bigint_cells(where.column).subspan(range.begin),
++             input.base->bigint_cells(column).subspan(range.begin), range.end - range.begin, 1);
+     } else {
+-        for (std::size_t row = 0; row < input.delta_size();) {
++        for (auto row = range.begin; row < range.end;) {
+             const auto cells = input.delta->bigint_block_at(row);
+-            const auto rows = cells.size() / width;
++            const auto rows = std::min(range.end - row, cells.size() / width);
+             assert(rows != 0);
+-            fold(cells.subspan(where.column), cells.subspan(column), rows, width);
++            scan(cells.subspan(where.column), cells.subspan(column), rows, width);
+             row += rows;
+         }
+     }
++}
++
++/// Prove speculative signed prefixes or replay matching cells with ordered charges.
++template <typename Compare>
++    requires std::predicate<Compare, std::int64_t, std::int64_t>
++Value sum_native_bigint_matches(const InputRows& input, std::size_t width, std::size_t rows,
++                                const BoundBigintWhere& where, std::size_t column, std::size_t& work_budget,
++                                DatabaseState* workers) {
++    if (const auto total =
++            try_sum_bigint_ranges(workers, rows, &work_budget, true, [&](WorkRange range) noexcept {
++                BigintSumProof proof;
++                visit_native_bigint_matches<Compare>(input, range, width, where, column,
++                                                     [&](std::int64_t value) noexcept { proof.add(value); });
++                return proof;
++            })) {
++        return *total;
++    }
++    std::int64_t total = 0;
++    bool matched = false;
++    visit_native_bigint_matches<Compare>(input, {0, rows}, width, where, column, [&](std::int64_t value) {
++        consume_work(work_budget, kSumWorkPerRow);
++        total = checked_add(total, value);
++        matched = true;
++    });
+     return matched ? Value{total} : Value{};
+ }
+ 
+@@ -3619,36 +3801,44 @@ bool includes_base(const BigintColumnBounds& bounds, const BoundBigintWhere& whe
+ 
+ /// Settle WHERE before visiting the admitted SUM values or using a checked column summary.
+ Value sum_filtered_native_bigints(const InputRows& input, std::size_t width, std::size_t rows,
+-                                  const BoundBigintWhere& where, std::size_t column,
+-                                  std::size_t& work_budget) {
++                                  const BoundBigintWhere& where, std::size_t column, std::size_t& work_budget,
++                                  DatabaseState* workers) {
+     consume_bigint_predicate_work(work_budget, rows, where);
+     consume_work(work_budget, 1);
+     if (rows == 0 || where.match == BigintMatch::never || where.match == BigintMatch::is_null) {
+         return {};
+     }
++    bool complete = where.match == BigintMatch::present;
+     if (input.base) {
+         const auto& bounds = input.base->bigint_bounds;
+         if (!bounds.empty() && excludes_base(bounds[where.column], where)) {
+             return {};
+         }
+-        if (where.match == BigintMatch::present ||
+-            (!bounds.empty() && includes_base(bounds[where.column], where))) {
+-            if (!bounds.empty()) {
+-                if (const auto total = sum_complete_bigint_column(bounds[column], rows, &work_budget)) {
+-                    return *total;
+-                }
++        complete |= !bounds.empty() && includes_base(bounds[where.column], where);
++        if (complete && !bounds.empty()) {
++            if (const auto total = sum_complete_bigint_column(bounds[column], rows, &work_budget)) {
++                return *total;
+             }
++        }
++    }
++    if (complete) {
++        const GroupRows group{{}, rows};
++        if (const auto total =
++                try_sum_bigint_ranges(workers, rows, &work_budget, false, [&](WorkRange range) noexcept {
++                    return prove_bigint_members(input, group, range, width, column);
++                })) {
++            return *total;
++        }
++        if (input.base) {
+             const auto values = input.base->bigint_cells(column);
+-            return sum_bigint_members(GroupRows{{}, rows}, &work_budget,
+-                                      [values](std::size_t row) { return values[row]; });
++            return sum_bigint_members(group, &work_budget, [values](std::size_t row) { return values[row]; });
+         }
+-    } else if (where.match == BigintMatch::present) {
+-        return sum_packed_bigint_delta(*input.delta, GroupRows{{}, rows}, width, column, &work_budget);
++        return sum_packed_bigint_delta(*input.delta, group, width, column, &work_budget);
+     }
+     const auto sum = select_native_bigint_comparison(
+         where.match, []<typename Compare>(Compare) { return sum_native_bigint_matches<Compare>; });
+     assert(sum);
+-    return sum(input, width, where, column, work_budget);
++    return sum(input, width, rows, where, column, work_budget, workers);
+ }
+ 
+ /// Count by base metadata, native blocks or the checked segmented scan.
+@@ -5551,7 +5741,7 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+                              !input.base->bigint_cells(column).empty())) {
+             // This bound shape emits exactly one fixed-width cell, including NULL on an empty selection.
+             result.rows.emplace_back().values.push_back(sum_filtered_native_bigints(
+-                input, table.columns.size(), *row_count, *bigint_where, column, work_budget));
++                input, table.columns.size(), *row_count, *bigint_where, column, work_budget, scan_workers));
+             return result;
+         }
+     }
+@@ -5975,7 +6165,7 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+             });
+             count = members.size();
+         }
+-        const GroupRows group{members, count, statement.where || direct_counts ? scan_workers : nullptr};
++        const GroupRows group{members, count, scan_workers};
+         const auto representative = count == 0 ? kNoRow : members.empty() ? std::size_t{0} : members.front();
+         append_group(group, representative, statement.where ? &members : nullptr);
+     } else {
+@@ -6284,7 +6474,7 @@ QueryResult select_root_block(const sql::Select& statement, const CatalogState&
+     std::size_t work = kStatementWorkBudget;
+     std::optional<SubqueryScope> scope;
+     if (statement.from || !statement.subqueries.empty()) {
+-        scope.emplace(SubqueryScope{state, parameters, parameter_count, work, published_file});
++        scope.emplace(SubqueryScope{state, parameters, parameter_count, work, published_file, scan_workers});
+     }
+     return select_from_catalog(statement, state, parameters, parameter_count, materialization_workers, paged,
+                                scan_workers, published_file, scope ? &*scope : nullptr, nullptr, &work);
+@@ -6962,12 +7152,98 @@ bool matches_join_condition(const RelationPlan& stage, const JoinPair& pair,
+                                                 .join_pair = &pair});
+ }
+ 
++/// Borrow a non-null BIGINT after the packed join schema admits both operands.
++const std::int64_t& packed_join_key(const InputRows& input, std::size_t row, std::size_t column) noexcept {
++    const auto base_rows = input.base_size();
++    if (row < base_rows) {
++        return input.base->bigint_cell_at(row, column);
++    }
++    const auto ordinal = row - base_rows;
++    return input.delta ? input.delta->bigint_cell_at(ordinal, column)
++                       : std::get<std::int64_t>(input.materialized[ordinal].values[column]);
++}
++
++/// Count stable key runs independently, then prove all original logical charges on the caller.
++bool try_parallel_join_count(const JoinPair& pair, const JoinKey& key, const std::vector<std::size_t>& index,
++                             std::size_t left_count, JoinOutput& output, DatabaseState* workers) {
++    if (index.empty() || !admits_parallel_scan(workers, left_count)) {
++        return false;
++    }
++    assert(output.cardinality && *output.cardinality == 0 && output.stage.local.delta.stores_bigints());
++    const auto width = output.ordinary_width;
++    const auto row_limit = output.row_limit;
++    const auto work_limit = output.work;
++    const auto right_key = [&](std::size_t ordinal) noexcept -> const std::int64_t& {
++        return packed_join_key(pair.right, ordinal, key.right);
++    };
++
++    struct Count {
++        std::size_t rows = 0;
++        std::size_t work = 0;
++    };
++
++    const auto probe = [&](WorkRange range) noexcept -> std::optional<Count> {
++        Count total;
++        for (auto row = range.begin; row < range.end; ++row) {
++            const auto left_key = packed_join_key(pair.left, row, key.left);
++            std::size_t steps = 1;
++            const auto begin = std::lower_bound(index.begin(), index.end(), left_key,
++                                                [&](std::size_t other, std::int64_t value) {
++                                                    ++steps;
++                                                    return right_key(other) < value;
++                                                });
++            auto end = begin;
++            constexpr std::ptrdiff_t linear_run = 4;
++            while (end != index.end() && end - begin < linear_run && right_key(*end) == left_key) {
++                ++end;
++            }
++            if (end != index.end() && end - begin == linear_run) {
++                end =
++                    std::upper_bound(end, index.end(), left_key, [&](std::int64_t value, std::size_t other) {
++                        return value < right_key(other);
++                    });
++            }
++            const auto matches = static_cast<std::size_t>(end - begin);
++            if (matches > row_limit - total.rows) {
++                return std::nullopt;
++            }
++            // Row admission bounds matched cells. The scalar walk compares every match and at most one miss.
++            steps += matches * (width + 1) + static_cast<std::size_t>(end != index.end());
++            if (steps > work_limit - total.work) {
++                return std::nullopt;
++            }
++            total.rows += matches;
++            total.work += steps;
++        }
++        return total;
++    };
++    std::array<std::optional<Count>, kMaxSelectTasks> partials;
++    const auto tasks =
++        try_select_batch(*workers, left_count,
++                         [&](std::size_t task, WorkRange range) noexcept { partials[task] = probe(range); });
++    if (tasks == 0) {
++        return false;
++    }
++    Count total;
++    for (const auto& partial : std::span(partials).first(tasks)) {
++        if (!partial || partial->rows > row_limit - total.rows || partial->work > work_limit - total.work) {
++            return false;
++        }
++        total.rows += partial->rows;
++        total.work += partial->work;
++    }
++    consume_work(output.work, total.work);
++    *output.cardinality = total.rows;
++    return true;
++}
++
+ /// Materialize accepted pairs only. All candidate cell reads borrow the retained source tables.
+ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRows& second,
+-                      std::span<const Value> parameters, std::size_t& work, std::size_t* cardinality) {
++                      SubqueryScope& query, std::size_t* cardinality) {
+     const auto& left = stage.left->table();
+     const auto& right = stage.right->table();
+     const auto kind = stage.source.join.kind;
++    auto& work = query.work;
+     const auto first_count = checked_result(core::checked_add(first.base_size(), first.delta_size()));
+     const auto second_count = checked_result(core::checked_add(second.base_size(), second.delta_size()));
+     const auto width = stage.local.columns.size();
+@@ -7053,6 +7329,11 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
+             return order == 0 ? lhs < rhs : order < 0;
+         });
+     }
++    if (cardinality && keys.size() == 1 &&
++        try_parallel_join_count(pair, keys.front(), sorted, first_count, output, query.scan_workers)) {
++        return;
++    }
++    const auto& right_index = std::as_const(sorted);
+     for (std::size_t row = 0; row < first_count; ++row) {
+         pair.left_row = row;
+         consume_work(work, 1);
+@@ -7068,11 +7349,11 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
+         if (!keys.empty()) {
+             const JoinKeyRow probe{first, row, false};
+             if (complete_key(probe)) {
+-                const auto begin = std::lower_bound(sorted.begin(), sorted.end(), probe,
++                const auto begin = std::lower_bound(right_index.begin(), right_index.end(), probe,
+                                                     [&](std::size_t other, JoinKeyRow key) {
+                                                         return compare_keys({second, other, true}, key) < 0;
+                                                     });
+-                for (auto it = begin; it != sorted.end(); ++it) {
++                for (auto it = begin; it != right_index.end(); ++it) {
+                     if (compare_keys({second, *it, true}, probe) != 0) {
+                         break;
+                     }
+@@ -7082,7 +7363,7 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
+         } else {
+             for (std::size_t other = 0; other < second_count; ++other) {
+                 pair.right_row = other;
+-                if (matches_join_condition(stage, pair, parameters, work)) {
++                if (matches_join_condition(stage, pair, query.parameters, work)) {
+                     accept(other);
+                 }
+             }
+@@ -7246,7 +7527,7 @@ void materialize_relation(RelationPlan& plan, SubqueryScope& query, const Correl
+         } else {
+             ShortJoinOperand right;
+             const auto second = materialize_join_operand(*plan.right, query, rows, right);
+-            build_join_stage(plan, first, second, query.parameters, query.work, cardinality);
++            build_join_stage(plan, first, second, query, cardinality);
+             plan.right->local.delta.clear();
+         }
+         plan.left->local.delta.clear();
+@@ -7487,12 +7768,83 @@ void append_rebuilt_row(DeltaRows& successor, const InputRows& input, std::size_
+ }
+ 
+ constexpr std::size_t kWriteMaskWordRows = std::numeric_limits<std::uint64_t>::digits;
++constexpr std::size_t kWriteTestWork = 2;
++
++struct BoundWriteWhere {
++    std::size_t column;
++    BigintMatch match;
++    std::size_t visits;
++    const Value* key = nullptr;
++    bool matches_null = false;
++};
++
++/// Bind only direct leaves after the ordinary SQL binder has checked their arguments.
++std::optional<BoundWriteWhere> bind_write_where(const Table& table, const sql::Expr& predicate,
++                                                std::span<const Value> parameters) {
++    using Kind = sql::Expression::Kind;
++    if (!predicate || predicate->children.empty() || !predicate->children.front()) {
++        return std::nullopt;
++    }
++    const auto& left = *predicate->children.front();
++    if (predicate->kind == Kind::truth_test && predicate->children.size() == 1 && left.kind == Kind::column) {
++        const auto column = find_column(table, left.name);
++        const bool negated = predicate->name == "is not";
++        if (std::holds_alternative<std::monostate>(predicate->literal)) {
++            return BoundWriteWhere{column, negated ? BigintMatch::present : BigintMatch::is_null,
++                                   kWriteTestWork};
++        }
++        return BoundWriteWhere{column, negated ? BigintMatch::unequal : BigintMatch::equal, kWriteTestWork,
++                               &predicate->literal, negated};
++    }
++    if (predicate->kind != Kind::binary || predicate->children.size() != 2 || !predicate->children.back()) {
++        return std::nullopt;
++    }
++    const auto& right = *predicate->children.back();
++    const bool reversed = left.kind != Kind::column;
++    const auto& column = reversed ? right : left;
++    const auto& constant = reversed ? left : right;
++    if (column.kind != Kind::column) {
++        return std::nullopt;
++    }
++    const auto* key = borrow_constant_operand(constant, parameters);
++    if (!key) {
++        return std::nullopt;
++    }
++    const bool key_null = std::holds_alternative<std::monostate>(*key);
++    if (!reversed && constant.kind == Kind::literal && key_null &&
++        (predicate->name == "is" || predicate->name == "is not")) {
++        const auto match = predicate->name == "is" ? BigintMatch::is_null : BigintMatch::present;
++        return BoundWriteWhere{find_column(table, column.name), match, kWriteTestWork};
++    }
++    const bool distinct = predicate->name == "is distinct from";
++    const bool not_distinct = predicate->name == "is not distinct from";
++    const auto match = bind_bigint_comparison(predicate->name, reversed);
++    if (!match && !distinct && !not_distinct) {
++        return std::nullopt;
++    }
++    const auto ordinal = find_column(table, column.name);
++    if (key_null) {
++        const auto selection = distinct       ? BigintMatch::present
++                               : not_distinct ? BigintMatch::is_null
++                                              : BigintMatch::never;
++        return BoundWriteWhere{ordinal, selection, kComparisonPredicateWork};
++    }
++    const auto domain = column_type(table.columns[ordinal].type);
++    const auto key_type = value_type(*key);
++    if (domain != key_type && !(numeric(domain) && numeric(key_type))) {
++        return std::nullopt;
++    }
++    const auto selection = match.value_or(distinct ? BigintMatch::unequal : BigintMatch::equal);
++    return BoundWriteWhere{ordinal, selection, kComparisonPredicateWork, key, distinct};
++}
+ 
+ /// A joined mask owns one bit per logical row. Zero visits selects ordinary evaluation.
+ struct PreparedWriteMatches {
+     std::vector<std::uint64_t> words{};
+     std::size_t visits = 0;
+     bool constant = false;
++    std::size_t text_column = 0;
++    std::size_t text_key_bytes = 0;
+ 
+     /// Charge the predicate at its original encounter position before any mutation effect.
+     [[nodiscard]] bool matches(const sql::Expr& predicate, const Evaluation& context) const {
+@@ -7500,6 +7852,14 @@ struct PreparedWriteMatches {
+             return selected(predicate, context);
+         }
+         consume_work(context, visits);
++        if (text_key_bytes != 0) {
++            // This row is still untouched when the caller reaches its predicate charge.
++            Value scratch;
++            const auto& cell = context.rows->value(context.row, text_column, scratch);
++            if (const auto* text = std::get_if<std::string>(&cell)) {
++                consume_work(context, std::min(text->size(), text_key_bytes) / kTextBytesPerWorkUnit);
++            }
++        }
+         if (words.empty()) {
+             return constant;
+         }
+@@ -7508,6 +7868,40 @@ struct PreparedWriteMatches {
+     }
+ };
+ 
++/// Partition complete mask words so workers can write privately without sharing a bit or a row owner.
++template <typename Test>
++    requires std::is_nothrow_invocable_r_v<bool, const Test&, const Value&>
++PreparedWriteMatches mark_write_matches(const InputRows& input, const BoundWriteWhere& where,
++                                        std::size_t rows, DatabaseState& workers, const Test& test,
++                                        std::size_t text_key_bytes = 0) try {
++    const auto count = 1 + (rows - 1) / kWriteMaskWordRows;
++    std::vector<std::uint64_t> words(count);
++    const auto tasks = try_select_batch(workers, count, [&](std::size_t, WorkRange range) noexcept {
++        Value scratch;
++        for (auto word = range.begin; word < range.end; ++word) {
++            const auto first = word * kWriteMaskWordRows;
++            const auto bits = std::min(rows - first, kWriteMaskWordRows);
++            std::uint64_t matches = 0;
++            for (std::size_t bit = 0; bit < bits; ++bit) {
++                matches |= static_cast<std::uint64_t>(test(input.value(first + bit, where.column, scratch)))
++                           << bit;
++            }
++            words[word] = matches;
++        }
++    });
++    if (tasks == 0) {
++        return {};
++    }
++    return {.words = std::move(words),
++            .visits = where.visits,
++            .text_column = where.column,
++            .text_key_bytes = text_key_bytes};
++} catch (const std::bad_alloc&) {
++
++    // Optional mask preparation cannot decide whether a statement succeeds.
++    return {};
++}
++
+ /// Read only checked cells and finish the optional batch before the caller can edit a block.
+ PreparedWriteMatches prepare_write_matches(const Table& table, const InputRows& input,
+                                            const sql::Expr& predicate, std::span<const Value> parameters,
+@@ -7517,53 +7911,61 @@ PreparedWriteMatches prepare_write_matches(const Table& table, const InputRows&
+         rows > kMaxRows) {
+         return {};
+     }
+-    const auto where = bind_bigint_where(table, predicate, parameters);
++    const auto where = bind_write_where(table, predicate, parameters);
+     if (!where) {
+         return {};
+     }
+-    if (!table.columns[where->column].nullable &&
+-        (where->match == BigintMatch::present || where->match == BigintMatch::is_null)) {
+-        return {.visits = where->work(), .constant = where->match == BigintMatch::present};
++    if (where->match == BigintMatch::never) {
++        return {.visits = where->visits};
+     }
+-    if (input.base && input.delta_size() == 0 && !input.base->bigint_bounds.empty()) {
+-        const auto& bounds = input.base->bigint_bounds[where->column];
+-        if (excludes_base(bounds, *where)) {
+-            return {.visits = where->work()};
+-        }
+-        if (includes_base(bounds, *where)) {
+-            return {.visits = where->work(), .constant = true};
+-        }
++    const auto& column = table.columns[where->column];
++    const bool null_test = where->match == BigintMatch::present || where->match == BigintMatch::is_null;
++    if (null_test && !column.nullable) {
++        return {.visits = where->visits, .constant = where->match == BigintMatch::present};
+     }
+-    return with_bigint_matcher(
+-        *where,
+-        [&](const auto& test) -> PreparedWriteMatches {
+-            try {
+-                const auto count = 1 + (rows - 1) / kWriteMaskWordRows;
+-                std::vector<std::uint64_t> words(count);
+-                const auto tasks =
+-                    try_select_batch(*workers, count, [&](std::size_t, WorkRange range) noexcept {
+-                        Value scratch;
+-                        for (auto word = range.begin; word < range.end; ++word) {
+-                            const auto first = word * kWriteMaskWordRows;
+-                            const auto bits = std::min(rows - first, kWriteMaskWordRows);
+-                            std::uint64_t matches = 0;
+-                            for (std::size_t bit = 0; bit < bits; ++bit) {
+-                                matches |= static_cast<std::uint64_t>(
+-                                               test(input.value(first + bit, where->column, scratch)))
+-                                           << bit;
+-                            }
+-                            words[word] = matches;
+-                        }
+-                    });
+-                if (tasks != 0) {
+-                    return {std::move(words), where->work()};
+-                }
+-            } catch (const std::bad_alloc&) {
+-                // Optional mask preparation cannot decide whether a statement succeeds.
++    const auto* integer = where->key ? std::get_if<std::int64_t>(where->key) : nullptr;
++    if (column.type == SqlType::bigint && (null_test || integer) && !where->matches_null) {
++        const BoundBigintWhere bigint{where->column, where->match, integer ? *integer : 0};
++        if (input.base && input.delta_size() == 0 && !input.base->bigint_bounds.empty()) {
++            const auto& bounds = input.base->bigint_bounds[where->column];
++            if (excludes_base(bounds, bigint)) {
++                return {.visits = where->visits};
+             }
+-            return {};
+-        },
+-        [&]() -> PreparedWriteMatches { return {.visits = where->work()}; });
++            if (includes_base(bounds, bigint)) {
++                return {.visits = where->visits, .constant = true};
++            }
++        }
++        return with_bigint_matcher(
++            bigint, [&](const auto& test) { return mark_write_matches(input, *where, rows, *workers, test); },
++            [&] { return PreparedWriteMatches{.visits = where->visits}; });
++    }
++    if (null_test) {
++        const bool want_null = where->match == BigintMatch::is_null;
++        return mark_write_matches(input, *where, rows, *workers, [want_null](const Value& cell) noexcept {
++            return std::holds_alternative<std::monostate>(cell) == want_null;
++        });
++    }
++    const auto accepts = [accepted = std::to_underlying(where->match)](int order) noexcept {
++        const auto bit = order < 0 ? kLessOrder : order == 0 ? kEqualOrder : kGreaterOrder;
++        return (accepted & bit) != 0;
++    };
++    if (const auto* text = std::get_if<std::string>(where->key)) {
++        const auto debit = text->size() >= kTextBytesPerWorkUnit &&
++                                   (column.max_length == 0 || column.max_length >= kTextBytesPerWorkUnit)
++                               ? text->size()
++                               : 0;
++        return mark_write_matches(
++            input, *where, rows, *workers,
++            [&](const Value& cell) noexcept {
++                const auto* bytes = std::get_if<std::string>(&cell);
++                return bytes ? accepts(bytes->compare(*text)) : where->matches_null;
++            },
++            debit);
++    }
++    return mark_write_matches(input, *where, rows, *workers, [&](const Value& cell) noexcept {
++        return std::holds_alternative<std::monostate>(cell) ? where->matches_null
++                                                            : accepts(compare(cell, *where->key));
++    });
+ }
+ 
+ /// Own all replacements for a row before editing it and validate before replacing the base.
+diff --git a/src/storage/snapshot_file.cpp b/src/storage/snapshot_file.cpp
+index 42dfb51..53be752 100644
+--- a/src/storage/snapshot_file.cpp
++++ b/src/storage/snapshot_file.cpp
+@@ -433,6 +433,32 @@ struct SnapshotCommitPreparation {
+     std::uint32_t checksum;
+ };
+ 
++struct SnapshotChecksumRanges {
++    static constexpr std::size_t kMaxRanges = 16;
++    std::span<const std::byte> payload;
++    glifistore::detail::WorkRanges ranges;
++    std::array<std::uint32_t, kMaxRanges> partials;
++
++    SnapshotChecksumRanges(std::span<const std::byte> bytes, std::size_t participants) noexcept
++        : payload(bytes), ranges{bytes.size(), std::min({bytes.size(), participants, kMaxRanges})} {}
++
++    /// Write only this task's checksum slot after visiting its precise byte extent.
++    void compute(std::size_t task) noexcept {
++        const auto range = ranges.range(task);
++        partials[task] = storage_crc32c(payload.subspan(range.begin, range.end - range.begin));
++    }
++
++    /// Combine complemented CRC32C values in byte order after task acknowledgment.
++    [[nodiscard]] std::uint32_t fold() const noexcept {
++        std::uint32_t result = 0;
++        for (std::size_t task = 0; task < ranges.count; ++task) {
++            const auto range = ranges.range(task);
++            result = detail::storage_crc32c_advance_zeroes(result, range.end - range.begin) ^ partials[task];
++        }
++        return result;
++    }
++};
++
+ /// Borrow the logical extent from whichever live cache owner supplied it.
+ template <class Cache>
+     requires std::same_as<std::remove_const_t<Cache>, CachedPayload>
+@@ -501,7 +527,7 @@ struct SnapshotFile::Impl {
+     }
+ 
+     /// Check physical extent, payload CRC and padding before installing the cached snapshot.
+-    [[nodiscard]] Result<void> load_checkpoint() {
++    [[nodiscard]] Result<void> load_checkpoint(const OpenChecksum& checksum) {
+         if (auto extent = validate_checkpoint_extent(); !extent) {
+             return extent;
+         }
+@@ -510,7 +536,7 @@ struct SnapshotFile::Impl {
+         if (auto read = main.read(kDataOffset, payload); !read) {
+             return read;
+         }
+-        if (auto verified = verify_checkpoint(storage_crc32c(payload)); !verified) {
++        if (auto verified = verify_checkpoint(checksum.compute(payload)); !verified) {
+             return verified;
+         }
+         cache.emplace(std::move(candidate));
+@@ -520,7 +546,7 @@ struct SnapshotFile::Impl {
+     /// Restore a deferred SQL cache with the checked checkpoint before any borrowed use.
+     [[nodiscard]] Result<void> ensure_checkpoint_cache() {
+         if (!cache) {
+-            return load_checkpoint();
++            return load_checkpoint({});
+         }
+         return {};
+     }
+@@ -583,16 +609,16 @@ struct SnapshotFile::Impl {
+     }
+ 
+     /// Validate the checkpoint for empty or incomplete WALs and validate a complete redo target before publishing.
+-    [[nodiscard]] Result<void> recover() {
++    [[nodiscard]] Result<void> recover(const OpenChecksum& checksum) {
+         const auto wal_bytes = wal.size();
+         if (!wal_bytes) {
+             return std::unexpected(wal_bytes.error());
+         }
+         if (*wal_bytes == 0) {
+-            return load_checkpoint();
++            return load_checkpoint(checksum);
+         }
+         if (*wal_bytes < kWalHeaderBytes) {
+-            if (auto loaded = load_checkpoint(); !loaded) {
++            if (auto loaded = load_checkpoint(checksum); !loaded) {
+                 return loaded;
+             }
+             return clear_wal();
+@@ -616,7 +642,7 @@ struct SnapshotFile::Impl {
+                 return std::unexpected(
+                     error(ErrorCode::corruption, "incomplete WAL disagrees with base root"));
+             }
+-            if (auto loaded = load_checkpoint(); !loaded) {
++            if (auto loaded = load_checkpoint(checksum); !loaded) {
+                 return loaded;
+             }
+             return clear_wal();
+@@ -726,7 +752,7 @@ struct SnapshotFile::Impl {
+             }
+         }
+         // The ordered frame and gap ranges cover every logical byte before this check.
+-        if (storage_crc32c(payload) != transaction.target.payload_crc) {
++        if (checksum.compute(payload) != transaction.target.payload_crc) {
+             return std::unexpected(
+                 error(ErrorCode::corruption, "reconstructed WAL payload checksum mismatch"));
+         }
+@@ -751,8 +777,31 @@ SnapshotFile::SnapshotFile(ConstructionToken, std::unique_ptr<Impl> impl) : impl
+ 
+ SnapshotFile::~SnapshotFile() = default;
+ 
+-/// Lock the main file and admit its root before locking the WAL and recovering.
++std::uint32_t SnapshotFile::OpenChecksum::compute(std::span<const std::byte> payload) const {
++    if (acquire && payload.size() >= std::max(std::size_t{2}, minimum_bytes)) {
++        if (auto* executor = acquire(*database)) {
++            SnapshotChecksumRanges checksum(payload, executor->worker_count());
++            try {
++                if (executor->parallel_for(checksum.ranges.count,
++                                           [&](std::size_t task) noexcept { checksum.compute(task); })) {
++                    return checksum.fold();
++                }
++            } catch (const std::bad_alloc&) {
++                // A failed scheduling diagnostic cannot replace the checkpoint result.
++            }
++        }
++    }
++    return storage_crc32c(payload);
++}
++
++/// Keep standalone storage open independent of the database executor.
+ [[nodiscard]] Result<std::unique_ptr<SnapshotFile>> SnapshotFile::open(const std::filesystem::path& path) {
++    return open_with_checksum(path, {});
++}
++
++/// Lock the main file and admit its root before locking the WAL and recovering.
++[[nodiscard]] Result<std::unique_ptr<SnapshotFile>>
++SnapshotFile::open_with_checksum(const std::filesystem::path& path, const OpenChecksum& checksum) {
+     try {
+         if (path.empty()) {
+             return std::unexpected(error(ErrorCode::invalid_argument, "database path is empty"));
+@@ -836,7 +885,7 @@ SnapshotFile::~SnapshotFile() = default;
+         if (auto synced = sync_parent(wal_path); !synced) {
+             return std::unexpected(synced.error());
+         }
+-        if (auto recovered = impl->recover(); !recovered) {
++        if (auto recovered = impl->recover(checksum); !recovered) {
+             return std::unexpected(recovered.error());
+         }
+         return std::make_unique<SnapshotFile>(ConstructionToken{}, std::move(impl));
+@@ -1033,14 +1082,12 @@ SnapshotFile::Impl::prepare_resident_snapshot(std::span<const std::byte> payload
+     std::optional<std::uint32_t> payload_checksum;
+     if (auto* executor = preparation.executor;
+         executor && (preparation.compare_pages || preparation.checksum)) {
+-        std::array<std::uint32_t, 16> partials;
+         const auto workers = executor->worker_count();
+         const auto shared_pages = static_cast<std::size_t>(shared);
+         const auto marker_count = (shared_pages + kPagesPerMarker - 1) / kPagesPerMarker;
+         const glifistore::detail::WorkRanges page_ranges{
+             marker_count, preparation.compare_pages ? std::min(marker_count, workers) : 0};
+-        const glifistore::detail::WorkRanges byte_ranges{
+-            payload.size(), preparation.checksum ? std::min({payload.size(), workers, partials.size()}) : 0};
++        SnapshotChecksumRanges checksum(payload, preparation.checksum ? workers : 0);
+         const auto prepare_range = [&](std::size_t task) noexcept {
+             if (task < page_ranges.count) {
+                 const auto range = page_ranges.range(task);
+@@ -1052,29 +1099,22 @@ SnapshotFile::Impl::prepare_resident_snapshot(std::span<const std::byte> payload
+                     }
+                 }
+             }
+-            if (task < byte_ranges.count) {
+-                const auto range = byte_ranges.range(task);
+-                partials[task] = storage_crc32c(payload.subspan(range.begin, range.end - range.begin));
++            if (task < checksum.ranges.count) {
++                checksum.compute(task);
+             }
+         };
+         bool completed = false;
+         try {
+-            completed = executor->parallel_for(std::max(page_ranges.count, byte_ranges.count), prepare_range)
+-                            .has_value();
++            completed =
++                executor->parallel_for(std::max(page_ranges.count, checksum.ranges.count), prepare_range)
++                    .has_value();
+         } catch (const std::bad_alloc&) {
+             // Serial preparation can proceed if the executor cannot report an error.
+         }
+         if (completed) {
+             compared = page_ranges.count != 0;
+-            if (byte_ranges.count != 0) {
+-                std::uint32_t folded = 0;
+-                // For complemented Castagnoli CRCs, C(A || B) = Z(|B|, C(A)) XOR C(B).
+-                for (std::size_t task = 0; task < byte_ranges.count; ++task) {
+-                    const auto range = byte_ranges.range(task);
+-                    folded = detail::storage_crc32c_advance_zeroes(folded, range.end - range.begin) ^
+-                             partials[task];
+-                }
+-                payload_checksum = folded;
++            if (checksum.ranges.count != 0) {
++                payload_checksum = checksum.fold();
+             }
+         }
+     }
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index a9a38f3..8e0bdf8 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -2458,6 +2458,82 @@ void parallel_packed_catalog_reopen() {
+     }
+ }
+ 
++/// Check independently decoded base runs and the wire frontier after a nullable column.
++void parallel_dense_base_reopen() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++
++    constexpr std::size_t widths = 12;
++    constexpr std::size_t rows = 32'771;
++    constexpr std::size_t nullable = 5;
++    constexpr auto dense_wire = rows * kCatalogBigintCellBytes;
++    constexpr auto present = (rows + 1) / 2;
++    constexpr auto boxed_wire = present * kCatalogBigintCellBytes + rows - present;
++    CatalogState source;
++    auto& table = source.tables["wide_base"];
++    std::vector<Column> columns;
++    for (std::size_t column = 0; column < widths; ++column) {
++        columns.push_back({std::to_string(column), SqlType::bigint, column == 1, column == nullable});
++    }
++    table.columns = std::move(columns);
++    auto base = std::make_shared<ColumnSegment>();
++    base->row_count = rows;
++    base->prepare_columns(table.columns);
++    for (std::size_t column = 0; column < widths; ++column) {
++        for (std::size_t row = 0; row < rows; ++row) {
++            const auto key = static_cast<std::int64_t>(row) - 7;
++            if (column == nullable) {
++                base->columns[column].emplace_back(row % 2 == 0 ? Value{key} : Value{std::monostate{}});
++            } else {
++                base->dense_bigints[column].push_back(column == 1 ? key : key * -19);
++            }
++        }
++    }
++    table.base = std::move(base);
++    DatabaseState workers;
++    workers.max_workers = 4;
++    workers.enable_parallel_catalog_codec = true;
++    const auto bytes = take(encode_catalog(source));
++    const auto ordinary = take(decode_catalog(bytes));
++    const auto parallel = take(decode_catalog(bytes, &workers));
++    const auto& reference = *ordinary.tables.at("wide_base").base;
++    const auto& decoded = *parallel.tables.at("wide_base").base;
++    require(workers.executor != nullptr && decoded.ordered_bigint_primary == 1 &&
++                take(encode_catalog(parallel)) == bytes,
++            "parallel column runs preserve the complete native base and unary key witness");
++    for (std::size_t column = 0; column < widths; ++column) {
++        const auto& expected = reference.bigint_bounds[column];
++        const auto& actual = decoded.bigint_bounds[column];
++        require(actual.has_value == expected.has_value && actual.minimum == expected.minimum &&
++                    actual.maximum == expected.maximum && actual.modular_sum == expected.modular_sum,
++                "parallel columns preserve exact bounds and signed sum bits");
++    }
++
++    constexpr auto delta_count_bytes = sizeof(std::uint64_t);
++    const auto wire_start = bytes.size() - delta_count_bytes - ((widths - 1) * dense_wire + boxed_wire);
++    constexpr std::size_t duplicate = 7'777;
++    auto malformed = bytes;
++    require(core::write_le<std::uint64_t>(malformed,
++                                          wire_start + dense_wire + duplicate * kCatalogBigintCellBytes + 1,
++                                          duplicate - 1 - 7)
++                .has_value(),
++            "replace an earlier dense primary component with an admitted predecessor");
++    malformed[wire_start + 3 * dense_wire] = std::byte{0xff};
++    const auto check_error = [&](std::span<const std::byte> input, std::string_view expected) {
++        const auto serial = decode_catalog(input);
++        const auto grouped = decode_catalog(input, &workers);
++        require(!serial && !grouped && serial.error().code == ErrorCode::corruption &&
++                    serial.error().code == grouped.error().code &&
++                    serial.error().message == grouped.error().message &&
++                    (expected.empty() || grouped.error().message == expected),
++                "parallel base decoding keeps the ordinary first rejected value");
++    };
++    check_error(malformed, "duplicate persisted PRIMARY KEY");
++    malformed[wire_start] = std::byte{0xff};
++    check_error(malformed, "invalid persisted value tag");
++    check_error(std::span(bytes).first(bytes.size() - 100 * 1024), {});
++}
++
+ /// Checks direct boxed BIGINT decoding, admitted NULLs and precise fallback diagnostics.
+ void nullable_bigint_delta_reopen() {
+     using namespace glifistore;
+@@ -3050,6 +3126,7 @@ int main() {
+         composite_catalog_keys();
+         composite_native_catalog_keys();
+         parallel_packed_catalog_reopen();
++        parallel_dense_base_reopen();
+         nullable_bigint_delta_reopen();
+         blocked_keyed_catalog_reopen();
+         packed_catalog_base_delta_keys();
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index eeb7bb6..4c55a2c 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -13,6 +13,7 @@
+ #include <array>
+ #include <atomic>
+ #include <bit>
++#include <cmath>
+ #include <cstdint>
+ #include <cstdlib>
+ #include <filesystem>
+@@ -613,6 +614,86 @@ void packed_filtered_global_aggregate() {
+     require(skipped.rows.empty(), "offset skips the filtered global projection and its overflow");
+ }
+ 
++/// Compare parallel proofs, nullable mixed layouts and ordered overflow replay with one worker.
++void parallel_bigint_sum() {
++    using namespace glifistore;
++    constexpr std::int64_t rows = 8'193;
++    std::array<std::int64_t, 4> expected{};
++    for (const std::size_t workers : {1U, 4U}) {
++        auto database = take(Database::open(
++            ":memory:",
++            DatabaseOptions{.max_workers = workers, .parallel_thresholds = {.select_scan_min_rows = 1'024}}));
++        auto writer = take(database.begin_transaction());
++        take(writer.execute("CREATE TABLE packed_sum (id BIGINT PRIMARY KEY, n BIGINT NOT NULL, "
++                            "edge BIGINT NOT NULL) STORAGE ROW"));
++        take(writer.execute("CREATE TABLE mixed_sum (id BIGINT PRIMARY KEY, n BIGINT, absent BIGINT, "
++                            "tie DOUBLE NOT NULL) STORAGE HYBRID"));
++        const auto append = [&](const std::string& table, std::int64_t first, std::int64_t end, bool boxed) {
++            for (auto begin = first; begin < end; begin += 128) {
++                std::string sql = "INSERT INTO " + table + " VALUES ";
++                std::vector<Value> values;
++                for (auto row = begin; row < std::min(end, begin + 128); ++row) {
++                    sql += row == begin ? "" : ", ";
++                    sql += boxed ? "(?, ?, ?, ?)" : "(?, ?, ?)";
++                    values.emplace_back(row);
++                    const auto value = row % 31 - 13;
++                    values.push_back(boxed && row % 5 == 0 ? Value{} : Value{value});
++                    values.push_back(boxed ? Value{} : Value{std::int64_t{0}});
++                    if (boxed) {
++                        values.emplace_back(row == 0 ? -0.0 : 0.0);
++                    }
++                    if (workers == 1) {
++                        if (boxed) {
++                            expected[3] += row % 5 == 0 ? 0 : value;
++                        } else {
++                            expected[0] += value;
++                            expected[1] += value > 0 ? value : 0;
++                            expected[2] += row != 1 && row != 4'096 ? value : 0;
++                        }
++                    }
++                }
++                take(writer.execute(sql, std::span<const Value>{values}));
++            }
++        };
++        append("packed_sum", 0, rows, false);
++        append("mixed_sum", 0, rows / 2, true);
++        success(writer.commit());
++        success(database.consolidate());
++        writer = take(database.begin_transaction());
++        append("mixed_sum", rows / 2, rows, true);
++        success(writer.commit());
++
++        const auto verify = [&](std::string_view sql, std::vector<Value> values) {
++            const auto result = take(database.query(sql));
++            require(result.rows.size() == 1 && result.rows.front().values == values,
++                    "parallel signed proof preserves exact SUM and NULL");
++        };
++        verify("SELECT SUM(n) FROM packed_sum", {expected[0]});
++        verify("SELECT SUM(n) FROM packed_sum WHERE n > 0", {expected[1]});
++        verify("SELECT SUM(n) FROM packed_sum WHERE id <> 1 AND id <> 4096", {expected[2]});
++        verify("SELECT SUM(n), SUM(absent) FROM mixed_sum", {expected[3], Value{}});
++        verify("SELECT MIN(n), MAX(n), MAX(absent) FROM mixed_sum",
++               {std::int64_t{-13}, std::int64_t{17}, Value{}});
++        const auto signs = take(database.query("SELECT MIN(tie), MAX(tie) FROM mixed_sum"));
++        require(std::ranges::all_of(signs.rows.front().values,
++                                    [](const Value& value) { return std::signbit(std::get<double>(value)); }),
++                "extrema retain the first equal DOUBLE representation across ranges");
++        verify("SELECT SUM(edge) FROM packed_sum WHERE id <> -1", {std::int64_t{0}});
++        constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
++        take(database.execute("UPDATE packed_sum SET edge = ? WHERE id = 1023", minimum));
++        verify("SELECT SUM(edge) FROM packed_sum", {minimum});
++        take(database.execute("UPDATE packed_sum SET edge = -1 WHERE id = 1024"));
++        take(database.execute("UPDATE packed_sum SET edge = 1 WHERE id = 1025"));
++        for (const auto sql :
++             {"SELECT SUM(edge) FROM packed_sum", "SELECT SUM(edge) FROM packed_sum WHERE id >= 0"}) {
++            const auto failed = database.query(sql);
++            require(!failed && failed.error().code == ErrorCode::invalid_argument &&
++                        failed.error().message == "BIGINT overflow",
++                    "parallel proof replays the first signed overflow before compensation");
++        }
++    }
++}
++
+ /// Checks that a cached SUM charges all logical work and a fallback keeps prefix overflow precedence.
+ void consolidated_bigint_sum(const Scratch& scratch) {
+     using namespace glifistore;
+@@ -4398,6 +4479,195 @@ void parallel_write_mask_allocation_fallback() {
+             "allocation refusal for 2048 mask bytes falls back to one private BIGINT block edit");
+ }
+ 
++/// Compare typed write preparation with ordinary selections across boxed base and delta rows.
++void parallel_typed_write_predicates() {
++    using namespace glifistore;
++    constexpr std::size_t rows = 133;
++    constexpr std::size_t base_rows = 83;
++    constexpr std::int64_t exact_integer = 9007199254740993;
++    const std::array<Value, 12> first{std::int64_t{9007199254740992},
++                                      9007199254740992.0,
++                                      std::string{"a\0\x80", 3},
++                                      false,
++                                      take(Date::parse("2000-02-29")),
++                                      take(Timestamp::parse("1969-12-31T23:59:59.999999Z")),
++                                      take(Decimal::parse("1.2")),
++                                      take(Time::parse("10:22:30")),
++                                      take(TimeWithZone::parse("10:00:00-14:00")),
++                                      take(TimestampWithZone::parse("1970-01-01 01:00:00+01:00")),
++                                      take(YearMonthInterval::from_coordinate(-12)),
++                                      take(DayTimeInterval::from_coordinate(-1))};
++    const std::array<Value, 12> second{exact_integer,
++                                       9007199254740994.0,
++                                       std::string{"a\0z", 3},
++                                       true,
++                                       take(Date::parse("2000-03-01")),
++                                       take(Timestamp::parse("1970-01-01T00:00:00Z")),
++                                       take(Decimal::parse("2.5")),
++                                       take(Time::parse("10:22:31")),
++                                       take(TimeWithZone::parse("00:00:00.000001+00:00")),
++                                       take(TimestampWithZone::parse("1970-01-01 00:00:00.000001+00:00")),
++                                       take(YearMonthInterval::from_coordinate(17)),
++                                       take(DayTimeInterval::from_coordinate(1))};
++
++    struct Predicate {
++        std::string_view expression;
++        std::vector<Value> arguments{};
++    };
++
++    const std::array predicates{
++        Predicate{"label IS NULL"},
++        Predicate{"on_day IS NOT NULL"},
++        Predicate{"id IS NOT NULL"},
++        Predicate{"real_no = NULL"},
++        Predicate{"flag IS FALSE"},
++        Predicate{"flag IS NOT TRUE"},
++        Predicate{"flag IS UNKNOWN"},
++        Predicate{"flag IS NOT UNKNOWN"},
++        Predicate{"? < signed_no", {first[1]}},
++        Predicate{"real_no > ?", {exact_integer}},
++        Predicate{"label < ?", {first[2]}},
++        Predicate{"long_label IS DISTINCT FROM ?", {std::string(129, 'q')}},
++        Predicate{"long_label >= ?", {std::string(64, 'q')}},
++        Predicate{"on_day >= ?", {second[4]}},
++        Predicate{"? >= at_stamp", {first[5]}},
++        Predicate{"amount = ?", {take(Decimal::parse("1.2000"))}},
++        Predicate{"civil > ?", {first[7]}},
++        Predicate{"wall_time IS NOT DISTINCT FROM ?", {take(TimeWithZone::parse("00:00:00+00:00"))}},
++        Predicate{"moment = ?", {take(TimestampWithZone::parse("1969-12-31 19:00:00-05:00"))}},
++        Predicate{"months <= ?", {first[10]}},
++        Predicate{"elapsed <> ?", {second[11]}},
++        Predicate{"amount IS DISTINCT FROM ?", {Value{}}}};
++
++    const auto load = [&](Database& db) {
++        take(db.execute(
++            "CREATE TABLE typed_write_masks (id BIGINT PRIMARY KEY, signed_no BIGINT, "
++            "real_no DOUBLE, label VARCHAR(20), flag BOOLEAN, on_day DATE, at_stamp TIMESTAMP, "
++            "amount DECIMAL(12,4), civil TIME, wall_time TIME WITH TIME ZONE, "
++            "moment TIMESTAMP WITH TIME ZONE, months INTERVAL YEAR TO MONTH, "
++            "elapsed INTERVAL DAY TO SECOND, long_label TEXT, score BIGINT NOT NULL) STORAGE HYBRID"));
++        const auto append = [&](std::size_t begin, std::size_t end) {
++            std::string sql = "INSERT INTO typed_write_masks VALUES ";
++            std::vector<Value> parameters;
++            parameters.reserve((end - begin) * 15);
++            for (auto row = begin; row < end; ++row) {
++                if (row != begin) {
++                    sql += ", ";
++                }
++                sql += "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
++                parameters.emplace_back(static_cast<std::int64_t>(row));
++                for (std::size_t column = 0; column < first.size(); ++column) {
++                    const auto selection = row + column;
++                    parameters.push_back(selection % 9 == 0   ? Value{}
++                                         : selection % 2 == 0 ? first[column]
++                                                              : second[column]);
++                }
++                parameters.push_back(row % 7 == 0 ? Value{} : Value{std::string(63 + row % 4 * 66, 'q')});
++                parameters.emplace_back(static_cast<std::int64_t>(row));
++            }
++            take(db.execute(sql, std::span<const Value>{parameters}));
++        };
++        append(0, base_rows);
++        success(db.consolidate());
++        append(base_rows, rows);
++    };
++    auto serial = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
++    load(serial);
++    DatabaseOptions options{.max_workers = 4};
++    options.parallel_thresholds.write_preparation_min_rows = 65;
++    auto parallel = take(Database::open(":memory:", options));
++    load(parallel);
++    constexpr auto all = "SELECT id, score FROM typed_write_masks ORDER BY id";
++    const auto original = take(serial.query(all)).rows;
++    auto pinned = take(parallel.begin_transaction());
++    for (const auto& test : predicates) {
++        const auto predicate = std::string(test.expression);
++        const auto expected = take(serial.query(
++            "SELECT id FROM typed_write_masks WHERE " + predicate + " ORDER BY id", test.arguments));
++        std::array<bool, rows> matched{};
++        for (const auto& row : expected.rows) {
++            const auto id = std::get<std::int64_t>(row.values.front());
++            require(id >= 0 && id < static_cast<std::int64_t>(rows), "serial oracle row ordinal");
++            matched[static_cast<std::size_t>(id)] = true;
++        }
++        auto updated = original;
++        std::vector<Row> survivors;
++        for (std::size_t row = 0; row < original.size(); ++row) {
++            if (matched[row]) {
++                updated[row].values[1] = static_cast<std::int64_t>(1000 + row);
++            } else {
++                survivors.push_back(original[row]);
++            }
++        }
++
++        auto updater = take(parallel.begin_transaction());
++        auto eraser = take(parallel.begin_transaction());
++        const auto arguments = std::span<const Value>{test.arguments};
++        require(
++            take(updater.execute("UPDATE typed_write_masks SET score = id + 1000 WHERE " + predicate,
++                                 arguments))
++                        .affected_rows == expected.rows.size() &&
++                std::ranges::equal(take(updater.query(all)).rows, updated, {}, &Row::values, &Row::values),
++            test.expression);
++        require(
++            take(eraser.execute("DELETE FROM typed_write_masks WHERE " + predicate, arguments))
++                        .affected_rows == expected.rows.size() &&
++                std::ranges::equal(take(eraser.query(all)).rows, survivors, {}, &Row::values, &Row::values),
++            test.expression);
++        updater.rollback();
++        eraser.rollback();
++    }
++    require(std::ranges::equal(take(pinned.query(all)).rows, original, {}, &Row::values, &Row::values) &&
++                std::ranges::equal(take(parallel.query(all)).rows, original, {}, &Row::values, &Row::values),
++            "typed predicate preparations preserve every original row after rollback");
++}
++
++/// Verify the variable TEXT debit is charged at the original work boundary before applying each RHS.
++void parallel_write_text_debit() {
++    using namespace glifistore;
++    constexpr std::size_t rows = 640;
++    constexpr std::size_t rhs_text_work = 15616;
++    static_assert(rows * (rhs_text_work + 9) == 10'000'000);
++    const std::string body(64, 'x');
++    const std::string accepted(rhs_text_work * 64, 'a');
++    const std::string rejected(accepted.size() + 64, 'a');
++    // Length determines the debit even though the differing first byte settles the comparison.
++    const std::array<Value, 3> fits{accepted, std::string(accepted.size(), 'b'), body};
++    const std::array<Value, 3> exceeds{rejected, std::string(rejected.size(), 'b'), body};
++    for (const std::size_t participants : {1U, 4U}) {
++        DatabaseOptions options{.max_workers = participants};
++        options.parallel_thresholds.write_preparation_min_rows = 65;
++        auto db = take(Database::open(":memory:", options));
++        take(db.execute("CREATE TABLE text_debit_rows (id BIGINT PRIMARY KEY, body TEXT NOT NULL, "
++                        "score BIGINT NOT NULL) STORAGE ROW"));
++        std::string insert = "INSERT INTO text_debit_rows VALUES (?, ?, 0)";
++        std::vector<Value> parameters;
++        parameters.reserve(rows * 2);
++        for (std::size_t row = 0; row < rows; ++row) {
++            if (row != 0) {
++                insert += ", (?, ?, 0)";
++            }
++            parameters.emplace_back(static_cast<std::int64_t>(row));
++            parameters.emplace_back(body);
++        }
++        take(db.execute(insert, std::span<const Value>{parameters}));
++        auto writer = take(db.begin_transaction());
++        constexpr auto update = "UPDATE text_debit_rows SET score = CASE WHEN ? = ? THEN score ELSE id END "
++                                "WHERE body = ?";
++        const auto over_budget = writer.execute(update, exceeds);
++        require(!over_budget && over_budget.error().code == ErrorCode::limit &&
++                    over_budget.error().message == "statement exceeds 10 million execution steps" &&
++                    take(writer.query("SELECT MAX(score) FROM text_debit_rows")).rows.front().values ==
++                        std::vector<Value>{std::int64_t{0}},
++                "the per-row TEXT debit rejects a candidate after private progress");
++        require(take(writer.execute(update, fits)).affected_rows == rows &&
++                    take(writer.query("SELECT MAX(score) FROM text_debit_rows")).rows.front().values ==
++                        std::vector<Value>{std::int64_t{639}},
++                "the exact budget admits every row with the shorter RHS comparison");
++        writer.rollback();
++    }
++}
++
+ /// Checks counts through execute cover nullable BIGINT and TEXT across base and delta.
+ void parallel_select_counts() {
+     using namespace glifistore;
+@@ -6287,6 +6557,73 @@ void count_join_cardinality() {
+             "one extra matching NULL charges both steps even when no selected value is present");
+ }
+ 
++/// Verify parallel count probes, overflow replay and shared work ordering against one participant.
++void parallel_join_cardinality() {
++    using namespace glifistore;
++    constexpr auto matched = "SELECT COUNT(*) FROM parallel_left a JOIN parallel_right b ON a.k=b.k";
++    constexpr auto capped = "SELECT COUNT(*) FROM cap_left a JOIN cap_right b ON a.k=b.k";
++    constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
++    constexpr auto largest = std::numeric_limits<std::int64_t>::max();
++    const std::array<std::int64_t, 9> first{2, largest, 7, 0, smallest, -4, 2, 1, 7};
++    const std::array<std::int64_t, 12> second{7, 7, -4, 7, largest, 7, 1, 7, smallest, 7, 7, 2};
++    std::int64_t oracle = 0;
++    for (const auto key : first) {
++        oracle += std::ranges::count(second, key);
++    }
++    const auto populate = [](Database& database, std::string_view table, std::span<const std::int64_t> rows) {
++        take(database.execute("CREATE TABLE " + std::string{table} + " (k BIGINT NOT NULL)"));
++        std::string insert = "INSERT INTO " + std::string{table} + " VALUES (?)";
++        std::vector<Value> parameters;
++        parameters.reserve(rows.size());
++        for (const auto row : rows) {
++            if (!parameters.empty()) {
++                insert += ",(?)";
++            }
++            parameters.emplace_back(row);
++        }
++        take(database.execute(insert, std::span<const Value>{parameters}));
++    };
++    for (const auto participants : std::array<std::size_t, 2>{1, 4}) {
++        DatabaseOptions options{.max_workers = participants};
++        options.parallel_thresholds.select_scan_min_rows = 1;
++        auto database = take(Database::open(":memory:", options));
++        populate(database, "parallel_left", first);
++        populate(database, "parallel_right", second);
++        const auto count = take(database.query(matched));
++        require(count.rows.size() == 1 && count.rows.front().values == std::vector<Value>{oracle},
++                "signed endpoints, misses and long duplicate runs retain exact cardinality");
++        success(database.consolidate());
++        require(take(database.query(matched)).rows.front().values == std::vector<Value>{oracle},
++                "a native column base preserves parallel key probes");
++
++        const std::vector<std::int64_t> left(401, 7);
++        const std::vector<std::int64_t> right(251, 7);
++        populate(database, "cap_left", left);
++        populate(database, "cap_right", right);
++        const auto row_limit = database.query(capped);
++        require(!row_limit && row_limit.error().code == ErrorCode::limit &&
++                    row_limit.error().message == "JOIN intermediate exceeds row or cell limit",
++                "over-budget cardinality replays the original row guard");
++
++        take(database.execute("CREATE TABLE probe_budget (a BIGINT NOT NULL, b BIGINT NOT NULL, "
++                              "c BIGINT NOT NULL, d BIGINT NOT NULL, e BIGINT NOT NULL)"));
++        std::string insert = "INSERT INTO probe_budget VALUES (1,2,3,4,5)";
++        for (std::size_t row = 1; row < 314; ++row) {
++            insert += ",(1,2,3,4,5)";
++        }
++        take(database.execute(insert));
++        std::string budget = "SELECT ";
++        for (std::size_t index = 0; index < 10; ++index) {
++            budget += "(SELECT COUNT(*) FROM probe_budget a CROSS JOIN probe_budget b) + ";
++        }
++        const auto rejected =
++            database.query(budget + '(' + capped + ") FROM parallel_left FETCH FIRST ROW ONLY");
++        require(!rejected && rejected.error().code == ErrorCode::limit &&
++                    rejected.error().message == "statement exceeds 10 million execution steps",
++                "the earlier exhausted work budget wins over the later join row guard");
++    }
++}
++
+ /// Check exact intermediate admission and observable state after joined-source rejection.
+ void select_join_limits() {
+     using namespace glifistore;
+@@ -6357,9 +6694,18 @@ void select_join_limits() {
+ 
+ } // namespace
+ 
+-/// Runs the public SQL execution, transaction and result-ownership cases.
+-int main() {
++/// Runs the public engine suite or its separately bounded adaptive execution cases.
++int main(int argc, char** argv) {
+     try {
++        if (argc == 2 && std::string_view{argv[1]} == "--adaptive-execution") {
++            parallel_bigint_sum();
++            parallel_join_cardinality();
++            parallel_typed_write_predicates();
++            parallel_write_text_debit();
++            std::cout << "adaptive execution tests passed\n";
++            return 0;
++        }
++        require(argc == 1, "unknown engine test option");
+         Scratch scratch;
+         checked_allocation_failures();
+         borrowed_value_parameter();
+diff --git a/tests/fault_tests.cpp b/tests/fault_tests.cpp
+index e210706..8debea4 100644
+--- a/tests/fault_tests.cpp
++++ b/tests/fault_tests.cpp
+@@ -1934,6 +1934,16 @@ void parallel_snapshot_preparation(const Scratch& scratch) {
+         require(disk_bytes(wal_path(serial_path)) == disk_bytes(wal_path(parallel_path)),
+                 "both WAL files match byte for byte");
+     };
++    const auto reopen = [&](const std::filesystem::path& path, DatabaseOptions options,
++                            std::string_view expected, Trace& trace) {
++        fault::Observer observer{&trace, Trace::observe};
++        const fault::ObserverScope scope(observer);
++        auto database = take(Database::open(path, options));
++        const auto result = take(database.query("SELECT label FROM entries WHERE id = 1"));
++        require(result.rows.size() == 1 && take(result.rows.front().get<std::string>(0)).get() == expected,
++                "the admitted database publishes the exact recovered SQL payload");
++        require(!trace.overflow, "database reopen trace is bounded");
++    };
+     const auto verify_checkpoint_crc = [&](const std::filesystem::path& path, const Snapshot& expected) {
+         const auto bytes = disk_bytes(path);
+         const auto crc = crc32c(expected.payload);
+@@ -1977,6 +1987,29 @@ void parallel_snapshot_preparation(const Scratch& scratch) {
+     verify_checkpoint_crc(parallel_path, old);
+     copy_pair(serial_path, seed);
+ 
++    current_case = "parallel checkpoint checksum and padding rejection order";
++    for (const bool damage_payload : {false, true}) {
++        const auto broken_path = scratch.path("parallel-checkpoint-corruption");
++        copy_pair(seed, broken_path);
++        {
++            glifistore::vfs::detail::NativeFile broken;
++            require(take(broken.open_existing(broken_path)), "open private corrupted-checkpoint fixture");
++            const auto offset = kDataOffset + old.payload.size() - 1;
++            const std::array bytes{damage_payload ? (old.payload.back() ^ std::byte{1}) : old.payload.back(),
++                                   std::byte{1}};
++            success(broken.write(offset, bytes));
++        }
++        const auto serial = Database::open(broken_path, serial_options);
++        const auto workers = Database::open(broken_path, parallel);
++        require(!serial && !workers && serial.error().code == glifistore::ErrorCode::corruption &&
++                    serial.error().code == workers.error().code &&
++                    serial.error().message == workers.error().message &&
++                    workers.error().message == (damage_payload ? "checkpoint payload checksum mismatch"
++                                                               : "checkpoint page padding is nonzero"),
++                "checkpoint verification orders CRC before physical padding in both schedules");
++        remove_pair(broken_path);
++    }
++
+     auto label = initial;
+     label[2 * kPageBytes] = label[2 * kPageBytes] == 'Y' ? 'Z' : 'Y';
+     label.resize(7 * kPageBytes + 31, '\0');
+@@ -1990,6 +2023,11 @@ void parallel_snapshot_preparation(const Scratch& scratch) {
+     current_case = "parallel snapshot reopen after growth";
+     const auto grown = raw_snapshot(serial_path);
+     verify_checkpoint_crc(parallel_path, grown);
++    Trace serial_reopen;
++    Trace parallel_reopen;
++    reopen(serial_path, serial_options, grown_label, serial_reopen);
++    reopen(parallel_path, parallel, grown_label, parallel_reopen);
++    verify_modes(serial_reopen, parallel_reopen);
+     static_cast<void>(verify_raw(parallel_path, old, grown, Expected::next));
+ 
+     for (const auto removed : {std::size_t{0}, std::size_t{16}}) {
+@@ -2049,6 +2087,12 @@ void parallel_snapshot_preparation(const Scratch& scratch) {
+         const auto wal = disk_bytes(wal_path(parallel_path));
+         require(take(read_le<std::uint32_t>(wal, 52)) == crc32c(grown.payload),
+                 "the WAL target stores the exact portable CRC32C even when commit is interrupted");
++        const std::string_view recovered_label = cut.recovered == Expected::next ? grown_label : initial;
++        Trace serial_open;
++        Trace parallel_open;
++        reopen(serial_path, serial_options, recovered_label, serial_open);
++        reopen(parallel_path, parallel, recovered_label, parallel_open);
++        verify_modes(serial_open, parallel_open);
+         current_case = "serial snapshot reopen after cut " + std::to_string(serial.target);
+         static_cast<void>(verify_raw(serial_path, old, grown, cut.recovered));
+         current_case = "parallel snapshot reopen after cut " + std::to_string(serial.target);

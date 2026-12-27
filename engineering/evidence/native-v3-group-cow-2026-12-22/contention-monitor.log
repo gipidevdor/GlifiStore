@@ -1,0 +1,533 @@
+2026-12-22T23:08:46Z
+ 1711  18.1 /System/Library/PrivateFrameworks/AMPDevices.framework/Versions/A/Support/AMPDevicesAgent
+ 1348   8.9 /System/Library/PrivateFrameworks/AMPDevices.framework/Versions/A/Support/AMPDeviceDiscoveryAgent
+55417   4.9 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+87021   2.5 trustevaluationagent
+ 1028   2.3 /System/Library/PrivateFrameworks/CloudKitDaemon.framework/Support/cloudd
+  600   1.8 /System/Library/PrivateFrameworks/MobileDevice.framework/Versions/A/Resources/usbmuxd
+  604   1.5 /usr/libexec/nesessionmanager
+    1   1.3 /sbin/launchd
+  971   1.2 /usr/libexec/trustd
+  631   1.1 /usr/libexec/runningboardd
+87020   0.8 trustevaluationagent
+56145   0.8 /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex-code-mode-host
+2026-12-22T23:09:06Z
+87167   8.9 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-build/glifistore_reference_concurrency
+55417   2.0 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+87051   1.8 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+ 1327   0.8 /System/Applications/Mail.app/Contents/MacOS/Mail
+55415   0.7 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+  582   0.6 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+  900   0.5 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  971   0.4 /usr/libexec/trustd
+  620   0.4 /usr/sbin/bluetoothd
+  557   0.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+55385   0.2 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+ 1032   0.2 /usr/libexec/sharingd
+2026-12-22T23:09:27Z
+87231   7.8 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/glifistore_reference_concurrency
+55417   2.4 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+55413   1.0 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+87051   0.9 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+55415   0.8 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+55362   0.7 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
+  607   0.5 /usr/libexec/dasd
+  620   0.4 /usr/sbin/bluetoothd
+  557   0.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 1032   0.3 /usr/libexec/sharingd
+ 1016   0.3 /usr/libexec/rapportd
+  582   0.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+2026-12-22T23:09:47Z
+87326  98.7 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/glifistore_reference_scale
+55415   1.0 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+55417   0.2 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  759   0.1 /usr/libexec/searchpartyd
+  679   0.1 /usr/libexec/clocksyncd
+  555   0.1 /usr/libexec/UserEventAgent
+87330   0.0 head
+87329   0.0 sort
+87328   0.0 ps
+87264   0.0 trustevaluationagent
+87263   0.0 trustevaluationagent
+2026-12-22T23:10:07Z
+ 1702 175.5 /System/Library/Frameworks/Contacts.framework/Support/contactsd
+ 1033 147.9 /System/Library/PrivateFrameworks/ScreenTimeCore.framework/Versions/A/ScreenTimeAgent
+87416  99.5 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/glifistore_reference_scale
+ 1327  73.6 /System/Applications/Mail.app/Contents/MacOS/Mail
+87342  41.2 /usr/libexec/biomesyncd
+ 1007  35.3 /System/Library/PrivateFrameworks/BiomeStreams.framework/Support/BiomeAgent
+87341  27.8 /System/Library/Frameworks/AddressBook.framework/Versions/A/Helpers/AddressBookSourceSync.app/Contents/MacOS/AddressBookSourceSync
+ 1008  26.6 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd
+ 1433  14.6 /usr/libexec/studentd
+ 1019  11.4 /usr/libexec/routined
+ 2068   8.0 /System/Library/PrivateFrameworks/People.framework/peopled
+ 1321   8.0 /System/Library/Frameworks/Contacts.framework/Support/postersyncd
+2026-12-22T23:10:27Z
+87342  96.0 /usr/libexec/biomesyncd
+87479  63.1 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/glifistore_reference_scale
+ 1028  18.1 /System/Library/PrivateFrameworks/CloudKitDaemon.framework/Support/cloudd
+ 1112  11.6 /System/Library/PrivateFrameworks/iCloudDriveCore.framework/Versions/A/Support/bird
+ 1102  10.3 /System/Library/PrivateFrameworks/FileProvider.framework/Support/fileproviderd
+ 1014   3.0 /usr/libexec/nsurlsessiond
+ 1007   2.7 /System/Library/PrivateFrameworks/BiomeStreams.framework/Support/BiomeAgent
+  991   2.5 /usr/libexec/secd
+87051   1.8 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+ 1387   0.9 /System/Library/PrivateFrameworks/CloudDocs.framework/PlugIns/com.apple.CloudDocs.iCloudDriveFileProvider.appex/Contents/MacOS/com.apple.CloudDocs.iCloudDriveFileProvider
+  938   0.9 /usr/sbin/distnoted
+  552   0.5 /usr/libexec/logd
+2026-12-22T23:10:47Z
+87499 100.0 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/glifistore_reference_scale
+ 1270  22.4 /Applications/Reeder.app/Contents/PlugIns/macOS-WidgetExtension.appex/Contents/MacOS/macOS-WidgetExtension
+  631   7.5 /usr/libexec/runningboardd
+ 1174   7.2 /System/Library/PrivateFrameworks/ChronoCore.framework/Support/chronod
+ 1224   2.9 /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter
+  971   2.4 /usr/libexec/trustd
+ 1260   1.7 /System/Library/CoreServices/Batteries.app/Contents/PlugIns/BatteriesAvocadoWidgetExtension.appex/Contents/MacOS/BatteriesAvocadoWidgetExtension
+ 1006   0.7 /usr/libexec/containermanagerd
+55417   0.5 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+  552   0.4 /usr/libexec/logd
+    1   0.4 /sbin/launchd
+  680   0.3 /usr/libexec/containermanagerd_system
+2026-12-22T23:11:07Z
+87569  20.6 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-build/glifistore_reference_workloads
+  620   0.8 /usr/sbin/bluetoothd
+55417   0.7 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+ 1016   0.6 /usr/libexec/rapportd
+55415   0.5 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+ 1032   0.5 /usr/libexec/sharingd
+ 1089   0.3 /usr/libexec/nearbyd
+55385   0.2 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+  679   0.2 /usr/libexec/clocksyncd
+  582   0.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  557   0.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+2026-12-22T23:11:27Z
+55417   6.3 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+87610   4.8 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/glifistore_reference_workloads
+55415   1.3 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+  620   0.7 /usr/sbin/bluetoothd
+ 1016   0.5 /usr/libexec/rapportd
+ 1032   0.4 /usr/libexec/sharingd
+  971   0.4 /usr/libexec/trustd
+  557   0.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+  552   0.4 /usr/libexec/logd
+55413   0.3 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+55362   0.3 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
+  582   0.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+2026-12-22T23:11:47Z
+ 1028  34.7 /System/Library/PrivateFrameworks/CloudKitDaemon.framework/Support/cloudd
+87650  10.0 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-build/glifistore_reference_workloads
+  711   5.4 /System/Library/Frameworks/Security.framework/Versions/A/XPCServices/authd.xpc/Contents/MacOS/authd
+ 1334   2.6 /System/Library/CoreServices/SystemUIServer.app/Contents/MacOS/SystemUIServer
+55417   2.5 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+87051   2.1 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+55415   1.8 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+  650   1.4 /usr/libexec/trustd
+55413   1.2 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+  754   0.6 /usr/libexec/storagekitd
+  585   0.6 /usr/libexec/diskarbitrationd
+55362   0.5 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
+2026-12-22T23:12:07Z
+87663  22.5 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/glifistore_reference_workloads
+55415   2.8 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+  620   0.5 /usr/sbin/bluetoothd
+55417   0.4 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+  582   0.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+55385   0.2 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+ 1032   0.2 /usr/libexec/sharingd
+ 1016   0.2 /usr/libexec/rapportd
+  557   0.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  938   0.1 /usr/sbin/distnoted
+  679   0.1 /usr/libexec/clocksyncd
+2026-12-22T23:12:28Z
+87689   5.7 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/glifistore_reference_workloads
+87691   1.6 ps
+87692   1.0 sort
+87693   0.9 head
+87023   0.8 /bin/zsh
+  582   0.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+  557   0.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+55385   0.2 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+ 1203   0.2 /System/Library/PrivateFrameworks/StatusKit.framework/StatusKitAgent
+55415   0.1 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+ 1283   0.1 /System/Library/PrivateFrameworks/EmailDaemon.framework/Versions/A/maild
+ 1032   0.1 /usr/libexec/sharingd
+2026-12-22T23:12:48Z
+87710  23.7 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/glifistore_reference_workloads
+ 1711   5.1 /System/Library/PrivateFrameworks/AMPDevices.framework/Versions/A/Support/AMPDevicesAgent
+87712   2.3 trustevaluationagent
+ 1348   2.2 /System/Library/PrivateFrameworks/AMPDevices.framework/Versions/A/Support/AMPDeviceDiscoveryAgent
+  631   1.0 /usr/libexec/runningboardd
+    1   0.8 /sbin/launchd
+87711   0.6 trustevaluationagent
+  971   0.5 /usr/libexec/trustd
+  620   0.4 /usr/sbin/bluetoothd
+  604   0.4 /usr/libexec/nesessionmanager
+  600   0.4 /System/Library/PrivateFrameworks/MobileDevice.framework/Versions/A/Resources/usbmuxd
+87051   0.3 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+2026-12-22T23:13:08Z
+87750  15.5 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/glifistore_reference_workloads
+87051   0.7 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+  607   0.7 /usr/libexec/dasd
+55415   0.5 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+55362   0.3 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
+  582   0.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+  557   0.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+55385   0.2 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+  679   0.2 /usr/libexec/clocksyncd
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  620   0.1 /usr/sbin/bluetoothd
+87754   0.0 head
+2026-12-22T23:13:28Z
+55415   1.0 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+55362   0.7 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
+  900   0.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  631   0.5 /usr/libexec/runningboardd
+87051   0.4 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+  582   0.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+  557   0.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 1283   0.2 /System/Library/PrivateFrameworks/EmailDaemon.framework/Versions/A/maild
+  679   0.2 /usr/libexec/clocksyncd
+55386   0.1 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  620   0.1 /usr/sbin/bluetoothd
+2026-12-22T23:13:48Z
+87910  24.3 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/glifistore_reference_workloads
+  900   2.6 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+55415   1.6 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+  582   1.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+  557   0.8 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+55385   0.2 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+55362   0.2 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
+87051   0.1 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+  679   0.1 /usr/libexec/clocksyncd
+  620   0.1 /usr/sbin/bluetoothd
+87914   0.0 head
+87913   0.0 sort
+2026-12-22T23:14:08Z
+ 1702  99.5 /System/Library/Frameworks/Contacts.framework/Support/contactsd
+87942  43.3 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-build/glifistore_reference_large
+ 2065  17.6 /System/Library/PrivateFrameworks/DataAccess.framework/Support/dataaccessd
+  971   3.8 /usr/libexec/trustd
+ 1198   3.0 /System/Library/PrivateFrameworks/CalendarDaemon.framework/Support/calaccessd
+87343   2.8 /System/Library/PrivateFrameworks/AOSKit.framework/Versions/A/XPCServices/com.apple.iCloudHelper.xpc/Contents/MacOS/com.apple.iCloudHelper
+ 1072   1.2 /System/Library/PrivateFrameworks/AuthKit.framework/Versions/A/Support/akd
+  991   1.2 /usr/libexec/secd
+  557   1.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+  582   0.8 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+  552   0.7 /usr/libexec/logd
+ 1074   0.6 /System/Library/PrivateFrameworks/CoreADI.framework/adid
+2026-12-22T23:14:28Z
+87969  75.0 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-build/glifistore_reference_large
+55417   2.4 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+  900   0.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  557   0.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+  582   0.5 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+87051   0.4 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+87467   0.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+  679   0.2 /usr/libexec/clocksyncd
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  971   0.1 /usr/libexec/trustd
+  620   0.1 /usr/sbin/bluetoothd
+87979   0.0 head
+2026-12-22T23:14:48Z
+88053  22.8 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-group-cow-probe
+55417   7.0 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+88016   0.9 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+55415   0.5 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+  582   0.5 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+55413   0.4 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+  971   0.4 /usr/libexec/trustd
+  557   0.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+  594   0.3 /usr/libexec/opendirectoryd
+55362   0.2 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
+  994   0.2 /System/Library/Frameworks/Accounts.framework/Versions/A/Support/accountsd
+  900   0.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+2026-12-22T23:15:09Z
+88109  96.7 /usr/sbin/systemstats
+ 1028  27.5 /System/Library/PrivateFrameworks/CloudKitDaemon.framework/Support/cloudd
+81411  20.6 /usr/libexec/PerfPowerServices
+88115  10.8 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-group-cow-probe
+55415   1.0 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+55417   0.9 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+55385   0.4 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+  592   0.4 /System/Library/PrivateFrameworks/CoreDuetContext.framework/Resources/contextstored
+  557   0.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+  582   0.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+  679   0.2 /usr/libexec/clocksyncd
+  631   0.2 /usr/libexec/runningboardd
+2026-12-22T23:15:29Z
+88155  13.9 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-group-cow-probe
+55415   0.9 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+55417   0.5 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+  582   0.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+88016   0.3 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+55385   0.2 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+  557   0.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+88135   0.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+55362   0.1 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  900   0.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  679   0.1 /usr/libexec/clocksyncd
+2026-12-22T23:15:49Z
+88207  14.8 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-group-cow-probe
+ 1711   3.7 /System/Library/PrivateFrameworks/AMPDevices.framework/Versions/A/Support/AMPDevicesAgent
+55415   2.6 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+88202   1.3 /usr/libexec/biomesyncd
+ 1348   1.3 /System/Library/PrivateFrameworks/AMPDevices.framework/Versions/A/Support/AMPDeviceDiscoveryAgent
+88206   0.7 trustevaluationagent
+55417   0.6 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+ 1724   0.5 /System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService
+88016   0.4 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+  631   0.4 /usr/libexec/runningboardd
+  557   0.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+  582   0.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+2026-12-22T23:16:09Z
+  631   1.9 /usr/libexec/runningboardd
+  900   0.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  582   0.6 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+  557   0.6 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 1102   0.5 /System/Library/PrivateFrameworks/FileProvider.framework/Support/fileproviderd
+ 1014   0.5 /usr/libexec/nsurlsessiond
+88016   0.4 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+ 1028   0.3 /System/Library/PrivateFrameworks/CloudKitDaemon.framework/Support/cloudd
+  971   0.3 /usr/libexec/trustd
+55385   0.2 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+88247   0.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+2026-12-22T23:16:29Z
+88303  91.2 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-group-cow-probe
+55417   1.3 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+ 1283   0.6 /System/Library/PrivateFrameworks/EmailDaemon.framework/Versions/A/maild
+55415   0.3 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+55362   0.1 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  679   0.1 /usr/libexec/clocksyncd
+88307   0.0 head
+88306   0.0 sort
+88305   0.0 ps
+88263   0.0 /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node
+88247   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+2026-12-22T23:16:49Z
+88335  15.8 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-group-cow-probe
+88337   1.6 ps
+  759   1.3 /usr/libexec/searchpartyd
+88338   1.0 sort
+88339   0.9 head
+87023   0.7 /bin/zsh
+55415   0.5 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+  620   0.5 /usr/sbin/bluetoothd
+ 1032   0.3 /usr/libexec/sharingd
+  582   0.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+55385   0.2 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+ 1016   0.2 /usr/libexec/rapportd
+2026-12-22T23:17:09Z
+88365  94.2 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-group-cow-probe
+55415   0.4 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+ 1283   0.4 /System/Library/PrivateFrameworks/EmailDaemon.framework/Versions/A/maild
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  791   0.1 /usr/libexec/rtcreportingd
+  775   0.1 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+  679   0.1 /usr/libexec/clocksyncd
+88369   0.0 head
+88368   0.0 sort
+88367   0.0 ps
+88364   0.0 trustevaluationagent
+88363   0.0 trustevaluationagent
+2026-12-22T23:17:29Z
+88392  32.4 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-group-cow-probe
+55415   1.4 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+  759   1.4 /usr/libexec/searchpartyd
+  620   0.4 /usr/sbin/bluetoothd
+ 1032   0.3 /usr/libexec/sharingd
+ 1016   0.3 /usr/libexec/rapportd
+  603   0.2 /usr/libexec/locationd
+  555   0.2 /usr/libexec/UserEventAgent
+55385   0.1 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+ 1089   0.1 /usr/libexec/nearbyd
+  775   0.1 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+2026-12-22T23:17:49Z
+88437  61.3 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-group-cow-probe
+  759   1.3 /usr/libexec/searchpartyd
+  620   1.1 /usr/sbin/bluetoothd
+55417   0.8 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+88016   0.3 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+55413   0.3 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+ 1032   0.3 /usr/libexec/sharingd
+55362   0.2 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
+ 1016   0.2 /usr/libexec/rapportd
+  603   0.2 /usr/libexec/locationd
+55415   0.1 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+2026-12-22T23:18:10Z
+88477  94.1 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-group-cow-probe
+  711   3.1 /System/Library/Frameworks/Security.framework/Versions/A/XPCServices/authd.xpc/Contents/MacOS/authd
+ 1334   1.9 /System/Library/CoreServices/SystemUIServer.app/Contents/MacOS/SystemUIServer
+  650   1.0 /usr/libexec/trustd
+  754   0.3 /usr/libexec/storagekitd
+  585   0.3 /usr/libexec/diskarbitrationd
+55415   0.2 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+55417   0.1 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  727   0.1 /usr/libexec/syspolicyd
+  679   0.1 /usr/libexec/clocksyncd
+    1   0.1 /sbin/launchd
+2026-12-22T23:18:30Z
+88517  93.2 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-group-cow-probe
+55415   0.3 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  679   0.1 /usr/libexec/clocksyncd
+88521   0.0 head
+88520   0.0 sort
+88519   0.0 ps
+88504   0.0 trustevaluationagent
+88503   0.0 trustevaluationagent
+88468   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+88347   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+88263   0.0 /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node
+2026-12-22T23:18:50Z
+88581  70.4 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-group-cow-probe
+55417   3.0 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+55415   1.0 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+88016   0.4 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+  900   0.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  557   0.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+55413   0.1 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+55362   0.1 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  679   0.1 /usr/libexec/clocksyncd
+  582   0.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+88585   0.0 head
+2026-12-22T23:19:10Z
+88618 100.0 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-group-cow-probe
+55415   2.8 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+55385   0.1 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+55362   0.1 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  679   0.1 /usr/libexec/clocksyncd
+  568   0.1 /System/Library/CoreServices/powerd.bundle/powerd
+88627   0.0 head
+88626   0.0 sort
+88625   0.0 ps
+88347   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+88263   0.0 /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node
+2026-12-22T23:19:30Z
+88650  99.0 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-group-cow-probe
+55417   0.1 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  679   0.1 /usr/libexec/clocksyncd
+88654   0.0 head
+88653   0.0 sort
+88652   0.0 ps
+88644   0.0 trustevaluationagent
+88643   0.0 trustevaluationagent
+88642   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+88347   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+88263   0.0 /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node
+2026-12-22T23:19:50Z
+88688 100.0 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-group-cow-probe
+55415   0.3 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+55385   0.1 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  679   0.1 /usr/libexec/clocksyncd
+88692   0.0 head
+88691   0.0 sort
+88690   0.0 ps
+88644   0.0 trustevaluationagent
+88643   0.0 trustevaluationagent
+88642   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+88347   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+2026-12-22T23:20:10Z
+88701  98.4 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-group-cow-probe
+55415   0.5 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+81411   0.2 /usr/libexec/PerfPowerServices
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  679   0.1 /usr/libexec/clocksyncd
+88705   0.0 head
+88704   0.0 sort
+88703   0.0 ps
+88699   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+88642   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+88347   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+88263   0.0 /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node
+2026-12-22T23:20:30Z
+88729  93.4 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-group-cow-probe
+55415   1.3 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  679   0.1 /usr/libexec/clocksyncd
+88733   0.0 head
+88732   0.0 sort
+88731   0.0 ps
+88728   0.0 trustevaluationagent
+88727   0.0 trustevaluationagent
+88699   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+88642   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+88347   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+2026-12-22T23:20:50Z
+88798  78.9 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-incremental-probe
+88739   0.5 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+55486   0.1 /Users/gpicchiarelli/.codex/computer-use/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  679   0.1 /usr/libexec/clocksyncd
+88802   0.0 head
+88801   0.0 sort
+88800   0.0 ps
+88728   0.0 trustevaluationagent
+88727   0.0 trustevaluationagent
+88642   0.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+88263   0.0 /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node
+2026-12-22T23:21:10Z
+88847  92.8 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-incremental-probe
+ 1102  11.5 /System/Library/PrivateFrameworks/FileProvider.framework/Support/fileproviderd
+ 1028   6.8 /System/Library/PrivateFrameworks/CloudKitDaemon.framework/Support/cloudd
+ 1335   4.8 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+ 1112   4.5 /System/Library/PrivateFrameworks/iCloudDriveCore.framework/Versions/A/Support/bird
+ 1014   4.4 /usr/libexec/nsurlsessiond
+ 1387   0.9 /System/Library/PrivateFrameworks/CloudDocs.framework/PlugIns/com.apple.CloudDocs.iCloudDriveFileProvider.appex/Contents/MacOS/com.apple.CloudDocs.iCloudDriveFileProvider
+  938   0.4 /usr/sbin/distnoted
+  557   0.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+  555   0.4 /usr/libexec/UserEventAgent
+  552   0.4 /usr/libexec/logd
+    1   0.4 /sbin/launchd
+2026-12-22T23:21:31Z
+88870   5.2 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+88910   2.2 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-compound-probe
+  557   2.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+  900   1.8 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  582   1.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+55415   0.4 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+ 1688   0.4 /System/Library/PrivateFrameworks/XprotectFramework.framework/Versions/A/XPCServices/XprotectService.xpc/Contents/MacOS/XprotectService
+  727   0.4 /usr/libexec/syspolicyd
+87023   0.3 /bin/zsh
+55417   0.2 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+55385   0.2 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+  679   0.2 /usr/libexec/clocksyncd
+2026-12-22T23:21:51Z
+89008  74.3 /private/var/tmp/glifistore-cow-next.YoW7c0/prior-compound-probe
+88870   0.7 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+81411   0.4 /usr/libexec/PerfPowerServices
+55415   0.4 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+ 1028   0.4 /System/Library/PrivateFrameworks/CloudKitDaemon.framework/Support/cloudd
+ 1014   0.4 /usr/libexec/nsurlsessiond
+  900   0.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  557   0.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+  607   0.3 /usr/libexec/dasd
+  582   0.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+  679   0.1 /usr/libexec/clocksyncd
+  620   0.1 /usr/sbin/bluetoothd
+2026-12-22T23:22:11Z
+89048  21.5 /private/var/tmp/glifistore-cow-next.YoW7c0/candidate-compound-probe
+88870   2.2 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+  900   1.8 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  557   1.6 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+55415   1.3 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+  582   1.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+55417   0.2 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+ 1545   0.1 /System/Library/CoreServices/AirPlay Receiver.app/Contents/MacOS/AirPlay Receiver
+  679   0.1 /usr/libexec/clocksyncd
+  620   0.1 /usr/sbin/bluetoothd
+89052   0.0 head
+89051   0.0 sort

@@ -1,0 +1,39 @@
+{
+  "controls": [
+    {
+      "bind_error": true,
+      "late_projection_error": true,
+      "exhausted_offset": true,
+      "work_limit": false,
+      "rows": 256,
+      "arm": "baseline"
+    },
+    {
+      "bind_error": true,
+      "late_projection_error": true,
+      "exhausted_offset": true,
+      "work_limit": false,
+      "rows": 256,
+      "arm": "candidate"
+    },
+    {
+      "bind_error": true,
+      "late_projection_error": true,
+      "exhausted_offset": true,
+      "work_limit": true,
+      "rows": 100000,
+      "arm": "baseline"
+    },
+    {
+      "bind_error": true,
+      "late_projection_error": true,
+      "exhausted_offset": true,
+      "work_limit": true,
+      "rows": 100000,
+      "arm": "candidate"
+    }
+  ],
+  "exact_sample_count": 252,
+  "peak_fixture_logical_bytes": 12222464,
+  "peak_fixture_allocated_bytes": 12222464
+}

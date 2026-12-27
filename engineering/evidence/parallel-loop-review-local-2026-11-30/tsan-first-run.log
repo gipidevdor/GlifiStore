@@ -1,0 +1,38 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+    Start 48: native_format
+1/9 Test #48: native_format ....................   Passed    1.52 sec
+    Start  1: darwin_scheduling
+2/9 Test  #1: darwin_scheduling ................   Passed    2.39 sec
+    Start 12: engine
+3/9 Test #12: engine ...........................   Passed   13.85 sec
+    Start 13: catalog
+4/9 Test #13: catalog ..........................   Passed    1.60 sec
+    Start 14: concurrency
+5/9 Test #14: concurrency ......................   Passed    0.42 sec
+    Start 15: publication
+6/9 Test #15: publication ......................   Passed    0.55 sec
+    Start 16: parallel
+7/9 Test #16: parallel .........................   Passed    1.23 sec
+    Start 33: parallel_snapshot_pages
+8/9 Test #33: parallel_snapshot_pages ..........***Failed    0.66 sec
+parallel full-snapshot page discovery: database is already open
+
+    Start 37: concurrent_writer
+9/9 Test #37: concurrent_writer ................   Passed    2.21 sec
+
+89% tests passed, 1 tests failed out of 9
+
+Label Time Summary:
+concurrency    =  22.90 sec*proc (8 tests)
+fault          =   0.66 sec*proc (1 test)
+integration    =   2.21 sec*proc (1 test)
+quick          =  23.77 sec*proc (8 tests)
+storage        =   0.66 sec*proc (1 test)
+tooling        =   3.91 sec*proc (2 tests)
+unit           =   1.60 sec*proc (1 test)
+
+Total Test time (real) =  24.56 sec
+
+The following tests FAILED:
+	 33 - parallel_snapshot_pages (Failed)                  concurrency fault storage
+Errors while running CTest

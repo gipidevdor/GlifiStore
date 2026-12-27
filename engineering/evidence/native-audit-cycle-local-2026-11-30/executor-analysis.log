@@ -1,0 +1,4 @@
+/opt/homebrew/opt/llvm@23/bin/clang-tidy --config-file=.clang-tidy src/concurrency/parallel_executor.cpp -- -std=c++23 -I"$PWD/include" -isysroot "$(xcrun --sdk macosx --show-sdk-path)"
+Homebrew LLVM version 23.1.5
+  Optimized build.
+Exit status 0. No diagnostics.

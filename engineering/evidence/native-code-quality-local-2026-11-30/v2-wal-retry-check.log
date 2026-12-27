@@ -1,0 +1,4 @@
+Prior v2 owner with the same directory fault observer
+Existing empty WAL bypassed the failing directory request
+Corrected v2 owner with the same directory fault observer
+Retry denied until the directory request succeeds, empty WAL preserved

@@ -1,0 +1,1 @@
+src/storage/snapshot_file.cpp:4: platform-backend-include: private platform headers may be included only inside src/platform; the VFS may include its selector

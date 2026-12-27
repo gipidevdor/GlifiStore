@@ -1,0 +1,38 @@
+[0/2] Re-checking globbed directories...
+[1/36] Checking mandatory pinned native formatting
+-- Checked 85 native source files with clang-format 21.1.8 (check)
+[2/36] Building CXX object CMakeFiles/glifistore_storage.dir/src/platform/snapshot_checksum.cpp.o
+[3/36] Building CXX object CMakeFiles/glifistore_foundation.dir/src/memory/arena.cpp.o
+[4/36] Building CXX object CMakeFiles/glifistore_grammar_compiler.dir/tools/grammar_compiler/main.cpp.o
+[5/36] Linking CXX executable glifistore_grammar_compiler
+[6/36] Building CXX object CMakeFiles/glifistore_foundation.dir/src/concurrency/parallel_executor.cpp.o
+[7/36] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/buffer/buffer_pool.cpp.o
+[8/36] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/pager/page_file.cpp.o
+[9/36] Building CXX object CMakeFiles/glifistore_foundation.dir/src/types/scalars.cpp.o
+[10/36] Linking CXX static library libglifistore_foundation.a
+[11/36] Generating generated/glifistore/sql/generated_grammar.hpp
+[12/36] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/index/tree_lookup.cpp.o
+[13/36] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/index/branch_page.cpp.o
+[14/36] Building CXX object CMakeFiles/glifistore_grammar.dir/src/platform/sql_quote_scan.cpp.o
+[15/36] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/snapshot_file.cpp.o
+[16/36] Building CXX object CMakeFiles/glifistore_grammar.dir/src/lexer/lexer.cpp.o
+[17/36] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/index/leaf_page.cpp.o
+[18/36] Linking CXX static library libglifistore_storage.a
+[19/36] Building CXX object CMakeFiles/glifistore_grammar.dir/src/parser/parser.cpp.o
+[20/36] Linking CXX static library libglifistore_grammar.a
+[21/36] Building CXX object CMakeFiles/glifistore_cpp23_policy.dir/tools/cpp23_policy/main.cpp.o
+[22/36] Linking CXX executable glifistore_cpp23_policy
+[23/36] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/platform/snapshot_checksum.cpp.o
+[24/36] Building CXX object CMakeFiles/glifistore.dir/cli/main.cpp.o
+[25/36] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[26/36] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+[27/36] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/snapshot_file.cpp.o
+[28/36] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 63 owned source files
+[29/36] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/core/database.cpp.o
+[30/36] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/catalog_codec.cpp.o
+[31/36] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[32/36] Linking CXX static library libglifistore_engine.a
+[33/36] Linking CXX executable glifistore
+[34/36] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/execution/executor.cpp.o
+[35/36] Linking CXX static library libglifistore_fault_engine.a

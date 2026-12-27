@@ -1,0 +1,53 @@
+{
+  "command": [
+    "/usr/bin/c++",
+    "-O3",
+    "-DNDEBUG",
+    "-std=c++23",
+    "-arch",
+    "arm64",
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror",
+    "-Wconversion",
+    "-Wshadow",
+    "-Wold-style-cast",
+    "-Wimplicit-fallthrough",
+    "-Werror=unused-result",
+    "-I/private/var/tmp/glifistore-next.wne1hy2y/candidate/include",
+    "-I/private/var/tmp/glifistore-next.wne1hy2y/candidate/src",
+    "-I/private/var/tmp/glifistore-next.wne1hy2y/candidate/benchmarks",
+    "-isystem",
+    "/opt/homebrew/opt/sqlite/include",
+    "/private/var/tmp/glifistore-next.wne1hy2y/join-pipeline-probe.cpp",
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_engine.a",
+    "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_storage.a",
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_grammar.a",
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_foundation.a",
+    "-framework",
+    "CoreFoundation",
+    "-o",
+    "/private/var/tmp/glifistore-next.wne1hy2y/join-pipeline-candidate"
+  ],
+  "archive_sha256": {
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_engine.a": "0e45ba9f9d11e0dd69bed425c30dff186a5a440665a150e29bed1a4cfc4d7f6a",
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_storage.a": "ea2559c495a2bc109d48eccbfe2a083321bb26fc15e161bd46de4baaa1390750",
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_grammar.a": "20d381cf75fa67ddf2fe05d90acbb84af23f2b50d3c971033c651550698db055",
+    "/private/var/tmp/glifistore-next.wne1hy2y/candidate-build/libglifistore_foundation.a": "99ca6be381e0cecb81ef48c9badeaa70fe6e700f452f73484f0319774d690d78"
+  },
+  "probe_sha256": "2bcf27374931a89c20ea6afd90e36cd858d00e91c0d4c34bca803d2aa5b460be",
+  "returncode": 0,
+  "stdout": "",
+  "stderr": "",
+  "binary_sha256": "fdeb396ff545b5fff0f7f1ccb66225ffb55828244e2ba146ca283dc57ff48cc1",
+  "source_manifests_sha256": {
+    "candidate-source-sha256.txt": "f1f7b5b0ccaff973bc458acdda2ec828328689e54597be949cbe8123133c1f53",
+    "candidate-verification-source-sha256.txt": "7b7d891dfe690699568449bd4a21fa82a843629e6af00bc781f1fb41414c75b1"
+  },
+  "included_benchmark_headers_sha256": {
+    "benchmarks/reference_measurement.hpp": "913629d7167b3d322d036ce170bce8aee572a10927e4422d3f54163fb69802bc",
+    "benchmarks/reference_scale_sql.hpp": "c6a6d54617661d03061b0c268d48b1315435e65714fa5f63d06d0a9d044d2fe5"
+  }
+}

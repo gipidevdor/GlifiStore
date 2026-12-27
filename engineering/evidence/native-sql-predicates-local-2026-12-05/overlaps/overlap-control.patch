@@ -1,0 +1,11 @@
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -4159,7 +4159,7 @@
+             : std::nullopt;
+     const auto range_where =
+         bigint_where ? std::nullopt : bind_select_range(table, statement.where, parameters);
+-    const auto overlap_where = bind_overlap_where(table, statement.where, parameters);
++    const auto overlap_where = false ? bind_overlap_where(table, statement.where, parameters) : std::nullopt;
+     auto text_where = bigint_where || range_where || overlap_where
+                           ? std::nullopt
+                           : bind_text_where(table, statement.where, parameters);

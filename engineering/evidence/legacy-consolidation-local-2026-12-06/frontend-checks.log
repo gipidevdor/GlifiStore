@@ -1,0 +1,20 @@
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+302470ae7b8e69df77ff23c643cae66985e73580
+
+Proof: native Release, preceding engine archive reused with new tests. The copied fixture runs the allocation-cut witness first in the second negative control. Candidate test links the changed executor object against unchanged baseline dependencies. CLI process checks run from cmake/CheckCliSession.cmake.
+
+unknown table:  at test line 82
+std::bad_alloc
+-- CLI transaction session checks passed
+Release relational integration and CLI session witnesses passed.
+331b7230a48acbf5055d0d11b585eab5dbcdd23556ed46d33d8627eaed309c93  src/execution/executor.cpp
+bc1d627b74f3b21b60e30b7e07e421b51cd79260a8df9f492c6d1c60f9990cdc  cli/main.cpp
+86ae7e63646622bb0d8070ef8a397e4c2b005eba44bbdd74bc554a846e662aca  tests/relational_integration_tests.cpp
+32e5ff0f1f16c54c30fd96444603bc2a71c0a1fe7efea182190e51e3313f8ebe  docs/spec/models/cli-session.md
+e6d61146947443ad3d65d29ed2e57fea51530c7c502e2f72389acbc7e89b6b81  docs/spec/models/frontend-tooling.md

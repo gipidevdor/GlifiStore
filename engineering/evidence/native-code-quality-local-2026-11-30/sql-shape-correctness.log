@@ -1,0 +1,6 @@
+Pre-change SQL archive with added depth regression (expected failure):
+invalid SQL was accepted
+Changed parser and executor objects with baseline archive dependencies (fatal ASan/UBSan):
+SQL lexer, Pratt AST and generated grammar tests passed
+Wide-column capacity tests passed (10000 columns; unchanged cell/byte budgets)
+engine tests passed

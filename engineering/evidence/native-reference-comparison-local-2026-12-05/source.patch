@@ -1,0 +1,811 @@
+diff --git a/cmake/QualityChecks.cmake b/cmake/QualityChecks.cmake
+index ebc2431..a9be11b 100644
+--- a/cmake/QualityChecks.cmake
++++ b/cmake/QualityChecks.cmake
+@@ -79,6 +79,9 @@ if(BUILD_TESTING)
+     if(TEST paged_storage)
+         add_dependencies(glifistore_race_checks glifistore_paged_storage_tests)
+     endif()
++    if(TEST consolidation_interleaving)
++        add_dependencies(glifistore_race_checks glifistore_concurrent_writer_fault_tests)
++    endif()
+ endif()
+
+ if(GLIFISTORE_FUZZING)
+@@ -110,7 +113,7 @@ if(GLIFISTORE_COVERAGE)
+     set_property(TEST concurrent_writer APPEND PROPERTY ENVIRONMENT
+         "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_tests/%p-%m.profraw")
+     if(TEST concurrent_writer_fault)
+-        set_property(TEST concurrent_writer_fault APPEND PROPERTY ENVIRONMENT
++        set_property(TEST concurrent_writer_fault consolidation_interleaving APPEND PROPERTY ENVIRONMENT
+             "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_fault_tests/%p-%m.profraw")
+     endif()
+     get_property(sql_logic_coverage_tests DIRECTORY PROPERTY TESTS)
+diff --git a/cmake/SqlLogicTests.cmake b/cmake/SqlLogicTests.cmake
+index 040cbdd..1cb5e5f 100644
+--- a/cmake/SqlLogicTests.cmake
++++ b/cmake/SqlLogicTests.cmake
+@@ -79,6 +79,9 @@ if(TARGET glifistore_fault_engine)
+     glifistore_native(glifistore_concurrent_writer_fault_tests)
+     add_test(NAME concurrent_writer_fault COMMAND glifistore_concurrent_writer_fault_tests)
+     set_tests_properties(concurrent_writer_fault PROPERTIES LABELS "fault;storage;integration" TIMEOUT 120)
++    add_test(NAME consolidation_interleaving COMMAND glifistore_concurrent_writer_fault_tests
++        --consolidation-interleaving)
++    set_tests_properties(consolidation_interleaving PROPERTIES LABELS "concurrency;integration;storage" TIMEOUT 60)
+ endif()
+ add_test(NAME sql_logic_runner COMMAND glifistore_sqllogictest --self-test)
+ set_tests_properties(sql_logic_runner PROPERTIES LABELS "quick;tooling;sql_logic" TIMEOUT 30)
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index 693a271..9a8651c 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -12,6 +12,10 @@
+ #include "glifistore/core/codec.hpp"
+ #include "glifistore/sql/parser.hpp"
+
++#ifdef GLIFISTORE_VFS_FAULT_TESTING
++#include "core/consolidation_test_hook.hpp"
++#endif
++
+ #include <algorithm>
+ #include <array>
+ #include <bit>
+@@ -977,6 +981,10 @@ detail::acquire_executor(detail::DatabaseState& database) {
+     auto& working = context.working.emplace(detail::TransactionState::WorkingCatalog{
+         std::make_shared<detail::CatalogState>(*context.snapshot), std::nullopt});
+     for (const auto& [name, table] : working.catalog->tables) {
++        // The merge may retain a newer version of any table outside this plan.
++        if (!eligible(table)) {
++            continue;
++        }
+         if (auto observed = observe(context, name); !observed) {
+             return std::unexpected(std::move(observed.error()));
+         }
+@@ -1131,6 +1139,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
+         for (auto& plan : plans) {
+             plan.install();
+         }
++#ifdef GLIFISTORE_VFS_FAULT_TESTING
++        detail::consolidation_testing::observe_before_commit();
++#endif
+         return transaction->commit();
+     }
+
+@@ -1158,6 +1169,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
+         }
+         plan->install();
+     }
++#ifdef GLIFISTORE_VFS_FAULT_TESTING
++    detail::consolidation_testing::observe_before_commit();
++#endif
+     return transaction->commit();
+ }
+
+diff --git a/src/storage/pager/page_file.cpp b/src/storage/pager/page_file.cpp
+index b60cdd2..3d7e0d2 100644
+--- a/src/storage/pager/page_file.cpp
++++ b/src/storage/pager/page_file.cpp
+@@ -11,10 +11,12 @@
+ #include <array>
+ #include <bit>
+ #include <cassert>
++#include <concepts>
+ #include <limits>
+ #include <new>
+ #include <optional>
+ #include <string_view>
++#include <type_traits>
+ #include <utility>
+
+ namespace glifistore::storage {
+@@ -234,6 +236,18 @@ std::uint64_t record_offset(const Metadata& metadata, PageId id) {
+     return kDataOffset + (id - 1) * (metadata.page_bytes + kRecordHeaderBytes);
+ }
+
++/// Prepare the record header before entering the mutating I/O sequence.
++std::array<std::byte, kRecordHeaderBytes> encode_record_header(PageId id,
++                                                               std::span<const std::byte> payload) {
++    std::array<std::byte, kRecordHeaderBytes> header{};
++    magic(header, "GLIFD001");
++    store(header, 8, id);
++    store(header, 16, payload.size(), 4);
++    store(header, 20, detail::storage_crc32c(payload), 4);
++    store(header, 24, detail::storage_crc32c(header), 4);
++    return header;
++}
++
+ } // namespace
+
+ struct PageFile::Impl {
+@@ -244,8 +258,12 @@ struct PageFile::Impl {
+     /// Reject access until a poisoned pager is closed and reopened.
+     [[nodiscard]] Result<void> available() const {
+         if (poisoned) {
+-            return std::unexpected(
+-                failure(ErrorCode::indeterminate, "page file requires reopen after I/O failure"));
++            try {
++                return std::unexpected(
++                    failure(ErrorCode::indeterminate, "page file requires reopen after I/O failure"));
++            } catch (const std::bad_alloc&) {
++                return std::unexpected(Error{ErrorCode::indeterminate, {}});
++            }
+         }
+         return {};
+     }
+@@ -261,11 +279,23 @@ struct PageFile::Impl {
+         return {};
+     }
+
+-    /// Preserve the cause while invalidating access after an uncertain I/O effect.
+-    [[nodiscard]] Result<void> poison(const Error& reason) {
++    /// Arm the failure state across all admitted I/O and clear it only after success.
++    template <typename Mutation>
++        requires std::same_as<std::invoke_result_t<const Mutation&>, Result<void>>
++    [[nodiscard]] Result<void> mutate(const Mutation& mutation) {
++        assert(!poisoned);
+         poisoned = true;
+-        return std::unexpected(
+-            failure(ErrorCode::indeterminate, "page I/O outcome requires reopen: " + reason.message));
++        try {
++            if (auto changed = mutation(); !changed) {
++                return std::unexpected(
++                    failure(ErrorCode::indeterminate,
++                            "page I/O outcome requires reopen: " + changed.error().message));
++            }
++        } catch (const std::bad_alloc&) {
++            return std::unexpected(Error{ErrorCode::indeterminate, {}});
++        }
++        poisoned = false;
++        return {};
+     }
+
+     /// Synchronize both metadata slots before adopting the allocation change in memory.
+@@ -274,10 +304,10 @@ struct PageFile::Impl {
+         const auto first = next.generation % 2;
+         for (const auto slot : {first, std::uint64_t{1} - first}) {
+             if (auto written = file.write(slot * kMetadataBytes, bytes); !written) {
+-                return poison(written.error());
++                return written;
+             }
+             if (auto synced = file.sync(); !synced) {
+-                return poison(synced.error());
++                return synced;
+             }
+         }
+         metadata.adopt(next);
+@@ -315,21 +345,13 @@ struct PageFile::Impl {
+     }
+
+     /// Write the checksummed record header first, followed by its exact payload.
+-    [[nodiscard]] Result<void> write_record(PageId id, std::span<const std::byte> payload) {
+-        std::array<std::byte, kRecordHeaderBytes> header{};
+-        magic(header, "GLIFD001");
+-        store(header, 8, id);
+-        store(header, 16, payload.size(), 4);
+-        store(header, 20, detail::storage_crc32c(payload), 4);
+-        store(header, 24, detail::storage_crc32c(header), 4);
++    [[nodiscard]] Result<void> write_record(PageId id, std::span<const std::byte, kRecordHeaderBytes> header,
++                                            std::span<const std::byte> payload) {
+         const auto offset = record_offset(metadata, id);
+         if (auto written = file.write(offset, header); !written) {
+-            return poison(written.error());
+-        }
+-        if (auto written = file.write(offset + kRecordHeaderBytes, payload); !written) {
+-            return poison(written.error());
++            return written;
+         }
+-        return {};
++        return file.write(offset + kRecordHeaderBytes, payload);
+     }
+ };
+
+@@ -424,7 +446,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+ /// Initialize and synchronize the lowest free page before publishing its allocation bit.
+ [[nodiscard]] Result<PageId> PageFile::allocate() {
+     if (auto healthy = impl_->available(); !healthy) {
+-        return std::unexpected(healthy.error());
++        return std::unexpected(std::move(healthy.error()));
+     }
+     if (impl_->metadata.allocated == impl_->metadata.max_pages ||
+         impl_->metadata.generation == std::numeric_limits<std::uint64_t>::max()) {
+@@ -435,21 +457,23 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+         const auto next = impl_->metadata.prepare(id, true);
+         const auto bytes = encode(impl_->metadata, &next);
+         static constexpr std::array<std::byte, kMaxPageBytes> zeros{};
+-        if (auto written = impl_->write_record(id, std::span(zeros).first(impl_->metadata.page_bytes));
+-            !written) {
+-            return std::unexpected(written.error());
+-        }
+-        if (auto synced = impl_->file.sync(); !synced) {
+-            const auto poisoned = impl_->poison(synced.error());
+-            return std::unexpected(poisoned.error());
+-        }
+-        if (auto published = impl_->publish(next, bytes); !published) {
+-            return std::unexpected(published.error());
++        const auto payload = std::span(zeros).first(impl_->metadata.page_bytes);
++        const auto header = encode_record_header(id, payload);
++        auto allocated = impl_->mutate([&] {
++            if (auto written = impl_->write_record(id, header, payload); !written) {
++                return written;
++            }
++            if (auto synced = impl_->file.sync(); !synced) {
++                return synced;
++            }
++            return impl_->publish(next, bytes);
++        });
++        if (!allocated) {
++            return std::unexpected(std::move(allocated.error()));
+         }
+         return id;
+     } catch (const std::bad_alloc&) {
+-        return std::unexpected(failure(impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
+-                                       "insufficient memory to allocate page"));
++        return std::unexpected(failure(ErrorCode::limit, "insufficient memory to allocate page"));
+     }
+ }
+
+@@ -464,17 +488,16 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+     try {
+         const auto next = impl_->metadata.prepare(id, false);
+         const auto bytes = encode(impl_->metadata, &next);
+-        return impl_->publish(next, bytes);
++        return impl_->mutate([&] { return impl_->publish(next, bytes); });
+     } catch (const std::bad_alloc&) {
+-        return std::unexpected(failure(impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
+-                                       "insufficient memory to update allocation map"));
++        return std::unexpected(failure(ErrorCode::limit, "insufficient memory to update allocation map"));
+     }
+ }
+
+ /// Validate the record header before allocating and verifying the owning payload.
+ [[nodiscard]] Result<std::vector<std::byte>> PageFile::read(PageId id) {
+     if (auto valid = impl_->validate(id); !valid) {
+-        return std::unexpected(valid.error());
++        return std::unexpected(std::move(valid.error()));
+     }
+     try {
+         auto expected_crc = impl_->read_record_header(id);
+@@ -521,7 +544,8 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+         return std::unexpected(
+             failure(ErrorCode::invalid_argument, "page write must have exactly page_bytes bytes"));
+     }
+-    return impl_->write_record(id, payload);
++    const auto header = encode_record_header(id, payload);
++    return impl_->mutate([&] { return impl_->write_record(id, header, payload); });
+ }
+
+ /// Synchronize only a healthy file and poison it if synchronization fails.
+@@ -529,10 +553,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+     if (auto healthy = impl_->available(); !healthy) {
+         return healthy;
+     }
+-    if (auto synced = impl_->file.sync(); !synced) {
+-        return impl_->poison(synced.error());
+-    }
+-    return {};
++    return impl_->mutate([&] { return impl_->file.sync(); });
+ }
+
+ /// Expose the fixed payload size from the admitted metadata.
+diff --git a/src/vfs/fault_hook.hpp b/src/vfs/fault_hook.hpp
+index 7d19213..9018af8 100644
+--- a/src/vfs/fault_hook.hpp
++++ b/src/vfs/fault_hook.hpp
+@@ -13,13 +13,14 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <filesystem>
++#include <new>
+ #include <utility>
+
+ namespace glifistore::vfs::detail::testing {
+
+ enum class Operation { write, resize, sync, sync_parent };
+ enum class Boundary { before, after, partial };
+-enum class Effect { proceed, fail_io, fail_no_space, write_prefix };
++enum class Effect { proceed, fail_io, fail_no_space, write_prefix, fail_diagnostic_allocation };
+
+ struct Event {
+     Operation operation;
+@@ -78,8 +79,11 @@ class ObserverScope {
+     return decision;
+ }
+
+-/// Map injected exhaustion and generic I/O to distinguishable test diagnostics.
++/// Model exhaustion while constructing an I/O diagnostic, or return the selected diagnostic.
+ [[nodiscard]] inline Error injected_error(Effect effect) {
++    if (effect == Effect::fail_diagnostic_allocation) {
++        throw std::bad_alloc{};
++    }
+     return Error{ErrorCode::io, effect == Effect::fail_no_space ? "injected VFS no-space failure"
+                                                                 : "injected VFS I/O failure"};
+ }
+diff --git a/tests/concurrent_writer_fault_tests.cpp b/tests/concurrent_writer_fault_tests.cpp
+index cc1f1cc..343bc44 100644
+--- a/tests/concurrent_writer_fault_tests.cpp
++++ b/tests/concurrent_writer_fault_tests.cpp
+@@ -1,7 +1,10 @@
+ // SPDX-FileCopyrightText: 2026 GlifiStore contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+
++#include "core/consolidation_test_hook.hpp"
++#include "core/state.hpp"
+ #include "glifistore/database.hpp"
++#include "glifistore/storage/snapshot_file.hpp"
+ #include "vfs/fault_hook.hpp"
+
+ #include <algorithm>
+@@ -9,6 +12,7 @@
+ #include <chrono>
+ #include <cstddef>
+ #include <cstdint>
++#include <exception>
+ #include <filesystem>
+ #include <iostream>
+ #include <limits>
+@@ -24,6 +28,7 @@
+
+ namespace {
+
++namespace consolidation = glifistore::detail::consolidation_testing;
+ namespace fault = glifistore::vfs::detail::testing;
+ using Rows = std::vector<std::vector<glifistore::Value>>;
+ constexpr std::size_t kNoTarget = std::numeric_limits<std::size_t>::max();
+@@ -118,8 +123,9 @@ struct LogicalState {
+ };
+
+ /// Returns owned rows in key order for exact state comparison.
+-Rows query_rows(const glifistore::Database& database, std::string_view table) {
+-    auto result = take(database.query("SELECT id, amount, label FROM " + std::string(table)));
++template <typename Session>
++Rows query_rows(Session& session, std::string_view table, std::string_view columns = "id, amount, label") {
++    auto result = take(session.query("SELECT " + std::string(columns) + " FROM " + std::string(table)));
+     Rows rows;
+     rows.reserve(result.rows.size());
+     for (auto& row : result.rows) {
+@@ -265,15 +271,182 @@ std::size_t run_scenario(const Directory& scratch, std::string_view name, bool s
+     return baseline.count;
+ }
+
++struct InterveningInsert {
++    const glifistore::Database& database;
++    std::string_view statement;
++    std::size_t invocations = 0;
++    std::exception_ptr failure{};
++
++    /// Commits a distinct writer and reports assertion failures after observer dispatch.
++    static void publish(void* context) noexcept {
++        auto& insert = *static_cast<InterveningInsert*>(context);
++        ++insert.invocations;
++        try {
++            auto writer = take(insert.database.begin_transaction());
++            require(take(writer.execute(insert.statement)).affected_rows == 1,
++                    "intervening insert adds one row");
++            success(writer.commit());
++        } catch (...) {
++            insert.failure = std::current_exception();
++        }
++    }
++};
++
++/// Publishes the insert after the outer transform and before its commit takes the mutex.
++[[nodiscard]] glifistore::Result<void> consolidate_after_insert(const glifistore::Database& database,
++                                                                std::string_view statement) {
++    InterveningInsert insert{database, statement};
++    consolidation::Observer observer{&insert, InterveningInsert::publish};
++    const consolidation::ObserverScope scope(observer);
++    auto result = database.consolidate();
++    require(insert.invocations == 1, "one callback at the private-transform boundary");
++    if (insert.failure) {
++        std::rethrow_exception(insert.failure);
++    }
++    return result;
++}
++
++struct TablePlacement {
++    std::size_t base_rows;
++    std::size_t delta_rows;
++
++    bool operator==(const TablePlacement&) const = default;
++};
++
++struct Placement {
++    std::uint64_t generation;
++    TablePlacement column;
++    TablePlacement hybrid;
++    std::size_t point_row_begin;
++};
++
++/// Decodes the reopened catalog to expose placement and the fixed-width row offset.
++Placement read_placement(const std::filesystem::path& path) {
++    using namespace glifistore;
++    const auto file = take(storage::SnapshotFile::open(path));
++    const auto snapshot = take(file->read());
++    const auto catalog = take(detail::decode_catalog(snapshot.payload));
++    const auto& column = catalog.tables.at("a_column_base");
++    const auto& hybrid = catalog.tables.at("b_active");
++    const auto& point = catalog.tables.at("z_points");
++    require(catalog.generation == snapshot.generation, "catalog generation matches durable root");
++    require(column.storage == StorageMode::column && hybrid.storage == StorageMode::hybrid &&
++                point.storage == StorageMode::row && point.fixed_point_layout.has_value(),
++            "reopened catalog preserves table modes and fixed-width layout");
++    return {snapshot.generation,
++            {column.base ? column.base->row_count : 0, column.delta.size()},
++            {hybrid.base ? hybrid.base->row_count : 0, hybrid.delta.size()},
++            point.fixed_point_layout->row_begin};
++}
++
++/// Forces a disjoint and a conflicting publication after selection in one scheduling mode.
++void run_consolidation_interleaving(const Directory& scratch, bool catalog_wide) {
++    using namespace glifistore;
++    current_case =
++        catalog_wide ? "catalog-wide consolidation interleaving" : "per-table consolidation interleaving";
++    const Directory fixture(scratch.path / (catalog_wide ? "catalog-wide" : "per-table"));
++    const auto path = fixture.path / "database.gsdb";
++    const DatabaseOptions options{
++        .max_workers = 4,
++        .enable_catalog_wide_consolidation = catalog_wide,
++        .parallel_thresholds = {.consolidation_min_rows = 1, .catalog_consolidation_min_cells = 1}};
++    const Rows column_seed{{std::int64_t{1}, std::int64_t{20}, std::string{"seed"}}};
++    auto column_rows = column_seed;
++    column_rows.push_back({std::int64_t{2}, std::int64_t{21}, std::string{"longer intervening value"}});
++    const Rows hybrid_seed{{std::int64_t{1}, std::int64_t{100}, std::string{"active"}}};
++    const Rows point_seed{{std::int64_t{1}, std::int64_t{30}}};
++    const Rows point_rows{{std::int64_t{1}, std::int64_t{31}}};
++    {
++        const auto database = take(Database::open(path, options));
++        take(database.execute("CREATE TABLE a_column_base (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL, "
++                              "label TEXT NOT NULL) STORAGE COLUMN"));
++        take(database.execute("INSERT INTO a_column_base VALUES (1, 20, 'seed')"));
++        success(database.consolidate());
++        take(database.execute("CREATE TABLE b_active (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL, "
++                              "label TEXT NOT NULL) STORAGE HYBRID"));
++        take(database.execute("INSERT INTO b_active VALUES (1, 100, 'active')"));
++        take(database.execute(
++            "CREATE TABLE z_points (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
++        take(database.execute("INSERT INTO z_points VALUES (1, 30)"));
++    }
++    const auto captured = read_placement(path);
++    require(captured.column == TablePlacement{1, 0} && captured.hybrid == TablePlacement{0, 1},
++            "capture has a skipped COLUMN table and a selected HYBRID table");
++    {
++        const auto database = take(Database::open(path, options));
++        auto reader = take(database.begin_transaction());
++        success(consolidate_after_insert(
++            database, "INSERT INTO a_column_base VALUES (2, 21, 'longer intervening value')"));
++        require(query_rows(database, "a_column_base") == column_rows &&
++                    query_rows(database, "b_active") == hybrid_seed,
++                "publication retains the disjoint insert and the transformed row");
++        require(query_rows(reader, "a_column_base") == column_seed &&
++                    query_rows(reader, "b_active") == hybrid_seed &&
++                    query_rows(reader, "z_points", "id, amount") == point_seed,
++                "pinned reader retains the captured generation");
++        require(take(database.execute("UPDATE z_points SET amount = 31 WHERE id = 1")).affected_rows == 1,
++                "fixed-width edit uses the merged catalog");
++        require(query_rows(reader, "z_points", "id, amount") == point_seed &&
++                    query_rows(database, "z_points", "id, amount") == point_rows,
++                "fixed-width edit publishes only to the current generation");
++    }
++    const auto merged = read_placement(path);
++    require(merged.generation == captured.generation + 3 && merged.column == TablePlacement{1, 1} &&
++                merged.hybrid == TablePlacement{1, 0} && merged.point_row_begin > captured.point_row_begin,
++            "three commits retain the column delta and move the later fixed-width row");
++    {
++        const auto database = take(Database::open(path, options));
++        require(query_rows(database, "a_column_base") == column_rows &&
++                    query_rows(database, "b_active") == hybrid_seed &&
++                    query_rows(database, "z_points", "id, amount") == point_rows,
++                "reopen recovers the insert, consolidated row and fixed-width edit");
++        success(database.consolidate());
++    }
++    const auto consolidated = read_placement(path);
++    require(consolidated.generation == merged.generation + 1 && consolidated.column == TablePlacement{2, 0} &&
++                consolidated.hybrid == merged.hybrid,
++            "second consolidation selects the retained delta");
++
++    auto hybrid_rows = hybrid_seed;
++    hybrid_rows.push_back({std::int64_t{2}, std::int64_t{110}, std::string{"extra"}});
++    hybrid_rows.push_back({std::int64_t{3}, std::int64_t{120}, std::string{"winner"}});
++    {
++        const auto database = take(Database::open(path, options));
++        take(database.execute("INSERT INTO b_active VALUES (2, 110, 'extra')"));
++        const auto result =
++            consolidate_after_insert(database, "INSERT INTO b_active VALUES (3, 120, 'winner')");
++        require(!result && result.error().code == ErrorCode::conflict,
++                "intervening insert on the selected table rejects the outer consolidation");
++        require(query_rows(database, "b_active") == hybrid_rows,
++                "rejection retains both acknowledged inserts");
++    }
++    const auto conflicted = read_placement(path);
++    require(conflicted.generation == consolidated.generation + 2 &&
++                conflicted.column == consolidated.column && conflicted.hybrid == TablePlacement{1, 2},
++            "only the two inserts advance the durable generation after the second consolidation");
++    const auto database = take(Database::open(path, options));
++    require(query_rows(database, "a_column_base") == column_rows &&
++                query_rows(database, "b_active") == hybrid_rows &&
++                query_rows(database, "z_points", "id, amount") == point_rows,
++            "reopen after conflict retains both acknowledgements and unrelated tables");
++    std::cout << current_case << " passed\n";
++}
++
+ } // namespace
+
+-/// Runs writer fault cuts against acknowledged, merged and reopened states.
+-int main() {
++/// Runs writer fault cuts or the explicit consolidation publication schedules.
++int main(int argc, char** argv) {
+     try {
+         const Directory scratch(
+             std::filesystem::temp_directory_path() /
+             ("glifistore-concurrent-writer-faults-" +
+              std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())));
++        if (argc == 2 && std::string_view(argv[1]) == "--consolidation-interleaving") {
++            run_consolidation_interleaving(scratch, false);
++            run_consolidation_interleaving(scratch, true);
++            return 0;
++        }
++        require(argc == 1, "expected no arguments or --consolidation-interleaving");
+         const auto stale = run_scenario(scratch, "stale-disjoint", true);
+         const auto unchanged = run_scenario(scratch, "unchanged-generation", false);
+         std::cout << "concurrent writer returned-error recovery cases=" << stale + unchanged << '\n';
+diff --git a/tests/concurrent_writer_tests.cpp b/tests/concurrent_writer_tests.cpp
+index 176cab5..0860ec6 100644
+--- a/tests/concurrent_writer_tests.cpp
++++ b/tests/concurrent_writer_tests.cpp
+@@ -806,6 +806,75 @@ void consolidation_dependencies() {
+     success(creator.commit());
+ }
+
++/// Keeps pending writers on skipped tables eligible across a real consolidation.
++void consolidation_skips_unselected_tables(const Scratch& scratch) {
++    using namespace glifistore;
++    for (const bool catalog_wide : {false, true}) {
++        for (const bool durable : {false, true}) {
++            const auto path =
++                durable ? scratch.directory / (catalog_wide ? "eligible-wide.gsdb" : "eligible-table.gsdb")
++                        : std::filesystem::path{":memory:"};
++            DatabaseOptions options{.max_workers = 4, .enable_catalog_wide_consolidation = catalog_wide};
++            options.parallel_thresholds.catalog_consolidation_min_cells = 1;
++            options.parallel_thresholds.consolidation_min_rows = 1;
++            const auto check_values = [](const Database& database) {
++                require(scalar(database, "SELECT value FROM fixed_rows WHERE id = 1") == 11 &&
++                            scalar(database, "SELECT SUM(value) FROM column_base") == 41 &&
++                            scalar(database, "SELECT SUM(value) FROM active_delta") == 210,
++                        "consolidation and both disjoint writes preserve exact values");
++            };
++            {
++                auto database = take(Database::open(path, options));
++                take(database.execute(
++                    "CREATE TABLE fixed_rows (id BIGINT PRIMARY KEY, value BIGINT NOT NULL) STORAGE ROW"));
++                take(database.execute("CREATE TABLE column_base "
++                                      "(id BIGINT PRIMARY KEY, value BIGINT NOT NULL) STORAGE COLUMN"));
++                take(database.execute("INSERT INTO fixed_rows VALUES (1, 10)"));
++                take(database.execute("INSERT INTO column_base VALUES (1, 20)"));
++                success(database.consolidate());
++                take(database.execute("CREATE TABLE active_delta "
++                                      "(id BIGINT PRIMARY KEY, value BIGINT NOT NULL) STORAGE HYBRID"));
++                take(database.execute("INSERT INTO active_delta VALUES (1, 100), (2, 110)"));
++
++                auto reader = take(database.begin_transaction());
++                auto row_writer = take(database.begin_transaction());
++                auto column_writer = take(database.begin_transaction());
++                auto eligible_writer = take(database.begin_transaction());
++                take(row_writer.execute("UPDATE fixed_rows SET value = 11 WHERE id = 1"));
++                take(column_writer.execute("INSERT INTO column_base VALUES (2, 21)"));
++                take(eligible_writer.execute("UPDATE active_delta SET value = 999 WHERE id = 1"));
++
++                success(database.consolidate());
++                require(row_writer.commit().has_value(), "real consolidation preserves a skipped ROW writer");
++                require(column_writer.commit().has_value(),
++                        "real consolidation preserves a writer on an already consolidated COLUMN");
++                rejects(eligible_writer.commit(), ErrorCode::conflict,
++                        "a selected table retains the consolidation revision conflict");
++                require(scalar(reader, "SELECT value FROM fixed_rows WHERE id = 1") == 10 &&
++                            scalar(reader, "SELECT SUM(value) FROM column_base") == 20 &&
++                            scalar(reader, "SELECT SUM(value) FROM active_delta") == 210,
++                        "the pinned reader retains its pre-consolidation rows");
++                check_values(database);
++            }
++            if (durable) {
++                {
++                    auto file = take(storage::SnapshotFile::open(path));
++                    const auto snapshot = take(file->read());
++                    const auto catalog = take(detail::decode_catalog(snapshot.payload));
++                    const auto& row = catalog.tables.at("fixed_rows");
++                    const auto& column = catalog.tables.at("column_base");
++                    const auto& active = catalog.tables.at("active_delta");
++                    require(!row.base && row.delta.size() == 1 && column.base &&
++                                column.base->row_count == 1 && column.delta.size() == 1 && active.base &&
++                                active.base->row_count == 2 && active.delta.empty(),
++                            "durable consolidation moves only the selected delta into its column base");
++                }
++                check_values(take(Database::open(path, options)));
++            }
++        }
++    }
++}
++
+ /// Checks that no-op consolidation retains pinned rows, the pending write and the column base.
+ void no_op_consolidation(const Scratch& scratch) {
+     using namespace glifistore;
+@@ -946,6 +1015,7 @@ int main() {
+         merged_catalog_admission();
+         revisions_are_not_persisted();
+         consolidation_dependencies();
++        consolidation_skips_unselected_tables(scratch);
+         no_op_consolidation(scratch);
+         threaded_disjoint_writers(":memory:");
+         threaded_disjoint_writers(scratch.directory / "threaded.gsdb");
+diff --git a/tests/fault_tests.cpp b/tests/fault_tests.cpp
+index dcb10e5..45aa01a 100644
+--- a/tests/fault_tests.cpp
++++ b/tests/fault_tests.cpp
+@@ -86,7 +86,7 @@ struct Record {
+     bool operator==(const Record&) const = default;
+ };
+
+-enum class Action { record, io, no_space, stop, prefix_io, prefix_stop };
++enum class Action { record, io, no_space, stop, prefix_io, prefix_stop, diagnostic_allocation_failure };
+
+ struct Trace {
+     std::array<Record, 128> events{};
+@@ -126,6 +126,8 @@ struct Trace {
+         case Action::prefix_io:
+         case Action::prefix_stop:
+             return {fault::Effect::write_prefix, self.prefix};
++        case Action::diagnostic_allocation_failure:
++            return {fault::Effect::fail_diagnostic_allocation};
+         }
+         return {};
+     }
+@@ -889,6 +891,86 @@ void pager_allocation_publication_cuts(const Scratch& scratch) {
+     std::cout << "Foundation pager publication failures preserve live authority and rebuild free bits\n";
+ }
+
++/// Exhausts the error diagnostic after completed pager I/O and checks live rejection and reopen state.
++void pager_mutation_diagnostic_failure(const Scratch& scratch) {
++    using glifistore::storage::PageFile;
++    enum class Mutation { allocate, deallocate, write, sync };
++
++    struct Cut {
++        std::string_view name;
++        Mutation mutation;
++        std::size_t target;
++        fault::Operation operation;
++        std::uint64_t reopened_count;
++    };
++
++    // Cut after the first allocation-map sync, the record payload write, or the explicit sync.
++    constexpr std::array cuts{
++        Cut{"allocate", Mutation::allocate, 9, fault::Operation::sync, 2},
++        Cut{"deallocate", Mutation::deallocate, 3, fault::Operation::sync, 0},
++        Cut{"write", Mutation::write, 3, fault::Operation::write, 1},
++        Cut{"sync", Mutation::sync, 1, fault::Operation::sync, 1},
++    };
++    const auto is_indeterminate = [](const auto& result) {
++        return !result && result.error().code == ErrorCode::indeterminate;
++    };
++    constexpr std::uint32_t kPagerBytes = 4096;
++    std::array<std::byte, kPagerBytes> payload{};
++    payload.front() = std::byte{0x42};
++    for (const auto& cut : cuts) {
++        current_case = "Foundation pager diagnostic allocation failure after " + std::string(cut.name);
++        const auto path = scratch.path("pager-diagnostic-" + std::string(cut.name));
++        auto pager = take(PageFile::open(path, kPagerBytes, 8));
++        require(take(pager->allocate()) == 1, "start with one acknowledged allocation");
++        Trace trace;
++        trace.target = cut.target;
++        trace.action = Action::diagnostic_allocation_failure;
++        fault::Observer observer{&trace, Trace::observe};
++        const auto check_result = [&](const auto& result) {
++            require(is_indeterminate(result) && result.error().message.empty(),
++                    "the failed diagnostic returns indeterminate without allocating a message");
++        };
++        {
++            const fault::ObserverScope scope(observer);
++            const auto short_write = pager->write(1, std::span(payload).first(kPagerBytes - 1));
++            const auto invalid_page = pager->deallocate(0);
++            require(!short_write && short_write.error().code == ErrorCode::invalid_argument &&
++                        !invalid_page && invalid_page.error().code == ErrorCode::invalid_argument &&
++                        pager->page_count() == 1 && trace.count == 0,
++                    "reject invalid mutations before any native I/O");
++            switch (cut.mutation) {
++            case Mutation::allocate:
++                check_result(pager->allocate());
++                break;
++            case Mutation::deallocate:
++                check_result(pager->deallocate(1));
++                break;
++            case Mutation::write:
++                check_result(pager->write(1, payload));
++                break;
++            case Mutation::sync:
++                check_result(pager->sync());
++                break;
++            }
++            require(trace.fired && trace.count == cut.target + 1 &&
++                        trace.events[cut.target].operation == cut.operation &&
++                        trace.events[cut.target].boundary == fault::Boundary::after,
++                    "stop immediately after the selected completed native I/O");
++            require(pager->page_count() == 1 && is_indeterminate(pager->read(1)) &&
++                        is_indeterminate(pager->allocate()) && is_indeterminate(pager->deallocate(1)) &&
++                        is_indeterminate(pager->write(0, payload)) && is_indeterminate(pager->sync()) &&
++                        trace.count == cut.target + 1,
++                    "retain the acknowledged map and reject every later operation before native I/O");
++        }
++        pager.reset();
++        pager = take(PageFile::open(path, kPagerBytes, 8));
++        require(pager->page_count() == cut.reopened_count, "reopen selects the completed map publication");
++        if (cut.mutation == Mutation::write) {
++            require(std::ranges::equal(take(pager->read(1)), payload), "reopen reads the completed record");
++        }
++    }
++}
++
+ /// Finds the first main-file root write and requires slot one.
+ std::size_t first_root_write(const Trace& trace) {
+     const auto events = std::span(trace.events).first(trace.count);
+@@ -1984,6 +2066,7 @@ void run_fault_witnesses(const std::filesystem::path& executable, const Scratch&
+     exclusive_wal_open(scratch);
+     pager_namespace_retry(scratch);
+     pager_allocation_publication_cuts(scratch);
++    pager_mutation_diagnostic_failure(scratch);
+     degraded_root_cuts(scratch);
+     raw_write_budgets(scratch);
+     same_extent_page_images_faults(executable, scratch);
+diff --git a/src/core/consolidation_test_hook.hpp b/src/core/consolidation_test_hook.hpp
+new file mode 100644
+index 0000000..4c53877
+--- /dev/null
++++ b/src/core/consolidation_test_hook.hpp
+@@ -0,0 +1,50 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#pragma once
++
++#ifndef GLIFISTORE_VFS_FAULT_TESTING
++#error The private consolidation observer is available only in the fault engine
++#endif
++
++#include <cassert>
++#include <utility>
++
++namespace glifistore::detail::consolidation_testing {
++
++struct Observer {
++    void* context;
++    void (*callback)(void*) noexcept;
++};
++
++inline thread_local const Observer* before_commit_observer = nullptr;
++
++/// Borrows the observer and its context on the calling thread for the scope lifetime.
++class ObserverScope {
++  public:
++    /// Installs the observer and saves any outer scope for restoration.
++    explicit ObserverScope(Observer& observer) noexcept
++        : previous_(std::exchange(before_commit_observer, &observer)) {
++        assert(observer.callback);
++    }
++
++    /// Restores the outer scope after synchronous dispatch has returned.
++    ~ObserverScope() {
++        before_commit_observer = previous_;
++    }
++
++    ObserverScope(const ObserverScope&) = delete;
++    ObserverScope& operator=(const ObserverScope&) = delete;
++
++  private:
++    const Observer* previous_;
++};
++
++/// Consumes the observer before invoking it with workers joined and no commit lock held by the caller.
++inline void observe_before_commit() noexcept {
++    if (const auto* observer = std::exchange(before_commit_observer, nullptr)) {
++        observer->callback(observer->context);
++    }
++}
++
++} // namespace glifistore::detail::consolidation_testing

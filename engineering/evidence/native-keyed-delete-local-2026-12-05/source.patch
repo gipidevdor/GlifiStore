@@ -1,0 +1,1752 @@
+diff --git a/cmake/QualityChecks.cmake b/cmake/QualityChecks.cmake
+index ebc2431..a9be11b 100644
+--- a/cmake/QualityChecks.cmake
++++ b/cmake/QualityChecks.cmake
+@@ -79,6 +79,9 @@ if(BUILD_TESTING)
+     if(TEST paged_storage)
+         add_dependencies(glifistore_race_checks glifistore_paged_storage_tests)
+     endif()
++    if(TEST consolidation_interleaving)
++        add_dependencies(glifistore_race_checks glifistore_concurrent_writer_fault_tests)
++    endif()
+ endif()
+
+ if(GLIFISTORE_FUZZING)
+@@ -110,7 +113,7 @@ if(GLIFISTORE_COVERAGE)
+     set_property(TEST concurrent_writer APPEND PROPERTY ENVIRONMENT
+         "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_tests/%p-%m.profraw")
+     if(TEST concurrent_writer_fault)
+-        set_property(TEST concurrent_writer_fault APPEND PROPERTY ENVIRONMENT
++        set_property(TEST concurrent_writer_fault consolidation_interleaving APPEND PROPERTY ENVIRONMENT
+             "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_fault_tests/%p-%m.profraw")
+     endif()
+     get_property(sql_logic_coverage_tests DIRECTORY PROPERTY TESTS)
+diff --git a/cmake/SqlLogicTests.cmake b/cmake/SqlLogicTests.cmake
+index 040cbdd..1cb5e5f 100644
+--- a/cmake/SqlLogicTests.cmake
++++ b/cmake/SqlLogicTests.cmake
+@@ -79,6 +79,9 @@ if(TARGET glifistore_fault_engine)
+     glifistore_native(glifistore_concurrent_writer_fault_tests)
+     add_test(NAME concurrent_writer_fault COMMAND glifistore_concurrent_writer_fault_tests)
+     set_tests_properties(concurrent_writer_fault PROPERTIES LABELS "fault;storage;integration" TIMEOUT 120)
++    add_test(NAME consolidation_interleaving COMMAND glifistore_concurrent_writer_fault_tests
++        --consolidation-interleaving)
++    set_tests_properties(consolidation_interleaving PROPERTIES LABELS "concurrency;integration;storage" TIMEOUT 60)
+ endif()
+ add_test(NAME sql_logic_runner COMMAND glifistore_sqllogictest --self-test)
+ set_tests_properties(sql_logic_runner PROPERTIES LABELS "quick;tooling;sql_logic" TIMEOUT 30)
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index 693a271..a8a0461 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -12,6 +12,10 @@
+ #include "glifistore/core/codec.hpp"
+ #include "glifistore/sql/parser.hpp"
+
++#ifdef GLIFISTORE_VFS_FAULT_TESTING
++#include "core/consolidation_test_hook.hpp"
++#endif
++
+ #include <algorithm>
+ #include <array>
+ #include <bit>
+@@ -137,6 +141,9 @@ constexpr std::size_t kMaximumPointEdits = 16;
+         return fixed_patch(point.offset, std::bit_cast<std::uint64_t>(point.before),
+                            std::bit_cast<std::uint64_t>(point.after));
+     };
++    if (edits.empty()) {
++        return file.commit_fixed(std::span{&generation_patch, 1}, target_generation);
++    }
+     if (edits.size() == 1) {
+         const std::array patches{generation_patch, as_patch(edits.front())};
+         return file.commit_fixed(patches, target_generation);
+@@ -237,6 +244,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     auto& working = *transaction.working;
+     auto merged = unchanged ? working.catalog : std::make_shared<detail::CatalogState>(*current);
+     auto validated_extent = unchanged ? working.validated_extent : std::nullopt;
++    const bool patch_generation = unchanged && database.file && working.file_delete_misses_only;
+     if (!database.file && !unchanged && working.memory_point_only) {
+         const auto base = transaction.snapshot->canonical_catalog_extent;
+         const auto target = working.validated_extent;
+@@ -244,7 +252,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+         if (!base || !target || !latest) {
+             return std::unexpected(Error{ErrorCode::execution, "missing memory catalog extent proof"});
+         }
+-        // The observed revisions matched. Each replaced table changes only its value bytes.
++        // These point mutations preserve the schema and cannot grow row or cell counts.
+         const auto shared = std::min(*base, *target);
+         const auto rebased = replace_catalog_bytes(*latest, *base - shared, *target - shared);
+         if (!rebased) {
+@@ -280,7 +288,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     std::vector<std::byte> encoded;
+     std::vector<detail::PagedRowImage> paged_images;
+     std::optional<std::uint64_t> paged_root;
+-    if (database.file && points.empty()) {
++    if (database.file && points.empty() && !patch_generation) {
+         if (database.enable_paged_bigint_rows && unchanged && current->paged_root) {
+             auto sparse = detail::plan_paged_row_replacements(*database.file, *current, *merged);
+             if (!sparse) {
+@@ -339,7 +347,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+                 });
+                 return database.file->commit_page_images(batch, merged->generation);
+             }
+-            if (points.empty()) {
++            if (points.empty() && !patch_generation) {
+                 return database.commit_snapshot(storage::Snapshot{merged->generation, std::move(encoded)});
+             }
+             return commit_points(*database.file, current->generation, merged->generation, points);
+@@ -427,6 +435,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     working.validated_extent = *extent;
+     working.point_updates.clear();
+     working.append_order_table = &table;
++    working.file_delete_misses_only = false;
+     working.memory_point_only = false;
+     QueryResult result;
+     result.affected_rows = row_count;
+@@ -541,6 +550,84 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     return std::unexpected(Error{ErrorCode::limit, "insufficient memory to stage point update"});
+ }
+
++/// Stages one ordered removal or a checked miss without traversing the survivors.
++[[nodiscard]] Result<std::optional<QueryResult>> stage_logical_delete(detail::TransactionState& transaction,
++                                                                      const detail::CatalogState& visible,
++                                                                      const sql::Delete& statement,
++                                                                      std::span<const Value> parameters) try {
++    const auto& working = transaction.working;
++    const bool file_backed = static_cast<bool>(transaction.database->file);
++    if (file_backed && transaction.database->enable_paged_bigint_rows) {
++        return std::nullopt;
++    }
++    const auto extent = working && working->point_updates.empty() ? working->validated_extent
++                                                                  : visible.canonical_catalog_extent;
++    const auto found = visible.tables.find(statement.table);
++    if (!extent || found == visible.tables.end()) {
++        return std::nullopt;
++    }
++    auto prepared = detail::prepare_memory_delete(found->second, statement, parameters);
++    if (!prepared) {
++        return std::unexpected(std::move(prepared.error()));
++    }
++    if (!*prepared) {
++        return std::nullopt;
++    }
++    const auto& deletion = **prepared;
++    const auto row = deletion.row;
++    std::optional<detail::MemoryPrimaryKeyLookup> successor;
++    if (row) {
++        if (!found->second.delta.can_erase_one()) {
++            return std::nullopt;
++        }
++        auto lookup = detail::prepare_primary_key_after_delete(found->second, *row);
++        if (!lookup) {
++            return std::unexpected(std::move(lookup.error()));
++        }
++        successor.emplace(std::move(*lookup));
++    }
++    const auto next_extent = replace_catalog_bytes(*extent, deletion.removed_bytes, 0);
++    if (!next_extent) {
++        return std::unexpected(std::move(next_extent.error()));
++    }
++
++    const bool point_only = !file_backed && (!working || working->memory_point_only);
++    // A series of misses keeps the original file offsets and exact persisted extent.
++    const bool file_misses = file_backed && !row && (!working || working->file_delete_misses_only);
++    auto candidate = working ? working->catalog : std::make_shared<detail::CatalogState>(visible);
++    const auto [entry, inserted] = transaction.written_tables.insert(found->first);
++    if (row) {
++        auto& table = candidate->tables.find(found->first)->second;
++        try {
++            // The delta prepares its gap map and private block before installing either edit.
++            if (!table.delta.erase_one(*row)) {
++                if (inserted) {
++                    transaction.written_tables.erase(entry);
++                }
++                return std::nullopt;
++            }
++        } catch (...) {
++            if (inserted) {
++                transaction.written_tables.erase(entry);
++            }
++            throw;
++        }
++        table.fixed_point_layout.reset();
++        table.memory_primary_key = std::move(successor);
++    }
++    transaction.working.emplace(
++        detail::TransactionState::WorkingCatalog{.catalog = std::move(candidate),
++                                                 .validated_extent = *next_extent,
++                                                 .file_delete_misses_only = file_misses,
++                                                 .memory_point_only = point_only});
++    QueryResult result;
++    result.affected_rows = row.has_value() ? 1 : 0;
++    return result;
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, "insufficient memory to stage point DELETE"});
++}
++
+ struct CachedStatement {
+     std::string text;
+     sql::Statement statement;
+@@ -660,6 +747,15 @@ struct StatementCache {
+             return std::move(**staged);
+         }
+     }
++    if (const auto* deletion = std::get_if<sql::Delete>(&parsed)) {
++        auto staged = stage_logical_delete(*transaction, visible, *deletion, parameters);
++        if (!staged) {
++            return std::unexpected(std::move(staged.error()));
++        }
++        if (*staged) {
++            return std::move(**staged);
++        }
++    }
+
+     // A failed statement leaves both the snapshot and earlier successful statements untouched.
+     auto candidate = std::make_shared<detail::CatalogState>(visible);
+@@ -977,6 +1073,10 @@ detail::acquire_executor(detail::DatabaseState& database) {
+     auto& working = context.working.emplace(detail::TransactionState::WorkingCatalog{
+         std::make_shared<detail::CatalogState>(*context.snapshot), std::nullopt});
+     for (const auto& [name, table] : working.catalog->tables) {
++        // The merge may retain a newer version of any table outside this plan.
++        if (!eligible(table)) {
++            continue;
++        }
+         if (auto observed = observe(context, name); !observed) {
+             return std::unexpected(std::move(observed.error()));
+         }
+@@ -1131,6 +1231,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
+         for (auto& plan : plans) {
+             plan.install();
+         }
++#ifdef GLIFISTORE_VFS_FAULT_TESTING
++        detail::consolidation_testing::observe_before_commit();
++#endif
+         return transaction->commit();
+     }
+
+@@ -1158,6 +1261,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
+         }
+         plan->install();
+     }
++#ifdef GLIFISTORE_VFS_FAULT_TESTING
++    detail::consolidation_testing::observe_before_commit();
++#endif
+     return transaction->commit();
+ }
+
+diff --git a/src/core/delta_rows.hpp b/src/core/delta_rows.hpp
+index a8598ea..9266a9a 100644
+--- a/src/core/delta_rows.hpp
++++ b/src/core/delta_rows.hpp
+@@ -18,6 +18,7 @@
+ #include <ranges>
+ #include <span>
+ #include <stdexcept>
++#include <string>
+ #include <type_traits>
+ #include <utility>
+ #include <variant>
+@@ -96,7 +97,7 @@ class DeltaRows {
+     /// Generic row access requires Value-mode storage.
+     [[nodiscard]] std::span<const Value> operator[](std::size_t index) const noexcept {
+         assert(!stores_bigints() && index < size());
+-        return directory_->row_at<Value>(index);
++        return directory_->row_at<Value>(directory_->physical_row(index));
+     }
+
+     /// Borrows one row from its native integer block.
+@@ -155,8 +156,49 @@ class DeltaRows {
+
+     /// The returned cells are private to this owner and cannot outlive its next edit or transfer.
+     [[nodiscard]] std::span<Value> mutable_at(std::size_t index) {
+-        assert(!stores_bigints());
+-        return detach_row(index).writable_row<Value>(index);
++        assert(!stores_bigints() && index < size());
++        const auto physical = directory_->physical_row(index);
++        return detach_row(physical).writable_row<Value>(physical);
++    }
++
++    /// Admit a bounded deletion in a nonempty Value directory.
++    [[nodiscard]] bool can_erase_one() const noexcept {
++        return !empty() && !stores_bigints() &&
++               (size() == 1 || (directory_->gap_count() < directory_->layout.rows() &&
++                                std::in_range<std::uint32_t>(directory_->physical_size() - 1)));
++    }
++
++    /// Prepare the gap before masking a scalar row or releasing TEXT in a private block.
++    [[nodiscard]] bool erase_one(std::size_t index) {
++        if (index >= size() || !can_erase_one()) {
++            return false;
++        }
++        if (size() == 1) {
++            clear();
++            return true;
++        }
++
++        const auto physical = directory_->physical_row(index);
++        const auto boundary = static_cast<std::uint32_t>(index);
++        auto next = directory_->prepare_deletion_gaps(boundary);
++
++        auto* target = directory_.get();
++        const auto row = target->row_at<Value>(physical);
++        if (std::ranges::any_of(
++                row, [](const Value& cell) { return std::holds_alternative<std::string>(cell); })) {
++            target = &detach_row(physical, true);
++            static_assert(std::is_nothrow_assignable_v<Value&, std::monostate>);
++            for (auto& cell : target->writable_row<Value>(physical)) {
++                cell = std::monostate{};
++            }
++        } else if (auto detached = detach_directory(target->layout, target->sections.size())) {
++            directory_ = std::move(detached);
++            target = directory_.get();
++        }
++        target->first_gap = next ? next->front() : boundary;
++        target->deletions = std::move(next);
++        --target->size;
++        return true;
+     }
+
+     /// Bound assignments are staged before this call and all target ordinals are in bounds.
+@@ -179,7 +221,11 @@ class DeltaRows {
+     /// Reserve section references only. Child nodes are allocated when populated.
+     void reserve(std::size_t rows, std::size_t width) {
+         const auto layout = layout_for(width);
+-        const auto required = section_count(group_count(layout.block_count(rows)));
++        const auto gaps = directory_ ? directory_->gap_count() : 0;
++        if (rows > std::numeric_limits<std::size_t>::max() - gaps) {
++            throw std::length_error("delta row count overflow");
++        }
++        const auto required = section_count(group_count(layout.block_count(rows + gaps)));
+         if (required == 0 || (directory_ && required <= directory_->sections.capacity())) {
+             return;
+         }
+@@ -211,7 +257,7 @@ class DeltaRows {
+             }
+         }
+         auto& target = prepare_append(rows.size(), layout);
+-        auto ordinal = target.size;
++        auto ordinal = target.physical_size();
+         for (auto& row : rows) {
+             if (stores_bigints()) {
+                 const auto integers = target.writable_row<std::int64_t>(ordinal);
+@@ -223,7 +269,7 @@ class DeltaRows {
+             row.values.clear();
+             ++ordinal;
+         }
+-        target.size = ordinal;
++        target.size += rows.size();
+     }
+
+     /// Copy an admitted, detached native batch after all ownership changes can succeed.
+@@ -280,7 +326,9 @@ class DeltaRows {
+     template <typename Cell> [[nodiscard]] std::span<Cell> append_decode_row(std::size_t width) {
+         assert((stores_bigints() == std::same_as<Cell, std::int64_t>));
+         auto& target = prepare_append(1, layout_for(width));
+-        return target.writable_row<Cell>(target.size++);
++        const auto physical = target.physical_size();
++        ++target.size;
++        return target.writable_row<Cell>(physical);
+     }
+
+     /// Prepares an aligned decoder block before attaching its newly allocated owners.
+@@ -289,11 +337,13 @@ class DeltaRows {
+         assert((stores_bigints() == std::same_as<Cell, std::int64_t>) && remaining_rows != 0);
+         assert(directory_ && !directory_->frozen.load(std::memory_order_relaxed));
+         auto& target = *directory_;
++        assert(target.first_gap == kNoDeletionGap);
+         const auto layout = target.layout;
+-        assert(layout.width == width && layout.slot(target.size) == 0);
++        const auto physical = target.size;
++        assert(layout.width == width && layout.slot(physical) == 0);
+         const auto rows = std::min(remaining_rows, layout.rows());
+-        assert(rows <= std::numeric_limits<std::size_t>::max() - target.size);
+-        const auto block = layout.block(target.size);
++        assert(rows <= std::numeric_limits<std::size_t>::max() - physical);
++        const auto block = layout.block(physical);
+         const auto group = block / kBlocksPerGroup;
+         const auto section = group / kGroupsPerSection;
+         auto block_owner = std::make_shared<Block>(layout, format_);
+@@ -315,6 +365,8 @@ class DeltaRows {
+
+     static constexpr std::size_t kBlocksPerGroup = 32;
+     static constexpr std::size_t kGroupsPerSection = 8;
++    static constexpr std::size_t kNoDeletionGap = std::numeric_limits<std::size_t>::max();
++    using DeletionGaps = std::vector<std::uint32_t>;
+
+     struct Layout {
+         std::size_t width;
+@@ -396,6 +448,52 @@ class DeltaRows {
+         /// Fixes the block geometry for this row directory.
+         explicit Directory(Layout geometry) noexcept : layout(geometry) {}
+
++        /// Allocate a successor p[i] - i map only when adding a second or later gap.
++        [[nodiscard]] std::shared_ptr<const DeletionGaps>
++        prepare_deletion_gaps(std::uint32_t boundary) const {
++            if (first_gap == kNoDeletionGap) {
++                return {};
++            }
++            const auto prior_inline = static_cast<std::uint32_t>(first_gap);
++            const auto prior = deletions ? std::span<const std::uint32_t>{*deletions}
++                                         : std::span<const std::uint32_t>{&prior_inline, 1};
++            const auto split = std::ranges::upper_bound(prior, boundary);
++            auto next = std::make_shared<DeletionGaps>();
++            next->reserve(prior.size() + 1);
++            next->insert(next->end(), prior.begin(), split);
++            next->push_back(boundary);
++            // All later physical gaps have one fewer live row before them.
++            for (const auto later : std::ranges::subrange(split, prior.end())) {
++                next->push_back(later - 1U);
++            }
++            return next;
++        }
++
++        /// Count deleted physical slots retained in the current layout.
++        [[nodiscard]] std::size_t gap_count() const noexcept {
++            if (first_gap == kNoDeletionGap) {
++                return 0;
++            }
++            return deletions ? deletions->size() : 1;
++        }
++
++        /// Count live and deleted physical rows at the tail.
++        [[nodiscard]] std::size_t physical_size() const noexcept {
++            return size + gap_count();
++        }
++
++        /// Skip every boundary at or before this live ordinal.
++        [[nodiscard]] std::size_t physical_row(std::size_t index) const noexcept {
++            if (index < first_gap) {
++                return index;
++            }
++            if (!deletions) {
++                return index + 1;
++            }
++            const auto upper = std::ranges::upper_bound(*deletions, index);
++            return index + static_cast<std::size_t>(upper - deletions->begin());
++        }
++
+         /// Resolves a block reference through section, group and block indices.
+         [[nodiscard]] const Block& block_at(std::size_t block) const noexcept {
+             const auto group = block / kBlocksPerGroup;
+@@ -448,6 +546,8 @@ class DeltaRows {
+         const Layout layout;
+         std::vector<SectionSlot> sections;
+         std::size_t size = 0;
++        std::size_t first_gap = kNoDeletionGap;
++        std::shared_ptr<const DeletionGaps> deletions;
+         std::atomic<bool> frozen{false};
+     };
+
+@@ -492,6 +592,8 @@ class DeltaRows {
+         detached->sections.reserve(required);
+         if (directory_) {
+             detached->size = directory_->size;
++            detached->first_gap = directory_->first_gap;
++            detached->deletions = directory_->deletions;
+             for (const auto& slot : directory_->sections) {
+                 detached->sections.push_back({slot.section, false});
+             }
+@@ -519,9 +621,22 @@ class DeltaRows {
+         return detached;
+     }
+
+-    /// Detaches only the directory path to the row's writable block.
+-    [[nodiscard]] Directory& detach_row(std::size_t index) {
+-        assert(index < size());
++    /// Clone a block's survivors without allocating copies of the deleted cells.
++    [[nodiscard]] static std::shared_ptr<Block> copy_block_without_row(const Block& block, Layout layout,
++                                                                       std::size_t index) {
++        auto copied = std::make_shared<Block>(layout, Format::values);
++        const auto source = std::span{std::get<std::vector<Value>>(block.cells)};
++        const auto output = std::span{std::get<std::vector<Value>>(copied->cells)};
++        const auto begin = layout.offset(index);
++        const auto end = begin + layout.width;
++        std::ranges::copy(source.first(begin), output.begin());
++        std::ranges::copy(source.subspan(end), output.subspan(end).begin());
++        return copied;
++    }
++
++    /// Detach only the directory path to a physical row's writable block.
++    [[nodiscard]] Directory& detach_row(std::size_t index, bool dropping_row = false) {
++        assert(index < directory_->physical_size());
+         const auto layout = directory_->layout;
+         auto detached = detach_directory(layout, directory_->sections.size());
+         auto& target = detached ? *detached : *directory_;
+@@ -535,7 +650,10 @@ class DeltaRows {
+         auto copied_group = detach_group(group_parent, local_group);
+         auto& block_parent = copied_group ? *copied_group : *group_parent.children[local_group];
+         if (!block_parent.editable(local_block)) {
+-            block_parent.attach(local_block, std::make_shared<Block>(*block_parent.children[local_block]));
++            const auto& original = *block_parent.children[local_block];
++            auto copied = dropping_row ? copy_block_without_row(original, layout, index)
++                                       : std::make_shared<Block>(original);
++            block_parent.attach(local_block, std::move(copied));
+         }
+         if (copied_group) {
+             group_parent.attach(local_group, std::move(copied_group));
+@@ -551,7 +669,7 @@ class DeltaRows {
+
+     /// Stages all tail detaches and new block owners before installing an append.
+     [[nodiscard]] Directory& prepare_append(std::size_t count, Layout layout) {
+-        const auto old_size = size();
++        const auto old_size = directory_ ? directory_->physical_size() : 0;
+         if (count > std::numeric_limits<std::size_t>::max() - old_size) {
+             throw std::length_error("delta row count overflow");
+         }
+diff --git a/src/core/memory_primary_key.cpp b/src/core/memory_primary_key.cpp
+index cbcfd4d..b779a61 100644
+--- a/src/core/memory_primary_key.cpp
++++ b/src/core/memory_primary_key.cpp
+@@ -11,6 +11,7 @@
+ #include <new>
+ #include <numeric>
+ #include <ranges>
++#include <span>
+ #include <utility>
+
+ namespace glifistore::detail {
+@@ -26,13 +27,16 @@ bool valid_primary(const Table& table, std::size_t column) noexcept {
+            !table.columns[column].nullable && table.columns[column].type <= SqlType::day_time_interval;
+ }
+
+-/// Records physical order and detects a dense BIGINT span from its endpoints.
+-MemoryPrimaryKeyLookup make_ordered_lookup(const Table& table, std::size_t column) noexcept {
+-    const auto rows = table.delta.size();
++/// Detects a dense BIGINT span from the retained endpoints of a strictly ordered sequence.
++MemoryPrimaryKeyLookup make_ordered_lookup(const Table& table, std::size_t column,
++                                           std::optional<std::size_t> removed = std::nullopt) noexcept {
++    const auto rows = table.delta.size() - removed.has_value();
+     bool dense_bigint = false;
+     if (rows != 0 && table.columns[column].type == SqlType::bigint) {
+-        const auto first = std::get<std::int64_t>(table.delta[0][column]);
+-        const auto last = std::get<std::int64_t>(table.delta.back()[column]);
++        const auto last_ordinal = table.delta.size() - 1;
++        const auto first = std::get<std::int64_t>(table.delta[removed == 0 ? 1 : 0][column]);
++        const auto last =
++            std::get<std::int64_t>(table.delta[last_ordinal - (removed == last_ordinal)][column]);
+         dense_bigint = bigint_key_distance(first, last) == rows - 1;
+     }
+     return {static_cast<std::uint32_t>(column), static_cast<std::uint32_t>(rows), {}, dense_bigint};
+@@ -78,6 +82,42 @@ Result<MemoryPrimaryKeyLookup> build_memory_primary_key(const Table& table, std:
+     return std::unexpected(Error{ErrorCode::limit, "insufficient memory for primary-key lookup"});
+ }
+
++/// Omits the removed key and remaps surviving ordinals without reordering them.
++Result<MemoryPrimaryKeyLookup> prepare_primary_key_after_delete(const Table& table, std::size_t row) try {
++    const auto* lookup = checked_lookup(table);
++    if (!lookup || row >= lookup->row_count) {
++        return std::unexpected(
++            Error{ErrorCode::invalid_argument, "invalid primary-key deletion owner or row"});
++    }
++    const auto remaining = lookup->row_count - 1;
++    if (!lookup->order || remaining <= 1) {
++        return make_ordered_lookup(table, lookup->column, row);
++    }
++
++    const auto order = std::span<const std::uint32_t>{*lookup->order};
++    const auto key_at = [&](std::size_t ordinal) -> const Value& {
++        return table.delta[ordinal][lookup->column];
++    };
++    const auto removed = static_cast<std::uint32_t>(row);
++    const auto found = std::ranges::lower_bound(order, key_at(row), {}, key_at);
++    if (found == order.end() || *found != removed) {
++        return std::unexpected(Error{ErrorCode::execution, "missing row in primary-key lookup"});
++    }
++
++    const auto rank = static_cast<std::size_t>(found - order.begin());
++    auto successor = std::make_shared<std::vector<std::uint32_t>>(remaining);
++    const auto remap = [removed](std::uint32_t ordinal) noexcept {
++        return ordinal - static_cast<std::uint32_t>(ordinal > removed);
++    };
++    std::ranges::transform(order.first(rank), successor->begin(), remap);
++    std::ranges::transform(order.subspan(rank + 1), successor->begin() + static_cast<std::ptrdiff_t>(rank),
++                           remap);
++    return MemoryPrimaryKeyLookup{lookup->column, remaining, std::move(successor)};
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, "insufficient memory for primary-key deletion"});
++}
++
+ /// Records an ordered BIGINT witness after a validated append.
+ void record_ordered_memory_primary_key(Table& table) noexcept {
+     const auto primary = std::ranges::find(table.columns, true, &Column::primary_key);
+diff --git a/src/core/memory_primary_key.hpp b/src/core/memory_primary_key.hpp
+index e576b30..a845fe6 100644
+--- a/src/core/memory_primary_key.hpp
++++ b/src/core/memory_primary_key.hpp
+@@ -40,6 +40,10 @@ struct MemoryPrimaryKeyProbe {
+ [[nodiscard]] Result<MemoryPrimaryKeyLookup> build_memory_primary_key(const Table& table, std::size_t column,
+                                                                       bool ordered);
+
++/// Prepare the lookup for survivors in their current order before deleting the live row.
++[[nodiscard]] Result<MemoryPrimaryKeyLookup> prepare_primary_key_after_delete(const Table& table,
++                                                                              std::size_t row);
++
+ /// Called only after a checked ascending BIGINT append installed its rows.
+ void record_ordered_memory_primary_key(Table& table) noexcept;
+ [[nodiscard]] bool has_ordered_memory_primary_key(const Table& table) noexcept;
+diff --git a/src/core/state.hpp b/src/core/state.hpp
+index 40b3a76..341d21c 100644
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -162,6 +162,8 @@ struct TransactionState {
+         std::vector<FixedPointMutation> point_updates{};
+         // An ascending primary-key witness belongs only to this private candidate.
+         const Table* append_order_table{};
++        // The only persisted change is the generation if the original snapshot still owns the file.
++        bool file_delete_misses_only = false;
+         bool memory_point_only = false;
+     };
+
+@@ -199,6 +201,16 @@ using AppendBatch = std::variant<std::vector<Row>, std::vector<std::int64_t>>;
+                                                                         bool ordered_prefix);
+ [[nodiscard]] Result<std::optional<FixedPointMutation>>
+ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<const Value> parameters);
++
++struct MemoryPointDelete {
++    std::optional<std::size_t> row;
++    std::size_t removed_bytes = 0;
++};
++
++/// A disengaged plan requests ordinary execution. An engaged plan without a row is an exact miss.
++[[nodiscard]] Result<std::optional<MemoryPointDelete>>
++prepare_memory_delete(const Table& table, const sql::Delete& statement, std::span<const Value> parameters);
++
+ [[nodiscard]] Result<QueryResult>
+ run_select(const CatalogState& state, const sql::Select& statement, std::span<const Value> parameters,
+            DatabaseState* materialization_workers = nullptr, DatabaseState* paged_source = nullptr,
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 2317be9..5a42ac3 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -3745,6 +3745,9 @@ Value evaluate_update_value(const sql::Assignment& assignment, const Column& col
+     return value;
+ }
+
++static_assert(kMaxColumns <= std::numeric_limits<std::size_t>::max() /
++                                 (kCatalogValueTagBytes + sizeof(std::uint32_t) + kMaxTextBytes));
++
+ // Matches the canonical catalog codec's tag and payload widths for validated cells.
+ std::size_t encoded_cell_bytes(const Value& value) noexcept {
+     if (const auto* text = std::get_if<std::string>(&value)) {
+@@ -4014,8 +4017,6 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
+         return std::nullopt;
+     }
+
+-    static_assert(kMaxColumns <= std::numeric_limits<std::size_t>::max() /
+-                                     (kCatalogValueTagBytes + sizeof(std::uint32_t) + kMaxTextBytes));
+     std::size_t work_budget = kStatementWorkBudget;
+     const auto row_count = table.delta.size();
+     plan.row = probe.row;
+@@ -4054,6 +4055,44 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
+     return std::unexpected(Error{ErrorCode::limit, "insufficient memory to prepare point UPDATE"});
+ }
+
++/// Bind, locate and charge the ordinary predicate before returning the row's encoded extent.
++Result<std::optional<MemoryPointDelete>> prepare_memory_delete(const Table& table,
++                                                               const sql::Delete& statement,
++                                                               std::span<const Value> parameters) try {
++    const auto* key = memory_point_key(table, statement.where, parameters);
++    if (!key) {
++        return std::nullopt;
++    }
++    for (const auto& parameter : parameters) {
++        validate_value(parameter);
++    }
++    std::size_t parameter_count = 0;
++    ExpressionBindings bindings;
++    bind_predicate(statement.where, table, parameters, parameter_count, bindings);
++    const auto probe = probe_nullable_memory_primary_key(table, *key);
++    if (!probe.admitted) {
++        return std::nullopt;
++    }
++    std::size_t work_budget = kStatementWorkBudget;
++    consume_work(work_budget, kComparisonPredicateWork * table.delta.size());
++    if (parameter_count != parameters.size()) {
++        fail("SQL parameter count mismatch");
++    }
++
++    MemoryPointDelete plan{.row = probe.row};
++    if (plan.row) {
++        for (const auto& cell : table.delta[*plan.row]) {
++            plan.removed_bytes += encoded_cell_bytes(cell);
++        }
++    }
++    return plan;
++} catch (const ExecutionFailure& failure) {
++
++    return std::unexpected(failure.error);
++} catch (const std::bad_alloc&) {
++    return std::unexpected(Error{ErrorCode::limit, "insufficient memory to prepare point DELETE"});
++}
++
+ namespace {
+
+ /// Pack only consecutive integral arguments with checked row geometry.
+diff --git a/src/storage/pager/page_file.cpp b/src/storage/pager/page_file.cpp
+index b60cdd2..3d7e0d2 100644
+--- a/src/storage/pager/page_file.cpp
++++ b/src/storage/pager/page_file.cpp
+@@ -11,10 +11,12 @@
+ #include <array>
+ #include <bit>
+ #include <cassert>
++#include <concepts>
+ #include <limits>
+ #include <new>
+ #include <optional>
+ #include <string_view>
++#include <type_traits>
+ #include <utility>
+
+ namespace glifistore::storage {
+@@ -234,6 +236,18 @@ std::uint64_t record_offset(const Metadata& metadata, PageId id) {
+     return kDataOffset + (id - 1) * (metadata.page_bytes + kRecordHeaderBytes);
+ }
+
++/// Prepare the record header before entering the mutating I/O sequence.
++std::array<std::byte, kRecordHeaderBytes> encode_record_header(PageId id,
++                                                               std::span<const std::byte> payload) {
++    std::array<std::byte, kRecordHeaderBytes> header{};
++    magic(header, "GLIFD001");
++    store(header, 8, id);
++    store(header, 16, payload.size(), 4);
++    store(header, 20, detail::storage_crc32c(payload), 4);
++    store(header, 24, detail::storage_crc32c(header), 4);
++    return header;
++}
++
+ } // namespace
+
+ struct PageFile::Impl {
+@@ -244,8 +258,12 @@ struct PageFile::Impl {
+     /// Reject access until a poisoned pager is closed and reopened.
+     [[nodiscard]] Result<void> available() const {
+         if (poisoned) {
+-            return std::unexpected(
+-                failure(ErrorCode::indeterminate, "page file requires reopen after I/O failure"));
++            try {
++                return std::unexpected(
++                    failure(ErrorCode::indeterminate, "page file requires reopen after I/O failure"));
++            } catch (const std::bad_alloc&) {
++                return std::unexpected(Error{ErrorCode::indeterminate, {}});
++            }
+         }
+         return {};
+     }
+@@ -261,11 +279,23 @@ struct PageFile::Impl {
+         return {};
+     }
+
+-    /// Preserve the cause while invalidating access after an uncertain I/O effect.
+-    [[nodiscard]] Result<void> poison(const Error& reason) {
++    /// Arm the failure state across all admitted I/O and clear it only after success.
++    template <typename Mutation>
++        requires std::same_as<std::invoke_result_t<const Mutation&>, Result<void>>
++    [[nodiscard]] Result<void> mutate(const Mutation& mutation) {
++        assert(!poisoned);
+         poisoned = true;
+-        return std::unexpected(
+-            failure(ErrorCode::indeterminate, "page I/O outcome requires reopen: " + reason.message));
++        try {
++            if (auto changed = mutation(); !changed) {
++                return std::unexpected(
++                    failure(ErrorCode::indeterminate,
++                            "page I/O outcome requires reopen: " + changed.error().message));
++            }
++        } catch (const std::bad_alloc&) {
++            return std::unexpected(Error{ErrorCode::indeterminate, {}});
++        }
++        poisoned = false;
++        return {};
+     }
+
+     /// Synchronize both metadata slots before adopting the allocation change in memory.
+@@ -274,10 +304,10 @@ struct PageFile::Impl {
+         const auto first = next.generation % 2;
+         for (const auto slot : {first, std::uint64_t{1} - first}) {
+             if (auto written = file.write(slot * kMetadataBytes, bytes); !written) {
+-                return poison(written.error());
++                return written;
+             }
+             if (auto synced = file.sync(); !synced) {
+-                return poison(synced.error());
++                return synced;
+             }
+         }
+         metadata.adopt(next);
+@@ -315,21 +345,13 @@ struct PageFile::Impl {
+     }
+
+     /// Write the checksummed record header first, followed by its exact payload.
+-    [[nodiscard]] Result<void> write_record(PageId id, std::span<const std::byte> payload) {
+-        std::array<std::byte, kRecordHeaderBytes> header{};
+-        magic(header, "GLIFD001");
+-        store(header, 8, id);
+-        store(header, 16, payload.size(), 4);
+-        store(header, 20, detail::storage_crc32c(payload), 4);
+-        store(header, 24, detail::storage_crc32c(header), 4);
++    [[nodiscard]] Result<void> write_record(PageId id, std::span<const std::byte, kRecordHeaderBytes> header,
++                                            std::span<const std::byte> payload) {
+         const auto offset = record_offset(metadata, id);
+         if (auto written = file.write(offset, header); !written) {
+-            return poison(written.error());
+-        }
+-        if (auto written = file.write(offset + kRecordHeaderBytes, payload); !written) {
+-            return poison(written.error());
++            return written;
+         }
+-        return {};
++        return file.write(offset + kRecordHeaderBytes, payload);
+     }
+ };
+
+@@ -424,7 +446,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+ /// Initialize and synchronize the lowest free page before publishing its allocation bit.
+ [[nodiscard]] Result<PageId> PageFile::allocate() {
+     if (auto healthy = impl_->available(); !healthy) {
+-        return std::unexpected(healthy.error());
++        return std::unexpected(std::move(healthy.error()));
+     }
+     if (impl_->metadata.allocated == impl_->metadata.max_pages ||
+         impl_->metadata.generation == std::numeric_limits<std::uint64_t>::max()) {
+@@ -435,21 +457,23 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+         const auto next = impl_->metadata.prepare(id, true);
+         const auto bytes = encode(impl_->metadata, &next);
+         static constexpr std::array<std::byte, kMaxPageBytes> zeros{};
+-        if (auto written = impl_->write_record(id, std::span(zeros).first(impl_->metadata.page_bytes));
+-            !written) {
+-            return std::unexpected(written.error());
+-        }
+-        if (auto synced = impl_->file.sync(); !synced) {
+-            const auto poisoned = impl_->poison(synced.error());
+-            return std::unexpected(poisoned.error());
+-        }
+-        if (auto published = impl_->publish(next, bytes); !published) {
+-            return std::unexpected(published.error());
++        const auto payload = std::span(zeros).first(impl_->metadata.page_bytes);
++        const auto header = encode_record_header(id, payload);
++        auto allocated = impl_->mutate([&] {
++            if (auto written = impl_->write_record(id, header, payload); !written) {
++                return written;
++            }
++            if (auto synced = impl_->file.sync(); !synced) {
++                return synced;
++            }
++            return impl_->publish(next, bytes);
++        });
++        if (!allocated) {
++            return std::unexpected(std::move(allocated.error()));
+         }
+         return id;
+     } catch (const std::bad_alloc&) {
+-        return std::unexpected(failure(impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
+-                                       "insufficient memory to allocate page"));
++        return std::unexpected(failure(ErrorCode::limit, "insufficient memory to allocate page"));
+     }
+ }
+
+@@ -464,17 +488,16 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+     try {
+         const auto next = impl_->metadata.prepare(id, false);
+         const auto bytes = encode(impl_->metadata, &next);
+-        return impl_->publish(next, bytes);
++        return impl_->mutate([&] { return impl_->publish(next, bytes); });
+     } catch (const std::bad_alloc&) {
+-        return std::unexpected(failure(impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
+-                                       "insufficient memory to update allocation map"));
++        return std::unexpected(failure(ErrorCode::limit, "insufficient memory to update allocation map"));
+     }
+ }
+
+ /// Validate the record header before allocating and verifying the owning payload.
+ [[nodiscard]] Result<std::vector<std::byte>> PageFile::read(PageId id) {
+     if (auto valid = impl_->validate(id); !valid) {
+-        return std::unexpected(valid.error());
++        return std::unexpected(std::move(valid.error()));
+     }
+     try {
+         auto expected_crc = impl_->read_record_header(id);
+@@ -521,7 +544,8 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+         return std::unexpected(
+             failure(ErrorCode::invalid_argument, "page write must have exactly page_bytes bytes"));
+     }
+-    return impl_->write_record(id, payload);
++    const auto header = encode_record_header(id, payload);
++    return impl_->mutate([&] { return impl_->write_record(id, header, payload); });
+ }
+
+ /// Synchronize only a healthy file and poison it if synchronization fails.
+@@ -529,10 +553,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
+     if (auto healthy = impl_->available(); !healthy) {
+         return healthy;
+     }
+-    if (auto synced = impl_->file.sync(); !synced) {
+-        return impl_->poison(synced.error());
+-    }
+-    return {};
++    return impl_->mutate([&] { return impl_->file.sync(); });
+ }
+
+ /// Expose the fixed payload size from the admitted metadata.
+diff --git a/src/vfs/fault_hook.hpp b/src/vfs/fault_hook.hpp
+index 7d19213..9018af8 100644
+--- a/src/vfs/fault_hook.hpp
++++ b/src/vfs/fault_hook.hpp
+@@ -13,13 +13,14 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <filesystem>
++#include <new>
+ #include <utility>
+
+ namespace glifistore::vfs::detail::testing {
+
+ enum class Operation { write, resize, sync, sync_parent };
+ enum class Boundary { before, after, partial };
+-enum class Effect { proceed, fail_io, fail_no_space, write_prefix };
++enum class Effect { proceed, fail_io, fail_no_space, write_prefix, fail_diagnostic_allocation };
+
+ struct Event {
+     Operation operation;
+@@ -78,8 +79,11 @@ class ObserverScope {
+     return decision;
+ }
+
+-/// Map injected exhaustion and generic I/O to distinguishable test diagnostics.
++/// Model exhaustion while constructing an I/O diagnostic, or return the selected diagnostic.
+ [[nodiscard]] inline Error injected_error(Effect effect) {
++    if (effect == Effect::fail_diagnostic_allocation) {
++        throw std::bad_alloc{};
++    }
+     return Error{ErrorCode::io, effect == Effect::fail_no_space ? "injected VFS no-space failure"
+                                                                 : "injected VFS I/O failure"};
+ }
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index 2185bdf..11c40d9 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -1999,6 +1999,148 @@ void shared_delta_directory_groups() {
+             "two section edits preserve inherited blocks and earlier values in both sections");
+ }
+
++/// Compare copy-on-write deletions and tail appends against an independent dense sequence.
++void shared_delta_deletion_gaps() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++    constexpr auto block = DeltaRows::kRowsPerBlock;
++    constexpr auto count = 3 * block - 1;
++    CatalogState original;
++    auto& table = original.tables["samples"];
++    table.columns = {{"id", SqlType::bigint, true, false, 0}, {"body", SqlType::text, false, false, 0}};
++    std::vector<Row> oracle;
++    for (std::size_t index = 0; index < count; ++index) {
++        oracle.push_back(Row{{static_cast<std::int64_t>(index), std::string(80, 'a')}});
++    }
++    table.delta = DeltaRows(oracle);
++    const auto original_bytes = take(encode_catalog(original));
++    auto candidate = original;
++    auto& edited = candidate.tables.at("samples").delta;
++    const auto verify = [&] {
++        require(edited.size() == oracle.size(), "delete map preserves the logical row count");
++        for (std::size_t index = 0; index < oracle.size(); ++index) {
++            require(std::ranges::equal(edited[index], oracle[index].values),
++                    "delete map preserves the exact survivor sequence");
++        }
++    };
++    const auto erase = [&](std::size_t index) {
++        require(edited.can_erase_one() && edited.erase_one(index), "admit a deletion below the gap cap");
++        oracle.erase(oracle.begin() + static_cast<std::ptrdiff_t>(index));
++        verify();
++    };
++    erase(block);
++    require(edited[0].data() == table.delta[0].data() &&
++                edited[block].data() != table.delta[block + 1].data() &&
++                edited[2 * block - 1].data() == table.delta[2 * block].data(),
++            "deletion detaches its block and shares untouched blocks on both sides");
++    const auto first = edited;
++    erase(block);
++    erase(0);
++    erase(edited.size() - 1);
++    require(first.size() == count - 1 && first[block][0] == Value{static_cast<std::int64_t>(block + 1)},
++            "later deletions leave the earlier gap map and rows unchanged");
++    edited.mutable_at(block - 1)[1] = std::string{"replacement"};
++    oracle[block - 1].values[1] = std::string{"replacement"};
++    verify();
++
++    const auto before_append = edited;
++    std::array<Row, 2> tail{Row{{static_cast<std::int64_t>(count), std::string{"tail"}}},
++                            Row{{static_cast<std::int64_t>(count + 1), std::string{"next block"}}}};
++    oracle.insert(oracle.end(), tail.begin(), tail.end());
++    edited.append(tail);
++    verify();
++    require(before_append.size() + 2 == edited.size() && before_append[1].data() == edited[1].data() &&
++                before_append.back().data() != edited[before_append.size() - 1].data(),
++            "append detaches the physical partial tail and shares an untouched block");
++
++    for (std::size_t removed = 4; removed < 64; ++removed) {
++        erase(removed % 2 == 0 ? 1 : edited.size() - 2);
++    }
++    require(!edited.can_erase_one() && !edited.erase_one(0) && !edited.erase_one(edited.size()),
++            "the gap cap and out-of-range rejection leave the candidate unchanged");
++    verify();
++    auto compact = original;
++    compact.tables.at("samples").delta = DeltaRows(std::move(oracle));
++    const auto bytes = take(encode_catalog(candidate));
++    require(bytes == take(encode_catalog(compact)) &&
++                take(encode_catalog(take(decode_catalog(bytes)))) == bytes &&
++                take(encode_catalog(original)) == original_bytes,
++            "canonical bytes match the dense oracle and preserve older snapshots");
++
++    DeltaRows single;
++    single.push_back(Row{{std::string(80, 'b')}});
++    const auto retained = single;
++    require(single.erase_one(0) && single.empty() && !single.can_erase_one() && retained.size() == 1,
++            "the last deletion releases the successor's row owner");
++    single.push_back(Row{{std::int64_t{42}}});
++    require(single.size() == 1 && single[0][0] == Value{std::int64_t{42}},
++            "append after empty uses a fresh map");
++
++    DeltaRows packed(DeltaRows::Format::bigints);
++    constexpr std::array<std::int64_t, 1> values{42};
++    packed.append_bigints(values, 1);
++    require(!packed.can_erase_one() && !packed.erase_one(0) && packed.bigints_at(0).front() == 42,
++            "packed unkeyed blocks retain their contiguous representation");
++}
++
++/// Check that scalar deletions share blocks until a later write needs private cells.
++void shared_scalar_delta_deletions() {
++    using namespace glifistore;
++    using glifistore::detail::DeltaRows;
++    constexpr auto block = DeltaRows::kRowsPerBlock;
++    constexpr auto count = 2 * block - 1;
++    constexpr auto deleted = block / 2;
++    std::vector<Row> rows;
++    for (std::size_t index = 0; index < count; ++index) {
++        rows.push_back(Row{{static_cast<std::int64_t>(index), std::monostate{}}});
++    }
++    const DeltaRows original(std::move(rows));
++    auto edited = original;
++    require(edited.erase_one(deleted) && edited[deleted - 1].data() == original[deleted - 1].data() &&
++                edited[deleted].data() == original[deleted + 1].data(),
++            "an inline scalar gap shares its block on both sides of the removed row");
++    const auto one_gap = edited;
++    require(edited.erase_one(deleted) && edited[deleted - 1].data() == original[deleted - 1].data() &&
++                edited[deleted].data() == original[deleted + 2].data() &&
++                one_gap[deleted].data() == original[deleted + 1].data(),
++            "the second gap preserves both earlier ownership and shared survivor addresses");
++
++    edited.mutable_at(deleted)[1] = std::int64_t{42};
++    require(edited[deleted].data() != original[deleted + 2].data() &&
++                edited[deleted][0] == Value{static_cast<std::int64_t>(deleted + 2)} &&
++                edited[deleted][1] == Value{std::int64_t{42}} &&
++                std::holds_alternative<std::monostate>(original[deleted + 2][1]),
++            "a later write detaches the block and edits only the mapped survivor");
++    const auto before_append = edited;
++    std::array<Row, 2> added{Row{{static_cast<std::int64_t>(count), std::monostate{}}},
++                             Row{{static_cast<std::int64_t>(count + 1), std::monostate{}}}};
++    edited.append(added);
++    require(edited.size() == count && before_append.size() == count - 2 &&
++                edited[deleted].data() == before_append[deleted].data() &&
++                edited[count - 3].data() != before_append.back().data() &&
++                edited[count - 3][0] == Value{static_cast<std::int64_t>(count - 1)} &&
++                edited[count - 2][0] == Value{static_cast<std::int64_t>(count)} &&
++                edited[count - 1][0] == Value{static_cast<std::int64_t>(count + 1)},
++            "append crosses the physical tail and preserves the mapped scalar edits");
++}
++
++/// Bound the dead cells of a wide table to one block and release the final row owner.
++void wide_delta_deletion_gap_bound() {
++    using namespace glifistore;
++    using glifistore::detail::DeltaRows;
++    constexpr std::size_t width = 513;
++    DeltaRows two;
++    two.append_empty_row(width).front() = std::int64_t{1};
++    two.append_empty_row(width).front() = std::int64_t{2};
++    auto three = two;
++    three.append_empty_row(width).front() = std::int64_t{3};
++    require(three.erase_one(0) && three.size() == 2 && !three.can_erase_one() && !three.erase_one(0) &&
++                three[0][0] == Value{std::int64_t{2}} && three[1][0] == Value{std::int64_t{3}},
++            "a one-row block layout admits only one gap while multiple rows survive");
++    require(two.erase_one(0) && two.size() == 1 && two.can_erase_one() && two.erase_one(0) && two.empty(),
++            "removing the final row can release a directory at its gap cap");
++}
++
+ /// Checks a wide-row edit detaches only its two-slot or one-slot block.
+ void wide_delta_row_blocks() {
+     using namespace glifistore;
+@@ -2064,6 +2206,9 @@ int main() {
+         decoded_delta_directory_boundary();
+         shared_delta_row_blocks();
+         shared_delta_directory_groups();
++        shared_delta_deletion_gaps();
++        shared_scalar_delta_deletions();
++        wide_delta_deletion_gap_bound();
+         wide_delta_row_blocks();
+         std::cout << "catalog codec layout, truncation and constraint tests passed\n";
+         return 0;
+diff --git a/tests/concurrent_writer_fault_tests.cpp b/tests/concurrent_writer_fault_tests.cpp
+index cc1f1cc..5d3aebe 100644
+--- a/tests/concurrent_writer_fault_tests.cpp
++++ b/tests/concurrent_writer_fault_tests.cpp
+@@ -1,7 +1,11 @@
+ // SPDX-FileCopyrightText: 2026 GlifiStore contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+
++#include "core/consolidation_test_hook.hpp"
++#include "core/state.hpp"
++#include "glifistore/core/codec.hpp"
+ #include "glifistore/database.hpp"
++#include "glifistore/storage/snapshot_file.hpp"
+ #include "vfs/fault_hook.hpp"
+
+ #include <algorithm>
+@@ -9,6 +13,7 @@
+ #include <chrono>
+ #include <cstddef>
+ #include <cstdint>
++#include <exception>
+ #include <filesystem>
+ #include <iostream>
+ #include <limits>
+@@ -24,6 +29,7 @@
+
+ namespace {
+
++namespace consolidation = glifistore::detail::consolidation_testing;
+ namespace fault = glifistore::vfs::detail::testing;
+ using Rows = std::vector<std::vector<glifistore::Value>>;
+ constexpr std::size_t kNoTarget = std::numeric_limits<std::size_t>::max();
+@@ -118,8 +124,9 @@ struct LogicalState {
+ };
+
+ /// Returns owned rows in key order for exact state comparison.
+-Rows query_rows(const glifistore::Database& database, std::string_view table) {
+-    auto result = take(database.query("SELECT id, amount, label FROM " + std::string(table)));
++template <typename Session>
++Rows query_rows(Session& session, std::string_view table, std::string_view columns = "id, amount, label") {
++    auto result = take(session.query("SELECT " + std::string(columns) + " FROM " + std::string(table)));
+     Rows rows;
+     rows.reserve(result.rows.size());
+     for (auto& row : result.rows) {
+@@ -265,17 +272,258 @@ std::size_t run_scenario(const Directory& scratch, std::string_view name, bool s
+     return baseline.count;
+ }
+
++/// A checked miss writes only the generation but still conflicts with an older writer.
++void delete_miss_commit(const Directory& scratch) {
++    using namespace glifistore;
++    Trace baseline;
++    const auto run = [&](Trace& trace) {
++        const auto successful = trace.target == kNoTarget;
++        const Directory fixture(scratch.path /
++                                (successful ? "delete-miss" : "delete-miss-" + std::to_string(trace.target)));
++        const auto path = fixture.path / "database.gsdb";
++        {
++            const auto database = take(Database::open(path));
++            take(database.execute("CREATE TABLE items (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
++            take(database.execute("INSERT INTO items VALUES (1, 21), (2, 22)"));
++        }
++        const auto before = [&] {
++            const auto file = take(storage::SnapshotFile::open(path));
++            return take(file->read());
++        }();
++        auto expected = before.payload;
++        success(
++            core::write_le<std::uint64_t>(expected, detail::kCatalogGenerationOffset, before.generation + 1));
++        {
++            const auto database = take(Database::open(path));
++            auto older = take(database.begin_transaction());
++            require(take(older.execute("UPDATE items SET amount = 99 WHERE id = 1")).affected_rows == 1,
++                    "older writer changes the same table");
++            auto missing = take(database.begin_transaction());
++            require(take(missing.execute("DELETE FROM items WHERE id = 99")).affected_rows == 0 &&
++                        take(missing.execute("DELETE FROM items WHERE NULL = id")).affected_rows == 0,
++                    "both keyed misses affect zero rows");
++            Result<void> committed;
++            {
++                fault::Observer observer{&trace, Trace::observe};
++                const fault::ObserverScope scope(observer);
++                committed = missing.commit();
++            }
++            require(!trace.overflow, "generation patch uses a bounded I/O trace");
++            if (successful) {
++                success(std::move(committed));
++                const auto conflict = older.commit();
++                require(!conflict && conflict.error().code == ErrorCode::conflict,
++                        "a committed miss advances the table revision");
++            } else {
++                require(trace.fired && !committed && committed.error().code == ErrorCode::indeterminate,
++                        "interrupted generation patch poisons the live authority");
++                const auto terminal = missing.commit();
++                const auto unavailable = database.query("SELECT * FROM items");
++                require(!terminal && terminal.error().code == ErrorCode::closed && !unavailable &&
++                            unavailable.error().code == ErrorCode::indeterminate,
++                        "an indeterminate miss prevents reuse until reopen");
++            }
++        }
++        const auto file = take(storage::SnapshotFile::open(path));
++        const auto recovered = take(file->read());
++        const bool changed = recovered.generation == before.generation + 1 && recovered.payload == expected;
++        const bool original =
++            recovered.generation == before.generation && recovered.payload == before.payload;
++        require(changed || (!successful && original),
++                "reopen preserves every byte except the acknowledged or recovered generation");
++    };
++
++    current_case = "keyed DELETE miss generation patch";
++    run(baseline);
++    require(baseline.count != 0, "baseline records the generation patch I/O");
++    for (std::size_t ordinal = 0; ordinal < baseline.count; ++ordinal) {
++        Trace injected;
++        injected.target = ordinal;
++        run(injected);
++        require(injected.events[ordinal] == baseline.events[ordinal], "fault reaches the same I/O boundary");
++    }
++    std::cout << current_case << " verified " << baseline.count << " returned-error boundaries\n";
++}
++
++struct InterveningInsert {
++    const glifistore::Database& database;
++    std::string_view statement;
++    std::size_t invocations = 0;
++    std::exception_ptr failure{};
++
++    /// Commits a distinct writer and reports assertion failures after observer dispatch.
++    static void publish(void* context) noexcept {
++        auto& insert = *static_cast<InterveningInsert*>(context);
++        ++insert.invocations;
++        try {
++            auto writer = take(insert.database.begin_transaction());
++            require(take(writer.execute(insert.statement)).affected_rows == 1,
++                    "intervening insert adds one row");
++            success(writer.commit());
++        } catch (...) {
++            insert.failure = std::current_exception();
++        }
++    }
++};
++
++/// Publishes the insert after the outer transform and before its commit takes the mutex.
++[[nodiscard]] glifistore::Result<void> consolidate_after_insert(const glifistore::Database& database,
++                                                                std::string_view statement) {
++    InterveningInsert insert{database, statement};
++    consolidation::Observer observer{&insert, InterveningInsert::publish};
++    const consolidation::ObserverScope scope(observer);
++    auto result = database.consolidate();
++    require(insert.invocations == 1, "one callback at the private-transform boundary");
++    if (insert.failure) {
++        std::rethrow_exception(insert.failure);
++    }
++    return result;
++}
++
++struct TablePlacement {
++    std::size_t base_rows;
++    std::size_t delta_rows;
++
++    bool operator==(const TablePlacement&) const = default;
++};
++
++struct Placement {
++    std::uint64_t generation;
++    TablePlacement column;
++    TablePlacement hybrid;
++    std::size_t point_row_begin;
++};
++
++/// Decodes the reopened catalog to expose placement and the fixed-width row offset.
++Placement read_placement(const std::filesystem::path& path) {
++    using namespace glifistore;
++    const auto file = take(storage::SnapshotFile::open(path));
++    const auto snapshot = take(file->read());
++    const auto catalog = take(detail::decode_catalog(snapshot.payload));
++    const auto& column = catalog.tables.at("a_column_base");
++    const auto& hybrid = catalog.tables.at("b_active");
++    const auto& point = catalog.tables.at("z_points");
++    require(catalog.generation == snapshot.generation, "catalog generation matches durable root");
++    require(column.storage == StorageMode::column && hybrid.storage == StorageMode::hybrid &&
++                point.storage == StorageMode::row && point.fixed_point_layout.has_value(),
++            "reopened catalog preserves table modes and fixed-width layout");
++    return {snapshot.generation,
++            {column.base ? column.base->row_count : 0, column.delta.size()},
++            {hybrid.base ? hybrid.base->row_count : 0, hybrid.delta.size()},
++            point.fixed_point_layout->row_begin};
++}
++
++/// Forces a disjoint and a conflicting publication after selection in one scheduling mode.
++void run_consolidation_interleaving(const Directory& scratch, bool catalog_wide) {
++    using namespace glifistore;
++    current_case =
++        catalog_wide ? "catalog-wide consolidation interleaving" : "per-table consolidation interleaving";
++    const Directory fixture(scratch.path / (catalog_wide ? "catalog-wide" : "per-table"));
++    const auto path = fixture.path / "database.gsdb";
++    const DatabaseOptions options{
++        .max_workers = 4,
++        .enable_catalog_wide_consolidation = catalog_wide,
++        .parallel_thresholds = {.consolidation_min_rows = 1, .catalog_consolidation_min_cells = 1}};
++    const Rows column_seed{{std::int64_t{1}, std::int64_t{20}, std::string{"seed"}}};
++    auto column_rows = column_seed;
++    column_rows.push_back({std::int64_t{2}, std::int64_t{21}, std::string{"longer intervening value"}});
++    const Rows hybrid_seed{{std::int64_t{1}, std::int64_t{100}, std::string{"active"}}};
++    const Rows point_seed{{std::int64_t{1}, std::int64_t{30}}};
++    const Rows point_rows{{std::int64_t{1}, std::int64_t{31}}};
++    {
++        const auto database = take(Database::open(path, options));
++        take(database.execute("CREATE TABLE a_column_base (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL, "
++                              "label TEXT NOT NULL) STORAGE COLUMN"));
++        take(database.execute("INSERT INTO a_column_base VALUES (1, 20, 'seed')"));
++        success(database.consolidate());
++        take(database.execute("CREATE TABLE b_active (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL, "
++                              "label TEXT NOT NULL) STORAGE HYBRID"));
++        take(database.execute("INSERT INTO b_active VALUES (1, 100, 'active')"));
++        take(database.execute(
++            "CREATE TABLE z_points (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
++        take(database.execute("INSERT INTO z_points VALUES (1, 30)"));
++    }
++    const auto captured = read_placement(path);
++    require(captured.column == TablePlacement{1, 0} && captured.hybrid == TablePlacement{0, 1},
++            "capture has a skipped COLUMN table and a selected HYBRID table");
++    {
++        const auto database = take(Database::open(path, options));
++        auto reader = take(database.begin_transaction());
++        success(consolidate_after_insert(
++            database, "INSERT INTO a_column_base VALUES (2, 21, 'longer intervening value')"));
++        require(query_rows(database, "a_column_base") == column_rows &&
++                    query_rows(database, "b_active") == hybrid_seed,
++                "publication retains the disjoint insert and the transformed row");
++        require(query_rows(reader, "a_column_base") == column_seed &&
++                    query_rows(reader, "b_active") == hybrid_seed &&
++                    query_rows(reader, "z_points", "id, amount") == point_seed,
++                "pinned reader retains the captured generation");
++        require(take(database.execute("UPDATE z_points SET amount = 31 WHERE id = 1")).affected_rows == 1,
++                "fixed-width edit uses the merged catalog");
++        require(query_rows(reader, "z_points", "id, amount") == point_seed &&
++                    query_rows(database, "z_points", "id, amount") == point_rows,
++                "fixed-width edit publishes only to the current generation");
++    }
++    const auto merged = read_placement(path);
++    require(merged.generation == captured.generation + 3 && merged.column == TablePlacement{1, 1} &&
++                merged.hybrid == TablePlacement{1, 0} && merged.point_row_begin > captured.point_row_begin,
++            "three commits retain the column delta and move the later fixed-width row");
++    {
++        const auto database = take(Database::open(path, options));
++        require(query_rows(database, "a_column_base") == column_rows &&
++                    query_rows(database, "b_active") == hybrid_seed &&
++                    query_rows(database, "z_points", "id, amount") == point_rows,
++                "reopen recovers the insert, consolidated row and fixed-width edit");
++        success(database.consolidate());
++    }
++    const auto consolidated = read_placement(path);
++    require(consolidated.generation == merged.generation + 1 && consolidated.column == TablePlacement{2, 0} &&
++                consolidated.hybrid == merged.hybrid,
++            "second consolidation selects the retained delta");
++
++    auto hybrid_rows = hybrid_seed;
++    hybrid_rows.push_back({std::int64_t{2}, std::int64_t{110}, std::string{"extra"}});
++    hybrid_rows.push_back({std::int64_t{3}, std::int64_t{120}, std::string{"winner"}});
++    {
++        const auto database = take(Database::open(path, options));
++        take(database.execute("INSERT INTO b_active VALUES (2, 110, 'extra')"));
++        const auto result =
++            consolidate_after_insert(database, "INSERT INTO b_active VALUES (3, 120, 'winner')");
++        require(!result && result.error().code == ErrorCode::conflict,
++                "intervening insert on the selected table rejects the outer consolidation");
++        require(query_rows(database, "b_active") == hybrid_rows,
++                "rejection retains both acknowledged inserts");
++    }
++    const auto conflicted = read_placement(path);
++    require(conflicted.generation == consolidated.generation + 2 &&
++                conflicted.column == consolidated.column && conflicted.hybrid == TablePlacement{1, 2},
++            "only the two inserts advance the durable generation after the second consolidation");
++    const auto database = take(Database::open(path, options));
++    require(query_rows(database, "a_column_base") == column_rows &&
++                query_rows(database, "b_active") == hybrid_rows &&
++                query_rows(database, "z_points", "id, amount") == point_rows,
++            "reopen after conflict retains both acknowledgements and unrelated tables");
++    std::cout << current_case << " passed\n";
++}
++
+ } // namespace
+
+-/// Runs writer fault cuts against acknowledged, merged and reopened states.
+-int main() {
++/// Runs writer fault cuts or the explicit consolidation publication schedules.
++int main(int argc, char** argv) {
+     try {
+         const Directory scratch(
+             std::filesystem::temp_directory_path() /
+             ("glifistore-concurrent-writer-faults-" +
+              std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())));
++        if (argc == 2 && std::string_view(argv[1]) == "--consolidation-interleaving") {
++            run_consolidation_interleaving(scratch, false);
++            run_consolidation_interleaving(scratch, true);
++            return 0;
++        }
++        require(argc == 1, "expected no arguments or --consolidation-interleaving");
+         const auto stale = run_scenario(scratch, "stale-disjoint", true);
+         const auto unchanged = run_scenario(scratch, "unchanged-generation", false);
++        delete_miss_commit(scratch);
+         std::cout << "concurrent writer returned-error recovery cases=" << stale + unchanged << '\n';
+         return 0;
+     } catch (const std::exception& failure) {
+diff --git a/tests/concurrent_writer_tests.cpp b/tests/concurrent_writer_tests.cpp
+index 176cab5..0860ec6 100644
+--- a/tests/concurrent_writer_tests.cpp
++++ b/tests/concurrent_writer_tests.cpp
+@@ -806,6 +806,75 @@ void consolidation_dependencies() {
+     success(creator.commit());
+ }
+
++/// Keeps pending writers on skipped tables eligible across a real consolidation.
++void consolidation_skips_unselected_tables(const Scratch& scratch) {
++    using namespace glifistore;
++    for (const bool catalog_wide : {false, true}) {
++        for (const bool durable : {false, true}) {
++            const auto path =
++                durable ? scratch.directory / (catalog_wide ? "eligible-wide.gsdb" : "eligible-table.gsdb")
++                        : std::filesystem::path{":memory:"};
++            DatabaseOptions options{.max_workers = 4, .enable_catalog_wide_consolidation = catalog_wide};
++            options.parallel_thresholds.catalog_consolidation_min_cells = 1;
++            options.parallel_thresholds.consolidation_min_rows = 1;
++            const auto check_values = [](const Database& database) {
++                require(scalar(database, "SELECT value FROM fixed_rows WHERE id = 1") == 11 &&
++                            scalar(database, "SELECT SUM(value) FROM column_base") == 41 &&
++                            scalar(database, "SELECT SUM(value) FROM active_delta") == 210,
++                        "consolidation and both disjoint writes preserve exact values");
++            };
++            {
++                auto database = take(Database::open(path, options));
++                take(database.execute(
++                    "CREATE TABLE fixed_rows (id BIGINT PRIMARY KEY, value BIGINT NOT NULL) STORAGE ROW"));
++                take(database.execute("CREATE TABLE column_base "
++                                      "(id BIGINT PRIMARY KEY, value BIGINT NOT NULL) STORAGE COLUMN"));
++                take(database.execute("INSERT INTO fixed_rows VALUES (1, 10)"));
++                take(database.execute("INSERT INTO column_base VALUES (1, 20)"));
++                success(database.consolidate());
++                take(database.execute("CREATE TABLE active_delta "
++                                      "(id BIGINT PRIMARY KEY, value BIGINT NOT NULL) STORAGE HYBRID"));
++                take(database.execute("INSERT INTO active_delta VALUES (1, 100), (2, 110)"));
++
++                auto reader = take(database.begin_transaction());
++                auto row_writer = take(database.begin_transaction());
++                auto column_writer = take(database.begin_transaction());
++                auto eligible_writer = take(database.begin_transaction());
++                take(row_writer.execute("UPDATE fixed_rows SET value = 11 WHERE id = 1"));
++                take(column_writer.execute("INSERT INTO column_base VALUES (2, 21)"));
++                take(eligible_writer.execute("UPDATE active_delta SET value = 999 WHERE id = 1"));
++
++                success(database.consolidate());
++                require(row_writer.commit().has_value(), "real consolidation preserves a skipped ROW writer");
++                require(column_writer.commit().has_value(),
++                        "real consolidation preserves a writer on an already consolidated COLUMN");
++                rejects(eligible_writer.commit(), ErrorCode::conflict,
++                        "a selected table retains the consolidation revision conflict");
++                require(scalar(reader, "SELECT value FROM fixed_rows WHERE id = 1") == 10 &&
++                            scalar(reader, "SELECT SUM(value) FROM column_base") == 20 &&
++                            scalar(reader, "SELECT SUM(value) FROM active_delta") == 210,
++                        "the pinned reader retains its pre-consolidation rows");
++                check_values(database);
++            }
++            if (durable) {
++                {
++                    auto file = take(storage::SnapshotFile::open(path));
++                    const auto snapshot = take(file->read());
++                    const auto catalog = take(detail::decode_catalog(snapshot.payload));
++                    const auto& row = catalog.tables.at("fixed_rows");
++                    const auto& column = catalog.tables.at("column_base");
++                    const auto& active = catalog.tables.at("active_delta");
++                    require(!row.base && row.delta.size() == 1 && column.base &&
++                                column.base->row_count == 1 && column.delta.size() == 1 && active.base &&
++                                active.base->row_count == 2 && active.delta.empty(),
++                            "durable consolidation moves only the selected delta into its column base");
++                }
++                check_values(take(Database::open(path, options)));
++            }
++        }
++    }
++}
++
+ /// Checks that no-op consolidation retains pinned rows, the pending write and the column base.
+ void no_op_consolidation(const Scratch& scratch) {
+     using namespace glifistore;
+@@ -946,6 +1015,7 @@ int main() {
+         merged_catalog_admission();
+         revisions_are_not_persisted();
+         consolidation_dependencies();
++        consolidation_skips_unselected_tables(scratch);
+         no_op_consolidation(scratch);
+         threaded_disjoint_writers(":memory:");
+         threaded_disjoint_writers(scratch.directory / "threaded.gsdb");
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index bf0bfac..f5b649a 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -2047,6 +2047,85 @@ void memory_primary_key_updates() {
+         "REAL equality admits both zeros and preserves exact comparison with BIGINT");
+ }
+
++/// Compares keyed deletion with ordinary predicates and checks retained transaction snapshots.
++void memory_primary_key_deletes() {
++    using namespace glifistore;
++    auto db = take(Database::open(":memory:"));
++    take(db.execute("CREATE TABLE keyed_delete (id BIGINT PRIMARY KEY, body TEXT) STORAGE ROW"));
++    take(db.execute("CREATE TABLE scalar_delete (id BIGINT PRIMARY KEY, body TEXT) STORAGE ROW"));
++    constexpr std::int64_t rows = 130;
++    std::string values;
++    std::vector<Value> parameters;
++    for (std::int64_t id = 1; id <= rows; ++id) {
++        values += id == 1 ? "(?, ?)" : ", (?, ?)";
++        parameters.emplace_back(id);
++        parameters.push_back(id % 5 == 0 ? Value{} : Value{std::string(45, 'a') + std::to_string(id)});
++    }
++    take(db.execute("INSERT INTO keyed_delete VALUES " + values, std::span<const Value>{parameters}));
++    take(db.execute("INSERT INTO scalar_delete VALUES " + values, std::span<const Value>{parameters}));
++
++    constexpr auto point_sql = "DELETE FROM keyed_delete WHERE ? = id";
++    constexpr auto read_keys = "SELECT id, body FROM keyed_delete";
++    auto pinned = take(db.begin_transaction());
++    auto writer = take(db.begin_transaction());
++    const auto original = take(pinned.query(read_keys));
++    for (const auto key : {64, 65, 1, 130, 999}) {
++        const auto keyed = take(writer.execute(point_sql, key));
++        const auto ordinary = take(writer.execute("DELETE FROM scalar_delete WHERE id IN (?)", key));
++        require(keyed.affected_rows == ordinary.affected_rows &&
++                    keyed.affected_rows == (key == 999 ? 0U : 1U),
++                "point and ordinary predicates remove the same keys across block boundaries");
++    }
++    const auto missing = writer.execute(point_sql);
++    const auto excess = writer.execute(point_sql, 66, 77);
++    const auto invalid = writer.execute(point_sql, 66, std::numeric_limits<double>::infinity());
++    const auto unknown = writer.execute("DELETE FROM keyed_delete WHERE absent = ?", 66);
++    const auto incompatible = writer.execute(point_sql, "66");
++    require(!missing && missing.error().message == "missing SQL parameter" && !excess &&
++                excess.error().message == "SQL parameter count mismatch" && !invalid &&
++                invalid.error().message == "non-finite DOUBLE values are unsupported" && !unknown &&
++                unknown.error().message == "unknown column: absent" && !incompatible &&
++                incompatible.error().message == "comparison requires compatible operand types" &&
++                take(writer.execute("DELETE FROM keyed_delete WHERE id = NULL")).affected_rows == 0,
++            "keyed deletion preserves parameter admission, binding and NULL precedence");
++    const auto survivors = take(writer.query(read_keys));
++    const auto ordinary = take(writer.query("SELECT id, body FROM scalar_delete"));
++    require(std::cmp_equal(survivors.rows.size(), rows - 4) &&
++                std::ranges::equal(survivors.rows, ordinary.rows, {}, &Row::values, &Row::values) &&
++                std::cmp_equal(take(db.query(read_keys)).rows.size(), rows),
++            "private deletions preserve encounter order and every surviving value");
++    success(writer.commit());
++    require(std::ranges::equal(take(pinned.query(read_keys)).rows, original.rows, {}, &Row::values,
++                               &Row::values) &&
++                std::ranges::equal(take(db.query(read_keys)).rows, survivors.rows, {}, &Row::values,
++                                   &Row::values),
++            "publication preserves the full old snapshot and installs the private survivor order");
++
++    auto miss = take(db.begin_transaction());
++    require(take(miss.execute(point_sql, 65)).affected_rows == 0, "a repeated point delete misses");
++    take(db.execute("UPDATE keyed_delete SET body = 'changed' WHERE id = 66"));
++    const auto conflict = miss.commit();
++    require(!conflict && conflict.error().code == ErrorCode::conflict,
++            "a point miss retains the table write observation");
++
++    take(db.execute("CREATE TABLE indirect_delete (id DECIMAL(8,2) PRIMARY KEY, label BIGINT)"));
++    take(db.execute("INSERT INTO indirect_delete VALUES (4, 40), (1, 10), (3, 30), (2, 20)"));
++    auto indirect = take(db.begin_transaction());
++    const auto one = take(Decimal::parse("1.000"));
++    const auto three = take(Decimal::parse("3.0"));
++    constexpr auto delete_indirect = "DELETE FROM indirect_delete WHERE id = ?";
++    require(take(indirect.execute(delete_indirect, one)).affected_rows == 1 &&
++                take(indirect.execute(delete_indirect, three)).affected_rows == 1,
++            "indirect deletion resolves exact decimal keys after logical ordinals shift");
++    const auto retained = take(indirect.query("SELECT label FROM indirect_delete"));
++    require(retained.rows.size() == 2 && retained.rows[0].values == std::vector<Value>{std::int64_t{40}} &&
++                retained.rows[1].values == std::vector<Value>{std::int64_t{20}},
++            "indirect deletion preserves physical encounter order");
++    indirect.rollback();
++    require(take(db.query("SELECT label FROM indirect_delete")).rows.size() == 4,
++            "rollback retains all indirect key entries and rows");
++}
++
+ /// Checks that dense key resolves the final row at both signed bounds and across zero.
+ void dense_memory_primary_keys() {
+     using namespace glifistore;
+@@ -3883,6 +3962,7 @@ int main() {
+         result_value_ownership();
+         borrowed_expression_operands();
+         memory_primary_key_updates();
++        memory_primary_key_deletes();
+         dense_memory_primary_keys();
+         memory_primary_key_reads();
+         memory_point_extent_rebase();
+diff --git a/tests/fault_tests.cpp b/tests/fault_tests.cpp
+index dcb10e5..45aa01a 100644
+--- a/tests/fault_tests.cpp
++++ b/tests/fault_tests.cpp
+@@ -86,7 +86,7 @@ struct Record {
+     bool operator==(const Record&) const = default;
+ };
+
+-enum class Action { record, io, no_space, stop, prefix_io, prefix_stop };
++enum class Action { record, io, no_space, stop, prefix_io, prefix_stop, diagnostic_allocation_failure };
+
+ struct Trace {
+     std::array<Record, 128> events{};
+@@ -126,6 +126,8 @@ struct Trace {
+         case Action::prefix_io:
+         case Action::prefix_stop:
+             return {fault::Effect::write_prefix, self.prefix};
++        case Action::diagnostic_allocation_failure:
++            return {fault::Effect::fail_diagnostic_allocation};
+         }
+         return {};
+     }
+@@ -889,6 +891,86 @@ void pager_allocation_publication_cuts(const Scratch& scratch) {
+     std::cout << "Foundation pager publication failures preserve live authority and rebuild free bits\n";
+ }
+
++/// Exhausts the error diagnostic after completed pager I/O and checks live rejection and reopen state.
++void pager_mutation_diagnostic_failure(const Scratch& scratch) {
++    using glifistore::storage::PageFile;
++    enum class Mutation { allocate, deallocate, write, sync };
++
++    struct Cut {
++        std::string_view name;
++        Mutation mutation;
++        std::size_t target;
++        fault::Operation operation;
++        std::uint64_t reopened_count;
++    };
++
++    // Cut after the first allocation-map sync, the record payload write, or the explicit sync.
++    constexpr std::array cuts{
++        Cut{"allocate", Mutation::allocate, 9, fault::Operation::sync, 2},
++        Cut{"deallocate", Mutation::deallocate, 3, fault::Operation::sync, 0},
++        Cut{"write", Mutation::write, 3, fault::Operation::write, 1},
++        Cut{"sync", Mutation::sync, 1, fault::Operation::sync, 1},
++    };
++    const auto is_indeterminate = [](const auto& result) {
++        return !result && result.error().code == ErrorCode::indeterminate;
++    };
++    constexpr std::uint32_t kPagerBytes = 4096;
++    std::array<std::byte, kPagerBytes> payload{};
++    payload.front() = std::byte{0x42};
++    for (const auto& cut : cuts) {
++        current_case = "Foundation pager diagnostic allocation failure after " + std::string(cut.name);
++        const auto path = scratch.path("pager-diagnostic-" + std::string(cut.name));
++        auto pager = take(PageFile::open(path, kPagerBytes, 8));
++        require(take(pager->allocate()) == 1, "start with one acknowledged allocation");
++        Trace trace;
++        trace.target = cut.target;
++        trace.action = Action::diagnostic_allocation_failure;
++        fault::Observer observer{&trace, Trace::observe};
++        const auto check_result = [&](const auto& result) {
++            require(is_indeterminate(result) && result.error().message.empty(),
++                    "the failed diagnostic returns indeterminate without allocating a message");
++        };
++        {
++            const fault::ObserverScope scope(observer);
++            const auto short_write = pager->write(1, std::span(payload).first(kPagerBytes - 1));
++            const auto invalid_page = pager->deallocate(0);
++            require(!short_write && short_write.error().code == ErrorCode::invalid_argument &&
++                        !invalid_page && invalid_page.error().code == ErrorCode::invalid_argument &&
++                        pager->page_count() == 1 && trace.count == 0,
++                    "reject invalid mutations before any native I/O");
++            switch (cut.mutation) {
++            case Mutation::allocate:
++                check_result(pager->allocate());
++                break;
++            case Mutation::deallocate:
++                check_result(pager->deallocate(1));
++                break;
++            case Mutation::write:
++                check_result(pager->write(1, payload));
++                break;
++            case Mutation::sync:
++                check_result(pager->sync());
++                break;
++            }
++            require(trace.fired && trace.count == cut.target + 1 &&
++                        trace.events[cut.target].operation == cut.operation &&
++                        trace.events[cut.target].boundary == fault::Boundary::after,
++                    "stop immediately after the selected completed native I/O");
++            require(pager->page_count() == 1 && is_indeterminate(pager->read(1)) &&
++                        is_indeterminate(pager->allocate()) && is_indeterminate(pager->deallocate(1)) &&
++                        is_indeterminate(pager->write(0, payload)) && is_indeterminate(pager->sync()) &&
++                        trace.count == cut.target + 1,
++                    "retain the acknowledged map and reject every later operation before native I/O");
++        }
++        pager.reset();
++        pager = take(PageFile::open(path, kPagerBytes, 8));
++        require(pager->page_count() == cut.reopened_count, "reopen selects the completed map publication");
++        if (cut.mutation == Mutation::write) {
++            require(std::ranges::equal(take(pager->read(1)), payload), "reopen reads the completed record");
++        }
++    }
++}
++
+ /// Finds the first main-file root write and requires slot one.
+ std::size_t first_root_write(const Trace& trace) {
+     const auto events = std::span(trace.events).first(trace.count);
+@@ -1984,6 +2066,7 @@ void run_fault_witnesses(const std::filesystem::path& executable, const Scratch&
+     exclusive_wal_open(scratch);
+     pager_namespace_retry(scratch);
+     pager_allocation_publication_cuts(scratch);
++    pager_mutation_diagnostic_failure(scratch);
+     degraded_root_cuts(scratch);
+     raw_write_budgets(scratch);
+     same_extent_page_images_faults(executable, scratch);
+diff --git a/src/core/consolidation_test_hook.hpp b/src/core/consolidation_test_hook.hpp
+new file mode 100644
+index 0000000..4c53877
+--- /dev/null
++++ b/src/core/consolidation_test_hook.hpp
+@@ -0,0 +1,50 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#pragma once
++
++#ifndef GLIFISTORE_VFS_FAULT_TESTING
++#error The private consolidation observer is available only in the fault engine
++#endif
++
++#include <cassert>
++#include <utility>
++
++namespace glifistore::detail::consolidation_testing {
++
++struct Observer {
++    void* context;
++    void (*callback)(void*) noexcept;
++};
++
++inline thread_local const Observer* before_commit_observer = nullptr;
++
++/// Borrows the observer and its context on the calling thread for the scope lifetime.
++class ObserverScope {
++  public:
++    /// Installs the observer and saves any outer scope for restoration.
++    explicit ObserverScope(Observer& observer) noexcept
++        : previous_(std::exchange(before_commit_observer, &observer)) {
++        assert(observer.callback);
++    }
++
++    /// Restores the outer scope after synchronous dispatch has returned.
++    ~ObserverScope() {
++        before_commit_observer = previous_;
++    }
++
++    ObserverScope(const ObserverScope&) = delete;
++    ObserverScope& operator=(const ObserverScope&) = delete;
++
++  private:
++    const Observer* previous_;
++};
++
++/// Consumes the observer before invoking it with workers joined and no commit lock held by the caller.
++inline void observe_before_commit() noexcept {
++    if (const auto* observer = std::exchange(before_commit_observer, nullptr)) {
++        observer->callback(observer->context);
++    }
++}
++
++} // namespace glifistore::detail::consolidation_testing
