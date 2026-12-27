@@ -1867,11 +1867,40 @@ struct PagedTableBindingCache::Entry {
             auto leading = read(0, 0);
             while (offset < count) {
                 const auto first = leading;
+                if (first == query[0]) {
+                    // A matching lead can straddle the probe. Fold its two strict sides independently
+                    // while retaining encounter order for any omitted key.
+                    auto below = std::numeric_limits<std::int64_t>::min();
+                    auto above = std::numeric_limits<std::int64_t>::max();
+                    auto minimum = above;
+                    auto maximum = below;
+                    while (offset < count && leading == first) {
+                        const auto second = read(offset, 1);
+                        if (second == query[1]) {
+                            return offset;
+                        }
+                        if (second < query[1]) {
+                            minimum = std::min(minimum, second);
+                            below = std::max(below, second);
+                        } else {
+                            maximum = std::max(maximum, second);
+                            above = std::min(above, second);
+                        }
+                        ++offset;
+                        if (offset < count) {
+                            leading = read(offset, 0);
+                        }
+                    }
+                    if (minimum < query[1]) {
+                        observe(first, minimum, below, query);
+                    }
+                    if (maximum > query[1]) {
+                        observe(first, above, maximum, query);
+                    }
+                    continue;
+                }
                 auto least = read(offset, 1);
                 auto greatest = least;
-                if (first == query[0] && least == query[1]) {
-                    break;
-                }
                 ++offset;
                 // Retain the checked next lead when it terminates this group. Its trailing key is still due.
                 const auto difference = [&](std::size_t lane) {
@@ -1879,7 +1908,7 @@ struct PagedTableBindingCache::Entry {
                 };
                 while (offset < count) {
                     leading = read(offset, 0);
-                    if (leading != first || first == query[0]) {
+                    if (leading != first) {
                         break;
                     }
                     if (count - offset >= 4 &&
@@ -3349,7 +3378,18 @@ struct PagedTableCursor::Impl {
                 return record.image ? inspect(record.entry, record.page, *record.image) : decode(record);
             });
         }
+        // Only a fully checked projection can borrow this fixed-width allowance. Flush the exact
+        // logical prefix before any scalar admission, including a replay that may fail in its first slot.
+        std::size_t pending = 0;
+        std::size_t allowance = 0;
+        const auto settle = [&] {
+            rows += pending;
+            cells += pending * width;
+            resident_bytes += pending * bytes;
+            pending = 0;
+        };
         const auto visit = [&](const paged::RowDirectoryEntry& entry) -> Result<void> {
+            settle();
             // The checked directory skips tombstones and rejects segment references without a manifest.
             const auto& location = std::get<paged::RowRecordLocation>(entry.location);
             try {
@@ -3371,22 +3411,21 @@ struct PagedTableCursor::Impl {
                     return std::unexpected(std::move(page.error()));
                 }
                 // The checked packed suffix cannot carry a slot into the next page or wrap a RowId.
-                // Only complete admission permits deferring the counters until the first match.
-                // A declined private projection leaves all cursor state at the original slot.
-                if (width != 0 && run.count <= kMaxRows - rows && run.count <= (kMaxCells - cells) / width &&
-                    run.count <= (kMaxCatalogBytes - resident_bytes) / bytes) {
+                if (pending == 0 && width != 0) {
+                    allowance = std::min({kMaxRows - rows, (kMaxCells - cells) / width,
+                                          (kMaxCatalogBytes - resident_bytes) / bytes});
+                }
+                if (run.count <= allowance - pending) {
                     if (const auto admitted =
                             paged::CheckedBigintRun::bind(**page, run, width, ordinals, projected, budget)) {
                         const auto prefix = admitted->visit(native);
                         assert(prefix <= run.count);
                         const bool found = prefix < run.count;
-                        const auto consumed = prefix + static_cast<std::size_t>(found);
-                        rows += consumed;
-                        cells += consumed * width;
-                        resident_bytes += consumed * bytes;
+                        pending += prefix + static_cast<std::size_t>(found);
                         return require_absence(found);
                     }
                 }
+                settle();
                 for (std::size_t lane = 0; lane < run.count; ++lane) {
                     const auto slot = static_cast<std::uint16_t>(run.first.slot + lane);
                     const auto id = run.row_id + lane;
@@ -3405,7 +3444,9 @@ struct PagedTableCursor::Impl {
                 return limit("cannot allocate paged table point lookup");
             }
         };
-        if (auto visited = directory->visit_all(std::cref(visit), std::cref(visit_run)); !visited) {
+        auto visited = directory->visit_all(std::cref(visit), std::cref(visit_run));
+        settle();
+        if (!visited) {
             return visited;
         }
         return complete_locators();

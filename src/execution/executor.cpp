@@ -16030,6 +16030,23 @@ collect_primary_mutation_range(const PagedDmlTable& source, std::size_t key_colu
 
 } // namespace
 
+std::optional<std::size_t> paged_inline_text_payload(const PagedDmlTable& source) noexcept {
+    const auto& schema = source.schema;
+    if (source.storage != StorageMode::row || source.base_rows != 0 || source.physical_segment ||
+        schema.columns.size() != 2 || !schema.primary_key_columns.empty()) {
+        return std::nullopt;
+    }
+    const auto primary = schema.columns[0].primary_key ? std::size_t{0} : std::size_t{1};
+    const auto payload = 1 - primary;
+    const auto& key = schema.columns[primary];
+    const auto& text = schema.columns[payload];
+    if (!key.primary_key || !ColumnSegment::stores_dense_bigints(key) || text.primary_key || text.nullable ||
+        text.type != SqlType::text) {
+        return std::nullopt;
+    }
+    return payload;
+}
+
 Result<std::optional<PagedPointUpdate>> prepare_paged_point_update(const PagedDmlTable& source,
                                                                    const sql::Update& statement,
                                                                    std::span<const Value> parameters,
@@ -16037,11 +16054,16 @@ Result<std::optional<PagedPointUpdate>> prepare_paged_point_update(const PagedDm
                                                                    bool exact_encounter_rank) try {
     const auto& schema = source.schema;
     const auto primary = std::ranges::find(schema.columns, true, &Column::primary_key);
+    const auto text_payload = paged_inline_text_payload(source);
+    if (text_payload && (!exact_encounter_rank || statement.assignments.size() != 1 ||
+                         statement.assignments.front().column != schema.columns[*text_payload].name)) {
+        return std::nullopt;
+    }
     if (!probe || !schema.primary_key_columns.empty() || primary == schema.columns.end() ||
         schema.columns.size() > kMaxPagedPrimaryPointColumns || source.rows > kMaxRows ||
         source.rows > source.row_id_high_water || (!exact_encounter_rank && source.physical_segment) ||
         (source.base_rows != 0 && (!source.physical_segment || source.base_rows != source.rows)) ||
-        !std::ranges::all_of(schema.columns, ColumnSegment::stores_dense_bigints)) {
+        (!text_payload && !std::ranges::all_of(schema.columns, ColumnSegment::stores_dense_bigints))) {
         return std::nullopt;
     }
 
@@ -16079,6 +16101,11 @@ Result<std::optional<PagedPointUpdate>> prepare_paged_point_update(const PagedDm
     std::size_t prefix = 0;
     if (source.rows != 0 && !std::holds_alternative<std::monostate>(*key)) {
         auto found = checked_result(probe(*key));
+        // A declined TEXT probe (including an out-of-line predecessor) must reach the
+        // ordinary scan before any trailing parameter diagnostic can be settled.
+        if (text_payload && !found) {
+            return std::nullopt;
+        }
         if (found) {
             if (exact_encounter_rank && !found->ordinal) {
                 return std::nullopt;

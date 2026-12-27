@@ -18,6 +18,7 @@
 #include "vfs/native_file.hpp"
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
+#include "platform/benchmark_child_process.hpp"
 #include "vfs/fault_hook.hpp"
 
 #endif
@@ -3804,6 +3805,123 @@ struct Injection {
     }
 };
 
+enum class PrefixStop { frame, no_space, before_sync, after_sync, home, acknowledged };
+
+constexpr std::array prefix_stops{std::pair{"frame", PrefixStop::frame},
+                                  std::pair{"full", PrefixStop::no_space},
+                                  std::pair{"before-sync", PrefixStop::before_sync},
+                                  std::pair{"after-sync", PrefixStop::after_sync},
+                                  std::pair{"home", PrefixStop::home},
+                                  std::pair{"acknowledged", PrefixStop::acknowledged}};
+constexpr std::size_t kTornFrameBytes = kFramePrefixBytes + 53;
+constexpr std::size_t kTornHomeBytes = 71;
+
+/// Stop inside native transport, before the doomed statement can unwind or the owner can close.
+struct PrefixStopObserver {
+    const std::filesystem::path& main;
+    const std::filesystem::path& wal;
+    PrefixStop point;
+    std::uint64_t frame;
+    std::uint64_t home;
+    bool refused = false;
+
+    static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+        auto& cut = *static_cast<PrefixStopObserver*>(context);
+        const bool at_log = event.path == cut.wal;
+        const bool at_frame = cut.point == PrefixStop::frame && at_log && event.offset == cut.frame;
+        const bool at_home =
+            cut.point == PrefixStop::home && event.path == cut.main && event.offset == cut.home;
+        if (event.operation == fault::Operation::write) {
+            if (cut.point == PrefixStop::no_space && at_log && event.offset == cut.frame + kFrameBytes &&
+                event.boundary == fault::Boundary::before) {
+                cut.refused = true;
+                return {fault::Effect::fail_no_space};
+            }
+            if ((at_frame || at_home) && event.boundary == fault::Boundary::before) {
+                return {fault::Effect::write_prefix, at_frame ? kTornFrameBytes : kTornHomeBytes};
+            }
+        }
+        const bool torn = event.operation == fault::Operation::write &&
+                          event.boundary == fault::Boundary::partial &&
+                          ((at_frame && event.completed == kTornFrameBytes) ||
+                           (at_home && event.completed == kTornHomeBytes));
+        const bool barrier =
+            at_log && event.operation == fault::Operation::sync &&
+            ((cut.point == PrefixStop::before_sync && event.boundary == fault::Boundary::before) ||
+             (cut.point == PrefixStop::after_sync && event.boundary == fault::Boundary::after));
+        if (torn || barrier) {
+            // The owned parent reaps this stopped process. Any return must fail the child witness.
+            static_cast<void>(glifistore::platform::benchmark_process_loss_stop());
+            return {fault::Effect::fail_io};
+        }
+        return {};
+    }
+};
+
+/// Operate exclusively on the exact empty-redo fixture supplied by the owning parent.
+void stop_deferred_successor(const std::filesystem::path& path, std::string_view name) {
+    const auto selected = std::ranges::find(prefix_stops, name,
+                                            [](const auto& entry) { return std::string_view{entry.first}; });
+    require(selected != prefix_stops.end(), "unknown automatic prefix stop");
+    const DeferredHomeFixture fixture;
+    const auto log = wal_path(path);
+    expect_pair(path, fixture.first.base_main(), {});
+    auto file = take(paged::File::open(path, {.enable_small_deferred_commit = true}));
+    success(file->commit(fixture.first.descriptor(), fixture.first.images));
+    const auto prefix = fixture.first_archive(true);
+    const auto provisional = fixture.first.provisional_main();
+    expect_pair(path, provisional, prefix);
+    PrefixStopObserver cut{path, log, selected->second, prefix.size() + kWalHeaderBytes, provisional.size()};
+    fault::Observer observer{&cut, PrefixStopObserver::observe};
+    const fault::ObserverScope scope(observer);
+    const auto outcome = file->commit(fixture.descriptor(), fixture.images);
+    if (cut.point == PrefixStop::acknowledged) {
+        require(outcome && take(file->anchor()) == fixture.descriptor(),
+                "the successor acknowledgement precedes the final stop");
+    } else {
+        require(cut.refused && !outcome && outcome.error().code == ErrorCode::indeterminate &&
+                    !file->anchor(),
+                "the injected no-space error reaches the armed owner");
+    }
+    success(glifistore::platform::benchmark_process_loss_stop());
+}
+
+/// Kill a real stopped child, inspect the raw storage pair and require exact idempotent native replay.
+void deferred_process_loss(const Scratch& scratch, const std::filesystem::path& executable) {
+    const DeferredHomeFixture fixture;
+    const auto path = scratch.path("deferred-process-loss");
+    const auto prior = fixture.first.provisional_main();
+    const auto full = fixture.archive(true);
+    const auto frame = fixture.first_archive(true).size() + kWalHeaderBytes;
+    for (const auto& [name, point] : prefix_stops) {
+        write_file(path, fixture.first.base_main());
+        write_file(wal_path(path), {});
+        std::array<std::string, 4> arguments{executable.string(), "--interrupt-deferred", path.string(),
+                                             name};
+        success(glifistore::platform::benchmark_interrupt_child_process(arguments));
+        const bool complete = point != PrefixStop::frame && point != PrefixStop::no_space;
+        const auto size =
+            complete ? full.size() : frame + (point == PrefixStop::frame ? kTornFrameBytes : kFrameBytes);
+        expect_file_exact(wal_path(path), std::span{full}.first(size));
+        auto visible = prior;
+        if (point == PrefixStop::home || point == PrefixStop::acknowledged) {
+            const auto payload = std::as_bytes(std::span{fixture.images});
+            visible.append_range(payload.first(point == PrefixStop::home ? kTornHomeBytes : payload.size()));
+        }
+        expect_file_exact(path, visible);
+        const auto installed = complete ? fixture.installed() : fixture.first.target_main(true);
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const auto reopened = take(paged::File::open(path));
+            require(take(reopened->anchor()) ==
+                        (complete ? fixture.descriptor() : fixture.first.descriptor()),
+                    name);
+            expect_pair(path, installed, {});
+        }
+    }
+    std::cout << "V3 native process loss: " << prefix_stops.size()
+              << " stopped children killed and reaped, exact deferred bytes and two opens each\n";
+}
+
 /// Source checkpoint debt must settle before a retry can transfer even one private backup byte.
 void interrupted_backup_settlement(const Scratch& scratch) {
     using enum fault::Boundary;
@@ -6274,45 +6392,65 @@ void interrupted_compact_wal(const Scratch& scratch) {
         {"compact-home-cut", false, write, before, main_begin, 1, kPageBytes + 29, true},
         {"compact-anchor-cut", false, write, before, 0, 1, 51, true},
     }};
-    for (const auto& cut : cuts) {
-        const auto path = scratch.path(cut.name);
-        const auto log = wal_path(path);
-        write_file(path, base);
-        write_file(log, {});
-        auto file = take(paged::File::open(path));
-        Injection injection{cut, cut.wal ? log : path};
-        injection.after_wal_arm = cut.wal;
-        fault::Observer observer{&injection, Injection::observe};
-        {
-            const fault::ObserverScope scope(observer);
-            const auto outcome = file->commit(target, fixture.added);
-            require(injection.fired && injection.wrote_prefix == (cut.prefix_bytes != 0) && !outcome &&
-                        outcome.error().code == ErrorCode::indeterminate,
-                    cut.name);
-        }
-        file.reset();
-        if (!cut.recovers_target) {
-            const auto prefix = std::span{archive}.first(cut.offset + cut.prefix_bytes);
-            require(read_file(path) == base && std::ranges::equal(read_file(log), prefix),
-                    "interrupted compact writer preserves the exact stored WAL prefix");
-        } else {
-            auto expected = base;
-            const auto successor = fixture.target_main(false);
-            if (!cut.wal && cut.offset == main_begin) {
-                expected.append_range(std::span{successor}.subspan(main_begin, cut.prefix_bytes));
-            } else if (!cut.wal) {
-                expected = successor;
-                std::ranges::copy(std::span{base}.subspan(cut.prefix_bytes, kPageBytes - cut.prefix_bytes),
-                                  expected.begin() + static_cast<std::ptrdiff_t>(cut.prefix_bytes));
+    for (const bool consuming : {false, true}) {
+        for (const auto& cut : cuts) {
+            const auto path = scratch.path(cut.name);
+            const auto log = wal_path(path);
+            write_file(path, base);
+            write_file(log, {});
+            auto file = take(paged::File::open(path));
+            // The borrowed route submits one home vector. Consuming replay reconstructs one page at
+            // a time. Cut the same logical byte of the second page for both native transfer shapes.
+            auto transfer = cut;
+            if (consuming && !cut.wal && cut.offset == main_begin) {
+                transfer.offset += kPageBytes;
+                transfer.prefix_bytes -= kPageBytes;
             }
-            expect_pair(path, expected, archive);
+            Injection injection{transfer, cut.wal ? log : path};
+            injection.after_wal_arm = cut.wal;
+            fault::Observer observer{&injection, Injection::observe};
+            {
+                const fault::ObserverScope scope(observer);
+                const auto outcome = [&] {
+                    if (!consuming) {
+                        return file->commit(target, fixture.added);
+                    }
+                    auto source = take(paged::StagedPageImages::create(fixture.added.size()));
+                    source.try_buffer_appends();
+                    success(source.append(fixture.added));
+                    return file->commit(target, std::move(source));
+                }();
+                require(injection.fired && injection.wrote_prefix == (cut.prefix_bytes != 0) && !outcome &&
+                            outcome.error().code == ErrorCode::indeterminate,
+                        cut.name);
+            }
+            file.reset();
+            if (!cut.recovers_target) {
+                const auto prefix = std::span{archive}.first(cut.offset + cut.prefix_bytes);
+                require(read_file(path) == base && std::ranges::equal(read_file(log), prefix),
+                        "interrupted compact writer preserves the exact stored WAL prefix");
+            } else {
+                auto expected = base;
+                const auto successor = fixture.target_main(false);
+                if (!cut.wal && cut.offset == main_begin) {
+                    expected.append_range(std::span{successor}.subspan(main_begin, cut.prefix_bytes));
+                } else if (!cut.wal) {
+                    expected = successor;
+                    std::ranges::copy(
+                        std::span{base}.subspan(cut.prefix_bytes, kPageBytes - cut.prefix_bytes),
+                        expected.begin() + static_cast<std::ptrdiff_t>(cut.prefix_bytes));
+                }
+                expect_pair(path, expected, archive);
+            }
+            const auto selected = cut.recovers_target ? fixture.target : fixture.base;
+            const auto installed = cut.recovers_target ? fixture.target_main(true) : base;
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                const auto reopened = take(paged::File::open(path));
+                require(take(reopened->anchor()) == wire_anchor(fixture.identity, selected),
+                        "compact replay and clean reopen select the exact generation");
+                expect_pair(path, installed, {});
+            }
         }
-        file = take(paged::File::open(path));
-        const auto selected = cut.recovers_target ? fixture.target : fixture.base;
-        require(take(file->anchor()) == wire_anchor(fixture.identity, selected),
-                "compact cut reconciles the exact expected generation");
-        file.reset();
-        expect_pair(path, cut.recovers_target ? fixture.target_main(true) : base, {});
     }
 
     for (const bool staged : {false, true}) {
@@ -6623,8 +6761,15 @@ void durable_read_gate_admission(const Scratch& scratch) {
 } // namespace
 
 /// Runs paged file commit, recovery and replay fault witnesses.
-int main() {
+int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
     try {
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+        if (argc == 4 && std::string_view(argv[1]) == "--interrupt-deferred") {
+            stop_deferred_successor(argv[2], argv[3]);
+            return 1;
+        }
+        require(argc == 1, "unexpected storage fault witness arguments");
+#endif
         ordered_wal_crc_matches_full_bytes();
         const Scratch scratch;
         const RecoveryFixture fixture;
@@ -6676,6 +6821,7 @@ int main() {
         interrupted_retained_redo(scratch);
         interrupted_deferred_home(scratch, false);
         interrupted_deferred_home(scratch, true);
+        deferred_process_loss(scratch, std::filesystem::absolute(argv[0]));
         interrupted_backup_settlement(scratch);
         automatic_small_checkpoint_dispatch(scratch);
         interrupted_installed_retirement(scratch, fixture);

@@ -1433,6 +1433,82 @@ void paged_update_keeps_untouched_locations(const std::filesystem::path& path) {
             "a checked miss publishes its table revision and retains the original directory");
 }
 
+/// A reopened BIGINT point writer must own the complete bound TEXT across abort, resize and replay.
+void cold_bigint_text_update(const std::filesystem::path& path) {
+    static constexpr std::string_view edit = "UPDATE edits SET v = ? WHERE id = ?";
+    static constexpr std::string_view point = "SELECT v FROM edits WHERE id = ?";
+    constexpr std::int64_t key = 170;
+    const std::string original(16, 'a');
+    const std::string replacement(16, 'b');
+    const std::array<Value, 1> parameters{key};
+    {
+        const auto db = take(Database::open(path));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, v TEXT NOT NULL) STORAGE ROW"));
+        std::string insert = "INSERT INTO edits VALUES ";
+        std::vector<Value> values;
+        constexpr std::int64_t count = 240;
+        values.reserve(2 * count);
+        for (std::int64_t id = 1; id <= count; ++id) {
+            insert += id == 1 ? "(?,?)" : ",(?,?)";
+            values.emplace_back(id);
+            values.emplace_back(original);
+        }
+        require(take(seed.execute(insert, std::span<const Value>{values})).affected_rows == count,
+                "install the inline TEXT fixture");
+        success(seed.commit());
+        success(db.checkpoint());
+    }
+    const auto verify = [&](auto& owner, const std::string& expected) {
+        const auto result = take(owner.query(point, parameters));
+        require(result.rows.size() == 1 && result.rows.front().values == std::vector<Value>{Value{expected}},
+                "the bound BIGINT locator returns the exact owned TEXT bytes");
+    };
+    for (const bool discard : {true, false}) {
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        auto writer = take(db.begin_transaction());
+        std::array<Value, 2> bound{Value{replacement}, Value{key}};
+        require(take(writer.execute(edit, bound)).affected_rows == 1,
+                "the first operation on a reopened owner stages one same-width TEXT edit");
+        bound.front() = std::string(32, 'x');
+        bound.back() = key + 1;
+        verify(writer, replacement);
+        verify(pinned, original);
+        verify(db, original);
+        if (discard) {
+            writer.rollback();
+        } else {
+            success(writer.commit());
+        }
+        verify(db, discard ? original : replacement);
+        verify(pinned, original);
+    }
+    std::string longer = "an embedded";
+    longer.push_back('\0');
+    longer += "zero survives a wider replacement";
+    {
+        const auto db = take(Database::open(path));
+        verify(db, replacement);
+        auto writer = take(db.begin_transaction());
+        require(take(writer.execute(edit, longer, key)).affected_rows == 1,
+                "a variable-width replacement still resolves the same key");
+        verify(writer, longer);
+        verify(db, replacement);
+        success(writer.commit());
+    }
+    const auto reopened = take(Database::open(path));
+    verify(reopened, longer);
+    const auto adjacent =
+        take(reopened.query("SELECT id, v FROM edits WHERE id BETWEEN 169 AND 171 ORDER BY id"));
+    require(adjacent.rows.size() == 3 &&
+                adjacent.rows[0].values == std::vector<Value>{Value{key - 1}, Value{original}} &&
+                adjacent.rows[1].values == std::vector<Value>{Value{key}, Value{longer}} &&
+                adjacent.rows[2].values == std::vector<Value>{Value{key + 1}, Value{original}},
+            "recovery preserves both neighbours and the one resized payload");
+    success(reopened.check_integrity());
+}
+
 /// Edit and erase one inline TEXT row while sharing the untouched durable pages.
 void paged_text_point_mutations(const std::filesystem::path& path) {
     std::string key = "code-170";
@@ -3491,6 +3567,7 @@ int main(int argc, char** argv) try {
     paged_delete_composite_keys(scratch.path() / "paged-delete-composite.gsdb");
     paged_delete_demotes_keyless_segments(scratch.path() / "paged-delete-segment.gsdb");
     paged_update_keeps_untouched_locations(scratch.path() / "paged-update.gsdb");
+    cold_bigint_text_update(scratch.path() / "cold-bigint-text.gsdb");
     paged_text_point_mutations(scratch.path() / "paged-text-point.gsdb");
     paged_update_demotes_column_segments(scratch.path() / "paged-column-update.gsdb");
     paged_delete_keeps_survivor_locations(scratch.path() / "paged-delete.gsdb");

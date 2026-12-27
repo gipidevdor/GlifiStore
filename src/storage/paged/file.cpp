@@ -3247,8 +3247,14 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
                 encode_tail_commit_seal(header, *log_header, intent_footer, intent_digest.ordered_crc);
         }
     } else {
-        // Only the resident immutable owner may lend omitted zero suffixes as compact redo.
-        prepare_compact_wal(header, *locations, live_images);
+        // A consuming transfer also owns a frozen sequence until the last WAL byte is sent.
+        // Borrow it only for framing. Installation after release must still read checked redo.
+        if (consuming && image_count <= kCompactWalMaxFrames) {
+            prepare_compact_wal(header, *locations,
+                                consuming->resident_window(0, static_cast<std::size_t>(image_count)));
+        } else {
+            prepare_compact_wal(header, *locations, live_images);
+        }
     }
     const auto stored = wal_stored_extent(header);
     if (!stored) {

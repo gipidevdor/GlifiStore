@@ -9,6 +9,7 @@
 #include "glifistore/core/codec.hpp"
 #include "storage/paged/epochs.hpp"
 #include "storage/paged/primary_index.hpp"
+#include "storage/paged/row_values.hpp"
 
 #include <algorithm>
 #include <array>
@@ -829,11 +830,12 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
         (1 + kMaxPagedPrimaryPointColumns) * paged::kMaxSchemaNameBytes + paged::kPageBytes;
     static_assert(bound_schema_bytes <= kSqlMutationPointReadLimits.schema_bytes);
     const auto primary = std::ranges::find(schema.columns, true, &Column::primary_key);
+    const auto text_payload = paged_inline_text_payload(source);
     if (!file.owns_epoch_owner(epoch) || base.extent.anchor != epoch->anchor() ||
         (previous && !previous->edits) || width == 0 || width > kMaxPagedPrimaryPointColumns ||
         primary == schema.columns.end() || !schema.primary_key_columns.empty() ||
-        !std::ranges::all_of(schema.columns, ColumnSegment::stores_dense_bigints) || source.rows > kMaxRows ||
-        source.rows > source.row_id_high_water) {
+        (!text_payload && !std::ranges::all_of(schema.columns, ColumnSegment::stores_dense_bigints)) ||
+        source.rows > kMaxRows || source.rows > source.row_id_high_water) {
         return std::nullopt;
     }
     const auto* insert = std::get_if<sql::Insert>(&statement);
@@ -845,6 +847,10 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
                         base.extent.tables[original].ranked_directory == descriptor.row_directory;
     const bool exact_rank = base_count == descriptor.row_id_high_water || ranked;
     const auto prior_keys = prior ? prior->keys.size() : 0;
+    if (text_payload &&
+        (!update || !exact_rank || !descriptor.segment_manifest.is_null() || (prior && prior_keys != 1))) {
+        return std::nullopt;
+    }
     const auto additional = insert ? insert->rows.size() : std::size_t{1};
     if (additional > kMaxSparseKeys - prior_keys ||
         (insert && additional > std::numeric_limits<std::uint64_t>::max() - source.row_id_high_water) ||
@@ -855,14 +861,16 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
     }
     const auto column = static_cast<std::size_t>(primary - schema.columns.begin());
     const auto footprint = previous ? previous->footprint : base.footprint(original);
-    const auto row_bytes = source.rows * width * kCatalogBigintCellBytes;
     const auto header =
         measure_catalog_table_header(schema.table_name, schema.columns, schema.primary_key_columns);
     if (!header) {
         return std::unexpected(std::move(header.error()));
     }
-    if (footprint.cells != source.rows * width || footprint.bytes < *header ||
-        footprint.bytes - *header != row_bytes) {
+    if (footprint.cells != source.rows * width || footprint.bytes < *header) {
+        return bad_geometry();
+    }
+    const auto row_bytes = footprint.bytes - *header;
+    if (!text_payload && row_bytes != source.rows * width * kCatalogBigintCellBytes) {
         return bad_geometry();
     }
     const auto previous_edit = [&](std::int64_t key) -> const SparseKeyEdit* {
@@ -921,8 +929,14 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
     std::size_t missed_count = 0;
     bool missed_overflow = false;
     bool reached_predicate_key = false;
+    // Replacing a required TEXT changes only its byte payload in canonical accounting.
+    // The cell tag, length field and unchanged primary coordinate have constant extent.
+    std::optional<std::size_t> old_text_bytes;
     const PagedDmlPrimaryProbe probe = [&](const Value& key) -> Result<std::optional<PagedDmlProbeRow>> {
         const auto coordinate = std::get<std::int64_t>(key);
+        if (text_payload && prior && !previous_edit(coordinate)) {
+            return std::nullopt;
+        }
         auto found = lookup(coordinate);
         if (!found) {
             return std::unexpected(std::move(found.error()));
@@ -939,6 +953,15 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
                 }
             }
             return std::nullopt;
+        }
+        if (text_payload) {
+            const auto& cells = (**found).values.values;
+            const auto* old =
+                cells.size() == width ? std::get_if<std::string>(&cells[*text_payload]) : nullptr;
+            if (!old || old->size() > paged::kInlineTextBytes) {
+                return std::nullopt;
+            }
+            old_text_bytes = old->size();
         }
         const auto id = (**found).id;
         const auto physical_rank =
@@ -996,6 +1019,25 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
         if (!changed) {
             return std::unexpected(std::move(changed.error()));
         }
+        if (text_payload) {
+            if (!*changed || !(**changed).row || !old_text_bytes) {
+                // In particular, an index miss alone cannot prove absence in the directory.
+                return std::nullopt;
+            }
+            const auto& values = (**changed).row->values.values;
+            const auto* replacement = std::get_if<std::string>(&values[*text_payload]);
+            if (!replacement || replacement->size() > paged::kInlineTextBytes) {
+                return std::nullopt;
+            }
+            if (*old_text_bytes > row_bytes) {
+                return bad_geometry();
+            }
+            const auto successor = core::checked_add(row_bytes - *old_text_bytes, replacement->size());
+            if (!successor) {
+                return std::unexpected(std::move(successor.error()));
+            }
+            result.row_bytes = *successor;
+        }
         const auto stage_replacement = [&](PagedWriteRow&& row) {
             const auto key = std::get<std::int64_t>(row.values.values[column]);
             const auto original_row = original_id(key, row.id);
@@ -1008,7 +1050,7 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
             if ((**changed).row) {
                 stage_replacement(std::move(*(**changed).row));
             }
-            if (reached_predicate_key) {
+            if (reached_predicate_key && !text_payload) {
                 rebase_rows = (**changed).rebase_rows;
             }
         } else {
@@ -1969,6 +2011,7 @@ Result<PreparedPagedWrite> PagedWorkingCatalog::plan_commit(
     writes.reserve(changes->size());
     const auto replacement_batch = [](const PrivateTable& source) {
         return source.edits && source.sparse_witness && !source.edits->keys.empty() &&
+               std::ranges::all_of(source.schema.columns, ColumnSegment::stores_dense_bigints) &&
                source.edits->keys.size() <= kMaxSparseUpdateBatch &&
                source.row_id_high_water == source.edits->base_high_water &&
                source.size() == source.edits->base_count &&

@@ -352,7 +352,7 @@ The fold is associative under concatenation of same-side groups by signed
 minimum and maximum, with the original empty proof as identity. Replay a
 declined projection unchanged. Preserve complete prefix charge through the
 first contradiction and publish only after complete traversal. For R typed
-rows and G such groups, including singleton rows at matching leading keys,
+rows and G such groups, including groups at matching leading keys,
 tuple-neighbor work is O(G) and carrier validation and coordinate reduction
 remain O(R) for fixed width. Worst-case G = R on alternating keys. No extra
 page reads, allocation, retained data or unbounded state are introduced.
@@ -413,6 +413,56 @@ may still touch a future suffix on mixed groups. Work remains O(R), page
 reads and logical charges stay identical, and the extra state is O(1).
 Check an unindexed live key immediately after an unequal group, alternating
 leading values, extreme signed words and the no-retention route.
+
+### Fixed-width prefix admission across checked runs [I]
+
+In the private native directory-only BIGINT walk, W is the checked nonzero
+column count and B the checked complete logical cell charge times W.
+From counters (r,c,b) take A = min(row remainder, cell remainder divided by W,
+resident remainder divided by B), rounding down. Width zero declines. A private
+counter P starts at zero. Its logical cursor is (r+P,c+PW,b+PB). No index,
+row-page, owner, callback or directory count participates in deriving A.
+
+An admitted checked run may consume exactly its empty prefix plus the first
+contradictory row, if present, only when its entire count fits A−P. Increase
+P by that exact consumption. The invariant P ≤ A bounds all three settlements
+and their products. Reads, directory visits, slot validation, carrier checking
+and key comparisons still take place in the same encounter order and settle
+their own separate allowances. Their native page gates never inspect the
+deferred shape counters.
+
+Before entering any scalar row or replay, settle the pending charge, even
+when the run declined on extent, shape, contents or budget. A successful
+ordinary prefix restarts admission from its actual counters. Settle again
+at visitor completion before checking the complete relation or returning
+its first error. No private projection or incomplete witness may escape.
+
+For G admitted runs and S scalar stretches, compute constant-width shape
+capacity O(S+1) times and compare count once per run. Settlement of the
+catalog extent now requires O(S+1) updates for the admitted portions.
+All scalar work, worst-case O(R) validation of R live rows, logical I/O,
+bounded scratch and limit diagnostics remain unchanged. Check a full run
+followed by a malformed or over-budget record, an omitted key exactly at
+the residual boundary, and a final relation with a bad consolidated count.
+
+### Matching leading peer groups [I]
+
+When the current leading coordinate equals the probe, compare each trailing
+word in encounter order and stop before the first equal word. On a completed
+peer group retain the signed minimum and maximum, the greatest trailing value
+strictly below the probe and the least trailing value strictly above it.
+Emit zero or one extrema pair per strict side into the existing checked fold.
+The global group minimum below the probe establishes that the lesser side
+is populated, and the group maximum above the probe establishes the greater
+side. An extreme alone therefore never denotes an unobserved sentinel.
+
+A matching row discards the private proof, always charging the exact prefix
+through that row. Equal first values do not imply sorted trailing values.
+For K peers the walk still makes K exact trailing comparisons and zero new
+reads, but needs at most two tuple-gap and component-box joins instead of K.
+Retain O(1) scratch. Keep the existing four-lane fold for strict leading
+coordinates. Exercise both trailing sides interleaved with signed extremes
+and a late omitted key under both sufficient and short budgets.
 
 ## Physical-only successor of a checked negative scan [I]
 

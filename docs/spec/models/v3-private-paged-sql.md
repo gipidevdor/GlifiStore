@@ -381,6 +381,45 @@ order remain unchanged. Other keys and tighter allowances use the original
 point probe. Pinned predecessors retain their own binding and cannot
 borrow a successor's witness.
 
+### Exact inline TEXT payload replacement [I]
+
+Enter only on the exact retained base checkpoint, a row-only two-column
+table with one nonnullable BIGINT primary column and one nonnullable TEXT
+payload, no compound key or segment, an exact encounter rank and a single
+UPDATE targeting that payload. Borrow the existing private singleton only
+for another hit on the same identity. The one admitted indexed equality
+uses the checked original owner, matching directory and record locator,
+matching typed key, live RowId and ordinary rank. An absent key declines
+to ordinary statement traversal. A rejected or unsupported speculative
+probe installs nothing. Other keys following a private singleton, ranges,
+inserts, deletes, primary assignments, storage or rank uncertainty, and
+out-of-line values use the ordinary private source.
+
+Bind the original parameters and assignment with the public evaluator.
+Retain equality work through the hit, assignment evaluation on the old
+version, suffix work and parameter-count order. Check that the selected
+old and replacement payloads are complete inline TEXT. Derive the original
+body from the exact per-table extent minus its measured header. A nonnull
+TEXT cell has constant tag and length fields, so subtract the old payload
+length once and add the successor length with checked arithmetic. Preserve
+cell count, live count, RowId, high water, layout and key. Admit catalog
+limits before accepting the staged entry. Decline or error leaves any
+earlier statement unchanged. The accepted singleton has an exact predecessor
+witness and a checked point replacement. Preserve ordinary table revision
+dependencies and exclude fixed-width batch publication and row rebase.
+
+The cold census and ordinary fallback keep their current costs. On a
+retained checkpoint this adds one checked indexed probe, one exact rank
+when needed and O(B) payload work and storage for the reached inline bytes
+B. The native lookup retains its existing admitted page limits and any
+ordinary fallback adds the bounded attempt. Earlier private edits to that
+same key supply their checked current owner. Traversing the private table
+later can still require the complete bounded reconstruction. Exercise both
+column orders, length changes, miss, NULL assignment, repeated edits, stale
+generation conflict, private visibility, rollback, overflow fallback and
+reopen. Check the original SQL work and first failing assignment independently
+of physical page requests.
+
 With `N` checked rows of width `C`, staging a singleton sparse replacement
 reads the checked index and row paths and allocates `O(C)` payload, plus
 ordinary binding state. Its equality predicate charge remains `3N`,
@@ -421,3 +460,17 @@ private successor. Verify the exact budget, wrong epoch, supplied proof,
 compound inversion, rejected preparation and a rollback followed by CREATE
 with an unrelated index read fault armed. A dirty successor, stale cache
 or failed authority predicate may never suppress that scan.
+
+### Two-cell inline payload publication [I]
+
+A private key witness with variable extent may reach only one UPDATE or
+its unchanged private successor. Require the exact predecessor, one unary
+non-null BIGINT primary column and one non-null TEXT payload, unchanged
+live count and RowId frontier, no segment, no deleted coordinate and no
+mixed batch, layout change or structural edit. The private mutator proves
+the old and new encoded lengths before admission. The publication visitor
+still checks the reached RowId, exact ordered key, schema, version and row
+source against its lent generation. Fall back through the existing checked
+row route on a declined physical shape. Rebase still requires its independent
+fixed-width admission. No count, typed key or trust is inferred from TEXT
+content. These constant-size checks add no page transfers.

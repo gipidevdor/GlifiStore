@@ -75,7 +75,7 @@ Compact recovery inspects, lends and installs complete reconstructed
 frames in F ordered bounded operations, O(F·P) computation, at most
 one full-frame scratch and 33 offsets. Live resident plans retain no
 additional full pages. The ordinary full-frame path is unchanged for
-staged, dense, short and unsupported inputs. Recovery validates both
+borrowed staged, split, spilled, dense, short and unsupported inputs. Recovery validates both
 stored geometry and logical CRC; this is a lossless transport refinement
 and retains the original durable ordering and authority.
 
@@ -86,3 +86,29 @@ WAL quota, stale alternate peers and retries. Compare process-attributed
 writes, small writer latency, large staged controls, RSS and native oracle
 results against the actual preceding source before adopting the default.
 Physical power-loss and device-level qualification remain open.
+
+## Consuming a complete resident staging tail [I]
+
+Before arming physical redo, a staged publication that transfers ownership can
+use the same checked framing as an immutable vector. Require the complete
+sequence from ordinal zero in one immutable resident window and the existing
+two to 32 frame and savings checks. A split prefix, spilled frames, a short
+borrow or a declined savings check preserves full framing. The const staged
+overload keeps its ordinary transport. Selection changes neither durable
+encoding rules nor read authority.
+
+Borrow only to derive offsets after admission. The span expires before the
+first write. WAL emission reborrows the same frozen windows in order under
+exclusive ownership. Only after the footer and any required alignment bytes
+have reached the kernel can the consumer discard its staging. Home replay
+then reconstructs each checked image from synchronized WAL, never from that
+expired borrow. Rejection, poisoning, WAL retirement and root selection
+retain their original boundaries. Existing quota, CRC, allocation, byte
+extent, prefix and address checks apply in full. Preflight uses O(F) time
+on F headers with O(1) bounded storage, no additional I/O or page buffer.
+Reconstruction still costs O(F × page size) and may use more replay calls.
+
+Compare both owners to the independent compact byte oracle before WAL sync,
+inside the footer, on the second home image and while installing the anchor.
+Verify predecessor or successor under two independent opens. A const scratch
+fixture must retain the full redo byte oracle.

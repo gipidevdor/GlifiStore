@@ -43,9 +43,20 @@ FROM readings;
 
 Follow the [first session](docs/doxygen/using-glifistore.md) to commit, reopen,
 join and consolidate from the CLI, then use an installed C++ client with bound values.
-The C++ `query_pages()` API delivers a completed SELECT in bounded, owned batches.
-Use `query()` to obtain all result rows in one owning object.
 [API and transaction contract](docs/spec/client-semantics-v1.md)
+
+## Performance choices
+
+Start with `Database::open(path)` and the [V3 runtime defaults](docs/architecture.md#v3-runtime-defaults).
+Use a file for commit, recovery and space measurements. Each `:memory:` open
+creates an independent in-memory database.
+
+| Workload | How to run it |
+| --- | --- |
+| Repeated lookups and writes | Keep SQL text stable and bind values to `?`. Each thread can cache one eligible parse on an exact byte match. Each call binds its own values against the visible catalog. The API exposes binding without a reusable prepared statement handle. |
+| Analytical scans | After a load, call `consolidate()` or run `.consolidate` explicitly for COLUMN or HYBRID tables. Time this step separately, then repeat the same query against the new snapshot and check the result. |
+| Large results | `query()` returns all rows together. `query_pages()` retains the completed result. Release each owned `next()` batch before pulling another to bound the delivered rows kept in memory. File-backed results can use private scratch. |
+| File maintenance | After older transactions finish, use `reclaim_pages()` for future page reuse or `release_unreachable_space()` to request sparse holes. Both preserve logical file length. The submitted page count includes existing holes, so measure allocated disk blocks to check physical savings. |
 
 ## Capacity and measurements
 
@@ -79,6 +90,17 @@ admission and verification before support is claimed.
 Use CMake 3.25+, a C++23 toolchain with `std::expected`, and the pinned formatter.
 The [build guide](docs/development/building.md) covers setup, sanitizers,
 installation and CLI sessions.
+
+Use the optimized Release preset for performance measurements. The configure
+presets share the `build/` directory, so reconfigure before switching profiles.
+
+```sh
+cmake --preset release
+cmake --build --preset release
+ctest --preset release --output-on-failure
+```
+
+For development with Debug checks, use the following commands.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug

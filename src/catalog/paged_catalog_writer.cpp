@@ -1762,13 +1762,25 @@ inspect_incremental_placement(const paged::File& file, const std::shared_ptr<con
     if (!segment) {
         return std::nullopt;
     }
+    const auto stride = paged::column_segment_group_rows();
+    const auto prior_rows = segment->row_count();
+    if (rows > prior_rows) {
+        // Every ordinal after the manifest boundary needs a record, including the first
+        // extended partial group. Compare the inclusive group distance without adding one.
+        const auto distance = (rows - 1) / stride - prior_rows / stride;
+        if (distance >= remaining_groups || !segment->supports_group_rewrite(rows)) {
+            return std::nullopt;
+        }
+    }
     constexpr auto height = paged::kMaxRowDirectoryHeight + 1U;
-    auto directory = paged::RowDirectoryCursor::open(epoch, table, read, {rows * height, rows});
+    static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / height);
+    // The cursor owns the full page and row budgets. No additional SQL reader quota applies.
+    const auto admit = [](paged::PageRef, std::size_t) -> Result<void> { return {}; };
+    auto directory = paged::RowDirectoryCursor::open_native(epoch, table, file, admit, {rows * height, rows});
     if (!directory) {
         return std::nullopt;
     }
     IncrementalPlacement plan{segment->segment_id(), {}, {}, {}};
-    const auto stride = paged::column_segment_group_rows();
     for (std::size_t ordinal = 0; ordinal < rows; ++ordinal) {
         const auto next = directory->next();
         if (!next || !*next || (**next).row_id != ordinal + 1) {
@@ -1776,8 +1788,7 @@ inspect_incremental_placement(const paged::File& file, const std::shared_ptr<con
         }
         const auto& entry = **next;
         if (const auto* location = std::get_if<paged::SegmentRowLocation>(&entry.location)) {
-            if (location->segment != plan.segment || location->ordinal != ordinal ||
-                ordinal >= segment->row_count()) {
+            if (location->segment != plan.segment || location->ordinal != ordinal || ordinal >= prior_rows) {
                 return std::nullopt;
             }
             continue;
@@ -1798,7 +1809,7 @@ inspect_incremental_placement(const paged::File& file, const std::shared_ptr<con
     if (!end || *end) {
         return std::nullopt;
     }
-    if (!plan.groups.empty() && !segment->supports_group_rewrite(rows)) {
+    if (rows == prior_rows && !plan.groups.empty() && !segment->supports_group_rewrite(rows)) {
         return std::nullopt;
     }
     return plan;
@@ -4418,12 +4429,28 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
             ++minimum;
         }
         if (sparse_witness) {
+            // The private point visitor has settled the variable payload extent. All fixed-width
+            // batch and structural witnesses keep their existing independent admission.
+            const auto payload_update = [&] {
+                if (!previous || !primary || write.columns.size() != 2 || !write.point ||
+                    write.point->kind != PagedPointWrite::Kind::update || !write.sparse_updates.empty() ||
+                    !write.sparse_net_edits.empty() || !previous->table.segment_manifest.is_null() ||
+                    write.consolidated_rows != 0 || previous->table.consolidated_rows != 0 ||
+                    write.row_id_high_water != previous->table.row_id_high_water ||
+                    write.row_count != sparse_witness->rows()) {
+                    return false;
+                }
+                const auto& payload = write.columns[1 - *primary];
+                return ColumnSegment::stores_dense_bigints(write.columns[*primary]) &&
+                       payload.type == SqlType::text && !payload.nullable;
+            };
             if (!previous || !primary || !file.owns_epoch_owner(sparse_witness->epoch()) ||
                 sparse_witness->epoch()->anchor().generation > base->generation ||
                 previous->table != sparse_witness->predecessor() ||
                 sparse_witness->rows() > previous->table.row_id_high_water ||
                 !write.primary_key_columns.empty() ||
-                !std::ranges::all_of(write.columns, ColumnSegment::stores_dense_bigints)) {
+                (!std::ranges::all_of(write.columns, ColumnSegment::stores_dense_bigints) &&
+                 !payload_update())) {
                 return paged::page_error(ErrorCode::invalid_argument,
                                          "paged sparse predecessor witness differs");
             }

@@ -74,6 +74,34 @@ emission callback. Every reached clean tile still checks its complete typed
 domain, including later lanes, before any retained reference is reused. The
 typed scratch introduces no persistent representation, identity or authority.
 
+## Necessary dirty suffix before discovery [I]
+
+After checking the exact manifest let S be its row count, R the requested
+dense successor count and G the fixed group height. When R > S, every
+admitted coordinate in [S, R) must have a live record locator. A segment
+locator cannot represent these ordinals under the checked prior extent.
+Thus at least `1 + floor((R - 1) / G) - floor(S / G)` distinct groups must
+change, including the extended partial group. Compare the difference to
+the remaining catalog-wide allowance before adding one. R > S proves
+both subtractions safe. If this lower bound exceeds the allowance or the
+necessary rewrite geometry is unavailable, decline speculative discovery
+and apply ordinary full staging. A decline spends no group credits.
+
+The guard can only decline. For R = S, inspect the entire directory even
+when no groups remain. A record overlay can occupy any previous ordinal.
+Retain all cursor checks for an undecided shape, including descriptor
+binding, page and locator budgets, live order, path and coordinate checks.
+The native directory reader verifies each page envelope once under its
+registered epoch and opens the body under its table owner. The ordinary
+staging path remains authoritative for reached errors.
+
+After manifest admission this decline costs O(1) work, space and no
+directory I/O. It avoids up to O(R) locator inspections before the full
+stage. Other shapes retain their existing traversal and overlay bounds.
+Verify exact and partial group boundaries, exhausted shared credit,
+incompatible geometry, a dirty overlay inside a fully placed prefix and
+ordinary staging of every declined suffix.
+
 ## Guarded transitions
 
 | State and guard | Action | Result |

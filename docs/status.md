@@ -72,7 +72,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Open hazards
 
-- **GFS-HAZ-001** Acknowledged commit lost or recovered inconsistently: Physical power-loss, disk-full, partial I/O and all crash boundaries remain unqualified. The active V3 pager is exercised by native recovery and isolated fault controls.
+- **GFS-HAZ-001** Acknowledged commit lost or recovered inconsistently: Physical power-loss, disk-full, partial I/O and all crash boundaries remain unqualified. The automatic small deferred route has six bounded child process cuts with exact file bytes and two reopens. Injected space errors leave real filesystem exhaustion open. Killing the child retains the host cache.
 - **GFS-HAZ-002** Consolidation duplicates rows or invalidates active snapshots: Large concurrent consolidation and per-record MVCC lifetime campaigns remain open.
 - **GFS-HAZ-003** Unbounded work or incorrect SQL result on adversarial input: Differential SQL, fuzz, malformed persistence and allocation fault campaigns remain incomplete.
 - **GFS-HAZ-004** Prototype evidence mistaken for certification or complete functionality: Independent verification, tool qualification, structural coverage and full product acceptance remain open.

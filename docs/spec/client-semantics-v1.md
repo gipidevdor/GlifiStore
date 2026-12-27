@@ -53,6 +53,12 @@ private storage and transfer a bounded batch at a time. An in-memory query
 keeps its result in memory. A later pull can fail during transfer even after
 the statement and earlier pulls succeeded. `OFFSET` and `FETCH` establish the SQL
 window independently of the API's batch boundaries.
+
+If you need just ten rows, use `FETCH FIRST 10 ROWS ONLY` to limit the SQL
+result. A single pull from `query_pages` reads a batch of the completed result.
+A completed reader holds its output independently of file access. Pausing
+between pulls leaves the SELECT lane free. An explicit transaction that
+remains active separately retains its own snapshot.
 [Paged statement results](models/v3-paged-statement-results.md)
 
 Use `Error::code` for programmatic handling and `Error::message` for display.
@@ -240,6 +246,12 @@ parsing. The larger INSERT shape omits the column list, has equal-width
 VALUES rows and contains at most 512 bare sequential markers.
 The 512-marker threshold governs the cache only. Internal lateral captures
 come from the supplying row and have their own binding domain.
+
+For repeated point lookups, keep the same SQL text and pass the new key
+in the parameter span on each call. A syntax hit saves parsing. The cache
+stores SQL text and its parsed syntax tree. The engine binds names and typed
+values on each invocation. Changing threads can require
+fresh parsing.
 [Exact syntax reuse model](models/parser-token-text.md#repeated-sql-syntax-at-the-execution-boundary-i) · [LATERAL model](models/sql-lateral.md)
 
 ## Snapshots and commits
@@ -251,6 +263,12 @@ optional bounded group commit profile may publish one generation for multiple
 overlapping compatible writes. An unfinished transaction
 rolls back when destroyed; rollback discards private state and does not write a
 compensating transaction.
+
+Two writers can stage private edits in distinct transactions on the same
+owner. Durable commit preparation and publication share a single writer
+authority. Compatible overlapping writers may share a publication through
+group commit. A successful statement inside an explicit transaction reports
+its private effect. Check `commit()` for the durable outcome.
 
 The default conflict unit is a table. Transactions track observed and written table names;
 a writer rejects changed existence/revisions for its dependencies at commit. Writers

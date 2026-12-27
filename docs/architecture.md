@@ -6,6 +6,8 @@ toward. The [runtime guide](doxygen/architecture.md) follows individual calls
 and snapshot owners, and the [first session](doxygen/using-glifistore.md) shows
 the behavior from the CLI and C++ API.
 
+For deployment choices, see the [V3 runtime defaults](#v3-runtime-defaults).
+
 For a complete illustrated course through the architecture, its mathematical
 models, the SQL implementation, persistence and empirical evidence, read the
 [architecture book](doxygen/book.md).
@@ -41,6 +43,23 @@ checked execution paths during binding and evaluation.
 | Writes and placement | Checked sparse autocommit plans and streamed private replacements feed one commit authority. Delta rows and explicit consolidation share stable row identities and visibility. |
 | Reclamation | The explicit maintenance operation checks the current graph and retained-reader horizon before making unreachable addresses available as durable Reserve credits. |
 | Recovery operations | [Current-content verification](spec/models/v3-current-content-verification.md) checks graph and key coverage. [Verified physical backup](spec/models/v3-verified-backup.md) settles the owner, checks the transferred bytes and publishes a new main only after synchronizing its private WAL. |
+
+## V3 runtime defaults
+
+`Database::open(path)` uses the public [DatabaseOptions](../include/glifistore/database.hpp)
+defaults. Durable policies apply to file owners. Eligibility depends on the
+checked plan and pinned epoch. The [open implementation](../src/core/database.cpp)
+passes the selected policies to the [pager](../src/storage/paged/file.hpp).
+
+| Area | Default behavior | Explicit choices | Experimental or open |
+| --- | --- | --- | --- |
+| Writer | One publisher serializes durable generations. `enable_large_cow_commit` admits eligible fresh tails from 4,096 full frames. | `enable_cow_commit` broadens COW admission. `enable_tail_intent` requests a sealed tail and excludes automatic COW. `collect_commit_metrics` enables [publication receipts](development/commit-benchmark.md). | — |
+| Synchronization | File barriers use [Darwin full synchronization](../src/platform/darwin_file.hpp). A covered fresh successor can acknowledge after WAL synchronization and completed home transfer, before the main-file barrier. | `retain_small_redo` keeps eligible installed records after home synchronization. | Physical power-loss qualification remains open. |
+| Checkpoint | [Automatic small commits](spec/models/v3-automatic-small-deferred-commit.md) bound a fresh redo chain to eight records and 1 MiB. A full or incompatible prefix settles before the next record. Close may leave synchronized redo. | `checkpoint()` settles redo without advancing SQL generation. `enable_deferred_checkpoint` extends deferred retirement. A positive `checkpoint_release_interval` schedules sparse release on explicit checkpoints. | Background checkpoint scheduling remains open. |
+| Limits | [Catalog and result caps](../src/core/state.hpp) apply independently. A table admits up to 1,000,000 rows. The catalog admits 30,000,000 cells and 320 MiB. | `max_workers` and `max_waiting_readers` tune participation and queueing within the [open-time bounds](../src/core/database.cpp). | Query-wide memory governance remains open. |
+| Group commit | [Automatic admission](spec/models/v3-automatic-group-admission.md) considers overlapping bounded UPDATE and DELETE histories. Compatibility checks govern every shared publication. | `enable_group_commit` requests group preparation without the overlap hint. Leave it off and set `enable_automatic_group_commit` to false for individual publication. | General transaction grouping remains open. |
+| Recovery | Open resolves admitted WAL before exposing the catalog. After an indeterminate publication release all handles and reopen to reconcile the outcome. | `check_integrity()` audits the current generation. `backup_to()` verifies a physical copy at a fresh path. | Physical device and filesystem qualification remains open. |
+| Analytics | Eligible resident scans, projections and exact reductions can share a bounded CPU executor. Consolidation runs on explicit request. | `enable_parallel_queries` admits parallel row materialization. `enable_catalog_wide_consolidation` and `enable_paged_consolidation` select eligible consolidation strategies. | [Metal experiments](development/macos-optimization.md#metal-placement) require a separate build. Automatic layout remains deferred. |
 
 ## The first complete product target
 

@@ -285,18 +285,18 @@
       "implementation": ["src/vfs/fault_hook.hpp", "src/vfs/native_file.hpp", "CMakeLists.txt", "src/storage/paged/file.cpp", "src/platform/darwin_file.hpp", "src/storage/paged/file.hpp", "src/storage/paged/reclamation_census.hpp", "src/storage/paged/reclamation_census.cpp"],
       "tests": ["tests/paged_storage_tests.cpp", "tests/vfs_tests.cpp", "tests/concurrent_writer_fault_tests.cpp", "tests/v3_public_database_tests.cpp"],
       "evidence": ["GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-PAGE-WAL-V2-20261129", "GFS-EVID-APPEND-SYNC-20261129", "GFS-EVID-NATIVE-INTERLEAVINGS-20261129", "GFS-EVID-NATIVE-DEFAULT-PARALLEL-20261130", "GFS-EVID-NATIVE-CODEBASE-REVIEW-20261206", "GFS-EVID-NATIVE-EFFICIENCY-FOLLOWUP-20261206", "GFS-EVID-NATIVE-DARWIN-CODEC-20261206", "GFS-EVID-NATIVE-V3-SQL-CUTOVER-20261211", "GFS-EVID-NATIVE-V3-CONCURRENT-DURABLE-20261220", "GFS-EVID-NATIVE-V3-COMPACT-OVERLAP-20261221", "GFS-EVID-NATIVE-V3-NARROW-TEXT-DURABILITY-20261222", "GFS-EVID-NATIVE-V3-ALTERNATING-PLACEMENT-20261222", "GFS-EVID-NATIVE-V3-COMPACT-REDO-REUSE-20261222", "GFS-EVID-NATIVE-V3-DEFERRED-HOME-20261223", "GFS-EVID-NATIVE-V3-BOUNDED-PREDICATE-20261223", "GFS-EVID-NATIVE-V3-ERASURE-RANGE-BULK-20261223", "GFS-EVID-NATIVE-V3-SPARSE-PAIR-TYPED-RANGE-20261223", "GFS-EVID-NATIVE-V3-ADAPTIVE-GROUP-CENSUS-JOIN-20261223", "GFS-EVID-NATIVE-V3-DENSE-LEAVES-FOLD-RELEASE-20261226", "GFS-EVID-NATIVE-V3-GENERATION-CHECKPOINT-20261226", "GFS-EVID-NATIVE-V3-CHECKED-OWNER-RANGES-20261226"],
-      "verification_scope": "Native injected interruption cases check exact old or target V3 roots, restart, pre-arm preservation, post-arm poison and stable SQL rows. Same-snapshot and disjoint writers are checked under reported I/O errors. Earlier snapshot fault campaigns describe their recorded source revisions.",
+      "verification_scope": "Native injected interruption cases check exact old or target V3 roots, restart, pre-arm preservation, post-arm poison and stable SQL rows. Same-snapshot and disjoint writers are checked under reported I/O errors. The automatic small prefix oracle compares both files after killing a stopped child at six boundaries. Compact resident records cover both direct and fully resident consumed owners. Earlier snapshot fault campaigns describe their recorded source revisions.",
       "residual_risk": "Native process death preserves the kernel cache. Synthetic no-space does not fill a filesystem. Every native syscall retry, sector tear, allocation failure, directory sync, durable/volatile model and physical power-loss qualification remain open; arbitrary corrupted files may correctly fail closed."
     },
     {
       "id": "GFS-BENCH-COMMIT-001",
       "title": "Bounded native V3 commit-cost experiment",
       "status": "implemented",
-      "authority": ["docs/development/commit-benchmark.md", "docs/spec/models/commit-benchmark.md", "docs/spec/models/v3-public-sql-publication.md"],
-      "implementation": ["benchmarks/commit_cost.cpp", "CMakeLists.txt"],
-      "tests": ["benchmarks/commit_cost.cpp"],
+      "authority": ["docs/development/commit-benchmark.md", "docs/spec/models/commit-benchmark.md", "docs/spec/models/writer-probe.md", "docs/spec/models/v3-public-sql-publication.md"],
+      "implementation": ["benchmarks/commit_cost.cpp", "benchmarks/writer_probe.cpp", "CMakeLists.txt"],
+      "tests": ["benchmarks/commit_cost.cpp", "benchmarks/writer_probe.cpp"],
       "evidence": ["GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-NATIVE-V3-ADAPTIVE-GROUP-CENSUS-JOIN-20261223", "GFS-EVID-NATIVE-V3-DENSE-LEAVES-FOLD-RELEASE-20261226"],
-      "verification_scope": "The V3 target builds under native analysis. Its explicit and implicit transaction routes use bounded fixtures and checked durable reopen. Historical snapshot timing samples describe the archived writer.",
+      "verification_scope": "The V3 target builds under native analysis. Its explicit and implicit transaction routes use bounded fixtures and checked durable reopen. The default writer probe separately checks BIGINT and fixed-size TEXT samples with both checkpoint intervals, exact successor receipts, cardinality and reopened results. Historical snapshot timing samples describe the archived writer.",
       "residual_risk": "The V3 commit-cost mode has no retained dedicated timing campaign. Reference-engine comparison, steady-state device behavior and physical durability have separate evidence."
     },
     {
@@ -569,7 +569,7 @@
       "requirements": ["GFS-STORAGE-001", "GFS-TX-001", "GFS-CONC-PUB-001", "GFS-TX-TABLE-001"],
       "prevention": "Explicit commit authority, checked codecs, WAL ordering and checksums.",
       "containment": "Fail closed on corruption; indeterminate commit errors require reopen and reconciliation.",
-      "residual_risk": "Physical power-loss, disk-full, partial I/O and all crash boundaries remain unqualified. The active V3 pager is exercised by native recovery and isolated fault controls."
+      "residual_risk": "Physical power-loss, disk-full, partial I/O and all crash boundaries remain unqualified. The automatic small deferred route has six bounded child process cuts with exact file bytes and two reopens. Injected space errors leave real filesystem exhaustion open. Killing the child retains the host cache."
     },
     {
       "id": "GFS-HAZ-002",

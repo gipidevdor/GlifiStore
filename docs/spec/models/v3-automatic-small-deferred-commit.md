@@ -266,3 +266,35 @@ obligation. Pending retirement takes precedence on retry even when the intent
 must also force the old home checkpoint. The synchronous scoped observer
 matches the exact two native file objects on the publishing thread and
 restores the previous observer on every exit. There is no cross-thread borrow.
+
+## Owned process loss inside a second small publication [I]
+
+This witness refines the existing GFS-HAZ-001 process-loss and native transport
+boundaries. It starts an independent fault-test executable, against its own
+fresh pair, with the public automatic small-commit profile. A completed
+resident compact predecessor and the following single-frame successor share
+one bounded deferred WAL. Establish the acknowledged predecessor under the
+same exclusive owner as the interrupted successor. Only after that first
+positive outcome admit a stop at a selected native boundary or after an
+explicitly checked SQL-independent file-owner outcome. The parent waits for
+the stopped child, kills that exact owned process and reaps it. Successful
+return, a stale stop, wrong status, missing hook or observer decline cannot
+stand for the requested interruption.
+
+| Guard at process interruption | Exact visible image before restart | Authority on ordinary reopen |
+| --- | --- | --- |
+| Partial second frame or injected no-space before writing its footer | Complete first record followed by exactly the reached bytes of the second, original anchors and first home transfer only | Install only the acknowledged predecessor. |
+| Second log barrier just before or just after native synchronization | Two complete padded records, first home transfer only | The observed complete second record authorizes full replay even if acknowledgement is outstanding. |
+| Partial second home image after successful WAL synchronization | Same full log, exact torn main tail | Install the exact successor, preserving the entire predecessor. |
+| After second acknowledgement | Full provisional main and both log records | The second acknowledgement must survive owner loss. |
+
+Check the exact main file and WAL before the first reopen and the expected
+mirrored home image plus empty WAL after two consecutive normal opens. A
+no-space decision models an injected device refusal at the native transfer
+boundary. A prefix failure leaves an actual short native write. The
+process-loss path exercises native process termination without orderly close.
+No physical medium exhaustion, cache eviction, power loss, durability
+qualification or new production failure mode follows from these examples.
+For a fixed six-boundary matrix one child and one owner are active at once,
+with O(main bytes + WAL bytes) bounded fixture work per boundary and a
+single outstanding stopped-child obligation under the test runner deadline.

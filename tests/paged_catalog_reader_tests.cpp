@@ -3381,7 +3381,8 @@ void cold_pair_record_run() {
         malformed_tail,
         omitted_before_damage,
         compact_bad_prefix,
-        omitted_before_bad_prefix
+        omitted_before_bad_prefix,
+        split_omission
     };
     constexpr std::size_t count = 24;
     constexpr std::size_t shifted = 11;
@@ -3390,30 +3391,56 @@ void cold_pair_record_run() {
                              Column{"b", SqlType::bigint, false, false},
                              Column{"payload", SqlType::bigint, false, false}};
     const test::ScratchDirectory scratch;
-    for (const auto shape :
-         {Shape::complete, Shape::shifted_identity, Shape::omitted_tail, Shape::malformed_tail,
-          Shape::omitted_before_damage, Shape::compact_bad_prefix, Shape::omitted_before_bad_prefix}) {
-        const bool compact = shape == Shape::compact_bad_prefix || shape == Shape::omitted_before_bad_prefix;
+    for (const auto shape : {Shape::complete, Shape::shifted_identity, Shape::omitted_tail,
+                             Shape::malformed_tail, Shape::omitted_before_damage, Shape::compact_bad_prefix,
+                             Shape::omitted_before_bad_prefix, Shape::split_omission}) {
+        const bool split = shape == Shape::split_omission;
+        const bool compact =
+            split || shape == Shape::compact_bad_prefix || shape == Shape::omitted_before_bad_prefix;
         const bool competing =
             shape == Shape::omitted_before_damage || shape == Shape::omitted_before_bad_prefix;
-        const bool missing = shape == Shape::omitted_tail || competing;
-        const auto omitted = competing ? shifted : count - 1;
+        const bool missing = shape == Shape::omitted_tail || competing || split;
+        const auto omitted = split ? count / 2 : competing ? shifted : count - 1;
+        const auto coordinate = [split](std::size_t position) -> std::int64_t {
+            if (!split) {
+                return static_cast<std::int64_t>(position + 1);
+            }
+            if (position == 0) {
+                return std::numeric_limits<std::int32_t>::min();
+            }
+            if (position == 1) {
+                return std::numeric_limits<std::int32_t>::max();
+            }
+            // Alternate both sides of the probe in each page. The omitted slot carries 14.
+            const auto rank = position % 2 == 0 ? position / 2 + 1 : count - position / 2;
+            return 2 * static_cast<std::int64_t>(rank);
+        };
         Fixture fixture;
         const auto definition = schema(fixture, "run", columns, 1, key);
-        const auto page = fixture.next();
+        auto page = fixture.next();
         std::array<std::vector<std::byte>, count> owned;
         std::vector<paged::RowRecordImage> records;
         std::vector<paged::RowDirectoryEntry> locations;
         std::vector<paged::BigintPairIndexEntry> entries;
+        const auto flush = [&] {
+            require(fixture.add(paged::encode_row_page(page, kDatabase, 1, kSchemaVersion, records,
+                                                       paged::RowPagePacking::relative_birth)) == page,
+                    "each dense run occupies consecutive slots on one checked page");
+            records.clear();
+            page = fixture.next();
+        };
         for (std::size_t position = 0; position < count; ++position) {
+            if (split && position == omitted) {
+                flush();
+            }
             const auto id = position + 1;
-            const auto value = static_cast<std::int64_t>(id);
-            const std::array values{value, std::int64_t{-3}, -value};
+            const auto value = coordinate(position);
+            const std::array values{value, std::int64_t{-3}, -static_cast<std::int64_t>(id)};
             if (compact) {
                 owned[position].resize(paged::compact_bigint_row_extent(values.size()));
                 require(paged::try_encode_compact_bigint_row(values, owned[position]),
                         "every carrier has the same checked physical length before header mutation");
-                if (position == count - 1) {
+                if (!split && position == count - 1) {
                     owned[position][7] = std::byte{1};
                 }
             } else {
@@ -3426,15 +3453,16 @@ void cold_pair_record_run() {
             }
             const bool displaced = shape == Shape::shifted_identity && position >= shifted;
             records.push_back({id + static_cast<std::uint64_t>(displaced), kGeneration, owned[position]});
-            locations.push_back(
-                {id, kGeneration, paged::RowRecordLocation{page, static_cast<std::uint16_t>(id)}});
+            locations.push_back({id, kGeneration,
+                                 paged::RowRecordLocation{page, static_cast<std::uint16_t>(records.size())}});
             if (!missing || position != omitted) {
                 entries.push_back({{-3, value}, id});
             }
         }
-        require(fixture.add(paged::encode_row_page(page, kDatabase, 1, kSchemaVersion, records,
-                                                   paged::RowPagePacking::relative_birth)) == page,
-                "all pair rows occupy consecutive slots on one checked page");
+        flush();
+        if (split) {
+            std::ranges::sort(entries, {}, &paged::BigintPairIndexEntry::key);
+        }
         const auto directory =
             fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, 1, locations));
         const auto index = fixture.add(paged::encode_bigint_pair_index_leaf(
@@ -3449,7 +3477,7 @@ void cold_pair_record_run() {
             scratch.path() / ("run-" + std::to_string(std::to_underlying(shape)) + ".gsdb"), kDatabase));
         success(file->commit(fixture.anchor, fixture.pages));
         const auto epoch = take(file->pin_root_epoch());
-        const Key query{-3, missing ? static_cast<std::int64_t>(omitted + 1) : -1};
+        const Key query{-3, missing ? coordinate(omitted) : -1};
         const auto compare = [&](PagedTableReadLimits limits) {
             auto scalar = take(PagedTableCursor::open(epoch, "run", fixture.reader(), limits));
             auto native = take(PagedTableCursor::open(epoch, "run", *file, limits));
@@ -3477,6 +3505,23 @@ void cold_pair_record_run() {
                     "later payload corruption cannot mask the earlier live key");
         }
         const auto full = compare({.max_row_visits = count});
+        if (split) {
+            rejects(full, ErrorCode::corruption, "the admitted suffix begins with an omitted live key");
+            // The two absent probes straddle the omitted key, strictly inside each page's trailing range.
+            detail::PagedTableBindingCache bindings;
+            const auto retained = [&](Key probe) {
+                auto native = take(PagedTableCursor::open(epoch, "run", *file, {}, &bindings));
+                return native.find_bigint_pair(probe);
+            };
+            for (const auto offset : {-1, 1}) {
+                require(!take(retained({query[0], query[1] + offset})),
+                        "both checked runs contribute opposite trailing bounds under a matching lead");
+                const auto actual = retained(query);
+                rejects(actual, ErrorCode::corruption, "an interior run gap cannot cover its live endpoint");
+                require(actual.error().message == full.error().message,
+                        "the first record after the page boundary remains authoritative under either bound");
+            }
+        }
         if (shape == Shape::complete) {
             require(full && !*full, "exact visit allowance admits every record in the leaf");
         } else if (shape == Shape::compact_bad_prefix) {

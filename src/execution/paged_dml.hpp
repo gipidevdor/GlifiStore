@@ -74,6 +74,9 @@ struct PagedDmlProbeRow {
 
 using PagedDmlPrimaryProbe = std::function<Result<std::optional<PagedDmlProbeRow>>(const Value&)>;
 
+/// Return the only nonnullable TEXT payload ordinal of a row-backed BIGINT primary table.
+[[nodiscard]] std::optional<std::size_t> paged_inline_text_payload(const PagedDmlTable& source) noexcept;
+
 /// Evaluate an exact unary point UPDATE on an already verified source.
 /// The synchronous probe must prove the key and stable identity against that same source.
 [[nodiscard]] Result<std::optional<PagedPointUpdate>>
