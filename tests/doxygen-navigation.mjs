@@ -58,7 +58,8 @@ function measure() {
             const bounds = text.getBoundingClientRect();
             if (bounds.top < row.top - 1 || bounds.bottom > row.bottom + 1 ||
                 bounds.top < previous - 1 || bounds.left < box.left - 1 || bounds.right > box.right + 1) {
-                throw Error(`${id} label outside row at ${innerWidth}px: ${link.textContent.trim()}`);
+                throw Error(`${id} label outside row at ${innerWidth}px: ${link.textContent.trim()} ` +
+                    JSON.stringify({ row, bounds, previous, box }));
             }
             previous = bounds.bottom;
             ++count;
@@ -100,12 +101,19 @@ try {
         // height animation to finish before checking every rendered line.
         const toggle = () => document.querySelector("#nav-tree .selected > a[aria-expanded]").click();
         await evaluate(toggle);
-        await waitFor(() => document.querySelector("#nav-tree .selected > a[aria-expanded=true]") &&
-            document.querySelector("#nav-tree .selected + ul > li") &&
-            !document.querySelector("#nav-tree .selected + ul").style.height);
+        // The text in a sliding list already has rectangles while its parent
+        // still clips it. Inspect the live dimensions of each opened list.
+        const expandedLists = () => {
+            const lists = document.querySelectorAll("#nav-tree .selected + ul, #nav-tree .selected + ul ul");
+            return lists.length > 0 && Array.from(lists).every(list =>
+                list.clientHeight > 0 && list.clientHeight >= list.scrollHeight - 1 &&
+                !list.style.height && getComputedStyle(list).overflowY !== "hidden");
+        };
+        await waitFor(expandedLists);
         await evaluate(() => document.querySelector("#nav-tree .selected + ul a[aria-expanded=false]").click());
         await waitFor(() => document.querySelector("#nav-tree .selected + ul a[aria-expanded=true]") &&
-            !document.querySelector("#nav-tree ul[style*='height:']"));
+            document.querySelector("#nav-tree .selected + ul ul > li"));
+        await waitFor(expandedLists);
         const expanded = await resize(1153);
         assert.ok(expanded[0] > initial[0] && expanded[1] > 10);
         for (const width of [1152, 769, 768, 390]) await resize(width);
