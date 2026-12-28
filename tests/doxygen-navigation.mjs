@@ -52,10 +52,21 @@ function measure() {
         let count = 0;
         for (const link of panel.querySelectorAll(".label > a, .item > a[href^='#']")) {
             if (!link.getClientRects().length) continue;
-            const row = link.closest(".item").getBoundingClientRect();
+            const item = link.closest(".item");
+            const row = item.getBoundingClientRect();
             const text = document.createRange();
             text.selectNodeContents(link);
             const bounds = text.getBoundingClientRect();
+            const marker = item.querySelector("a .arrowhead");
+            if (marker) {
+                const button = marker.closest("a");
+                const icon = marker.getBoundingClientRect();
+                const line = text.getClientRects()[0];
+                if (!button.hasAttribute("aria-expanded") || button.offsetHeight < 24 ||
+                    Math.abs((icon.top + icon.bottom - line.top - line.bottom) / 2) > 3) {
+                    throw Error(`Misaligned disclosure for ${link.textContent.trim()}`);
+                }
+            }
             if (bounds.top < row.top - 1 || bounds.bottom > row.bottom + 1 ||
                 bounds.top < previous - 1 || bounds.left < box.left - 1 || bounds.right > box.right + 1) {
                 throw Error(`${id} label outside row at ${innerWidth}px: ${link.textContent.trim()} ` +
