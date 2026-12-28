@@ -1,31 +1,31 @@
 # Architecture
 
-GlifiStore is an embedded relational database prototype for native macOS. This
-document maps its C++23 implementation to the HTAP architecture it is building
-toward. The [runtime guide](doxygen/architecture.md) follows individual calls
-and snapshot owners, and the [first session](doxygen/using-glifistore.md) shows
-the behavior from the CLI and C++ API.
+GlifiStore is an embedded relational database prototype for native macOS.
+Its C++23 engine manages recent rows and consolidated columns under one
+catalog and one commit authority. Each transaction sees one snapshot.
 
-For deployment choices, see the [V3 runtime defaults](#v3-runtime-defaults).
-
-For a complete illustrated course through the architecture, its mathematical
-models, the SQL implementation, persistence and empirical evidence, read the
-[architecture book](doxygen/book.md).
+[First session](doxygen/using-glifistore.md) ·
+[Runtime guide](doxygen/architecture.md) ·
+[V3 runtime defaults](#v3-runtime-defaults) ·
+[Architecture book](doxygen/book.md)
 
 ## The engine that runs today
 
-```text
-CLI and C++ API -> checked SQL syntax and typed binding
-                              |
-                retained committed or private view
-                  /                          \
-      immutable memory catalog           exact V3 root epoch
-                  \                          /
-            checked evaluation and private staging
-              /                           \
-    owned rows or QueryPages     serialized commit authority
-                                  /                      \
-                       publish memory catalog   WAL, main, then publish epoch
+The CLI and the C++ API use the same execution paths. An explicit transaction
+sees its own staged changes on top of its starting snapshot.
+
+```mermaid
+flowchart TD
+    sql["SQL statement"] --> mem["Memory catalog"]
+    sql --> file["V3 root epoch"]
+    mem --> evaluate["Bind and evaluate"]
+    file --> evaluate
+    evaluate -->|SELECT| result["Owned rows or QueryPages"]
+    evaluate -->|Write| staged["Private changes"]
+    staged -->|Commit| publish["Commit authority"]
+    publish -->|Memory| catalog["Publish catalog"]
+    publish -->|File| persist["Apply V3 commit protocol"]
+    persist --> epoch["Publish root epoch"]
 ```
 
 Grammar, Storage and Engine are independently buildable components. The grammar
@@ -55,7 +55,7 @@ passes the selected policies to the [pager](../src/storage/paged/file.hpp).
 | --- | --- | --- | --- |
 | Writer | One publisher serializes durable generations. `enable_large_cow_commit` admits eligible fresh tails from 4,096 full frames. | `enable_cow_commit` broadens COW admission. `enable_tail_intent` requests a sealed tail and excludes automatic COW. `collect_commit_metrics` enables [publication receipts](development/commit-benchmark.md). | — |
 | Synchronization | File barriers use [Darwin full synchronization](../src/platform/darwin_file.hpp). A covered fresh successor can acknowledge after WAL synchronization and completed home transfer, before the main-file barrier. | `retain_small_redo` keeps eligible installed records after home synchronization. | Physical power-loss qualification remains open. |
-| Checkpoint | [Automatic small commits](spec/models/v3-automatic-small-deferred-commit.md) bound a fresh redo chain to eight records and 1 MiB. A full or incompatible prefix settles before the next record. Close may leave synchronized redo. | `checkpoint()` settles redo without advancing SQL generation. `enable_deferred_checkpoint` extends deferred retirement. A positive `checkpoint_release_interval` schedules sparse release on explicit checkpoints. | Background checkpoint scheduling remains open. |
+| Checkpoint | [Automatic small commits](spec/models/v3-automatic-small-deferred-commit.md) bound a fresh redo chain to eight records and 1 MiB. A full or incompatible prefix settles before the next record. Close may leave synchronized redo. | `checkpoint()` settles redo without advancing the SQL generation. `enable_deferred_checkpoint` extends deferred retirement. A positive `checkpoint_release_interval` schedules sparse release on unconditional checkpoints. | Background checkpoint scheduling remains open. |
 | Limits | [Catalog and result caps](../src/core/state.hpp) apply independently. A table admits up to 1,000,000 rows. The catalog admits 30,000,000 cells and 320 MiB. | `max_workers` and `max_waiting_readers` tune participation and queueing within the [open-time bounds](../src/core/database.cpp). | Query-wide memory governance remains open. |
 | Group commit | [Automatic admission](spec/models/v3-automatic-group-admission.md) considers overlapping bounded UPDATE and DELETE histories. Compatibility checks govern every shared publication. | `enable_group_commit` requests group preparation without the overlap hint. Leave it off and set `enable_automatic_group_commit` to false for individual publication. | General transaction grouping remains open. |
 | Recovery | Open resolves admitted WAL before exposing the catalog. After an indeterminate publication release all handles and reopen to reconcile the outcome. | `check_integrity()` audits the current generation. `backup_to()` verifies a physical copy at a fresh path. | Physical device and filesystem qualification remains open. |
@@ -112,12 +112,13 @@ systems, compilers or standard libraries is not implied.
 
 ## Hybrid storage and visibility
 
-A durable table's descriptor binds its schema, versioned row directory,
-optional unary primary index and optional column segment. A stable RowId
-resolves to one row record, segment position or tombstone in that generation.
-Typed row records carry the other scalar layouts and overflow witnesses.
-Rows in an admitted consolidated BIGINT prefix can resolve through an
-immutable segment directory and column blocks. The reader checks the RowId
+A durable table's descriptor binds its schema, versioned row directory
+and any primary index or column segment. The index supports a single key
+column or an ordered [pair of nonnullable BIGINT columns](spec/models/v3-bigint-pair-primary-index.md).
+A stable RowId resolves to one row record, segment position or tombstone
+in that generation. Typed row records carry scalar values and overflow witnesses.
+Consolidated BIGINT rows and eligible [mixed fixed-coordinate rows](spec/models/v3-typed-coordinate-segments.md)
+can use an immutable segment directory and column blocks. The reader checks the RowId
 and version witness before using a reached segment value. A checked point
 update can place a newer row overlay at the same directory position. Other
 changes can stream a replacement layout. [Checked rows](spec/models/v3-paged-table-read.md) ·
@@ -140,10 +141,11 @@ pages remain protected until those readers release their owners.
 The memory catalog shares immutable schema, row-directory sections and
 column blocks across snapshots. File-backed SQL resolves rows and metadata
 from checked pages and bounds row payload throughout private preparation.
-For eligible dense BIGINT tables, explicit incremental consolidation
-preserves the segment identity, clean groups, row versions and logical
-revision, replacing only dirty groups and affected locator paths.
-[Incremental column groups](spec/models/v3-incremental-column-groups.md).
+With `enable_paged_consolidation`, eligible dense tables can reuse clean
+column groups across an explicit consolidation. The [incremental path](spec/models/v3-incremental-column-groups.md)
+rewrites up to eight dirty groups per request and updates the manifest and
+affected locator paths. Segment identity, row versions and logical revision
+stay unchanged. Larger changes fall back to full staging.
 Automatic placement, background consolidation and general predicate-level
 conflict detection remain product work.
 
@@ -221,7 +223,14 @@ and completed home transfer permit SQL acknowledgement before the main
 anchor barrier. Checkpoint synchronizes the latest home boundary and then
 retires the chain. Recovery validates and replays all complete records.
 [Deferred home checkpoint](spec/models/v3-deferred-home-checkpoint.md) ·
-[Automatic small deferred commit](spec/models/v3-automatic-small-deferred-commit.md).
+[Automatic small deferred commit](spec/models/v3-automatic-small-deferred-commit.md)
+
+[`checkpoint_if_needed(n)`](spec/models/v3-conditional-checkpoint.md)
+returns `false` below a positive threshold of `n` pending physical records
+and `true` after successful settlement. `try_checkpoint_if_needed(n)` tries
+each required lock once and can return `busy`. Both calls settle redo
+synchronously and skip sparse release. Use `checkpoint()` for an
+unconditional checkpoint and any scheduled sparse release.
 
 With `enable_cow_commit`, or the default `enable_large_cow_commit` policy
 for at least 4,096 complete logical frames, an admitted fresh contiguous tail uses a
@@ -269,8 +278,19 @@ to the current immutable owner for subsequent private preparation.
 
 Committed generations use bounded hazard-protected atomic publication, as specified
 in [concurrency v1](spec/concurrency-v1.md) and [ADR 0003](adr/0003-cpp23-concurrency.md).
-Readers acquire immutable snapshot owners without the commit mutex. A file
-SELECT acquires a bounded independent cache lane and shared file ownership.
+Readers acquire immutable snapshot owners without the commit mutex. A
+file-backed autocommit SELECT [pins its snapshot](adr/0110-v3-admitted-read-snapshot.md)
+after obtaining a cache lane and shared file access. It can therefore see
+a commit that completed while it waited. An explicit transaction keeps its
+original snapshot.
+
+`Database::query_with_admission()` accepts a stop token and a monotonic
+deadline for an autocommit SELECT. By default the checks end before evaluation.
+Set `ReadAdmission::check_execution` to check during initial file-gate
+contention, at file scan boundaries and before successful delivery.
+[Withdrawal is cooperative](spec/models/bounded-read-withdrawal.md).
+I/O and private operators can delay the response.
+
 Durable writers serialize preparation and publication with a writer mutex
 and acquire exclusive file ownership for metadata changes. A checked
 fresh-tail or admitted predecessor-RootSet transport can temporarily release
@@ -328,14 +348,20 @@ and the [engine admission model](spec/models/parallel-engine-admission.md).
 
 ## Execution algebra
 
-```text
-  SQL and parameters -> checked binding -> relation, fold and output order
-                                                  |
-                ordinary reader <- physical admission -> typed reader or key lookup
-                         \                        |                        /
-                          -> shared comparison and logical work rules <-
-                                                  |
-                             owning rows or checked private mutation
+Each operator defines one logical result, work budget and order of failure.
+Binding and the available evidence determine which reader can supply it.
+
+```mermaid
+flowchart TD
+    bound["Bound operation"] --> choice{"Eligible strategy"}
+    choice -->|Fallback| ordinary["Ordinary reader"]
+    choice -->|Typed scan| typed["Typed reader"]
+    choice -->|Probe| indexed["Key lookup"]
+    ordinary --> rules["Shared comparisons and work accounting"]
+    typed --> rules
+    indexed --> rules
+    rules --> rows["Owned result"]
+    rules --> writes["Private mutation"]
 ```
 
 An ordinary comparison accepts a subset of less, equal and greater. Reversing
@@ -373,13 +399,22 @@ The grammar subproject targets EBNF analysis, NULLABLE/FIRST/FOLLOW computation,
 conflict diagnostics and generated C++ artifacts. The runtime frontend combines
 recursive descent for statements with Pratt parsing for expressions. Lexing borrows
 input for the duration of parsing. The resulting AST owns its strings and values.
-A bounded per-thread entry can share immutable syntax for repeated eligible
-ASCII statements after an exact byte comparison. Parameters, catalog lookup
-and execution work remain specific to the current call.
 AST/visitor generation through annotations remains a separate feature until proven.
 Import must preserve every source construct and textual-rule marker, with reviewed
 correction provenance. The current handwritten parser's equivalence to generated
 grammar artifacts remains unproven.
+
+For repeated SQL text, a one-entry thread-local cache can reuse eligible
+ASCII statements after an exact byte comparison. C++ callers can also
+use [`Database::prepare()`](spec/models/explicit-sql-preparation.md) to
+retain immutable syntax across calls, threads and database opens. The
+handle pins no snapshot. Each execution binds its own parameters and
+resolves names against the caller's visible catalog.
+
+[`Database::explain()`](spec/models/native-select-explanation.md) binds
+SELECT text or a prepared SELECT against a fresh committed snapshot.
+It can read metadata and describe eligible strategies without producing
+query rows. Actual access choices and row-level failures depend on execution.
 
 The [SQL surface](spec/sql-conformance.md) and
 [client semantics](spec/client-semantics-v1.md) define the supported operators

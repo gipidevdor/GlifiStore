@@ -26,6 +26,8 @@ ordering. Composite constraints use the separately bound tuple relation.
 The V3 recovery builder proves unary equality and cardinality with the
 checked native index before invoking the logical catalog checks.
 
+<a name="borrowed-membership-during-decoding-i"></a>
+
 ## Bounded disordered membership
 
 A power-of-two table holds references to stable keys and their hashes.

@@ -9,40 +9,59 @@ if(NOT SOURCE_REVISION STREQUAL "")
     set(SOURCE_NOTE "Published from [source revision ${SOURCE_REF}](${REPOSITORY}/tree/${SOURCE_REF}).")
 else()
     set(SOURCE_REF main)
-    set(SOURCE_NOTE "Local documentation preview. Repository links point to main; this preview may include uncommitted changes.")
+    set(SOURCE_NOTE "Local preview. Repository links point to main. This build may include unpublished changes.")
 endif()
 
 set(SOURCE_URL "${REPOSITORY}/tree/${SOURCE_REF}")
-if(NOT EXISTS "${ROOT}/site/index.html" OR NOT EXISTS "${ROOT}/site/site.css")
-    message(FATAL_ERROR "The branded site sources are missing")
-endif()
-
-# Resolve repository-relative README links against the exact published revision.
-# Design documents and evidence stay in GitHub, preserving their relative links.
-file(READ "${ROOT}/README.md" MAINPAGE)
-# Doxygen reuses the first H1 in navigation labels; an image here overlaps the tree.
-string(CONCAT GUIDE_LINKS
-    "@ref architecture_book \"Architecture book\" · "
-    "@ref usage_guide \"First session\" · "
-    "@ref runtime_architecture \"Runtime architecture\" · "
-    "@ref database_schema \"Database schema\" · "
-    "@ref storage_format \"File format and recovery\" · "
-    "@ref performance \"Performance\" · "
-    "@ref cpp_api \"C++ API\"")
-string(REGEX REPLACE "^[ \t\r\n]*#[ \t]+[^\r\n]*" "# GlifiStore\n\n${GUIDE_LINKS}" MAINPAGE "${MAINPAGE}")
-string(REGEX REPLACE "\\]\\(([A-Za-z0-9_.-][A-Za-z0-9_./-]*(#[A-Za-z0-9_.%-]+)?)\\)"
-    "](${REPOSITORY}/blob/${SOURCE_REF}/\\1)" MAINPAGE "${MAINPAGE}")
-string(REPLACE "src=\"docs/assets/" "src=\"../assets/" MAINPAGE "${MAINPAGE}")
-string(APPEND MAINPAGE "\n\n---\n\n${SOURCE_NOTE}\n")
+foreach(INPUT IN ITEMS site/index.html site/site.css site/llms.txt docs/doxygen/index.md
+        site/api-footer.html docs/assets/glifistore-mark.svg docs/assets/glifistore-favicon.svg
+        docs/assets/one-gesture-hero.png)
+    if(NOT EXISTS "${ROOT}/${INPUT}" OR IS_DIRECTORY "${ROOT}/${INPUT}" OR IS_SYMLINK "${ROOT}/${INPUT}")
+        message(FATAL_ERROR "Missing or invalid site source: ${INPUT}")
+    endif()
+endforeach()
 
 set(PAGES_OUTPUT "${PAGES_STAGE}/site")
 set(PAGES_WORK "${PAGES_STAGE}/work")
 set(PAGES_API_OUTPUT "${PAGES_OUTPUT}/api")
-set(PAGES_MAINPAGE "${PAGES_WORK}/README.md")
 set(PAGES_PERFORMANCE_REPORT "${PAGES_WORK}/performance-results.md")
 set(PAGES_DIAGRAMS "${PAGES_WORK}/diagrams")
 set(PAGES_GUIDES "${PAGES_WORK}/guides")
+set(PAGES_MAINPAGE "${PAGES_GUIDES}/index.md")
 file(MAKE_DIRECTORY "${PAGES_DIAGRAMS}" "${PAGES_GUIDES}" "${PAGES_API_OUTPUT}")
+
+# Keep the checked-in index usable on its own. Validate its raw links locally
+# before pinning them to the same revision as the human-readable guides.
+set(RAW_REPOSITORY "https://raw.githubusercontent.com/gipidevdor/GlifiStore")
+string(LENGTH "${RAW_REPOSITORY}/main/" PREFIX_LENGTH)
+file(READ "${ROOT}/site/llms.txt" INDEX_TEXT)
+# CMake lists use semicolons as separators. Keep descriptive prose out of
+# the link grammar and preserve the original bytes for publication.
+string(REGEX MATCHALL "\n- [^;\n]*" INDEX_LINKS "${INDEX_TEXT}")
+if(NOT INDEX_TEXT MATCHES "^# GlifiStore\n" OR NOT INDEX_LINKS)
+    message(FATAL_ERROR "llms.txt requires a GlifiStore heading and source links")
+endif()
+foreach(ITEM IN LISTS INDEX_LINKS)
+    if(NOT ITEM MATCHES "^\n- \\[[^]]+\\]\\(([^() ]+)\\)")
+        message(FATAL_ERROR "Malformed llms.txt entry: ${ITEM}")
+    endif()
+    set(URL "${CMAKE_MATCH_1}")
+    string(FIND "${URL}" "${RAW_REPOSITORY}/main/" PREFIX)
+    if(NOT PREFIX EQUAL 0)
+        message(FATAL_ERROR "Invalid llms.txt source URL: ${URL}")
+    endif()
+    string(SUBSTRING "${URL}" ${PREFIX_LENGTH} -1 TARGET_PATH)
+    string(TOLOWER "${TARGET_PATH}" LOWER_PATH)
+    if(NOT TARGET_PATH MATCHES "^[A-Za-z0-9][A-Za-z0-9_.-]*(/[A-Za-z0-9][A-Za-z0-9_.-]*)*$" OR
+            LOWER_PATH MATCHES "^(build|tests/sql_logic/upstream)(/|$)" OR
+            NOT EXISTS "${ROOT}/${TARGET_PATH}" OR IS_DIRECTORY "${ROOT}/${TARGET_PATH}" OR
+            IS_SYMLINK "${ROOT}/${TARGET_PATH}")
+        message(FATAL_ERROR "Invalid llms.txt target: ${TARGET_PATH}")
+    endif()
+endforeach()
+string(REPLACE "${RAW_REPOSITORY}/main/" "${RAW_REPOSITORY}/${SOURCE_REF}/"
+    INDEX_TEXT "${INDEX_TEXT}")
+file(WRITE "${PAGES_OUTPUT}/llms.txt" "${INDEX_TEXT}")
 
 # The source policy has admitted the guides. Stage each once so repository
 # links to the current source follow the selected revision, while historical
@@ -60,6 +79,7 @@ foreach(GUIDE IN LISTS GUIDE_SOURCES)
         GUIDE_TEXT "${GUIDE_TEXT}")
     file(WRITE "${PAGES_GUIDES}/${GUIDE_NAME}" "${GUIDE_TEXT}")
 endforeach()
+file(APPEND "${PAGES_MAINPAGE}" "\n---\n\n${SOURCE_NOTE}\n")
 
 # The accepted registry defines the report to publish; do not infer recency from
 # filenames or modification times. Retained raw evidence stays in GitHub.
@@ -104,7 +124,6 @@ foreach(DIAGRAM IN LISTS PAGES_REQUIRED_DIAGRAMS)
     execute_process(COMMAND "${DOT}" -Tsvg "${ROOT}/docs/doxygen/diagrams/${DIAGRAM}.dot"
         OUTPUT_FILE "${PAGES_DIAGRAMS}/${DIAGRAM}.svg" COMMAND_ERROR_IS_FATAL ANY)
 endforeach()
-file(WRITE "${PAGES_MAINPAGE}" "${MAINPAGE}")
 configure_file("${ROOT}/docs/Doxyfile.in" "${PAGES_WORK}/Doxyfile" @ONLY)
 execute_process(COMMAND "${DOXYGEN}" --version COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${DOT}" -V COMMAND_ERROR_IS_FATAL ANY)
@@ -122,6 +141,7 @@ foreach(DIAGRAM IN LISTS PAGES_REQUIRED_DIAGRAMS)
         message(FATAL_ERROR "Doxygen did not include ${DIAGRAM}.svg")
     endif()
 endforeach()
+include("${CMAKE_CURRENT_LIST_DIR}/doxygen-navigation.cmake")
 configure_file("${ROOT}/site/index.html" "${PAGES_OUTPUT}/index.html" @ONLY)
 configure_file("${ROOT}/site/site.css" "${PAGES_OUTPUT}/site.css" COPYONLY)
 file(COPY "${ROOT}/docs/assets/" DESTINATION "${PAGES_OUTPUT}/assets")

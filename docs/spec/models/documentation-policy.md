@@ -5,10 +5,10 @@
 - Scope refinement: include the owned textual inputs to the branded site and
   Doxygen in the same prepublication check. Review follows the files read,
   copied and rendered by the Pages script and its Doxygen configuration.
-- Requirements: GFS-VERIFY-001, GFS-MODEL-001.
+- Requirements: GFS-REPO-001, GFS-VERIFY-001, GFS-MODEL-001.
 - Authority: maintainer documentation direction and `AGENTS.md`.
-- Implementation: `scripts/check-documentation.cmake` and
-  `scripts/build-pages.cmake`.
+- Implementation: `scripts/check-documentation.cmake`, `scripts/build-pages.cmake`,
+  `scripts/generate-pages.cmake` and `scripts/doxygen-navigation.cmake`.
 - Tests: `documentation_policy` runs `cmake/CheckDocumentationPolicy.cmake`.
 
 ## State, scope and transitions
@@ -20,7 +20,7 @@ inventory and transient file contents. Its states are `requested`, `inventory`,
 Inventory all current Markdown files, including untracked files and hidden
 documentation directories. The same inventory includes these publication inputs:
 
-- HTML and CSS under `site/`.
+- HTML, CSS and plain text under `site/`, including `llms.txt`.
 - The stylesheet, Doxygen pages and diagram sources under `docs/doxygen/`.
 - SVG under `docs/assets/` and the Doxygen configuration template.
 - Public `.hpp` headers under `include/`, which Doxygen renders into the API
@@ -117,9 +117,60 @@ or required-page validation returns failure and leaves that site in place.
 Run candidate generation in a child CMake process so its exit status covers
 file operations as well as generator commands. The parent owns the stage and
 removes it on a reported failure before installation.
-When preparing the API homepage, rewrite simple repository-relative README
-links against the source revision, preserving heading fragments. In-page
-anchors and external URLs keep their original destinations.
+
+### Product page and documentation entry points
+
+The public root has one HTML page. Its local links lead to the first query,
+the architecture summary, the generated reference and a plain-text Markdown
+index at `llms.txt`. The product page, commands and navigation work without
+scripts. An optional copy action starts hidden. With clipboard support, a
+user activation may write only the visible example text. While pending it
+ignores further clicks. Report success only after completion. On rejection
+leave the example selectable and offer manual copying. Never read the
+clipboard, run a command, retry automatically or send the text over the network.
+
+In `generate`, require the landing page, its stylesheet, mark, favicon and
+illustration, the API footer and the dedicated Doxygen main page in the
+checked guide tree. Stage that page once under the same link rules as the
+book and append the source note. The repository README remains independently
+readable. The site, guide and text index share one revision. A local preview uses
+`main`. CI supplies the validated full commit ID. Preserve historical links.
+
+Read the checked `site/llms.txt` as data. Require the product heading and at
+least one source link. Each `- ` list item selects a file in this checkout
+through an absolute raw URL on the project's main branch. Admit only simple
+path components without traversal. The inventory has already rejected
+symlinks outside the excluded trees. Reject excluded paths and missing files
+before generation can reach `ready`. Substitute the revision only in the
+repository URL prefix and write the result into the private candidate. Never
+fetch a URL. An invalid or absent input leaves the prior site untouched.
+
+For T index bytes and L list items, the line pass requires O(T) text work,
+O(T) private text and output and O(L) filesystem checks, plus path resolution.
+The source must remain stable through staging. Review the shared guide input,
+the absolute link grammar and the text inventory together. Exercise missing,
+malformed and redirected inputs, preview and revision publication, unchanged
+source bytes and last-good output. Local existence cannot establish remote
+availability. Rendering, manual selection and clipboard permission depend on
+the browser and are outside the generator's guarantees.
+
+### Generated navigation
+
+Before `ready`, reconcile two optional Doxygen index shapes observed in
+1.18. A crawler link to a grouped enumerator can name its declaring header
+even though the anchor lives on the group page. Redirect only that fragment
+when the header lacks the anchor and the known group owns it. A single-letter
+enum index can emit a jump link without a matching heading. Supply the
+missing ID on that index only. Preserve existing anchors, skip absent indexes
+and never derive a filesystem path from generated HTML. Only the private
+candidate may change. Test missing and existing anchors and other generator
+shapes. A second pass must produce identical bytes.
+
+For A bytes in the selected generated files and E grouped enumerators, the
+compatibility pass reads O(A) bytes with O(A) working space. Checking and
+replacing each fragment can take O(A × (1 + E)) text work. The inputs are a
+fixed set of project API outputs. No bound on Doxygen itself or promise of
+repairing arbitrary HTML follows from these two cases.
 
 ### Architecture book publication refinement
 

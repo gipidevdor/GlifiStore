@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build the runtime guide and C++ API
+    name: Build the site, documentation index and C++ API
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -30,6 +30,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends --yes doxygen graphviz
+      - name: Test publication and recovery of the previous site
+        run: cmake -DROOT="$PWD" -DBINARY_DIR="$RUNNER_TEMP" -P cmake/CheckDocumentationPolicy.cmake
       - name: Generate current documentation
         env:
           SOURCE_REVISION: ${{ github.sha }}

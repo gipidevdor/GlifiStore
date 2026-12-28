@@ -36,7 +36,7 @@ function(doc_policy_collect directory output)
             string(TOLOWER "${relative}" lower_relative)
             # Include the textual sources served or rendered by Pages and Doxygen.
             if(lower_relative MATCHES "\\.md$" OR
-                    lower_relative MATCHES "^site/.+\\.(html|css)$" OR
+                    lower_relative MATCHES "^site/.+\\.(html|css|txt)$" OR
                     lower_relative MATCHES "^docs/doxygen/.+\\.(css|dox|dot)$" OR
                     lower_relative MATCHES "^docs/assets/.+\\.svg$" OR
                     lower_relative STREQUAL "docs/doxyfile.in" OR

@@ -1,6 +1,6 @@
 # Chapter 6. Reading, building and verifying the implementation {#book_tooling}
 
-@ref architecture_book "Contents" · Previous: @ref book_verification
+@ref book_verification "← Chapter 5" · @ref book_contents "Book contents"
 
 @tableofcontents
 
@@ -14,6 +14,8 @@ Apple operating systems require their own admission and qualification, and the
 retained execution evidence concerns Apple arm64.
 
 @image html book-build.svg "Figure 6.1. Build-time grammar artifacts, library dependencies, public consumers and verification tools."
+
+[Open Figure 6.1 at full size](book-build.svg)
 
 | Target or area | Location and responsibility |
 | --- | --- |
@@ -142,8 +144,10 @@ environment and explicit caller lifetime preconditions.
 
 ## 6.5 Documentation and the architecture book {#book_tooling_documentation}
 
-The site combines authored guides, book chapters, the public header reference
-and the latest accepted performance report. Doxygen reads the checked source
+The single-page overview links to a dedicated Doxygen index, the guides,
+book chapters, public header reference and latest accepted performance report.
+The plain-text `llms.txt` index links to selected source documents at the
+same revision. Doxygen reads the checked source
 and Graphviz generates vector diagrams. Public guides can reference public
 types by name. Chapter figures are reproducible DOT sources under
 `docs/doxygen/diagrams/`. They describe the book's actual models and include

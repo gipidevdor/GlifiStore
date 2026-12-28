@@ -41,6 +41,7 @@ foreach(relative IN ITEMS
         ".hidden/current.MD"
         "site/index.html"
         "site/styles/layout.CSS"
+        "site/llms.TXT"
         "docs/doxygen/modules.dox"
         "docs/doxygen/api.css"
         "docs/doxygen/diagrams/runtime.dot"
@@ -79,6 +80,7 @@ file(REMOVE "${redirected}")
 
 # A rejected public source must stop Pages before it can delete the prior output.
 file(COPY "${policy}" "${ROOT}/scripts/build-pages.cmake" "${ROOT}/scripts/generate-pages.cmake"
+    "${ROOT}/scripts/doxygen-navigation.cmake"
     DESTINATION "${fixture}/scripts")
 file(WRITE "${fixture}/site/index.html" "<p>${external_name}</p>\n")
 file(WRITE "${fixture}/site/site.css" ":root { color: black; }\n")
@@ -93,7 +95,7 @@ if(NOT before STREQUAL after)
 endif()
 
 # Clean sources can reach generation. A tool failure must also preserve the prior site.
-file(WRITE "${fixture}/site/index.html" "<p>Completed fixture site</p>\n")
+file(WRITE "${fixture}/site/index.html" "<a href=\"@SOURCE_URL@\">@SOURCE_REF@</a>\n")
 function(expect_prior_output)
     file(GLOB stages "${fixture}/build/pages-stage-*")
     file(SHA256 "${prior_output}" after)
@@ -101,6 +103,46 @@ function(expect_prior_output)
         message(FATAL_ERROR "Failed publication left staging files or changed existing Pages output")
     endif()
 endfunction()
+
+# Require both entry points. A stale, missing or misdirected source index
+# must fail before any generator runs or the prior site is replaced.
+set(index "${fixture}/site/llms.txt")
+set(home "${fixture}/docs/doxygen/index.md")
+set(raw "https://raw.githubusercontent.com/gipidevdor/GlifiStore")
+set(preview_index "# GlifiStore\n\n> Example.\n\n## Start\n\n- [Guide](${raw}/main/README.md): Read first.\n")
+set(probe "${CMAKE_COMMAND}" "-DDOXYGEN=${CMAKE_COMMAND}" "-DDOT=${CMAKE_COMMAND}" -P "${publish}")
+expect_result(missing_index 1 "Missing or invalid site source: site/llms[.]txt" ${probe})
+expect_prior_output()
+file(WRITE "${index}" "${preview_index}")
+expect_result(missing_home 1 "Missing or invalid site source: docs/doxygen/index[.]md" ${probe})
+expect_prior_output()
+file(WRITE "${home}" [=[# Documentation
+@ref performance · @ref architecture_book
+[Roadmap](https://github.com/gipidevdor/GlifiStore/blob/main/docs/roadmap.md#gates) · [Local](#top)
+]=])
+file(WRITE "${fixture}/site/api-footer.html" "<footer>Fixture</footer>\n")
+file(WRITE "${fixture}/docs/assets/glifistore-mark.svg" "<svg/>\n")
+file(WRITE "${fixture}/docs/assets/glifistore-favicon.svg" "<svg/>\n")
+expect_result(missing_hero 1 "Missing or invalid site source: docs/assets/one-gesture-hero.png" ${probe})
+expect_prior_output()
+file(WRITE "${fixture}/docs/assets/one-gesture-hero.png" "fixture image\n")
+file(WRITE "${index}" "# GlifiStore\n")
+expect_result(empty_index 1 "llms.txt requires" ${probe})
+expect_prior_output()
+file(WRITE "${index}" "# GlifiStore\n- Unlinked text\n")
+expect_result(malformed_index 1 "Malformed llms.txt entry" ${probe})
+expect_prior_output()
+file(WRITE "${index}" "# GlifiStore\n- [External](https://example.org/README.md)\n")
+expect_result(foreign_index 1 "Invalid llms.txt source URL" ${probe})
+expect_prior_output()
+foreach(target IN ITEMS missing.md docs/../README.md build/pages/sentinel.html docs)
+    file(WRITE "${index}" "${preview_index}- [Broken](${raw}/main/${target})\n")
+    expect_result("reject ${target}" 1 "Invalid llms.txt target" ${probe})
+    expect_prior_output()
+endforeach()
+file(WRITE "${index}" "${preview_index}")
+file(SHA256 "${index}" index_before)
+file(SHA256 "${home}" home_before)
 
 # Supply two accepted campaigns in registry order. Only the leading entry
 # determines the generated performance page.
@@ -164,7 +206,7 @@ if [ "$1" = --version ]; then
     exit 0
 fi
 output=$(cat "$1")
-cp "$(dirname "$1")/README.md" "$output/fixture-mainpage.md"
+cp "$(dirname "$1")/guides/index.md" "$output/fixture-mainpage.md"
 cp "$(dirname "$1")/performance-results.md" "$output/fixture-performance.md"
 cp "$(dirname "$1")/guides/book.md" "$output/fixture-book.md"
 cp "$(dirname "$1")/guides/nested/module.dox" "$output/fixture-module.dox"
@@ -183,7 +225,6 @@ done
 ]=])
 file(CHMOD "${dot}" "${doxygen}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 file(WRITE "${fixture}/docs/Doxyfile.in" "@PAGES_API_OUTPUT@\n")
-file(WRITE "${fixture}/docs/assets/logo.svg" "<svg/>\n")
 file(WRITE "${fixture}/docs/doxygen/book.md" [=[# Architecture book {#architecture_book}
 [Source](https://github.com/gipidevdor/GlifiStore/blob/main/src/core/database.cpp#L1)
 [Tree](https://github.com/gipidevdor/GlifiStore/tree/main/docs)
@@ -218,21 +259,31 @@ endif()
 file(REMOVE "${fixture}/build/pages")
 file(RENAME "${fixture}/build/pages-peer" "${fixture}/build/pages")
 
-file(APPEND "${fixture}/README.md" "\n[Roadmap](docs/roadmap.md#gates) · [Local](#top)\n")
+expect_result(publish_preview 0 "runtime guide and C\\+\\+ API generated"
+    "${CMAKE_COMMAND}" "-DDOXYGEN=${doxygen}" "-DDOT=${dot}" -P "${publish}")
+file(READ "${fixture}/build/pages/llms.txt" local_index)
+file(READ "${fixture}/build/pages/api/fixture-mainpage.md" local_home)
+if(NOT local_index STREQUAL preview_index OR NOT local_home MATCHES "Local preview")
+    message(FATAL_ERROR "Preview lost its source index or preview note: ${fixture}")
+endif()
 set(revision "0123456789012345678901234567890123456789")
 expect_result(publish_complete_site 0 "runtime guide and C\\+\\+ API generated"
     "${CMAKE_COMMAND}" "-DSOURCE_REVISION=${revision}" "-DDOXYGEN=${doxygen}" "-DDOT=${dot}" -P "${publish}")
 file(GLOB final_stages "${fixture}/build/pages-stage-*")
 file(READ "${fixture}/build/pages/index.html" published_main)
-file(READ "${fixture}/build/pages/api/fixture-mainpage.md" generated_readme)
+file(READ "${fixture}/build/pages/llms.txt" published_index)
+string(REPLACE "/main/" "/${revision}/" expected_index "${preview_index}")
+file(SHA256 "${index}" index_after)
+file(SHA256 "${home}" home_after)
+file(READ "${fixture}/build/pages/api/fixture-mainpage.md" generated_home)
 file(READ "${fixture}/build/pages/api/fixture-performance.md" generated_performance)
 file(READ "${fixture}/build/pages/api/fixture-book.md" generated_book)
 file(READ "${fixture}/build/pages/api/fixture-module.dox" generated_module)
 file(SHA256 "${fixture}/docs/doxygen/book.md" book_after)
-string(FIND "${generated_readme}" "/blob/${revision}/docs/roadmap.md#gates" roadmap_link)
-string(FIND "${generated_readme}" "[Local](#top)" local_anchor)
-string(FIND "${generated_readme}" "@ref performance" performance_link)
-string(FIND "${generated_readme}" "@ref architecture_book" book_link)
+string(FIND "${generated_home}" "/blob/${revision}/docs/roadmap.md#gates" roadmap_link)
+string(FIND "${generated_home}" "[Local](#top)" local_anchor)
+string(FIND "${generated_home}" "@ref performance" performance_link)
+string(FIND "${generated_home}" "@ref architecture_book" book_link)
 string(FIND "${generated_book}" "/blob/${revision}/src/core/database.cpp#L1" book_source_link)
 string(FIND "${generated_book}" "/tree/${revision}/docs" book_tree_link)
 string(FIND "${generated_book}" "/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/README.md" book_historical_link)
@@ -242,12 +293,14 @@ string(FIND "${generated_performance}" "[Local detail](#detail)" performance_loc
 string(FIND "${generated_performance}" "Accepted measurement." accepted_measurement)
 string(FIND "${generated_performance}" "Previous measurement." previous_measurement)
 if(EXISTS "${prior_output}" OR final_stages OR roadmap_link EQUAL -1 OR local_anchor EQUAL -1 OR
+        NOT index_before STREQUAL index_after OR NOT home_before STREQUAL home_after OR
+        NOT published_index STREQUAL expected_index OR NOT generated_home MATCHES "source revision ${revision}" OR
         performance_link EQUAL -1 OR book_link EQUAL -1 OR book_source_link EQUAL -1 OR
         book_tree_link EQUAL -1 OR book_historical_link EQUAL -1 OR NOT book_before STREQUAL book_after OR
         NOT generated_module STREQUAL "/** @defgroup fixture_module Fixture module */\n" OR
         performance_anchor EQUAL -1 OR evidence_link EQUAL -1 OR
         performance_local_anchor EQUAL -1 OR accepted_measurement EQUAL -1 OR NOT previous_measurement EQUAL -1 OR
-        NOT published_main STREQUAL "<p>Completed fixture site</p>\n" OR
+        NOT published_main STREQUAL "<a href=\"https://github.com/gipidevdor/GlifiStore/tree/${revision}\">${revision}</a>\n" OR
         NOT EXISTS "${fixture}/build/pages/api/usage_guide.html" OR
         NOT EXISTS "${fixture}/build/pages/api/group__cpp__api.html" OR
         NOT EXISTS "${fixture}/build/pages/api/performance.html" OR
@@ -257,6 +310,33 @@ if(EXISTS "${prior_output}" OR final_stages OR roadmap_link EQUAL -1 OR local_an
         NOT EXISTS "${fixture}/build/pages/api/book-storage-graph.svg" OR
         NOT EXISTS "${fixture}/build/pages/assets/GlifiStore-Icon-Composer.zip")
     message(FATAL_ERROR "Complete Pages candidate was not installed cleanly; fixture retained at ${fixture}")
+endif()
+
+# The stubs above omit Doxygen's optional indexes. Reproduce both 1.18
+# shapes privately, preserving header-owned anchors and unrelated links.
+set(PAGES_API_OUTPUT "${fixture}/indexes")
+set(crawler "${PAGES_API_OUTPUT}/doxygen_crawl.html")
+set(letters "${PAGES_API_OUTPUT}/functions_enum.html")
+set(single [=[<div class="qindex"><a class="qindex" href="#index_k">K</a></div>]=])
+file(WRITE "${letters}" "${single}")
+file(WRITE "${PAGES_API_OUTPUT}/group__api__values.html" [=[<a id="gga1"></a><a id="gga2"></a>]=])
+file(WRITE "${PAGES_API_OUTPUT}/error_8hpp.html" [=[<a id="gga2"></a>]=])
+file(WRITE "${crawler}" [=[<a href="error_8hpp.html#gga1"/><a href="error_8hpp.html#gga2"/><a href="error_8hpp.html#gga3"/>]=])
+foreach(pass IN ITEMS first repeat)
+    include("${ROOT}/scripts/doxygen-navigation.cmake")
+    file(READ "${crawler}" actual_links)
+    file(READ "${letters}" actual_letters)
+    if(NOT actual_links STREQUAL [=[<a href="group__api__values.html#gga1"/><a href="error_8hpp.html#gga2"/><a href="error_8hpp.html#gga3"/>]=] OR
+            NOT actual_letters STREQUAL [=[<div id="index_k" class="qindex"><a class="qindex" href="#index_k">K</a></div>]=])
+        message(FATAL_ERROR "Unexpected ${pass} Doxygen navigation correction: ${fixture}")
+    endif()
+endforeach()
+set(existing "${single}<h3 id=\"index_k\">K</h3>")
+file(WRITE "${letters}" "${existing}")
+include("${ROOT}/scripts/doxygen-navigation.cmake")
+file(READ "${letters}" actual_letters)
+if(NOT actual_letters STREQUAL existing)
+    message(FATAL_ERROR "Existing Doxygen index target changed: ${fixture}")
 endif()
 
 file(REMOVE_RECURSE "${fixture}")

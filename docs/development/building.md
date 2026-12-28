@@ -1,66 +1,40 @@
 # Building and using GlifiStore
 
-GlifiStore is an architectural prototype. These commands build and exercise its
-current implementation; they do not establish platform qualification, release
-acceptance or durability guarantees. See [verification status](../status.md).
+Run the commands below from the repository root on macOS. To read or
+[preview the documentation](#preview-the-runtime-guide-and-c-api), you can
+skip the native build.
+
+[Build and test](#configure-build-and-test) · [Try SQL](#use-the-cli) ·
+[Install for C++](#use-the-package-in-an-application) ·
+[Verify the package](#verify-the-installed-cmake-package)
 
 ## Requirements
 
-- A Mac running macOS with the selected compiler/SDK available.
-- CMake 3.25 or later.
-- A C++23 compiler and standard library with `std::expected`.
-- A native build tool supported by CMake, such as Make or Ninja.
-- The exact clang-format version in [`.clang-format-version`](../../.clang-format-version)
-  for all native builds, including an explicit target build and
-  `BUILD_TESTING=OFF`. See [how to select the formatter](code-style.md).
+- A Mac with a macOS SDK and a C++23 toolchain that provides `std::expected`.
+- CMake 3.25 or later and a native build tool such as Make or Ninja.
+- The exact **clang-format** version in [`.clang-format-version`](../../.clang-format-version).
+  Every native target checks it, including builds with `BUILD_TESTING=OFF`.
 
-No external runtime library is required beyond the C++ runtime and Apple system
-APIs. GlifiStore is Apple-only. Native macOS is the currently admitted OS;
-non-Apple builds reject at configuration and compiler-target guards.
+If the pinned formatter is already on `PATH`, proceed to the build. To
+use another location, export `CLANG_FORMAT` with the full executable path.
+For a fresh checkout, this optional Python 3 setup installs the pinned tool
+in a local environment that the [format check](../../scripts/format.cmake)
+finds automatically.
 
-## Native targets and optimization policy
+```sh
+python3 -m venv .tools/venv
+.tools/venv/bin/python -m pip install "clang-format==$(cat .clang-format-version)"
+scripts/dev.sh format-check
+```
 
-Retained native execution evidence is from macOS arm64; Intel macOS needs its own
-campaign. ARM64/x86_64 are instruction sets, distinct from operating systems.
-CMake reports macOS (`Darwin`) and its single Darwin file backend, then checks
-agreement with the real compiler/SDK target. Other Apple OS families, simulators
-and Catalyst reject until their explicit host-tool and runtime contracts exist.
-
-The private VFS owns one Darwin backend by value. SQL, transactions and checked
-persisted bytes retain one common C++23 contract. See
-[ADR 0029](../adr/0029-apple-only-product.md) and the
-[Apple-only admission model](../spec/models/apple-only-admission.md).
-
-Native builds are currently required because the grammar compiler and auditor
-execute during the build. CMake cross-compiling configurations reject until a
-reviewed host-tool bootstrap/target-runner contract is implemented. Selecting an
-architecture, SDK or universal build does not establish native execution support
-or qualification for those outputs.
-
-Use explicit `CMAKE_OSX_ARCHITECTURES`, `CMAKE_OSX_SYSROOT` and
-`CMAKE_OSX_DEPLOYMENT_TARGET` settings when selecting a macOS target, through CMake,
-the toolchain or untracked user presets. Values must match the intended supported
-target and available SDK; the project does not choose a minimum deployment OS or
-processor model from the developer's machine. Defaults add no `-march=native`,
-fixed Apple CPU or fast-math tuning. Portable-reference equivalence and retained
-native performance evidence are required before enabling an optimized default.
-See the [macOS optimization guide](macos-optimization.md) for the macOS arm64
-paths and options for building the local Metal and CPU benchmarks.
-
-Configuration checks the official SQL grammar bytes against `grammar/iso/manifest.json`
-without downloading anything. The build runs the C++23 grammar auditor and verifies
-that repeated reports match. The generated inventory is
-`build/generated/sql-standard-audit.json`; this source audit does not make the
-current SQL runtime conformant. See the [SQL contract](../spec/sql-conformance.md).
+The check looks for `CLANG_FORMAT` first, then `.tools/venv/bin/clang-format`,
+then `clang-format` on `PATH`. An invalid explicit selection stops the build.
+See the [code style guide](code-style.md) for the formatting rules.
+The database itself needs only the C++ runtime and Apple system APIs.
 
 ## Configure, build and test
 
-The [verification profiles](verification.md) provide coordinated commands for
-quick checks, sanitizer tests, race detection, static analysis, coverage and
-bounded fuzzing. They reconfigure the shared tree before using it; the raw CMake
-presets below remain available for individual steps.
-
-Run from the repository root:
+For a development build, run all three commands in order.
 
 ```sh
 cmake --preset debug
@@ -68,148 +42,75 @@ cmake --build --preset debug
 ctest --preset debug
 ```
 
-The presets use the local compiler and CMake's normal generator selection. They
-reuse `build/` and limit build parallelism to three jobs. Reconfigure before
-switching presets, and do not run different presets concurrently in that tree.
-Build and test preset names do not reconfigure the tree automatically.
+The presets share `build/` and limit compilation to three jobs. Reconfigure
+before changing profiles. Run one profile at a time. Neither the build nor
+the test command changes the configuration.
 
-To use AddressSanitizer and UndefinedBehaviorSanitizer on macOS with a
-compatible compiler and sanitizer runtime:
+| Goal | Configure, build and test preset | Scope |
+| --- | --- | --- |
+| Develop | `debug` | Full native suite with Debug checks |
+| Measure | `release` | Optimized code and the full native suite |
+| Check memory and undefined behavior | `sanitizers` | Full suite with ASan and UBSan |
+| Check races | `tsan` | `glifistore_race_checks` and tests labelled `concurrency` |
 
-```sh
-cmake --preset sanitizers
-cmake --build --preset sanitizers
-ctest --preset sanitizers
-```
-
-The sanitizer preset is unavailable on other host systems. Its presence is not a
-claim that every compiler/runtime combination supports both sanitizers.
-
-Use the separate ThreadSanitizer configuration for a race-detection campaign on a
-compatible macOS compiler and runtime:
+To switch from Debug to Release and build only the CLI and its dependencies,
+run these two commands. The resulting build includes the installable library.
 
 ```sh
-cmake --preset tsan
-cmake --build --preset tsan
-ctest --preset tsan
+cmake --preset release
+cmake --build --preset release --target glifistore
 ```
 
-Reconfigure the shared build tree when switching between `sanitizers` and `tsan`.
-The `tsan` build/test presets use `glifistore_race_checks` and select CTest's
-`concurrency` label. The full suite runs in the sanitizer profile. Public-header compile
-checks and source-policy checks remain mandatory in a normal full build.
-ASan/UBSan and ThreadSanitizer cannot be enabled together in this project. A runtime
-that cannot execute the tests is a campaign limitation, not a passing race check.
-Retain the toolchain, commands, diagnostics and exercised schedules as evidence;
-a successful run does not prove freedom from races under every interleaving.
+Run `cmake --build --preset release` before `ctest --preset release` to
+build the full test suite. Use a compatible toolchain and runtime for each
+sanitizer. TSan runs in a separate configuration from ASan and UBSan.
+If a check cannot run, record the reason. See the
+[verification profiles](verification.md) for quick checks,
+analysis, coverage, fuzzing and the checks required for a contribution.
+The [C++23 policy](cpp23-policy.md) also covers manual review.
 
-Contributions must also satisfy the [mandatory C++23 policy](cpp23-policy.md).
-Its scoped source checker supplements compiler/sanitizer and ownership review;
-it does not establish semantic correctness merely by accepting source text.
-
-For local optimized experiments, use the `release` configure, build and test
-presets. The name selects CMake's `Release` configuration; it does not identify
-an accepted GlifiStore release or validate performance claims.
-
-The equivalent explicit debug configuration remains supported:
-
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
-  -DGLIFISTORE_SANITIZERS=OFF -DGLIFISTORE_THREAD_SANITIZER=OFF
-cmake --build build --parallel 3
-ctest --test-dir build --output-on-failure --no-tests=error --timeout 60
-```
-
-Choose a compiler with `CXX` or `-DCMAKE_CXX_COMPILER=...` on the first configure.
-Changing compiler or generator requires a separate build tree or removal of the
-previous generated tree. `CMakeUserPresets.json` can hold local settings and
-should remain untracked.
-
-## Preview the runtime guide and C++ API
-
-Install Doxygen and Graphviz for the documentation build. Generate the same site
-used by the Pages workflow from the repository root.
-
-```sh
-brew install doxygen graphviz
-cmake -P scripts/build-pages.cmake
-open build/pages/index.html
-```
-
-The runtime, catalog, commit and file-layout diagrams are rendered as SVGs during
-the build. Their sources are in [`docs/doxygen/diagrams`](../doxygen/diagrams).
-Doxygen reports broken references and invalid documentation commands as build
-errors. The generated site includes the [first session](../doxygen/using-glifistore.md),
-architecture, schema and recovery guides, a [Performance guide](../doxygen/performance.md),
-and a C++ reference grouped by API area.
-The first session includes a V3 CLI example and the source used by the installed-package
-smoke test. Open `build/pages/api/index.html` to go directly to the guides and API.
-Open `build/pages/api/performance.html` for the performance baseline and optimization
-priorities, or `build/pages/api/performance_results.html` for the complete retained
-comparison report and its evidence links.
-The publisher validates a complete candidate before replacing `build/pages`.
-A reported failure during generation preserves the previous site and removes
-the candidate workspace. See the [publication guide](github-publication.md)
-for the replacement and restoration sequence.
+Choose a compiler with `CXX` or `-DCMAKE_CXX_COMPILER=...` on the first
+configure. Changing the compiler or generator requires a fresh build tree.
+Keep local settings in an untracked `CMakeUserPresets.json`. To inspect
+the exact profile settings, see [CMakePresets.json](../../CMakePresets.json).
 
 ## Use the CLI
 
-Run `build/glifistore` for an in-memory session or give it a database path.
-The [first session](../doxygen/using-glifistore.md) shows a file-backed transaction,
-its private read, a fresh-process reopen, and how to interpret failures.
-Enter one SQL statement per line. Use `.begin`, `.commit` and `.rollback` for
-explicit transactions, `.consolidate` outside a transaction, and `.quit` to exit.
-`.help` lists the commands. SQL normally runs in autocommit mode.
+Run `build/glifistore` to open a fresh in-memory database. Each line holds
+one complete SQL statement or dot command, up to 1 MiB. This session creates
+a table in autocommit mode and rolls back only the two inserts.
 
 ```sh
-build/glifistore demo.gsdb <<'SQL'
-CREATE TABLE invoice (id BIGINT PRIMARY KEY, amount BIGINT) STORAGE HYBRID;
+build/glifistore <<'SQL'
+CREATE TABLE readings (id BIGINT PRIMARY KEY, amount BIGINT) STORAGE HYBRID;
 .begin
-INSERT INTO invoice VALUES (1, 120), (2, 75);
-.commit
-SELECT COUNT(*), SUM(amount) FROM invoice;
+INSERT INTO readings VALUES (1, 42), (2, 58);
+SELECT COUNT(*), SUM(amount) FROM readings;
+.rollback
+SELECT COUNT(*) FROM readings;
 SQL
 ```
 
-The example prints `2` and `195`, separated by a tab. Input lines may contain up
-to 1 MiB. An error gives the session exit status 1, even if a later command
-succeeds. Exiting with an active transaction rolls back its private writes and
-returns status 1. See the [CLI session model](../spec/models/cli-session.md).
+The first query sees the private inserts and prints `2` and `100` separated
+by a tab. The second prints `0`. Use `.commit` in place of `.rollback` to
+keep the rows for the rest of the session. Use `.consolidate` outside a
+transaction, `.help` to list commands and `.quit` to close the session.
 
-## Verify the installed CMake package
+A reported command error gives the session exit status 1 even if later
+commands succeed. Exiting with an active transaction also returns 1 and
+rolls back its private writes. See the [CLI session model](../spec/models/cli-session.md).
 
-After building, run:
-
-```sh
-cmake -DBUILD_DIR=build -P scripts/verify-install.cmake
-```
-
-This installs the existing build into a generated directory inside that build
-tree and launches the installed `glifistore --help`. It then configures the
-standalone [quickstart](../../examples/quickstart/main.cpp)
-with `find_package(GlifiStore CONFIG REQUIRED)`, links `GlifiStore::Engine`, and
-runs its CTest check. The example creates two in-memory invoices, commits a
-transaction, and verifies the aggregate result. It checks each database error
-and creates no database files.
-
-The smoke check uses the layout generated at configuration and requires the
-executable, library, and include directories to stay relative to its temporary
-prefix. It clears inherited `DESTDIR` and `CMAKE_INSTALL_MODE` for the staged
-install. An ordinary `cmake --install` can still use a configured absolute
-destination.
-
-Successful smoke runs remove their temporary installation and consumer build.
-Failed runs retain the named workspace for diagnosis; remove that generated
-workspace when it is no longer useful. For a multi-configuration generator,
-pass the built configuration explicitly with `-DCONFIG=Debug` before `-P`.
-
-The smoke helper reuses the original compiler, generator and relevant macOS
-settings and runs the consumer natively. It supplies no cross-compilation bootstrap
-or target emulator; the current project rejects cross-compiling configurations.
+To keep data across processes, supply a file path. The
+[first session](https://gipidevdor.github.io/GlifiStore/api/usage_guide.html)
+covers commit, reopen and consolidation. Release all owners before moving a
+database and keep both the main file and its `.wal` companion, even when
+the log is empty. Follow the [recovery procedure](../spec/client-semantics-v1.md#restore-drill-and-reconciliation)
+if the outcome of a commit is uncertain.
 
 ## Use the package in an application
 
-Install to a prefix you own, then configure the example against it:
+After a full Debug build, install to a prefix you own and configure the
+[standalone example](../../examples/quickstart/README.md) against it.
 
 ```sh
 cmake --install build --config Debug --prefix "$PWD/build/local-install"
@@ -219,18 +120,93 @@ cmake --build build/quickstart --config Debug --parallel 3
 ctest --test-dir build/quickstart -C Debug --output-on-failure --no-tests=error
 ```
 
-Use the same compatible compiler and standard library for the installed package
-and your application. Sanitizer builds also require the corresponding sanitizer
-runtime when linking and running the consumer. The package currently exports
-`GlifiStore::Foundation`, `GlifiStore::Grammar`, `GlifiStore::Storage` and
-`GlifiStore::Engine`.
+In your own [CMake project](../../examples/quickstart/CMakeLists.txt), use
+`find_package(GlifiStore CONFIG REQUIRED)` and link `GlifiStore::Engine`.
+Include `<glifistore/database.hpp>` and check each `Result<T>` before
+accessing its value. The [example source](../../examples/quickstart/main.cpp)
+binds two invoices, commits the transaction and reads one batch of the
+aggregate result. The executable prints `Invoices: 2, total: 50`.
 
-With `-DBUILD_SHARED_LIBS=ON`, relative installation
-directories keep the installed CLI and shared libraries usable after changing
-the installation prefix. Keep the executable and library layout together when
-moving the installed files.
+Use a compatible compiler and standard library for both builds. A sanitizer
+build requires the matching runtime when linking and running the consumer.
+The package also exports `GlifiStore::Foundation`, `GlifiStore::Grammar`
+and `GlifiStore::Storage`. With `-DBUILD_SHARED_LIBS=ON`, keep the relative
+layout of the installed CLI and libraries when moving the prefix.
 
-The public entry point is `<glifistore/database.hpp>`. See the
-[API and transaction contract](../spec/client-semantics-v1.md) before depending
-on SQL behavior, snapshot lifetimes or persistence outcomes. API and file-format
-stability are not promised by this prototype.
+API and file-format stability remain open for this prototype. Review the
+[client contract](../spec/client-semantics-v1.md) for SQL behavior, snapshot
+lifetimes and persistence outcomes.
+
+## Verify the installed CMake package
+
+For an automated smoke test, run this after building the CLI. You can skip
+the manual installation above.
+
+```sh
+cmake -DBUILD_DIR=build -P scripts/verify-install.cmake
+```
+
+The check installs into a private directory under the build tree. It runs
+the installed `glifistore --help`, configures the standalone example using
+the original compiler, generator and macOS settings, then builds and tests
+the consumer. The example uses an in-memory database.
+
+The staged install requires relative executable, library and include paths.
+It clears inherited `DESTDIR` and `CMAKE_INSTALL_MODE`. An ordinary
+`cmake --install` can still use a configured absolute destination. For a
+multi-configuration generator, pass the built configuration explicitly with
+`-DCONFIG=Debug` before `-P`, adjusting the name to match the build.
+A successful check removes its workspace. A failure reports the path for
+diagnosis. Remove that workspace when the investigation is complete.
+
+## Preview the runtime guide and C++ API
+
+For a local preview, use CMake 3.25 or later, Doxygen and Graphviz. With
+Homebrew, install the two documentation tools and run the Pages build.
+
+```sh
+brew install doxygen graphviz
+cmake -P scripts/build-pages.cmake
+open build/pages/index.html
+```
+
+| Generated file under `build/pages/` | Contents |
+| --- | --- |
+| `index.html` | Product overview and first query |
+| `llms.txt` | Plain-text index of selected documentation |
+| `api/index.html` | Guides, architecture book and public C++ reference |
+| `api/usage_guide.html` | File-backed SQL session and the installed-package example |
+| `api/performance.html` | Performance baseline and priorities |
+| `api/performance_results.html` | Latest retained comparison report and evidence links |
+
+Graphviz renders the [diagram sources](../doxygen/diagrams/) as SVG.
+Doxygen treats documentation warnings as errors. The publisher checks a
+complete candidate before replacing `build/pages/`. A reported generation
+failure leaves the previous site in place. See the
+[publication guide](github-publication.md) for the workflow and restoration
+sequence.
+
+## Native targets and optimization policy
+
+Native macOS is the only admitted operating system. The build runs the
+grammar compiler and auditor locally, so it rejects cross-compilation.
+CMake checks the selected SDK and compiler target. The private file layer
+uses the Darwin backend. Simulators, Catalyst and other Apple operating
+systems remain outside this build. See [ADR 0029](../adr/0029-apple-only-product.md)
+and the [target admission model](../spec/models/apple-only-admission.md).
+
+For an explicit target, set `CMAKE_OSX_ARCHITECTURES`, `CMAKE_OSX_SYSROOT`
+and `CMAKE_OSX_DEPLOYMENT_TARGET` through CMake, a toolchain or local
+presets. The defaults add no `-march=native`, fixed Apple CPU or fast-math
+options. Retained execution evidence covers macOS arm64. Intel macOS needs a
+separate campaign. Optimized defaults require reference equivalence and
+native measurements. See the [macOS optimization guide](macos-optimization.md)
+for CPU kernels and opt-in Metal experiments.
+
+Configuration checks the official SQL grammar bytes against
+[`manifest.json`](../../grammar/iso/manifest.json) without downloading them.
+The full build runs the C++23 grammar auditor, checks that repeated reports
+match and writes `build/generated/sql-standard-audit.json`. See the
+[SQL contract](../spec/sql-conformance.md) for runtime conformance limits and
+the [verification status](../status.md) for open qualification, release and
+durability work.

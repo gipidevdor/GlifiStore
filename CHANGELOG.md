@@ -8,6 +8,9 @@ acceptance evidence.
 
 ### Added
 
+- A [single-page introduction](https://gipidevdor.github.io/GlifiStore/) with a
+  runnable in-memory query, a dedicated [Doxygen guide index](https://gipidevdor.github.io/GlifiStore/api/)
+  and an [llms.txt](site/llms.txt) index pinned to the published source revision.
 - Checked native catalog census reuse for admitted inline BIGINT key
   paths. A complete consecutive slot witness establishes index closure
   and preserves the original logical page-read charge.

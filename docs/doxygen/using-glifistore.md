@@ -1,17 +1,16 @@
 # First session with SQL and C++ {#usage_guide}
 
-GlifiStore runs inside the process that opens it. Use the command-line client
-to explore SQL and the installed C++ library to embed the same engine. Opening
-a file creates or recovers a V3 database. `:memory:` gives each open an
-independent database whose contents last as long as its owners.
+Create a table in the terminal, commit two readings and reopen the database
+to check the stored values. To embed the same engine directly, skip to
+@ref usage_cpp "the C++ example". The example uses an independent
+`:memory:` database that lasts only as long as its owners.
 
-For a systematic introduction with mathematical derivations, illustrated
-execution models, source references and retained measurements, see
-@ref architecture_book.
+@ref usage_sql "SQL session" · @ref usage_cpp "C++" · @ref usage_batches "Result batches" ·
+@ref usage_maintenance "File maintenance" · @ref usage_errors "Errors"
 
 @tableofcontents
 
-## Run a file-backed SQL session
+## Run a file-backed SQL session {#usage_sql}
 
 Build the CLI from the repository root with a native macOS C++23 toolchain,
 CMake 3.25 or later and the formatter version pinned in `.clang-format-version`.
@@ -19,15 +18,15 @@ The [build guide](https://github.com/gipidevdor/GlifiStore/blob/main/docs/develo
 shows the prerequisites and installation commands.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target glifistore --parallel 3
+cmake --preset release
+cmake --build --preset release --target glifistore
 ```
 
 Create a fresh file in a scratch directory. The CLI accepts one complete SQL
 statement per line, up to 1 MiB. Dot commands occupy whole lines of their own.
 
 ```sh
-scratch=$(mktemp -d)
+scratch=$(mktemp -d) || exit 1
 build/glifistore "$scratch/readings.gsdb" <<'SQL'
 CREATE TABLE readings (id BIGINT PRIMARY KEY, amount BIGINT) STORAGE HYBRID;
 .begin
@@ -65,6 +64,7 @@ transactions release it. See @ref storage_format for file admission and recovery
 | `.commit` | Attempt to publish the transaction and end the CLI's explicit mode. |
 | `.rollback` | Discard the private changes and return to autocommit. |
 | `.consolidate` | In autocommit mode, consolidate eligible tables through an ordinary write transaction. |
+| `.help` | Show the session commands without changing the transaction. |
 | `.quit` or end of input | Close the session. An active transaction is rolled back and the process returns status 1. |
 
 A failed SQL statement leaves earlier successful private writes available
@@ -77,7 +77,7 @@ before rerunning a failed script.
 Redirected output preserves the bytes of a TEXT value, including any tabs or
 newlines inside it. The C++ row API preserves cell boundaries and types.
 
-## Read a related row and consolidate
+## Read a related row and consolidate {#usage_join}
 
 A lateral input can refer to a row from the join's left side. Here the query
 looks up the next reading by its ID. LEFT JOIN preserves reading 2 when
@@ -107,29 +107,33 @@ left side. An outer join supplies NULL for the missing operand.
 [JOIN rules](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/relational-joins.md) ·
 [LATERAL scopes](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/sql-lateral.md)
 
-## Embed the library
+## Embed the library {#usage_cpp}
 
 Include `<glifistore/database.hpp>`, link CMake target `GlifiStore::Engine`
 and use `find_package(GlifiStore CONFIG REQUIRED)` for the installed package.
-The example below is the standalone package smoke test. It opens an in-memory
-database, binds the two invoice fields through `?`, commits, and reads back
+Follow the [installation steps](https://github.com/gipidevdor/GlifiStore/blob/main/docs/development/building.md#use-the-package-in-an-application)
+to build the [standalone example](https://github.com/gipidevdor/GlifiStore/tree/main/examples/quickstart).
+It opens an in-memory database, binds the two invoice fields through `?`,
+commits and reads back
 `Invoices: 2, total: 50`.
 
 @include main.cpp
 
-Choose the entry point by its visibility and commit behavior.
+### Choose the statement and owner {#usage_entry_points}
 
-| Entry point | Visibility | Effect of a successful call |
+| Method on either owner | SQL input | Successful result |
 | --- | --- | --- |
-| `Database::query` | One pinned committed snapshot | Return SELECT rows. |
-| `Database::query_pages` | One pinned committed snapshot | Return an independent reader over the completed SELECT result. |
-| `Database::execute` | One implicit transaction | Return rows or a mutation count after committing that statement. |
-| `Database::execute_pages` | One implicit transaction | Return result pages or the acknowledged mutation count. |
-| `Transaction::query` | Pinned snapshot plus the transaction's private writes | Return SELECT rows and keep the transaction active. |
-| `Transaction::query_pages` | Pinned snapshot plus the transaction's private writes | Return an independent page reader and keep the transaction active. |
-| `Transaction::execute` | Pinned snapshot plus the transaction's private writes | Stage a mutation or return SELECT rows. The caller still owns commit. |
-| `Transaction::execute_pages` | Pinned snapshot plus the transaction's private writes | Return result pages or a staged mutation count. |
-| `Transaction::commit` | Admitted private changes | Publish a write generation or complete a read-only transaction. Success releases the active context. |
+| `query` | One SELECT | Owned labels and rows in a @ref glifistore::QueryResult "QueryResult". |
+| `query_pages` | One SELECT | A @ref glifistore::QueryPages "QueryPages" reader over the completed result. |
+| `execute` | One supported statement | SELECT rows or a mutation count. |
+| `execute_pages` | One supported statement | A page reader. A mutation supplies a count and an empty stream. |
+
+Use a @ref glifistore::Database "Database" for a single call against the
+committed view. A successful mutation has already committed. To group changes,
+call @ref glifistore::Database::begin_transaction "begin_transaction()". The
+@ref glifistore::Transaction "Transaction" sees its starting snapshot and its
+own changes. Check `commit()` for the final outcome or call `rollback()` to
+discard the changes.
 
 Pass typed arguments to `execute` or pass a span of `glifistore::Value` to
 either SQL entry point. Bindings fill positional `?` markers in order. A bound
@@ -138,8 +142,8 @@ Identifiers and SQL syntax remain part of the SQL text. `query` accepts
 `SELECT` only. See @ref api_database for the overloads and @ref database_schema
 for supported scalar and key types.
 
-Each operation returns a `Result<T>`. Check it before dereferencing it. A
-successful query owns its rows and labels even after the snapshot, transaction
+Check each `Result<T>` before dereferencing it. A successful query owns
+its rows and labels even after the snapshot, transaction
 or database has been released. `Row::get<T>(ordinal)` checks the exact stored
 type and returns a borrowed const reference through `cell->get()` after the
 result succeeds. Keep the row alive at the same location and leave the cell
@@ -153,7 +157,20 @@ holds immutable snapshots and serializes write publication. An unfinished
 transaction releases its private work when its handle is destroyed.
 See @ref runtime_architecture for the visibility timeline.
 
-## Choose SQL windows and result batches
+### Reuse or inspect a statement {#usage_prepared}
+
+@ref glifistore::Database::prepare "Database::prepare" parses SQL once.
+The @ref glifistore::PreparedStatement "PreparedStatement" owns the syntax and
+holds no snapshot or file lock. Pass it to any of the four methods above.
+Each call resolves names in its own catalog and checks the new parameters.
+
+For a SELECT, `Database::explain` accepts text or a prepared statement. It
+binds against a fresh committed view and returns one row per plan step.
+It can read metadata but does not execute the query. A guarded probe describes
+an available strategy. Only execution can tell you whether the key exists.
+See the [plan fields and limits](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/client-semantics-v1.md#select-binding-and-strategy-inspection).
+
+## Choose SQL windows and result batches {#usage_batches}
 
 A SQL window limits the statement's output. `OFFSET … ROWS` skips filtered
 rows or completed groups, and `FETCH FIRST … ROWS ONLY` caps the remaining
@@ -191,7 +208,28 @@ and an empty row stream. The CLI uses this entry point and can report
 an output or pull error after writing completed batches.
 [Paged result model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-paged-statement-results.md)
 
-## Run file maintenance from C++
+Once all sessions have closed, remove just the two example files and their
+empty scratch directory.
+
+```sh
+rm -- "${scratch:?}/readings.gsdb" "$scratch/readings.gsdb.wal"
+rmdir -- "$scratch"
+```
+
+## Run file maintenance from C++ {#usage_maintenance}
+
+### Verify or back up a file {#usage_backup}
+
+Use @ref glifistore::Database::check_integrity "check_integrity()" to audit
+the current committed generation. This can reconstruct every live row.
+@ref glifistore::Database::backup_to "backup_to(path)" already performs this
+audit. Choose a fresh name in a private directory and reserve the matching
+`.wal` and `.tmp` names. Protect the backup as sensitive data, including
+historical bytes. Writers wait for the backup to finish. Follow the
+[restore drill](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/client-semantics-v1.md#restore-drill-and-reconciliation)
+on a working copy of the complete pair.
+
+### Consolidate rows and reuse pages {#usage_reclaim}
 
 `Database::consolidate` prepares eligible tables and publishes their
 placement changes together. Eligible BIGINT rows can occupy native column
@@ -218,7 +256,13 @@ A native deallocation or sync failure can leave a subset of dead ranges sparse.
 A retry recomputes reachability. Unsupported filesystems and in-memory owners
 report `unsupported`.
 
-### Schedule sparse maintenance at checkpoint
+### Choose a checkpoint policy {#usage_checkpoint}
+
+Call `checkpoint_if_needed(n)` to settle pending redo once there are at
+least `n` physical records. Use a positive threshold. A successful `false`
+means the count is below it. `try_checkpoint_if_needed(n)` tries each lock
+once and can return `busy` before the work starts. Once admitted, either
+method can block on I/O. Both skip scheduled sparse release.
 
 For an owner that already calls @ref glifistore::Database::checkpoint,
 set @ref glifistore::DatabaseOptions::checkpoint_release_interval to a
@@ -240,9 +284,9 @@ then submits only the portions lacking a valid receipt. Reopening or reusing
 addresses can require fresh requests. The explicit release method always
 submits all eligible pages so its return value keeps the original meaning.
 
-## Diagnose failures and choose the next action
+## Diagnose failures and choose the next action {#usage_errors}
 
-Use the programmatic `ErrorCode` to decide how to respond. The diagnostic
+Use @ref glifistore::ErrorCode "ErrorCode" to decide how to respond. The diagnostic
 message can be empty if allocating it fails. For errors that identify a
 source position, the offset counts bytes from the start of the SQL text,
 starting at zero.
@@ -251,6 +295,7 @@ starting at zero.
 | --- | --- |
 | Syntax, argument, constraint or limit rejection during a statement | Fix the SQL or inputs, or split the work within the admitted budget. In an explicit transaction, decide whether to retain or roll back earlier private writes. |
 | `busy` opening a file or acquiring a snapshot | Release the prior file owner or retry acquisition according to the application's bounded policy. |
+| `cancelled` or `timed_out` from `query_with_admission` | The SELECT returned an error with no partial result. A fresh request can see a later snapshot. Review the @ref glifistore::ReadAdmission "stop token, deadline and execution checks" before retrying. |
 | `conflict` at commit | The stale writer has rolled back. Begin a fresh transaction, read its dependencies again, and decide whether the application still wants to apply the change. |
 | Known persistence rejection with an active C++ transaction | The public generation stays in place. Resolve the cause and retry the commit if appropriate, or roll back the retained private changes. A failed CLI `.commit` already ended that CLI transaction. |
 | `indeterminate` after a source commit | Stop using the affected database. An active transaction can retain the file owner after the original handle is released. Roll back or destroy the remaining transaction handles, release the database, and reopen the same file pair. Inspect the recovered state before attempting the operation again. |

@@ -3,13 +3,16 @@
 
 /**
  * @defgroup cpp_api C++ API
- * @brief Public C++23 interfaces for the embedded engine and its foundations.
+ * @brief Include `<glifistore/database.hpp>` and link `GlifiStore::Engine`.
+ * Start with @ref glifistore::Database "Database" or run the @ref usage_cpp "C++ example".
  *
- * Follow @ref usage_guide for a complete SQL and installed C++ example.
- * Use @ref api_database to open a database and execute statements. The
- * @ref runtime_architecture guide describes how these interfaces fit together.
- * See @ref architecture_book for the complete architecture, derivations,
- * implementation map and verification evidence.
+ * - Open a file or `:memory:` with @ref glifistore::Database::open "Database::open".
+ * - @ref usage_entry_points "Choose a statement method" and decide when to commit.
+ * - @ref usage_batches "Read batches" or retain all rows in a @ref glifistore::QueryResult "QueryResult".
+ * - @ref usage_errors "Check the outcome" before retrying a failed operation.
+ *
+ * See @ref runtime_architecture for the execution model and
+ * @ref architecture_book for the implementation and verification evidence.
  */
 
 /**
@@ -17,10 +20,12 @@
  * @ingroup cpp_api
  * @brief Open a database, execute SQL and control snapshot transactions.
  *
- * Start with @ref glifistore::Database and @ref glifistore::Transaction.
- * The @ref runtime_architecture guide describes statement execution, snapshot
- * ownership and commit outcomes. See @ref storage_format for file admission
- * and recovery.
+ * Share a stationary @ref glifistore::Database "Database" across callers.
+ * Keep each @ref glifistore::Transaction "Transaction" on one thread.
+ * A @ref glifistore::PreparedStatement "PreparedStatement" shares immutable syntax
+ * across calls. A @ref glifistore::QueryPages "QueryPages" reader owns a completed result.
+ *
+ * See @ref usage_maintenance "file maintenance" and @ref storage_format "recovery".
  */
 
 /**
@@ -29,7 +34,9 @@
  * @brief SQL values, schema metadata, owning results and typed failures.
  *
  * @ref glifistore::Value owns its active alternative. A typed borrow from
- * @ref glifistore::Row is valid for the lifetime described by that row.
+ * @ref glifistore::Row::get requires a live, stationary, unchanged cell.
+ * Check @ref glifistore::ErrorCode for recovery decisions. For SQL diagnostics,
+ * @ref glifistore::sql::sqlstate returns a code only for syntax and unsupported features.
  */
 
 /**

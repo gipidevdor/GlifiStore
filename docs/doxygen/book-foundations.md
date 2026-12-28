@@ -1,6 +1,6 @@
 # Chapter 1. Architectural foundations {#book_foundations}
 
-@ref architecture_book "Contents" · Next: @ref book_client
+@ref book_contents "Book contents" · @ref book_client "Chapter 2 →"
 
 @tableofcontents
 
@@ -36,6 +36,8 @@ enter the row delta. Explicit consolidation prepares a successor layout, which
 is subsequently published through the same commit authority.
 
 @image html book-layout.svg "Figure 1.1. Two physical layouts represent the same ordered logical rows. A retained old generation continues to own the bytes that it can read."
+
+[Open Figure 1.1 at full size](book-layout.svg)
 
 ### A first example of layout independence
 
@@ -133,6 +135,8 @@ actual transition still needs a refinement argument, including unsuccessful
 transitions, allocation failures, concurrent schedules and I/O cuts.
 
 @image html book-transitions.svg "Figure 1.2. Guarded transitions and their outcomes. Rejected preparation has a specified successor state. A persistence failure after WAL arm requires reconciliation."
+
+[Open Figure 1.2 at full size](book-transitions.svg)
 
 ## 1.4 Composition and the observable contract {#book_foundations_composition}
 

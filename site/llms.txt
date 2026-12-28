@@ -1,0 +1,27 @@
+# GlifiStore
+
+> GlifiStore is an embedded relational database prototype for native macOS, written in C++23. The CLI and the library use the same SQL engine.
+
+Each in-memory open creates a separate database. A file-backed database uses a V3 .gsdb file and its companion .gsdb.wal. Keep both files together when moving a closed database, even if the log is empty. Row and column storage share one catalog and transaction snapshots. Consolidation is explicit.
+
+SQL:2023 is a reference baseline. Only a subset is implemented. Full conformance and durability qualification remain open.
+
+## Start here
+
+- [Overview](https://raw.githubusercontent.com/gipidevdor/GlifiStore/main/README.md): Build the CLI and run a query in memory.
+- [Build and install](https://raw.githubusercontent.com/gipidevdor/GlifiStore/main/docs/development/building.md): Native prerequisites, CMake presets and installation.
+- [C++ example](https://raw.githubusercontent.com/gipidevdor/GlifiStore/main/examples/quickstart/main.cpp): Complete client using the installed package.
+
+## Behavior and limits
+
+- [Client contract](https://raw.githubusercontent.com/gipidevdor/GlifiStore/main/docs/spec/client-semantics-v1.md): Statements, parameters, ownership, errors, snapshots and commits.
+- [Public API](https://raw.githubusercontent.com/gipidevdor/GlifiStore/main/include/glifistore/database.hpp): Database, transaction, prepared statement and result interfaces.
+- [SQL support](https://raw.githubusercontent.com/gipidevdor/GlifiStore/main/docs/spec/sql-conformance.md): Implemented features and conformance gaps.
+- [Architecture](https://raw.githubusercontent.com/gipidevdor/GlifiStore/main/docs/architecture.md): Execution, storage layouts, the write-ahead log and recovery.
+- [Verification status](https://raw.githubusercontent.com/gipidevdor/GlifiStore/main/docs/status.md): Scope of the evidence and open risks.
+
+## Optional
+
+- [Documentation map](https://raw.githubusercontent.com/gipidevdor/GlifiStore/main/docs/README.md): Specifications, decisions and developer guides.
+- [Contribution guide](https://raw.githubusercontent.com/gipidevdor/GlifiStore/main/CONTRIBUTING.md): Workflow, checks and review.
+- [License](https://raw.githubusercontent.com/gipidevdor/GlifiStore/main/LICENSE): BSD 3-Clause.

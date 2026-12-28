@@ -1,6 +1,6 @@
 # Chapter 2. Programming and observing the database {#book_client}
 
-@ref architecture_book "Contents" · Previous: @ref book_foundations · Next: @ref book_sql
+@ref book_foundations "← Chapter 1" · @ref book_contents "Book contents" · @ref book_sql "Chapter 3 →"
 
 @tableofcontents
 
@@ -24,7 +24,10 @@ execution preferences for the lifetime of the database owner.
 
 | Entry point | Scope and acknowledged success |
 | --- | --- |
+| `Database::prepare` | Own the parsed syntax. Each use binds its own parameters and catalog without retaining a snapshot between calls. |
+| `Database::explain` | Bind a SELECT against a committed snapshot and return the plan steps without executing the query. |
 | `Database::query` | SELECT against a single committed snapshot, returning owned rows. |
+| `Database::query_with_admission` | Autocommit SELECT with a stop token, a monotonic deadline or both. See @ref glifistore::ReadAdmission. |
 | `Database::query_pages` | SELECT against the same kind of snapshot, returning an independent completed-result reader. |
 | `Database::execute` | Implicit transaction. A successful mutation has committed prior to returning its count. |
 | `Database::execute_pages` | Implicit transaction with paged result delivery, or an acknowledged mutation count. |
@@ -43,6 +46,8 @@ or a `QueryPages` reader of the completed result.
 
 @image html book-client-ownership.svg "Figure 2.1. The lifetime of the transaction pin, private writes, an independent result owner, and an individual borrowed cell."
 
+[Open Figure 2.1 at full size](book-client-ownership.svg)
+
 ## 2.2 A reproducible experiment with private and committed views {#book_client_experiment}
 
 The following experiment uses the admitted native toolchain and a fresh,
@@ -52,7 +57,7 @@ example in greater detail.
 
 ```sh
 cmake --preset release
-cmake --build build --target glifistore --parallel 3
+cmake --build --preset release --target glifistore
 scratch=$(mktemp -d) || exit 1
 build/glifistore "$scratch/meter.gsdb" <<'SQL'
 CREATE TABLE meter (id BIGINT PRIMARY KEY, reading BIGINT) STORAGE HYBRID;
@@ -126,7 +131,8 @@ After the experiment, when no handle remains live, remove only the scratch
 directory acquired by the example.
 
 ```sh
-rm -rf -- "$scratch"
+rm -- "${scratch:?}/meter.gsdb" "$scratch/meter.gsdb.wal"
+rmdir -- "$scratch"
 ```
 
 The native oracles for the same kinds of behavior are the transaction tests
@@ -148,7 +154,7 @@ identifies the build, host, exact outcomes and scope of this functional experime
 
 The installed example under `examples/quickstart` is the package consumer. It
 uses `find_package(GlifiStore CONFIG REQUIRED)`, links `GlifiStore::Engine`,
-imports `<glifistore/database.hpp>` and uses the `glifistore` namespace.
+includes `<glifistore/database.hpp>` and uses the `glifistore` namespace.
 
 @include main.cpp
 
@@ -253,11 +259,19 @@ propagate outside documented handling boundaries.
 | `syntax`, `unsupported`, `invalid_argument`, `constraint`, `execution` | The failed statement installs no partial statement effects. Earlier accepted private statements remain available. |
 | `limit` | A checked resource or work boundary was reached. For explicit commit preparation rejection, the existing private context is eligible for retry or rollback under the contract. |
 | `busy` | File ownership or bounded operation admission could not be obtained. The relevant operation's state transition determines the retry. |
-| `cancelled`, `timed_out` | A SELECT using `query_with_admission` stopped during admission. The caller may submit a fresh read against a later snapshot. |
+| `cancelled`, `timed_out` | A SELECT using `query_with_admission` stopped at a checked boundary. A fresh request can see a later snapshot. |
 | `closed` | The required handle or transaction is inactive. |
 | `conflict` | A conflicting commit closes its transaction. A new attempt needs a new transaction and fresh reads. An occupied backup destination requires a fresh path. |
 | `io`, `corruption` | A storage operation or checked storage invariant failed. The stage and operation determine whether a prior commit is still definite. |
 | `indeterminate` | Release a poisoned owner and its retained transactions, reopen and reconcile before retrying. An uncertain backup installation requires isolating and verifying the target pair. |
+
+By default the last withdrawal check precedes evaluation. With
+`ReadAdmission::check_execution` enabled, a guarded call also checks while
+waiting for initial shared file access, after each 8,192 completed cooperation
+steps on file scans and before successful delivery on either backend.
+An earlier statement error stands. A pending stop takes precedence over
+simultaneous expiry. Native I/O can delay observation beyond the deadline.
+See the [withdrawal model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/bounded-read-withdrawal.md).
 
 The CLI remembers errors using the Boolean equation `failed' = failed OR
 command_failed` for continuing commands. It checks stdout after each dispatch,

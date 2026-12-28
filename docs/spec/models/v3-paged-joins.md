@@ -677,6 +677,8 @@ admission. An attempted reuse adds bounded work across four entries before
 the ordinary O(NC) full-source path. The cache retains no additional
 payload beyond its existing limit.
 
+<a name="same-interval-reuse-after-a-cold-row-record-operand"></a>
+
 ### Same-interval reuse after a cold dense operand
 
 The independent signed BIGINT NOT NULL unary primary range can retain

@@ -1,6 +1,6 @@
 # Chapter 4. Durable storage, transactions and recovery {#book_storage}
 
-@ref architecture_book "Contents" · Previous: @ref book_sql · Next: @ref book_verification
+@ref book_sql "← Chapter 3" · @ref book_contents "Book contents" · @ref book_verification "Chapter 5 →"
 
 @tableofcontents
 
@@ -98,6 +98,8 @@ and the implementation in
 ## 4.2 Catalog, descriptors and logical identity {#book_storage_catalog}
 
 @image html book-storage-graph.svg "Figure 4.1. Typed page graph of one durable RootSet."
+
+[Open Figure 4.1 at full size](book-storage-graph.svg)
 
 The anchor binds a RootSet to a file identity, generation and extent.
 The RootSet contains the current catalog reference and allocator authority.
@@ -224,8 +226,8 @@ An admitted row-backed unary BIGINT exact-hit UPDATE can use that rank to
 settle the work of preceding rows without traversing unrelated row payloads.
 The bounded primary-key interval route also checks the increasing live
 ranks of its matching rows before settling their encounter-order work.
-General gapped segment placement, ordinal-select pagination and persistent
-secondary or composite index geometry remain open.
+General gapped segment placement, ordinal-select pagination, secondary
+indexes and composite index domains beyond BIGINT pairs remain open.
 [ADR 0091](https://github.com/gipidevdor/GlifiStore/blob/main/docs/adr/0091-v3-counted-row-directory.md) ·
 [Order-statistic directory model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-order-statistic-row-directory.md).
 
@@ -238,6 +240,8 @@ and [row cursor model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/s
 ## 4.3 Typed row storage and overflow {#book_storage_rows}
 
 @image html book-storage-geometry.svg "Figure 4.2. One logical identity relation, two physical placements."
+
+[Open Figure 4.2 at full size](book-storage-geometry.svg)
 
 A row-page payload binds the table and schema identities and contains a
 slot directory followed by densely packed records. In the ordinary role the 24-byte
@@ -611,16 +615,22 @@ explicit little-endian 64-bit signed coordinates, compared lexicographically
 in the declared order. The existing row directory remains the locator
 authority. Each hit resolves and checks both typed key coordinates under
 the same retained generation. The column projection and equality binding
-must satisfy the exact admitted shape and work guard. The miss path verifies
-the directory and rows to establish absence, retaining O(N) reached-row work
-in this case. Full logical replacement rebuilds the checked tuple tree and
+must satisfy the exact admitted shape and work guard. An unproved miss
+checks the directory and live rows in O(N) row visits. A complete proof for
+the current owner can establish absence after the index probe when the
+original resource limits admit that work.
+
+Full logical replacement rebuilds the checked tuple tree and
 atomically publishes its root with the row directory. Pure physical placement
 retains its key identity. Existing compound schemas with a null index remain
 readable with ordinary checked uniqueness and acquire a tree when their
-logical replacement satisfies admission. Incremental composite mutation,
-prefix/range probes, broader tuple domains and secondary indexes remain
-separate obligations.
-[Physical pair-index model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bigint-pair-primary-index.md).
+logical replacement satisfies admission. An eligible single-row DELETE or
+UPDATE can copy just the affected directory and index paths. A same-key
+UPDATE retains the index. General multi-row composite edits, prefix and
+range probes, broader tuple domains and secondary indexes remain open.
+[Physical pair index](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bigint-pair-primary-index.md) ·
+[Checked paths and absence](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-pair-index-refinement.md) ·
+[Pair publication](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-pair-publication-witness.md).
 
 Cold native catalog verification retains at most one checked unary BIGINT
 index page per active lookup depth. Each row still proves its membership
@@ -671,7 +681,7 @@ Let C_g denote the catalog pinned at transaction start and C_h the
 current catalog at commit time. Let D be the observed dependency names, W the written
 names, and T the private table replacements accepted by the transaction.
 Define revision_m(x) as the exact observed table identity and revision
-in catalog C_m, or the absence marker. The dependency condition is
+in catalog C_m, or the absence marker. The conservative table guard is
 
 ```text
 for every x in D: revision_g(x) = revision_h(x)
@@ -692,17 +702,22 @@ test fails. A conflict closes the rejected write transaction. Readers retain
 their original snapshots throughout. A read-only commit releases its
 context without issuing a new generation.
 
-Pure placement preserves logical revisions. Replacements in the admitted
-exact-hit immutable-key BIGINT profile can further validate disjoint
-same-table changes using the original and current RowIds, row versions,
-values and unchanged predicate domain. General predicate, range and
-absence validation requires further proofs. With the opt-in group profile,
-one queued leader can prepare and durably publish a disjoint union of
-at most eight overlapping requests and 64 combined exact-hit keys.
-Incompatible requests use individual commit validation. The one
-catalog and file authority remains responsible for the complete target.
-[Exact-hit model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-row-version-validation.md) ·
-[Group commit model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-group-commit.md).
+Pure placement preserves logical revisions. For eligible file-backed
+BIGINT primary-key UPDATE and DELETE histories, validation can use
+original row identities, versions and values, together with the continued
+absence of every enumerated missing key. The current input must still fit
+each statement's work allowance. Other predicates retain table validation.
+
+The default group policy detects overlapping prospective writers. The
+explicit group option uses a fixed collection policy. Both use a single
+leader to publish up to eight compatible requests with at most 64 disjoint
+observed table and key pairs, including absences. A group with erasures
+changes only one row-backed table. Incompatible groups return to individual
+commit validation.
+[Bounded predicates](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-predicate-validation.md) ·
+[Erasure](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-erasure-rebase.md) ·
+[Group publication](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-group-commit.md) ·
+[Automatic admission](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-automatic-group-admission.md).
 
 ADR 0094 extends the admitted exact-hit sparse UPDATE refinement across
 disjoint independent table/key pairs and independently changed membership.
@@ -714,8 +729,7 @@ guards remain authoritative. Encounter-rank evidence is invalidated when
 its source directory changes. A successful group constructs one catalog and
 root through the existing file authority, staging the changed per-table
 directory paths and descriptors. Ineligible shapes and definite sparse
-rejection retain the ordinary commit route. General predicates and absence
-validation need further proof.
+rejection retain the ordinary commit route.
 [Exact-hit row-version model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-row-version-validation.md).
 
 ### Worked concurrent transaction schedule
@@ -736,8 +750,8 @@ schedule illustrates dependency conflict.
 | New read transaction | 20 | — | 20 |
 
 Both private updates preserve the key and stable RowId. T1's acknowledged
-write advances the table revision. T2 observed the older revision, so its
-commit fails dependency validation despite successful private execution.
+write advances both the table revision and the version of row 1. T2's
+dependency fails both the table and row checks despite successful private execution.
 A retry begins from a newly acquired committed snapshot. A read-only
 transaction retaining the earlier healthy root can continue to return
 balance 10 after T1 commits.
@@ -772,6 +786,8 @@ and [publication model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/
 ## 4.7 Redo, crash cuts and recovery {#book_storage_wal}
 
 @image html book-storage-commit.svg "Figure 4.3. Mirrored durable acknowledgment and error transitions."
+
+[Open Figure 4.3 at full size](book-storage-commit.svg)
 
 The ordinary full-image WAL represents at most one pending redo transaction. A complete wire
 stream comprises a 128-byte header binding the base and target anchors
@@ -1216,6 +1232,8 @@ Persistent retirement ordering and relocation for extent compaction remain open.
 ### Overlapping immutable reads and durable transport
 
 @image html book-storage-overlap.svg "Figure 4.4. File gate and the admitted read/transport overlap window."
+
+[Open Figure 4.4 at full size](book-storage-overlap.svg)
 
 The database writer holds the writer mutex throughout preparation,
 optional transport overlap, error handling and publication. A
@@ -1754,3 +1772,5 @@ ordinary consolidated partitioned 1-GiB load increases from 5.369 to 7.949 s.
 Four alternating diagnostic pairs give a paired median ratio of 0.9949
 (range 0.6378–1.0064) with identical median attributed writes. The ordinary
 result and its control population remain separate in the complete report.
+
+@ref book_sql "← Chapter 3" · @ref book_contents "Book contents" · @ref book_verification "Chapter 5 →"

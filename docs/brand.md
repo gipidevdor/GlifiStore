@@ -1,30 +1,26 @@
 # GlifiStore identity
 
-GlifiStore is an Apple-only embedded database prototype. The dimensional hero and native icon use a continuous frame and separate inner planes.
-The open enclosure suggests a G and the fold of a book without drawing a literal
-library. Three inner planes remain distinct while sharing one foundation.
+The GlifiStore mark is an open G. The dimensional illustration and native
+icon use a cobalt frame around three translucent planes.
 
 ## Identity and voice
 
-The name is **GlifiStore**, with a capital G and S. Use the factual descriptor
-**Embedded database for macOS.** Current public copy identifies native macOS,
-C++23 and the architectural-prototype status. Keep product ambitions in the
-roadmap, with their acceptance criteria, rather than in promotional headlines.
+The name is **GlifiStore**, with a capital G and S. The product page opens
+with **Embedded SQL for macOS.** Identify the C++23 database as an
+architectural prototype. Keep future capabilities and their acceptance
+criteria in the [roadmap](roadmap.md).
 
-Use short, concrete sentences. Prefer feature names and technical descriptions to
-slogans, repeated pitches or aspirational language. Explain what
-exists before describing the direction. Keep performance claims tied to measured
-workloads. Identify the architectural-prototype status visibly and calmly.
-Avoid superlatives, invented usage figures, endorsements and implied platform
-support. The project does not use Apple logos or imply Apple affiliation.
+Use short, concrete sentences. Explain the current behavior first. Tie
+performance claims to measured workloads. Avoid superlatives, invented
+usage figures, endorsements and implied platform support. The project
+does not use Apple logos or imply Apple affiliation.
 
 ## Mark and image
 
-In the dimensional artwork, one continuous cobalt frame encloses three clear inner planes. The frame carries
-the GlifiStore initial and an open-book suggestion in one form. The inner planes
-express different data representations; their shared base expresses one catalog
-and one transaction authority. This is a conceptual identity, not a diagram of
-physical file layout.
+The dimensional frame suggests the initial and the fold of an open book.
+The planes represent different ways of organizing data. Their shared base
+represents one catalog and one transaction authority. Use the architecture
+diagrams to explain the physical file layout.
 
 The flat mark used beside the name is a monochrome G with one uniform stroke,
 a wide counter and squared terminals. It has no internal planes, shading or
@@ -41,13 +37,12 @@ different. Do not miniaturize the dimensional artwork inside the wordmark.
 - [Dark wordmark](assets/glifistore-wordmark-dark.svg): light mark and name on dark surfaces.
 - [Favicon](assets/glifistore-favicon.svg): monochrome glyph with system-theme contrast.
 - [Social composition](assets/glifistore-social.svg): 1200 × 630 vector source.
-- [One Gesture hero](assets/one-gesture-hero.png): dimensional concept image.
+- [Product illustration](assets/one-gesture-hero.png) shows the frame and planes.
+- [Icon Composer project](../design/icon-composer/README.md) includes the editable source and [downloadable archive](../design/icon-composer/GlifiStore-Icon-Composer.zip).
 
-Use the dimensional scene as a secondary illustration, sized below the main text
-hierarchy and surrounded by clear space.
-Preserve the cobalt gesture, translucent planes, clear opening and quiet cool
-background. The separate row/column visual explains the target architecture and
-is labelled with current and planned scope.
+Place the illustration beside the introduction on wide screens and below
+it on narrow screens. Keep the opening and translucent planes visible.
+Explain the row and column layouts in text and link to the illustrated book.
 
 ## Palette and typography
 
@@ -55,17 +50,16 @@ is labelled with current and planned scope.
 | --- | --- | --- |
 | Graphite | `#17191c` | Primary type, flat mark and dark surfaces |
 | Cool white | `#f5f6f8` | Main page and social background |
-| Cobalt | `#1459e5` | Dimensional hero and native app icon |
-| Secondary text | `#6f7174` | Supporting copy on light surfaces |
-| Rule | `#d8dce2` | Quiet structural dividers |
+| Cobalt | `#1459e5` | Links, focus, illustration and native app icon |
+| Secondary text | `#565d68` | Supporting copy on light surfaces |
+| Rule | `#dce0e6` | Section dividers |
 
 Use the platform system sans-serif stack, with Helvetica Neue and Arial fallbacks.
 Use system monospace for SQL and commands. No external fonts are required.
 Reading copy is at least 16 px, navigation/actions and labels at least 14 px,
 and secondary metadata at least 12 px. Large headings use medium weight, close
-tracking and short line lengths. Body
-copy uses ordinary sentence case and comfortable line spacing. Never sacrifice
-legibility to make an identity treatment smaller.
+tracking and short line lengths. Use sentence case and comfortable line
+spacing for body copy.
 
 ## Presentation and accessibility
 

@@ -1,6 +1,6 @@
 # Chapter 5. Concurrency, native execution and experimental verification {#book_verification}
 
-@ref architecture_book "Contents" · Previous: @ref book_storage · Next: @ref book_tooling
+@ref book_storage "← Chapter 4" · @ref book_contents "Book contents" · @ref book_tooling "Chapter 6 →"
 
 @tableofcontents
 
@@ -25,7 +25,8 @@ lookups admitted before a subsequent statement error. A write statement stages
 its result privately, so its effects become visible to other transactions only
 upon successful commit.
 
-Write `rev(C, t)` for the existence and revision of table name `t` in catalog
+For the conservative table guard, write `rev(C, t)` for the existence
+and applicable revision of table name `t` in catalog
 `C`, with a distinct marker for absence. A stale writer starting at
 `C(g)` can commit against a current `C(h)` only if the following condition
 holds for its observed dependencies.
@@ -61,14 +62,16 @@ provide conservative conflict detection at table granularity. The concurrent
 writer tests exercise a cross-table read/write cycle and the consequent
 rejection of a stale writer.
 
-The admitted file-backed exact-hit UPDATE profile refines that guard to at
-most 64 stable RowIds and record versions within one table. Its unchanged
-index, schema, membership and placement prove the same predicate domain and
-encounter order under the latest root. Each edited row must retain its
-original version and value. The private overlay is rebound to the latest
-root, preserving independently acknowledged edits. Queries, misses and
-failed observations retain the conservative table guard.
-[Row-version validation model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-row-version-validation.md).
+Eligible file-backed BIGINT primary-key UPDATE and DELETE histories can
+refine that guard to at most 64 observed table and key pairs. Each selected
+row must retain its stable identity, version and value. An enumerated
+absence must still be absent. The writer also checks the schema, placement
+and statement work allowance under the latest root. Successful rebinding
+preserves independent edits. A SELECT, failed observation or unsupported
+mutation retains the conservative table guard.
+[Row versions](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-row-version-validation.md) ·
+[Bounded predicates](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-predicate-validation.md) ·
+[Bounded erasure](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-erasure-rebase.md).
 
 Pure placement can advance a table's physical revision while preserving
 its logical SQL revision. A dependency on the logical contents can
@@ -86,8 +89,10 @@ visits at most 256 distinct table names, with costs determined by the name
 comparisons and catalog lookups. Storage preparation for the replacements is
 a separate cost.
 
-The optional `enable_group_commit` profile captures overlapping commit
-calls on a bounded queue. Consider two exact-hit transactions that
+By default, `enable_automatic_group_commit` admits a bounded queue when
+prospective file writers overlap. The optional `enable_group_commit`
+profile uses a fixed collection policy for eligible calls.
+Consider two exact-hit transactions that
 modify different existing immutable-key BIGINT rows in `accounts`.
 They can both prepare at generation 7, and, if the current owner and
 both dependency witnesses admit their disjoint union, become visible
@@ -95,7 +100,8 @@ together at generation 8. A reader retaining generation 7 can still
 read the original balances. The queue order defines a serial history
 for the overlapping writers, with one durable publication common to
 both. One generation can thus represent multiple acknowledged commits.
-Each group has at most eight participants and 64 combined keys. The
+Each group has at most eight participants and 64 disjoint observed
+table and key pairs, including absences. The
 admission lock protects at most eight waiting and eight captured
 requests, and is released before acquiring ordinary writer authority.
 The leader may collect requests for up to 200 µs. Every caller retains
@@ -104,6 +110,7 @@ request retires. Conflicting keys and incompatible shapes delegate to
 individual commit validation in captured order. A common armed I/O
 failure yields indeterminate outcomes for the admitted union. This
 bounded group profile preserves the single catalog and publication point.
+[Automatic admission](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-automatic-group-admission.md) ·
 [Group commit model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-group-commit.md).
 
 Sources and obligations are in [the client contract](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/client-semantics-v1.md),
@@ -240,6 +247,8 @@ settles poison before returning. Subsequent reads that observe poison return
 
 @image html book-verification-concurrency.svg "Figure 5.1. One admitted durable-transport schedule. Exclusive preparation and publication surround an interval of compatible old-root reads."
 
+[Open Figure 5.1 at full size](book-verification-concurrency.svg)
+
 For `F_count` transported frames of `B` bytes each, the overlap strategy
 preserves `O(F_count B)` transfer work and the synchronization boundaries
 of the underlying mode. The ordinary alternating-anchor path has three
@@ -336,6 +345,8 @@ width and participant bounds also ensure that the final exhausted claims fit
 within the cursor's representable range.
 
 @image html book-verification-parallel.svg "Figure 5.2. Illustrative batch with ten indices and three participants. Claim assignment varies with scheduling, and acknowledged completion precedes ordered consumption."
+
+[Open Figure 5.2 at full size](book-verification-parallel.svg)
 
 The worker protocol posts batch pointers before storing the readiness flag
 with release ordering. A worker acquires readiness and uses its batch borrow,
@@ -757,6 +768,8 @@ The 22 December 1,000,000-row × 30-column profile separately measures file
 extent, peak process residency, complete commit and clean reopen.
 
 @image html book-verification-empirical.svg "Figure 5.3. Historical logical main-file extent medians, 22 December 2026 narrow-row campaign. Bar lengths are linear in MiB."
+
+[Open Figure 5.3 at full size](book-verification-empirical.svg)
 
 | 22 December, 1,000,000 × 30 | Delta previous → candidate | Consolidated previous → candidate | External reference |
 | --- | ---: | ---: | ---: |
@@ -1236,3 +1249,5 @@ writes. The complete report retains both results.
 The local evidence does not establish exhaustive interleaving coverage,
 physical power-loss retention, independent assurance or the protected host
 qualification.
+
+@ref book_storage "← Chapter 4" · @ref book_contents "Book contents" · @ref book_tooling "Chapter 6 →"

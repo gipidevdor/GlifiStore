@@ -154,6 +154,9 @@ SQL visibility remain governed by the same catalog.
 A populated table with a single-column primary key persists a checked
 physical index. A composite key persists its declared ordinal order in the
 schema. SQL enforces tuple uniqueness in that order during writes.
+V3 also supports a [physical pair index](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bigint-pair-primary-index.md)
+when the key has exactly two nonnullable BIGINT members. The mixed
+`(tenant, sensor)` example uses the ordinary tuple checks.
 Ordinary reopen checks catalog metadata and leaves row validation to paths
 that read or verify those rows.
 [V3 SQL catalog recovery model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-sql-catalog-recovery.md)
@@ -168,10 +171,10 @@ pagination within a snapshot.
 An eligible delta-only table can retain a checked composite key order and
 use a complete-key row equality as a point probe against the SQL catalog.
 The shape, typed values and work budget determine whether the probe applies.
-An eligible file-backed scalar SELECT can use a persisted unary index.
-The cursor checks the row witness before serving a hit. Durable composite
-key enforcement and resident probing keep the declared tuple comparison
-order. See @ref runtime_read_paths for read strategy selection.
+An eligible file-backed scalar SELECT can probe a persisted unary index
+or both coordinates of a BIGINT pair. The cursor checks the row witness
+before serving a hit. Both file and in-memory probes compare key members
+in the declared order. See @ref runtime_read_paths for read strategy selection.
 
 @ref glifistore::QueryResult owns the projected values and column labels.
 @ref glifistore::Row::get borrows one cell of the requested type from its row.

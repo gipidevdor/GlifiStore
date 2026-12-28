@@ -1,45 +1,33 @@
 # GlifiStore architecture book {#architecture_book}
 
-**An illustrated study of an embedded relational database in C++23**
-
-GlifiStore is an embedded database designed for hybrid transactional and
-analytical processing (HTAP). Because applications link the engine as a
-library, transactional writes and analytical reads share a single catalog,
-commit authority and durable V3 format within the application process. The
-current implementation is an architectural prototype for native macOS. It
-supports a bounded SQL language, immutable snapshots, explicit consolidation,
-checked page-based storage and specialized execution strategies.
-
-@image html book-system.svg "Figure 1. The system at a glance. Public calls select a snapshot, execution prepares values or private changes, and a single authority publishes successor generations."
+GlifiStore combines transactional writes and analytical reads in one
+embedded C++23 library. These six chapters follow a statement from the
+application to disk and back. The implementation is an architectural
+prototype for native macOS.
 
 ## Contents {#book_contents}
 
-| Chapter | Subject and learning objectives |
+| Chapter | What you will learn |
 | --- | --- |
-| @subpage book_foundations | Build the abstract database model from relations, identity, generations, ownership and invariants. Derive storage, work and refinement obligations. |
-| @subpage book_client | Follow a SQL session, embed the C++23 library, use typed parameters, choose result ownership and reason about failures. |
-| @subpage book_sql | Trace SQL text through lexing, parsing, binding, relational semantics, checked operators and the physical strategies that implement them. |
-| @subpage book_storage | Derive the durable page graph, records, column segments, keys, commit and recovery protocol, including their mathematical and empirical constraints. |
-| @subpage book_verification | Understand concurrency, native specialization, evidence, experiments and the limits of their conclusions. |
-| @subpage book_tooling | Navigate the implementation, build graph, grammar tools, tests, assurance records and documentation pipeline. |
+| @subpage book_foundations "1. Foundations" | How rows, snapshots and ownership define the database. |
+| @subpage book_client "2. Programming" | How to bind parameters, commit changes, read results and recover from errors. |
+| @subpage book_sql "3. SQL execution" | How the engine parses, binds and evaluates a query. |
+| @subpage book_storage "4. Storage and recovery" | How pages, keys and the write-ahead log preserve a generation. |
+| @subpage book_verification "5. Concurrency and verification" | How readers and writers interact and what the native measurements establish. |
+| @subpage book_tooling "6. Implementation" | Where to find the code, build tools, tests and assurance records. |
 
-Each chapter relates an abstract model to the data structures, ownership
-rules and algorithms that implement it. Worked examples derive the expected
-results before examining their computation. Figures illustrate the flow of
-data and control, the lifetime of resources, physical representations and
-concurrent schedules. Experimental results retain the original measurement
-boundaries, units, hardware configuration and source identities, with links
-to the underlying observations.
+@image html book-system.svg "Figure 1. Public calls select a snapshot, execution prepares values or private changes, and a single authority publishes successor generations."
+
+[Open Figure 1 at full size](book-system.svg)
 
 ## Reading the book {#book_reading}
 
-- Application developers can begin with Chapter 2 and the
-  @ref usage_guide, then use the @ref cpp_api reference to choose entry points.
-- Database students can follow Chapters 1, 3 and 4 in order. Chapters 2 and 5
-  connect the derivations to the observable API and experimental method.
-- Contributors should use the entire book with the linked normative
-  specifications, architecture decisions, implementation and tests. Chapter 6
-  explains how to locate each of those artifacts.
+To embed the library, start with @ref book_client "Chapter 2" and the
+@ref usage_guide "first session". To study the database design, follow
+@ref book_foundations "Chapter 1", @ref book_sql "Chapter 3" and
+@ref book_storage "Chapter 4" in order. For a change to the engine, use
+@ref book_tooling "Chapter 6" to connect the implementation to its
+specifications, decisions and tests.
 
 The mathematical derivations establish properties of the abstract models
 under explicit assumptions about input admission, arithmetic, lifetimes and

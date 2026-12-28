@@ -8,12 +8,20 @@ SQL conformance or certification.
 
 ## Everyday changes
 
-Use the quick profile while editing, then the sanitizer profile before handoff:
+Run the quick profile while editing. For changes to runtime behavior, follow
+it with the sanitizer profile.
 
 ```sh
 scripts/dev.sh check
 scripts/dev.sh verify
 ```
+
+If the test process cannot write to the home cache, set a writable scratch
+parent before running the profile. For example, from the repository root
+use `export GLIFISTORE_TEST_DIRECTORY="$PWD/build/test-scratch"`.
+The [grammar generation check](../../cmake/CheckGrammarGeneration.cmake) and
+[native test fixtures](../spec/models/native-test-scratch.md) create their
+own subdirectories there.
 
 The first profile configures a Debug build, checks formatting/workflows and runs
 the quick-labelled tests without instrumentation. It excludes the property,
@@ -65,15 +73,17 @@ provides additional campaigns, not a substitute for the relevant local checks.
 
 ### Documentation and retained measurements
 
-Check the source naming policy and generate the same Doxygen guides, diagrams
-and C++ pages used by publication.
+Check the source naming policy, exercise the publication fixture and
+generate the single-page site, text index and Doxygen reference.
 
 ```sh
 cmake -P scripts/check-documentation.cmake
+cmake -DROOT="$PWD" -DBINARY_DIR="${TMPDIR:-/tmp}" -P cmake/CheckDocumentationPolicy.cmake
 cmake -P scripts/build-pages.cmake
 ```
 
-Open the generated site at `build/pages/index.html`. Run changed CLI examples
+Follow the [publication checklist](github-publication.md#build-and-publish)
+for `build/pages/index.html` and `build/pages/llms.txt`. Run changed CLI examples
 against a fresh V3 file and close and reopen it where the guide describes
 persistence. The installed-package smoke check compiles and runs the C++ example
 included in the generated first-session guide.

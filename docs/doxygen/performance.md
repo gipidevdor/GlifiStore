@@ -2,15 +2,16 @@
 
 @tableofcontents
 
-Use the @subpage performance_results "Complete performance results" to review the
-latest retained measurements, the latency distributions by profile and the
-links to raw observations, telemetry and reproduction commands. This page
-records the 20 December 2026 comprehensive baseline and the subsequent
-paired analytical and system optimizations on the same host.
-For a systematic treatment of experimental design, mathematical performance
-models and the interpretation of retained measurements in English, see
-@ref book_verification. The complete campaign report reproduces the retained
-source tables and their original terminology.
+The @subpage performance_results "latest accepted report" includes the
+measurements, controls and links to the original evidence. Compare results
+within the same workload, hardware and durability settings. See
+@ref book_verification_empirical_method "how to read a paired comparison".
+
+This page traces changes since the 20 December 2026 baseline.
+Jump to @ref performance_scale "storage", @ref performance_queries "query latency",
+@ref performance_concurrency "concurrency and recovery",
+@ref performance_priorities "remaining work" or
+@ref performance_verification "verification status".
 
 ## Verified catalog reuse and cross-gap misses, 26 December 2026 {#performance_checked_owner_ranges}
 

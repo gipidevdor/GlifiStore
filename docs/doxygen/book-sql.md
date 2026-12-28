@@ -1,6 +1,6 @@
 # Chapter 3. SQL semantics and relational execution {#book_sql}
 
-@ref architecture_book "Contents" · Previous: @ref book_client · Next: @ref book_storage
+@ref book_client "← Chapter 2" · @ref book_contents "Book contents" · @ref book_storage "Chapter 4 →"
 
 @tableofcontents
 
@@ -29,7 +29,7 @@ assigns each responsibility to a distinct stage of statement processing.
 
 @image html book-sql-pipeline.svg "Figure 3.1. SQL input, syntax ownership, binding and guarded selection of an execution strategy."
 
-[Open diagram as SVG](book-sql-pipeline.svg)
+[Open Figure 3.1 at full size](book-sql-pipeline.svg)
 
 For admitted local scalar SELECT expressions, successful binding now retains
 typed local column descriptors. The prepared executor can lower computed
@@ -95,7 +95,10 @@ can return a `syntax` error with a byte offset, and a recognized unavailable
 feature may yield `unsupported`. Binding checks types, arity, nullability,
 name scope and operation-specific domains. These checks also apply to a
 zero-length result window. The native interface returns `Result<T>` with a
-typed `ErrorCode`. Mapping these diagnostics to SQLSTATE remains open. See @ref api_values.
+typed `ErrorCode`. Include `<glifistore/sql/diagnostics.hpp>` to use
+@ref glifistore::sql::sqlstate. It maps `syntax` to `42601` and `unsupported`
+to `0A000`. Other categories return an empty optional. Keep the native
+code and transaction outcome for recovery. See @ref api_values.
 
 An admitted operation can be modeled as a partial map on an owning context
 `x`, which contains the statement, visible view, logical work budget and
@@ -327,7 +330,7 @@ key slots of each operand.
 
 @image html book-sql-join.svg "Figure 3.2. Duplicate preservation and NULL extension for an ordered equality probe."
 
-[Open diagram as SVG](book-sql-join.svg)
+[Open Figure 3.2 at full size](book-sql-join.svg)
 
 In the following example, key 7 matches twice and key 9 has no match. Execute
 each CREATE and INSERT separately before running the SELECT.
@@ -821,3 +824,5 @@ foreign keys, duplicate-eliminating set operations, recursive and multiply
 referenced common tables, correlated expression subqueries, named windows
 and explicit frames, stored ARRAY, JSON and ROW types, and full-text indexes.
 SQL:2023 Core qualification and independent formal refinement remain open. See the [SQL conformance plan](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/sql-conformance.md).
+
+@ref book_client "← Chapter 2" · @ref book_contents "Book contents" · @ref book_storage "Chapter 4 →"

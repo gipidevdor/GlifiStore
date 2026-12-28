@@ -73,11 +73,12 @@ the retained native concurrency evidence.
 | B commits. | Generation 22 includes A's update and B's insertion if B's observed `audit` table still matches its pin. | B becomes inactive. R still reads generation 20. |
 
 B's result would change if it had also read `inventory`. Its later commit
-detects the changed table revision and returns `conflict`. Dependencies are table
-names, existence and table revisions. A transaction can observe up to 256
-distinct table names. Writing two different rows of one changed table can
-conflict. A read-only commit completes without validating a write set or
-incrementing the generation.
+detects the changed logical revision and returns `conflict`. A transaction
+can observe up to 256 distinct table names. Table validation can reject
+two writers even when they edit different rows. Eligible file-backed BIGINT
+primary-key mutations can instead validate individual rows and observed
+absences under the [bounded predicate rules](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-predicate-validation.md).
+A read-only commit releases its snapshot without advancing the generation.
 
 ## Execute a statement against its view {#runtime_statement_execution}
 
@@ -85,6 +86,8 @@ incrementing the generation.
    owning syntax tree. One per-thread cache entry can retain repeated ASCII
    SQL of up to 1,024 bytes, or up to 2,048 bytes for an eligible positional
    INSERT with at most 512 parameters. Reuse requires an exact byte match.
+   A caller can also @ref usage_prepared "prepare a statement" and retain
+   its syntax independently of that cache.
 2. **Observe and bind.** An explicit transaction records source table names before
    database-dependent evaluation. This includes underlying tables in derived
    sources and nested queries. The evaluator binds names, aliases, parameters and
@@ -170,6 +173,12 @@ The default scan switches govern eligible resident operations. File SELECTs
 use their checked page readers and private staging under shared file
 ownership. The admitted participant count also determines the number of
 independent file SELECT lanes, with at most one reader per lane.
+For an autocommit SELECT, `Database::query_with_admission` checks the
+caller's stop token and monotonic deadline at admission. Opting in to
+execution checks adds [cooperative withdrawal points](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/bounded-read-withdrawal.md)
+during initial file contention, file scans and before successful delivery.
+I/O and private operators can delay withdrawal.
+
 On admitted parallel work, the caller borrows or lazily creates the database's executor
 then tries one synchronous batch. Busy admission rejects before any callback
 starts, allowing the operator's serial fallback. In an admitted batch, tasks
@@ -195,12 +204,15 @@ prepares its publication owner before persistence and publishes the new file
 epoch after storage succeeds. A terminal outcome releases the transaction
 context. Other owners can keep its former generation alive.
 
-The optional `enable_group_commit` profile coalesces up to eight overlapping
-exact-hit transactions with disjoint immutable BIGINT keys, up to 64 edited
-rows in total. The leader validates every original row dependency against
-the current checked owner before staging their union. All admitted members
-share one durable publication and its outcome. Other histories keep the
-ordinary individual commit sequence.
+With the default `enable_automatic_group_commit` setting, compatible
+overlapping file writers can share one durable publication. The explicit
+`enable_group_commit` setting uses a fixed collection policy. Both admit
+up to eight writers with at most 64 disjoint observed table and BIGINT key
+pairs, including absent keys. A group containing a DELETE changes just one
+row-backed table. The leader validates all dependencies against the current
+owner before staging the union. Incompatible groups fall back to individual
+commits in the captured order.
+[Automatic admission](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-automatic-group-admission.md) ·
 [Group commit model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-bounded-group-commit.md)
 
 @image html commit.svg "Memory and file commit paths with checked outcomes"
