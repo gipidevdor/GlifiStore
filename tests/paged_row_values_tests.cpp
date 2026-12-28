@@ -199,7 +199,7 @@ void narrow_bigint_lanes() {
     constexpr auto smallest = std::numeric_limits<std::int16_t>::min();
     constexpr auto largest = std::numeric_limits<std::int16_t>::max();
     constexpr auto poison = std::byte{0xff};
-    constexpr std::array<std::size_t, 4> widths{8, 9, 17, 30};
+    constexpr std::array<std::size_t, 5> widths{8, 9, 11, 17, 30};
     for (const auto width : widths) {
         const auto capacity = paged::narrow_bigint_row_extent(width, true);
         const auto logical = width * paged::kInlineBigintCellBytes;
@@ -283,6 +283,20 @@ void narrow_bigint_lanes() {
             rejects(paged::decode_row_values(record.first(written - 1), columns, kRowPage, kTable, kRow,
                                              logical, {}),
                     ErrorCode::corruption, "a truncated narrow extent cannot lend any lanes");
+        }
+        // A second wide word inside a group must be seen even when its low 16 bits look narrow.
+        for (std::size_t second = 1; second < width; ++second) {
+            std::ranges::fill(integers, -1);
+            integers.front() = std::int64_t{1} << 40;
+            integers[second] = -(std::int64_t{1} << 40);
+            const auto source = take(paged::encode_inline_bigint_row(integers));
+            const auto stream = paged::CheckedInlineBigintStream::bind_record(source, width, logical);
+            std::vector<std::byte> guarded(capacity + 2, poison);
+            require(stream &&
+                        paged::try_encode_narrow_bigint_row(*stream,
+                                                            std::span{guarded}.subspan(1, capacity)) == 0 &&
+                        guarded.front() == poison && guarded.back() == poison,
+                    "tagged groups and tails reject a second wide lane within detached scratch");
         }
         // The second exception at the last coordinate exercises full-prefix rejection and fallback.
         integers.front() = std::numeric_limits<std::int32_t>::min();

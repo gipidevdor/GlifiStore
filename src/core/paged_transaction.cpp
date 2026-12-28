@@ -9,6 +9,7 @@
 #include "glifistore/core/codec.hpp"
 #include "storage/paged/epochs.hpp"
 #include "storage/paged/primary_index.hpp"
+#include "storage/paged/row_cursor.hpp"
 #include "storage/paged/row_values.hpp"
 
 #include <algorithm>
@@ -22,6 +23,7 @@
 #include <new>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace glifistore::detail {
@@ -63,6 +65,37 @@ using Footprint = Checkpoint::Footprint;
 
 [[nodiscard]] std::unexpected<Error> bad_geometry() noexcept {
     return failure_with_optional_text(ErrorCode::corruption, "paged transaction geometry differs");
+}
+
+/// A checked full logical prefix may contain point replacements that retain the old manifest.
+/// Inspect only live locations. Ordinary staging validates the row values of a dirty table.
+[[nodiscard]] Result<bool> has_column_overlay(const paged::File& file,
+                                              const std::shared_ptr<const paged::RootEpoch>& epoch,
+                                              const paged::TableDescriptor& table, std::size_t rows) {
+    const auto admit = [](paged::PageRef, std::size_t) -> Result<void> { return {}; };
+    auto directory = paged::RowDirectoryCursor::open_native(epoch, table, file, admit,
+                                                            {.max_row_visits = table.row_id_high_water});
+    if (!directory) {
+        return std::unexpected(std::move(directory.error()));
+    }
+    for (std::size_t seen = 0;; ++seen) {
+        const auto next = directory->next();
+        if (!next) {
+            return std::unexpected(next.error());
+        }
+        if (!*next) {
+            if (seen != rows) {
+                return bad_geometry();
+            }
+            return false;
+        }
+        if (seen == rows) {
+            return bad_geometry();
+        }
+        if (std::holds_alternative<paged::RowRecordLocation>((**next).location)) {
+            return true;
+        }
+    }
 }
 
 /// Copy a checked source one row at a time into a discardable owner.
@@ -745,7 +778,8 @@ void install_witnesses(PrivateTable& table, const PagedDmlResult& result, Footpr
 
 [[nodiscard]] Result<QueryResult> extend_private_table(const Checkpoint& base, const Changes& changes,
                                                        PrivateTable& table, const sql::Insert& insert,
-                                                       std::span<const Value> parameters) {
+                                                       std::span<const Value> parameters,
+                                                       const QueryResult* selected) {
     const auto prior = table.rows.size();
     const PagedDmlTable source{
         table.schema,          table.storage, prior, table.consolidated_rows, table.row_id_high_water,
@@ -766,7 +800,8 @@ void install_witnesses(PrivateTable& table, const PagedDmlResult& result, Footpr
         },
         [&](std::uint64_t id, std::span<const std::int64_t> cells) {
             return table.rows.append_bigints(id, cells);
-        });
+        },
+        selected);
     if (!transformed) {
         return std::unexpected(std::move(transformed.error()));
     }
@@ -823,7 +858,7 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
                        const PagedDmlTable& source, const paged::TableDescriptor& descriptor,
                        std::optional<PagedTableCursor>& cursor, PagedTableBindingCache& bindings,
                        const sql::Statement& statement, std::span<const Value> parameters,
-                       bool* bounded_primary_write) {
+                       bool* bounded_primary_write, const QueryResult* selected) {
     const auto& schema = source.schema;
     const auto width = schema.columns.size();
     constexpr auto bound_schema_bytes =
@@ -847,11 +882,10 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
                         base.extent.tables[original].ranked_directory == descriptor.row_directory;
     const bool exact_rank = base_count == descriptor.row_id_high_water || ranked;
     const auto prior_keys = prior ? prior->keys.size() : 0;
-    if (text_payload &&
-        (!update || !exact_rank || !descriptor.segment_manifest.is_null() || (prior && prior_keys != 1))) {
+    if (text_payload && (!update || !exact_rank || !descriptor.segment_manifest.is_null())) {
         return std::nullopt;
     }
-    const auto additional = insert ? insert->rows.size() : std::size_t{1};
+    const auto additional = insert ? insert_row_count(*insert, selected) : std::size_t{1};
     if (additional > kMaxSparseKeys - prior_keys ||
         (insert && additional > std::numeric_limits<std::uint64_t>::max() - source.row_id_high_water) ||
         ((insert || update) && !descriptor.segment_manifest.is_null() &&
@@ -921,9 +955,9 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
         if (!entry || !*entry || !rank.rank || *rank.rank >= base_count) {
             return std::nullopt;
         }
-        const auto selected = static_cast<std::size_t>(*rank.rank);
-        ranks[rank_count++] = {id, selected};
-        return selected;
+        const auto position = static_cast<std::size_t>(*rank.rank);
+        ranks[rank_count++] = {id, position};
+        return position;
     };
     std::array<std::int64_t, kMaxSparseUpdateBatch> missed_keys{};
     std::size_t missed_count = 0;
@@ -934,7 +968,8 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
     std::optional<std::size_t> old_text_bytes;
     const PagedDmlPrimaryProbe probe = [&](const Value& key) -> Result<std::optional<PagedDmlProbeRow>> {
         const auto coordinate = std::get<std::int64_t>(key);
-        if (text_payload && prior && !previous_edit(coordinate)) {
+        // A full payload batch can still replace one of its own private rows.
+        if (text_payload && prior_keys >= kMaxSparseUpdateBatch && !previous_edit(coordinate)) {
             return std::nullopt;
         }
         auto found = lookup(coordinate);
@@ -1009,7 +1044,8 @@ try_stage_sparse_write(const paged::File& file, const std::shared_ptr<const page
                     staged.emplace(key, SparseKeyEdit{original_id(key, std::nullopt), std::move(row)});
                 }
                 return {};
-            });
+            },
+            {}, selected);
         if (!appended) {
             return std::unexpected(std::move(appended.error()));
         }
@@ -1506,8 +1542,8 @@ PagedWorkingCatalog::open(const paged::File& file, std::shared_ptr<const paged::
 
 Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
                                                std::span<const Value> parameters,
-                                               PagedTableBindingCache& bindings,
-                                               bool* bounded_primary_write) try {
+                                               PagedTableBindingCache& bindings, bool* bounded_primary_write,
+                                               const QueryResult* selected) try {
     if (bounded_primary_write) {
         *bounded_primary_write = false;
     }
@@ -1547,10 +1583,12 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
         }
         return std::unexpected(Error{ErrorCode::invalid_argument, "unknown table: " + name});
     }
-    if (const auto* insert = std::get_if<sql::Insert>(&statement);
-        insert && previous && !previous->sparse && !previous->edits &&
-        insert->rows.size() <= std::numeric_limits<std::uint64_t>::max() - previous->row_id_high_water) {
-        return extend_private_table(base, state_->changes, *previous, *insert, parameters);
+    const auto* insert = std::get_if<sql::Insert>(&statement);
+    if (insert && (!selected || !selected->rows.empty()) && previous && !previous->sparse &&
+        !previous->edits &&
+        insert_row_count(*insert, selected) <=
+            std::numeric_limits<std::uint64_t>::max() - previous->row_id_high_water) {
+        return extend_private_table(base, state_->changes, *previous, *insert, parameters, selected);
     }
 
     std::optional<PagedTableCursor> cursor;
@@ -1570,6 +1608,13 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
         previous ? previous->row_id_high_water : descriptor->row_id_high_water,
         previous ? previous->physical_segment : !descriptor->segment_manifest.is_null(),
     };
+    if (insert && selected && selected->rows.empty()) {
+        if (auto bound = validate_empty_insert(*insert, source.schema.columns, selected->columns.size());
+            !bound) {
+            return std::unexpected(std::move(bound.error()));
+        }
+        return QueryResult{};
+    }
     if (original && !previous) {
         auto pair = prepare_verified_pair_write(state_->file, state_->epoch, base, *original, source,
                                                 *descriptor, *cursor, statement, parameters);
@@ -1619,7 +1664,7 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
     if (original && (!previous || previous->edits)) {
         auto sparse = try_stage_sparse_write(state_->file, state_->epoch, base, *original, state_->changes,
                                              previous, source, *descriptor, cursor, bindings, statement,
-                                             parameters, bounded_primary_write);
+                                             parameters, bounded_primary_write, selected);
         if (!sparse) {
             return std::unexpected(std::move(sparse.error()));
         }
@@ -1671,7 +1716,8 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
             }
             keys = std::move(*result);
             return {};
-        });
+        },
+        selected);
     if (!transformed) {
         return std::unexpected(std::move(transformed.error()));
     }
@@ -1715,7 +1761,7 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
                                          point.row_id, *point.pair_key, point.pair_successor});
         }
     } else if (!previous && source.rows != 0 && source.base_rows == 0 && candidate->encounter_keys) {
-        if (const auto* insert = std::get_if<sql::Insert>(&statement); insert && insert->rows.size() == 1) {
+        if (insert && insert_row_count(*insert, selected) == 1) {
             const auto& columns = source.schema.columns;
             const auto key = std::ranges::find(columns, true, &Column::primary_key);
             if (columns.size() <= kMaxPagedPrimaryPointColumns && source.schema.primary_key_columns.empty() &&
@@ -1744,15 +1790,27 @@ Result<QueryResult> PagedWorkingCatalog::stage(const sql::Statement& statement,
     return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
-Result<void> PagedWorkingCatalog::stage_consolidation(std::set<std::string, std::less<>>& observed) try {
+Result<void> PagedWorkingCatalog::stage_consolidation(std::set<std::string, std::less<>>& observed,
+                                                      bool inspect_overlays) try {
     assert(state_->changes.empty());
     const auto& base = *state_->base;
     for (std::size_t index = 0; index < base.metadata.tables.size(); ++index) {
         const auto& table = base.metadata.tables[index];
         const auto rows = base.extent.tables[index].rows;
-        if (table.table.requested_layout == StorageMode::row || rows == 0 ||
-            (table.table.consolidated_rows == rows && !table.table.segment_manifest.is_null())) {
+        if (table.table.requested_layout == StorageMode::row || rows == 0) {
             continue;
+        }
+        if (table.table.consolidated_rows == rows && !table.table.segment_manifest.is_null()) {
+            if (!inspect_overlays) {
+                continue;
+            }
+            auto dirty = has_column_overlay(state_->file, state_->epoch, table.table, rows);
+            if (!dirty) {
+                return std::unexpected(std::move(dirty.error()));
+            }
+            if (!*dirty) {
+                continue;
+            }
         }
         auto cursor = PagedTableCursor::open(state_->epoch, table.name, state_->file);
         if (!cursor) {
@@ -2011,7 +2069,6 @@ Result<PreparedPagedWrite> PagedWorkingCatalog::plan_commit(
     writes.reserve(changes->size());
     const auto replacement_batch = [](const PrivateTable& source) {
         return source.edits && source.sparse_witness && !source.edits->keys.empty() &&
-               std::ranges::all_of(source.schema.columns, ColumnSegment::stores_dense_bigints) &&
                source.edits->keys.size() <= kMaxSparseUpdateBatch &&
                source.row_id_high_water == source.edits->base_high_water &&
                source.size() == source.edits->base_count &&

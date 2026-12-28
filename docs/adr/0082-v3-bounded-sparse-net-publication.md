@@ -37,3 +37,13 @@ The [bounded write-set model](../spec/models/v3-sparse-transaction-write-set.md)
 defines identity, logical work, ordered preparation, fallback bounds,
 snapshot and fault verification. Native evidence qualifies the exact
 admitted workloads independently of this architectural decision.
+
+## Bounded variable payload refinement
+
+Admit the [inline payload profile](../spec/models/v3-private-paged-sql.md)
+to the existing 64-key replacement union. Only exact identity-preserving
+replacements may use it. Pack TEXT through the ordinary typed inline
+codec and reuse the checked directory planner. Preserve the existing
+single-row route, the fixed-width structural restriction, table-scoped
+conflict checks and the complete replacement fallback. Native evidence
+for this extension is pending.

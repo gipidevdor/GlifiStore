@@ -10,6 +10,38 @@ operator. The existing immutable publication and one file authority still
 select and retain the exact committed generation for each statement or
 explicit transaction.
 
+[Optional call withdrawal](bounded-read-withdrawal.md) admits a deadline
+and per-call cancellation in the same FIFO. Declined nodes are removed
+in constant time. A grant racing a cancellation is returned by ordinary
+handoff before the first statement step. When requested, the coordinator
+also observes withdrawal after the existing writer offer and health check
+at each full grant. Discard its private answer and unwind the normal owners.
+The delivery check needs no reacquisition after terminal detachment.
+
+### Complete scalar scan steps
+
+Count each reached inline TEXT candidate (including a rejected value),
+dense range step, complete identity row and checked dense filter source
+toward the same 8,192-step grant. Count a row consumed by OFFSET before
+continuing. A terminal FETCH or earlier failure retains its usual priority.
+Keep the matcher and transient cell visitors inside a single step.
+After their return, scratch values are private and the only remaining
+source references are the lane's immutable checked frames and owner pin.
+Preserve encounter order, the exact accumulated work and output prefix.
+A scan using the opt-in execution guard samples it even when the writer
+bit stays clear. A poisoned owner observed at gate reentry has priority.
+
+Admission costs O(1) per settled step, O(1) extra memory and no further
+page transfers for the guard itself. Charge each reached lock reacquisition
+and its scheduling delay separately. For S steps there can be at most
+floor(S/8192) offers on a fresh counter, plus the ordinary terminal handoff.
+A declined optional shape still pays its visited steps before fallback.
+Point probes, bulk constructed windows, private sorting, detached result
+work and parallel batches retain their distinct boundaries. One step can
+still take unbounded wall time. Compare all-hit and excluded text rows,
+offset-only visits, late rejection, stopped readers and exact retained
+results across concurrent publication.
+
 ## Ownership and guarded transitions
 
 At durable open, allocate one bounded array of SELECT cache lanes. Its
@@ -222,3 +254,86 @@ unchanged old and new SQL views and safe reclamation after pin release.
 A noncontended scan takes at most floor(R/8192) relaxed observations and
 zero cooperative unlocks when every sample is clear. Writer advertisement
 adds O(1) bounded operations per gate request or synchronous borrow.
+
+## Cooperative staging of relational inputs [I]
+
+For GFS-PARALLEL-001 and GFS-TX-001, refine the source transition of
+[paged joins](v3-paged-joins.md) under [ADR 0111](../../adr/0111-v3-terminal-scalar-read.md).
+Start with one healthy file owner, a lane, shared access, one pinned epoch,
+no transaction overlay and an empty statement step counter. The synchronous
+relational call borrows the caller's gate until return. Direct internal calls
+without a gate and statements with private replacements retain full access.
+The guards are in `read_paged_select` in `src/core/database.cpp`.
+`run_paged_query`, `PagedJoinSources::materialize` and `finish_scan_step` in
+`src/execution/executor.cpp` own the synchronous transfer and step boundary.
+
+| State and guard | Action | Successor |
+| --- | --- | --- |
+| Staging a named source | Complete a checked cursor read and the entire private append, including any promotion, row identity and scratch writes. End the transient cell stream borrow. | One settled row. An earlier failure rejects immediately, before any scheduling observation. |
+| Projecting an independent range or scanning ranked input | Finish a successful live cursor step. Settle order, membership, retained coordinates and every selected private append before the observation. A filtered live row has no append. | One settled visit. A failed or declined step takes its existing failure or ordinary fallback first. |
+| Walking an ordinary unindexed JOIN product | Finish the eager predicate, release evaluation pins, then finish emission and preservation marks for a match. Keep only source owners, ordinals and private state. | One settled candidate, including a rejected pair. A predicate or emitter failure takes precedence over suspension. |
+| Building the right key order | Settle key capture and the private ordinal store for an admitted row, or finish rejecting the NULL key. | One settled build visit. Comparator and permutation operations run under continuous access. |
+| Probing the completed key order | Account for a settled match after the ordinary emitter and any right preservation mark. Count a probe without a match after any left extension. | Every duplicate is settled individually, including those from a cached run. No re-probe, duplicate mark or repeated work charge. |
+| Finishing a RIGHT or FULL walk | Settle each preserved-right check after any required NULL extension. | The original matched bitmap and ordered suffix remain authoritative. |
+| Replaying an admitted eager preview | After the total predicate debit, settle one retained equality candidate after the range check and any required pair emission. | Both rejected and emitted candidates count. A failed preview makes no scheduling advances. |
+| Walking a dependent relational operand | Keep the left correlation frame and private right bag alive. Finish every visited pair, including predicate checks and emission, before sampling. Count an empty right invocation after its optional outer extension. | No invocation or correlation replay. |
+| Settled step | Count once per admitted boundary across the statement. Apply the scalar demand and observer rule every 8192 steps. | Continue under the shared gate or suspend with every cursor quiescent. |
+| Suspended | Keep the lane, epoch, cursor positions, budgets, operator credits and staged prefix. Touch no file, binding or registry state until shared access returns. | After reacquisition resume the same walk if healthy. Poison rejects with `indeterminate` before the next read, including the end probe. |
+| End or failure | Retire private sources and release ordinary statement ownership on return or unwind. | A complete staged source or the first reached failure, with no partial result delivered. |
+
+Each retained schema or dense source view keeps its cursor-owned immutable
+backing. Private intermediates may keep their ordinary borrows because
+the synchronous caller retains their owners and runs no callbacks while
+suspended. A later source opens on the same registered epoch.
+Competing publication cannot invalidate the old pages. Never rebind to the
+latest root or retry an append. No page transfer, work debit or row copy is
+added. For R completed cursor visits across attempts, C completed ordinary
+or prepaid pair visits, B completed right builds, H indexed hits, U missed
+probes, T preserved-right visits and Z empty dependent invocations, define
+S = R+C+B+H+U+T+Z over the visited prefix. The grant costs O(S) checks, O(1)
+space and at most floor(S/8192) further shared acquisitions. Count
+shortcuts, retained or constructed windows, speculative tuple preparation,
+sorting, search comparisons and parallel batches consume no such steps.
+Long private work, scheduling and I/O still have unbounded elapsed time.
+
+The synchronous keyed matcher has only an ordinal, a copied key or a
+row descriptor identifying a private source. The checked right iterator
+converts to an owned ordinal before emission. No sorted scratch page cell,
+right key stream or point read is active at suspension. The ordinary and
+cached loops consume the equality visit immediately before pair admission.
+The terminal miss stays after the last pair. Keep the match run, work prefix
+and right extension bits in place while suspended. A subsequent comparison,
+charge or storage access can run only after the health guard. A writer can
+change scheduling, never the active key permutation or retained page owner.
+The ordering comparison callback and speculative preview retain uninterrupted
+authority through return. No worker borrows a gate or counters. A failed
+parallel batch completes its ordinary acknowledgement before scalar replay.
+
+The [overlap fixture](../../../tests/concurrent_writer_fault_tests.cpp)
+must isolate a single hot key with repeated right matches and two short
+operands. Include a completely rejected prepaid residual. Verify poison
+before the next private read and publication before old-root completion.
+The [relational fixture](../../../tests/relational_integration_tests.cpp)
+must cover matched-right multiplicity and both NULL-extension tails.
+
+A projected step borrows only the caller's row or scratch cells after the
+checked read. A suspended private range candidate remains unpublished.
+A declined attempt leaves the scheduling counter advanced by its settled
+visits. Replay starts with the original logical work. Owner poison on
+resumption always escapes the speculative ranking handler before any
+fallback or cache installation. Keep its error code even if diagnostic
+allocation fails. During a nested walk every correlation frame and private
+spool stays owned by the synchronous caller. Slots refer to encounter
+ordinals. No comparator, live predicate pin or worker callback may cross
+the release. A terminal pair error precedes the scheduling step, and an
+outer extension still follows the complete inner walk.
+
+Verify both row encodings and a second source bound before a pause. Force
+a commit and a reclamation attempt at the boundary, then require old-root
+results in encounter order, the fresh successor on the next statement and
+safe lane reuse. Check poison, append failure at the boundary and unchanged
+logical work and diagnostics with a declined projection. Use the
+[overlap fixture](../../../tests/concurrent_writer_fault_tests.cpp) to
+exercise self joins, wide derived ranges, poison during speculative ranking
+and arithmetic JOIN predicates with both inputs too short for a scan pause.
+Native race and paired writer-wait measurements remain open.

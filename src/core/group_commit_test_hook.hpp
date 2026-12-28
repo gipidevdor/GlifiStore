@@ -7,6 +7,7 @@
 #error The private group observer is available only in the fault engine
 #endif
 
+#include <cstddef>
 #include <utility>
 
 namespace glifistore::detail::group_commit_testing {
@@ -23,6 +24,8 @@ struct Observer {
     void (*detached)(void*) noexcept = nullptr;
     // The pinned cursor will re-enter the file gate before any further use.
     void (*scan_pause)(void*) noexcept = nullptr;
+    // The calling reader holds its input owners. Record bounded work without reentry.
+    void (*join_preview)(void*, std::size_t) noexcept = nullptr;
 };
 
 inline thread_local const Observer* observer = nullptr;

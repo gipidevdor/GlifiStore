@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <source_location>
@@ -363,6 +364,231 @@ void joined_columns() {
         take(db.query("SELECT a.lid,b.rid,x,ROW_NUMBER() OVER (PARTITION BY a.lid ORDER BY y) AS pos "
                       "FROM join_left a JOIN join_approx b USING(y,x) ORDER BY a.lid,pos")),
         {{10, 20, 9007199254740992.0, 1}, {10, 19, 9007199254740992.0, 2}, {12, 21, 9007199254740992.0, 1}});
+}
+
+/// Check lookup admission independently of key presence and argument reuse.
+void explain_point_choices(const Database& db) {
+    take(db.execute("CREATE TABLE probe_ids(id BIGINT PRIMARY KEY,v BIGINT)"));
+    take(db.execute("CREATE TABLE probe_pairs(a BIGINT,b BIGINT,v BIGINT,PRIMARY KEY(b,a))"));
+    take(db.execute("INSERT INTO probe_ids VALUES(7,11)"));
+    take(db.execute("INSERT INTO probe_pairs VALUES(7,3,13)"));
+    const auto unary = take(db.prepare("SELECT v FROM probe_ids WHERE ?=id"));
+    const auto pair = take(db.prepare("SELECT v FROM probe_pairs WHERE a=? AND b=?"));
+    const std::array<Value, 1> hit{std::int64_t{7}};
+    const std::array<Value, 1> miss{std::int64_t{9}};
+    const std::array<Value, 1> unknown{Value{}};
+    const std::array<Value, 2> both{std::int64_t{7}, std::int64_t{3}};
+    const auto check = [](const QueryResult& plan, std::string_view access) {
+        rows_equal(plan,
+                   {{0, Value{}, "SELECT", 0, "runtime guarded"}, {1, 0, "TABLE", 0, std::string(access)}});
+    };
+    check(take(db.explain(unary, hit)), "guarded primary probe");
+    check(take(db.explain(unary, miss)), "guarded primary probe");
+    check(take(db.explain(unary, unknown)), "access guarded");
+    check(take(db.explain(pair, both)), "guarded pair probe");
+    check(take(db.explain("SELECT v FROM probe_pairs WHERE a=7")), "access guarded");
+    check(take(db.explain("SELECT v FROM probe_ids WHERE id=7 OFFSET 1 ROW")), "access guarded");
+    const auto empty = take(db.explain("SELECT v FROM probe_ids WHERE id=7 FETCH FIRST 0 ROWS ONLY"));
+    rows_equal(empty, {{0, Value{}, "SELECT", 0, "empty"}, {1, 0, "TABLE", 0, "access guarded"}});
+    const auto missing = db.explain(pair, hit);
+    const auto extra = db.explain(unary, both);
+    require(!missing && missing.error().message == "missing SQL parameter" && !extra &&
+                extra.error().message == "SQL parameter count mismatch",
+            "probe admission preserves missing and excess parameter diagnostics");
+    const std::array<Value, 1> wrong_type{std::string{"seven"}};
+    const auto rejected = db.explain(pair, wrong_type);
+    const auto ordinary = db.query(pair, wrong_type);
+    require(!rejected && !ordinary && rejected.error().code == ordinary.error().code &&
+                rejected.error().message == ordinary.error().message,
+            "a rejected first comparison precedes the second unbound marker");
+    rows_equal(take(db.query(unary, hit)), {{11}});
+    rows_equal(take(db.query(unary, miss)), {});
+    rows_equal(take(db.query(unary, unknown)), {});
+    rows_equal(take(db.query(pair, both)), {{13}});
+}
+
+/// Check the bound join tree and its guarded alternatives before evaluating either operand.
+void explain_join_choices(const Database& db) {
+    constexpr std::string_view range =
+        "SELECT a.id,b.id FROM endpoints a JOIN endpoints b ON a.k=b.k AND a.x<b.x "
+        "WHERE a.k=? ORDER BY a.id,b.id";
+    const auto program = take(db.prepare(range));
+    const std::array<Value, 1> parameters{std::int64_t{0}};
+    const auto explained = take(db.explain(program, parameters));
+    require(explained.columns == std::vector<std::string>{"step", "parent", "operator", "keys", "detail"} &&
+                explained.affected_rows == 0,
+            "a SELECT explanation reports owning node columns without affected rows");
+    const std::vector<std::vector<Value>> expected{
+        {0, Value{}, "SELECT", 0, "runtime guarded"},
+        {1, 0, "INNER JOIN", 1, "guarded equality plus range, fallback pairs"},
+        {2, 1, "TABLE", 0, "access guarded"},
+        {3, 1, "TABLE", 0, "access guarded"}};
+    rows_equal(explained, expected);
+    rows_equal(take(db.explain(range, parameters)), expected);
+    for (const auto& rejected : {db.explain(program), db.explain(range)}) {
+        require(!rejected && rejected.error().code == ErrorCode::invalid_argument &&
+                    rejected.error().message == "missing SQL parameter",
+                "ordinary binding checks the reached marker before exposing any explanation");
+    }
+
+    const auto check_join = [&](std::string_view from, std::string_view operation, std::int64_t keys,
+                                std::string_view detail) {
+        const auto plan = take(db.explain("SELECT * FROM endpoints a " + std::string(from)));
+        rows_equal(plan, {{0, Value{}, "SELECT", 0, "runtime guarded"},
+                          {1, 0, std::string(operation), keys, std::string(detail)},
+                          {2, 1, "TABLE", 0, "access guarded"},
+                          {3, 1, "TABLE", 0, "access guarded"}});
+    };
+    check_join("LEFT JOIN endpoints b ON a.k=b.k", "LEFT JOIN", 1, "ordered keys");
+    check_join("FULL JOIN endpoints b USING(k,x)", "FULL JOIN", 2, "ordered keys");
+    check_join("NATURAL RIGHT JOIN endpoints b", "RIGHT JOIN", 3, "ordered keys");
+    check_join("JOIN endpoints b ON a.k=b.k AND b.id=a.id", "INNER JOIN", 2,
+               "guarded equality, fallback pairs");
+    check_join("JOIN endpoints b ON b.x>a.x AND a.id=b.id AND b.k=a.k", "INNER JOIN", 2,
+               "guarded equality plus range, fallback pairs");
+    check_join("JOIN endpoints b ON a.k=b.k AND a.x<b.x AND TRUE", "INNER JOIN", 0, "predicate pairs");
+    check_join("CROSS JOIN endpoints b", "CROSS JOIN", 0, "product");
+
+    const auto lateral = take(db.explain("SELECT d.id FROM endpoints a CROSS JOIN LATERAL "
+                                         "(SELECT b.id FROM endpoints b WHERE b.k=a.k) d "
+                                         "FETCH FIRST 0 ROWS ONLY"));
+    rows_equal(lateral, {{0, Value{}, "SELECT", 0, "empty"},
+                         {1, 0, "CROSS JOIN", 0, "dependent right"},
+                         {2, 1, "TABLE", 0, "access guarded"},
+                         {3, 1, "DERIVED", 0, "correlated"},
+                         {4, 3, "SELECT", 0, "runtime guarded"},
+                         {5, 4, "TABLE", 0, "access guarded"}});
+
+    constexpr auto erase = "DELETE FROM endpoints";
+    const auto deletion = take(db.prepare(erase));
+    for (const auto& rejected : {db.explain(erase), db.explain(deletion)}) {
+        require(!rejected && rejected.error().code == ErrorCode::invalid_argument,
+                "neither explanation entry can execute DELETE");
+    }
+    rows_equal(take(db.query("SELECT COUNT(*) FROM endpoints")), {{66}});
+    rows_equal(take(db.query(program, parameters)),
+               {{1, 2}, {1, 4}, {1, 6}, {3, 2}, {3, 4}, {3, 6}, {5, 2}, {5, 4}, {5, 6}});
+}
+
+/// Check equal-key runs against an eager ON tree on each side of the signed domain.
+void mixed_join_residual(const Database& db) {
+    constexpr auto low = std::numeric_limits<std::int64_t>::min();
+    constexpr auto high = std::numeric_limits<std::int64_t>::max();
+    take(db.execute("CREATE TABLE endpoints(id BIGINT NOT NULL,k BIGINT NOT NULL,x BIGINT NOT NULL) "
+                    "STORAGE ROW"));
+    std::string insert = "INSERT INTO endpoints VALUES ";
+    for (std::int64_t ordinal = 0; ordinal < 66; ++ordinal) {
+        if (ordinal != 0) {
+            insert += ',';
+        }
+        insert += '(' + std::to_string(ordinal + 1) + ',' + std::to_string(ordinal / 6) + ',' +
+                  std::to_string(ordinal % 2 == 0 ? low : high) + ')';
+    }
+    take(db.execute(insert));
+
+    explain_join_choices(db);
+    constexpr auto start = "SELECT a.id,b.id FROM endpoints a JOIN endpoints b ON ";
+    const std::string suffix = " WHERE a.k=0 ORDER BY a.id,b.id";
+    const std::vector<std::vector<Value>> expected{{1, 2}, {1, 4}, {1, 6}, {3, 2}, {3, 4},
+                                                   {3, 6}, {5, 2}, {5, 4}, {5, 6}};
+    for (const auto* predicate :
+         {"a.k=b.k AND a.x<b.x", "b.x>a.x AND b.k=a.k", "a.k=b.k AND a.x<b.x AND TRUE"}) {
+        rows_equal(take(db.query(std::string(start) + predicate + suffix)), expected);
+    }
+
+    constexpr auto nullable = "(SELECT id,CASE WHEN id<=2 THEN NULL ELSE k END AS k,"
+                              "CASE WHEN id=4 THEN NULL ELSE x END AS x FROM endpoints) b";
+    const auto outer = std::string("SELECT a.id,b.id FROM endpoints a LEFT JOIN ") + nullable +
+                       " ON a.k=b.k AND a.x<b.x" + suffix;
+    rows_equal(take(db.query(outer)), {{1, 6}, {2, Value{}}, {3, 6}, {4, Value{}}, {5, 6}, {6, Value{}}});
+
+    // The short right run repeats on every probe in the first class. Keep all matched ordinals
+    // marked and emit the remaining right and left ordinals exactly once.
+    const auto runs = take(
+        db.query("SELECT a.id,b.id FROM endpoints a FULL JOIN "
+                 "(SELECT id,CASE WHEN id IN (2,4,6) THEN 100 ELSE k END AS k FROM endpoints WHERE id<=6) b "
+                 "ON a.k=b.k WHERE a.id IS NULL OR a.id IN (1,6,7) ORDER BY a.id NULLS LAST,b.id"));
+    rows_equal(runs, {{1, 1},
+                      {1, 3},
+                      {1, 5},
+                      {6, 1},
+                      {6, 3},
+                      {6, 5},
+                      {7, Value{}},
+                      {Value{}, 2},
+                      {Value{}, 4},
+                      {Value{}, 6}});
+
+    // At the first encountered pair the key comparison is FALSE or UNKNOWN. Its eager sibling still
+    // reaches signed negation before the later division, even with no visible result requested.
+    for (const auto* right : {"endpoints b", nullable}) {
+        const auto eager = std::string("SELECT 1/0 FROM endpoints a JOIN ") + right +
+                           " ON a.id=b.k AND a.x < -b.x AND b.id / 0 = 0 WHERE FALSE";
+        const auto plan = take(db.explain(eager));
+        require(plan.rows.size() >= 2 && plan.rows[1].values[4] == Value{std::string{"predicate pairs"}},
+                "binding reports the general route without evaluating its failing sibling");
+        const auto failure = db.query(eager);
+        require(!failure && failure.error().message == "BIGINT negation overflow",
+                "an unmatched equality cannot suppress or reorder the first eager residual failure");
+    }
+}
+
+/// A hot equality class exceeds the output allowance even before the selective tail.
+void skewed_join_windows(const Database& db) {
+    for (const auto* name : {"skew_left", "skew_right"}) {
+        const std::string table{name};
+        take(db.execute("CREATE TABLE " + table +
+                        " (id BIGINT NOT NULL, k BIGINT NOT NULL, x BIGINT NOT NULL) STORAGE ROW"));
+        std::string insert = "INSERT INTO " + table + " VALUES ";
+        const auto start = table == "skew_left" ? std::size_t{0} : std::size_t{500};
+        for (std::size_t row = 0; row < 320; ++row) {
+            if (row != 0) {
+                insert += ',';
+            }
+            insert += '(' + std::to_string(start + row) + ",1,5)";
+        }
+        take(db.execute(insert));
+    }
+    constexpr auto low = std::numeric_limits<std::int64_t>::min();
+    constexpr auto high = std::numeric_limits<std::int64_t>::max();
+    const auto minimum = std::to_string(low);
+    const auto maximum = std::to_string(high);
+    take(db.execute("INSERT INTO skew_left VALUES (321,2," + minimum + "),(322,3,7),(323,2," + minimum +
+                    "),(324,8,7),(325,2," + maximum + ")"));
+    take(db.execute("INSERT INTO skew_right VALUES (420,2," + maximum + "),(418,2," + minimum +
+                    "),(436,3,7),(414,2," + maximum + ")"));
+
+    const std::string prefix = "SELECT a.id,b.id FROM skew_left a JOIN skew_right b ON ";
+    const auto check = [&](std::string_view predicate, std::string_view tail,
+                           const std::vector<std::vector<Value>>& expected) {
+        const auto sql = prefix + std::string(predicate);
+        const auto candidate = take(db.query(sql + std::string(tail)));
+        const auto ordinary = take(db.query(sql + " AND TRUE" + std::string(tail)));
+        rows_equal(candidate, expected);
+        rows_equal(ordinary, expected);
+        require(candidate.columns == ordinary.columns, "skew recovery preserves projection labels");
+    };
+    const std::vector<std::vector<Value>> bag{{321, 420}, {321, 414}, {323, 420}, {323, 414}};
+    check("a.k = b.k AND a.x < b.x", "", bag);
+    check("b.x > a.x AND b.k = a.k", " ORDER BY b.id, a.id OFFSET 1 ROW FETCH NEXT 2 ROWS ONLY",
+          {{323, 414}, {321, 420}});
+    check("a.k = b.k AND a.x > b.x", "", {{325, 418}});
+    check("a.k = b.k AND a.id >= b.id", "", {});
+
+    const auto reject = [&](std::string_view sql, ErrorCode code, std::string_view reason) {
+        const auto candidate = db.query(sql);
+        const auto ordinary = db.query(std::string(sql) + " AND TRUE");
+        require(!candidate && !ordinary && candidate.error().code == code &&
+                    candidate.error().message == reason && candidate.error().code == ordinary.error().code &&
+                    candidate.error().message == ordinary.error().message &&
+                    candidate.error().offset == ordinary.error().offset,
+                "declined windows and downstream failures preserve the first reached diagnostic");
+    };
+    reject("SELECT a.id,b.id FROM skew_left a JOIN skew_right b ON b.k = a.k AND b.x >= a.x",
+           ErrorCode::limit, "JOIN intermediate exceeds row or cell limit");
+    reject("SELECT 1/(a.id-321) FROM skew_left a JOIN skew_right b ON a.k = b.k AND a.x < b.x",
+           ErrorCode::invalid_argument, "invalid BIGINT division");
+    rows_equal(take(db.query("SELECT COUNT(*) FROM skew_right")), {{324}});
 }
 
 /// Bind distinct parameters and qualified clauses against the same immutable SELECT syntax.
@@ -952,6 +1178,325 @@ void ordered_ranges_in_large_join() {
             "computed operands retain ordinary shared work admission");
 }
 
+/// A named source preserves lexical marker identities and the ordinary derived relation plan.
+void common_table_bindings(const Database& db) {
+    constexpr std::string_view sql =
+        "WITH chosen(k,n) AS (SELECT id,v FROM cte_seed WHERE id>=?) "
+        "SELECT ? AS stamp,d.k AS item,d.n AS amount FROM chosen AS d WHERE d.k<=? ORDER BY d.k";
+    const auto prepared = take(db.prepare(sql));
+    require(prepared.read_only() && prepared.parameter_count() == 3, "one marker sequence spans both blocks");
+    const std::array<Value, 3> first{2, 70, 3};
+    const std::array<Value, 3> second{1, 80, 1};
+    const auto owned = take(db.query(prepared, first));
+    require(owned.columns == std::vector<std::string>{"stamp", "item", "amount"},
+            "declaration aliases reach the consumer under its reference alias");
+    rows_equal(take(db.execute(prepared, second)), {{80, 1, 10}});
+    rows_equal(owned, {{70, 2, 20}, {70, 3, 20}});
+    const auto missing = db.query(prepared, std::span{first}.first(2));
+    const std::array<Value, 4> extra{2, 70, 3, 4};
+    const auto excess = db.query(prepared, extra);
+    require(!missing && missing.error().message == "missing SQL parameter" && !excess &&
+                excess.error().message == "SQL parameter count mismatch",
+            "prepared calls recheck the complete marker list");
+    rows_equal(take(db.query("WITH chosen(n) AS (SELECT v FROM cte_seed) "
+                             "SELECT chosen.n FROM chosen ORDER BY chosen.n")),
+               {{10}, {20}, {20}});
+
+    constexpr auto joined = "WITH chosen(k) AS (SELECT id FROM cte_seed WHERE id=2) "
+                            "SELECT s.id,c.k FROM cte_seed s LEFT JOIN chosen c ON s.id=c.k ORDER BY s.id";
+    constexpr auto derived = "SELECT s.id,c.k FROM cte_seed s LEFT JOIN "
+                             "(SELECT id FROM cte_seed WHERE id=2) c(k) ON s.id=c.k ORDER BY s.id";
+    rows_equal(take(db.query(joined)), {{1, Value{}}, {2, 2}, {3, Value{}}});
+    const auto plan = take(db.explain(take(db.prepare(joined))));
+    const auto direct = take(db.explain(derived));
+    require(plan.columns == direct.columns && plan.rows.size() == 6, "one derived join has six plan nodes");
+    for (std::size_t row = 0; row < plan.rows.size(); ++row) {
+        require(plan.rows[row].values == direct.rows[row].values, "the named source preserves plan parents");
+    }
+
+    for (const auto* invalid : {"WITH c(k,k) AS (SELECT id,v FROM cte_seed) SELECT * FROM c",
+                                "WITH c(k) AS (SELECT id,v FROM cte_seed) SELECT * FROM c",
+                                "WITH c AS (SELECT id FROM cte_seed) SELECT c.id FROM c AS renamed"}) {
+        const auto bound = db.query(invalid);
+        const auto explained = db.explain(invalid);
+        require(!bound && !explained && bound.error().code == ErrorCode::invalid_argument &&
+                    explained.error().message == bound.error().message,
+                invalid);
+    }
+    for (const auto* unsupported :
+         {"WITH c AS (SELECT id FROM c) SELECT * FROM c",
+          "WITH c AS (SELECT id FROM cte_seed) SELECT a.id FROM c a JOIN c b ON a.id=b.id",
+          "WITH c AS (SELECT id FROM cte_seed) SELECT id FROM cte_seed"}) {
+        const auto rejected = db.prepare(unsupported);
+        require(!rejected && rejected.error().code == ErrorCode::unsupported, unsupported);
+    }
+}
+
+/// The consumer order differs from definition order. It must not renumber or capture either arm.
+void common_table_chain(const Database& db) {
+    constexpr auto chain = "WITH a(k,n) AS (SELECT id,v FROM cte_seed WHERE id>=?), "
+                           "b(x,y) AS (SELECT s.k+?,s.n FROM a AS s WHERE s.n>=?) "
+                           "SELECT d.x AS item,d.y AS amount FROM b AS d ORDER BY d.x";
+    const auto nested = take(db.prepare(chain));
+    const std::array<Value, 3> parameters{1, 100, 20};
+    rows_equal(take(db.query(nested, parameters)), {{102, 20}, {103, 20}});
+
+    constexpr auto reversed = "WITH a(k,n) AS (SELECT id,v FROM cte_seed WHERE id=?), "
+                              "b(x,y) AS (SELECT id,v FROM cte_seed WHERE id=?) "
+                              "SELECT l.x+? AS item,l.y AS amount FROM b AS l UNION ALL "
+                              "SELECT r.k+? AS other_id,r.n AS other_v FROM a AS r";
+    const auto split = take(db.prepare(reversed));
+    require(split.read_only() && split.parameter_count() == 4, "both definitions precede both projections");
+    const std::array<Value, 4> first{1, 3, 100, 200};
+    const std::array<Value, 4> second{2, 1, 300, 400};
+    const auto result = take(db.query(split, first));
+    require(result.columns == std::vector<std::string>{"item", "amount"},
+            "only the first consumer exports its labels");
+    rows_equal(result, {{103, 20}, {201, 10}});
+    rows_equal(take(db.execute(split, second)), {{301, 10}, {402, 20}});
+    const auto plan = take(db.explain(split, first));
+    require(plan.rows.size() == 9 && plan.rows.front().values.at(2) == Value{std::string{"UNION ALL"}},
+            "the append plan retains both independent derived consumers");
+    for (const auto* invalid : {"WITH a(k) AS (SELECT id FROM cte_seed), b(n) AS (SELECT id FROM cte_guard) "
+                                "SELECT l.n FROM b AS l UNION ALL SELECT l.n FROM a AS r",
+                                "WITH a(k) AS (SELECT id FROM cte_seed), b(n) AS (SELECT id FROM cte_guard) "
+                                "SELECT r.k FROM b AS l UNION ALL SELECT r.k FROM a AS r",
+                                "WITH a(k) AS (SELECT id FROM cte_seed), b(n) AS (SELECT a.k FROM cte_guard) "
+                                "SELECT l.n FROM b AS l UNION ALL SELECT r.k FROM a AS r"}) {
+        const auto bound = db.query(invalid);
+        const auto explained = db.explain(invalid);
+        require(!bound && !explained && bound.error().code == ErrorCode::invalid_argument &&
+                    explained.error().message == bound.error().message,
+                invalid);
+    }
+    for (const auto* unsupported :
+         {"WITH a AS (SELECT id FROM cte_seed), a AS (SELECT id FROM cte_guard) SELECT id FROM a",
+          "WITH a AS (SELECT id FROM b), b AS (SELECT id FROM cte_guard) SELECT id FROM a",
+          "WITH a AS (SELECT id FROM cte_seed) SELECT id FROM a UNION ALL SELECT id FROM a"}) {
+        const auto rejected = db.prepare(unsupported);
+        require(!rejected && rejected.error().code == ErrorCode::unsupported, unsupported);
+    }
+}
+
+/// Keep the right-only dependency in both a complete append and a late rejected evaluation.
+void common_table_append(Database& db) {
+    take(db.execute("CREATE TABLE cte_marker(v BIGINT NOT NULL)"));
+    const auto copy = take(
+        db.prepare("INSERT INTO cte_copy (id,v) WITH a(k,n) AS (SELECT id,id+? FROM cte_guard WHERE id=?), "
+                   "b(x,y) AS (SELECT id,v FROM cte_seed WHERE id=?) "
+                   "SELECT l.x+?,l.y FROM b AS l UNION ALL SELECT r.k+?,r.n/? FROM a AS r"));
+    require(!copy.read_only() && copy.parameter_count() == 6, "lexical values cross both mutation inputs");
+    auto active = take(db.begin_transaction());
+    require(take(active.execute(copy, 90, 1, 3, 100, 200, 1)).affected_rows == 2,
+            "both source candidates are private");
+    take(db.execute("INSERT INTO cte_guard VALUES(4)"));
+    const auto changed = active.commit();
+    require(!changed && changed.error().code == ErrorCode::conflict,
+            "changing only the second input rejects the whole staged copy");
+
+    auto failed = take(db.begin_transaction());
+    take(failed.execute("INSERT INTO cte_marker VALUES (7)"));
+    const auto late = failed.execute(copy, 90, 1, 3, 400, 500, 0);
+    require(!late && late.error().message == "invalid BIGINT division",
+            "the reached right expression rejects a completed left prefix");
+    rows_equal(take(failed.query("SELECT id FROM cte_copy ORDER BY id")), {{11}, {13}});
+    rows_equal(take(failed.query("SELECT v FROM cte_marker")), {{7}});
+    take(db.execute("INSERT INTO cte_guard VALUES(5)"));
+    const auto observed = failed.commit();
+    require(!observed && observed.error().code == ErrorCode::conflict,
+            "the failed source retains its independent right dependency");
+    rows_equal(take(db.query("SELECT v FROM cte_marker")), {});
+    require(take(db.execute(copy, 90, 1, 3, 200, 300, 1)).affected_rows == 2,
+            "a fresh owner publishes both arms exactly once");
+}
+
+/// Confirm the acknowledged candidates after all aborted attempts and an independent file reopen.
+void verify_common_table(const Database& db) {
+    rows_equal(take(db.query("SELECT id,v FROM cte_copy ORDER BY id")),
+               {{11, 12}, {13, 20}, {203, 20}, {301, 91}});
+}
+
+/// Use independent catalog changes to distinguish physical source observations from local names.
+void common_table_transactions(Database db) {
+    take(db.execute("CREATE TABLE cte_seed(id BIGINT PRIMARY KEY,v BIGINT NOT NULL)"));
+    take(db.execute("CREATE TABLE cte_guard(id BIGINT PRIMARY KEY)"));
+    take(db.execute("CREATE TABLE cte_copy(id BIGINT PRIMARY KEY,v BIGINT NOT NULL)"));
+    take(db.execute("INSERT INTO cte_seed VALUES(1,10),(2,20),(3,20)"));
+    take(db.execute("INSERT INTO cte_guard VALUES(1),(2)"));
+    common_table_bindings(db);
+    common_table_chain(db);
+    const auto read = take(db.prepare("WITH chosen AS (SELECT id,v FROM cte_seed WHERE id=1) "
+                                      "SELECT v FROM chosen"));
+    auto pinned = take(db.begin_transaction());
+    take(db.execute("UPDATE cte_seed SET v=12 WHERE id=1"));
+    rows_equal(take(pinned.query(read)), {{10}});
+    rows_equal(take(db.query(read)), {{12}});
+    success(pinned.commit());
+
+    const auto copy =
+        take(db.prepare("INSERT INTO cte_copy (v,id) "
+                        "WITH local_copy(k,n) AS (SELECT id,v FROM cte_seed WHERE id IN "
+                        "(SELECT id FROM cte_guard WHERE id>=?)) SELECT n,k+? FROM local_copy"));
+    require(!copy.read_only() && copy.parameter_count() == 2, "the outer command remains a mutation");
+    auto private_copy = take(db.begin_transaction());
+    take(private_copy.execute("UPDATE cte_seed SET v=99 WHERE id=1"));
+    take(private_copy.execute("INSERT INTO cte_guard VALUES(3)"));
+    require(take(private_copy.execute(copy, 1, 20)).affected_rows == 3,
+            "the named source and its nested filter see both earlier private edits");
+    rows_equal(take(private_copy.query("SELECT id,v FROM cte_copy ORDER BY id")),
+               {{21, 99}, {22, 20}, {23, 20}});
+    rows_equal(take(db.query("SELECT id FROM cte_copy")), {});
+    private_copy.rollback();
+
+    auto rejected = take(db.begin_transaction());
+    require(take(rejected.execute(copy, 1, 10)).affected_rows == 2, "stage only the published membership");
+    take(db.execute("DELETE FROM cte_guard WHERE id=2"));
+    const auto conflict = rejected.commit();
+    require(!conflict && conflict.error().code == ErrorCode::conflict,
+            "a nested source inside the definition participates in commit validation");
+    rows_equal(take(db.query("SELECT id FROM cte_copy")), {});
+    take(db.execute("INSERT INTO cte_guard VALUES(3)"));
+    auto accepted = take(db.begin_transaction());
+    require(take(accepted.execute(copy, 1, 10)).affected_rows == 2, "each invocation sees fresh membership");
+    take(db.execute("CREATE TABLE local_copy(id BIGINT)"));
+    success(accepted.commit());
+    rows_equal(take(db.query("SELECT id FROM local_copy")), {});
+    common_table_append(db);
+    verify_common_table(db);
+}
+
+/// The failed later statement and every rejected publisher must leave no extra destination keys.
+void verify_insert_select(const Database& db) {
+    rows_equal(take(db.query("SELECT id,caption,extra FROM copy_rows ORDER BY id")),
+               {{1, std::string{"one"}, Value{}},
+                {2, std::string{"two"}, Value{}},
+                {11, std::string{"one"}, Value{}},
+                {12, std::string{"two"}, Value{}},
+                {23, std::string{"three"}, 3},
+                {31, std::string{"winner"}, 5},
+                {41, std::string{"one"}, 2}});
+    rows_equal(take(db.query("SELECT id,caption FROM copy_seed ORDER BY id")),
+               {{1, std::string{"one"}}, {2, std::string{"two"}}, {3, std::string{"three"}}});
+}
+
+/// Keep the INSERT as the writer's only statement so an extra read cannot supply a missing observation.
+void insert_select_conflicts(Database& db) {
+    take(db.execute("CREATE TABLE copy_gate (id BIGINT PRIMARY KEY, weight BIGINT NOT NULL)"));
+    take(db.execute("INSERT INTO copy_gate VALUES (1, 0)"));
+    const auto copy = take(db.prepare("INSERT INTO copy_rows SELECT s.id + ?,s.caption,g.weight "
+                                      "FROM copy_seed s JOIN copy_gate g ON s.id=g.id"));
+    const auto conflict = [&](std::string_view competing) {
+        auto writer = take(db.begin_transaction());
+        require(take(writer.execute(copy, 30)).affected_rows == 1, "one private joined row is staged");
+        take(db.execute(competing));
+        const auto commit = writer.commit();
+        require(!commit && commit.error().code == ErrorCode::conflict,
+                "each source and the destination participate in publication validation");
+        const auto closed = writer.execute(copy, 30);
+        require(!closed && closed.error().code == ErrorCode::closed, "a conflict consumes the writer");
+    };
+    conflict("UPDATE copy_seed SET caption='changed' WHERE id=1");
+    rows_equal(take(db.query("SELECT id FROM copy_rows WHERE id=31")), {});
+    take(db.execute("UPDATE copy_seed SET caption='one' WHERE id=1"));
+    conflict("UPDATE copy_gate SET weight=2 WHERE id=1");
+    rows_equal(take(db.query("SELECT id FROM copy_rows WHERE id=31")), {});
+    conflict("INSERT INTO copy_rows VALUES (31,'winner',5)");
+    auto independent = take(db.begin_transaction());
+    require(take(independent.execute(copy, 40)).affected_rows == 1, "fresh join uses the new weight");
+    take(db.execute("INSERT INTO copy_other VALUES (8)"));
+    success(independent.commit());
+    rows_equal(take(db.query("SELECT v FROM copy_other ORDER BY v")), {{8}});
+
+    // Even a failed binding or a zero-row result can read an independent subquery dependency.
+    const auto nested = take(db.prepare("INSERT INTO copy_other SELECT id FROM copy_seed "
+                                        "WHERE id IN (SELECT id FROM copy_gate WHERE id=?)"));
+    for (const bool bind : {false, true}) {
+        auto participant = take(db.begin_transaction());
+        take(participant.execute("INSERT INTO copy_other VALUES (9)"));
+        if (bind) {
+            require(take(participant.execute(nested, 99)).affected_rows == 0,
+                    "an empty source performs no append");
+        } else {
+            const auto refused = participant.execute(nested);
+            require(!refused && refused.error().code == ErrorCode::invalid_argument,
+                    "binding the nested predicate reaches the missing argument");
+        }
+        take(db.execute("UPDATE copy_gate SET weight=weight+1 WHERE id=1"));
+        const auto commit = participant.commit();
+        require(!commit && commit.error().code == ErrorCode::conflict,
+                "nested reads survive empty and failed statements in a writing transaction");
+        rows_equal(take(db.query("SELECT v FROM copy_other ORDER BY v")), {{8}});
+    }
+}
+
+/// Check full source evaluation, positional staging and atomic target rejection on both owners.
+void insert_select(Database db) {
+    take(db.execute("CREATE TABLE copy_seed (id BIGINT PRIMARY KEY, caption TEXT NOT NULL) STORAGE ROW"));
+    take(db.execute("CREATE TABLE copy_rows (id BIGINT PRIMARY KEY, caption TEXT NOT NULL, extra BIGINT)"));
+    take(db.execute("CREATE TABLE copy_other (v BIGINT)"));
+    take(db.execute("INSERT INTO copy_seed VALUES (1,'one'),(2,'two')"));
+    const auto copy = take(db.prepare("INSERT INTO copy_rows (caption,id) "
+                                      "SELECT caption,id FROM copy_seed WHERE id=?"));
+    require(!copy.read_only() && copy.parameter_count() == 1, "the SELECT marker belongs to a mutation");
+    const auto rejected = db.query(copy);
+    require(!rejected && rejected.error().code == ErrorCode::invalid_argument &&
+                rejected.error().message == "query requires SELECT",
+            "read-only dispatch rejects the mutation before parameter binding");
+    const auto missing = db.execute(copy);
+    require(!missing && missing.error().code == ErrorCode::invalid_argument, "missing source argument");
+    for (const int key : {1, 2, 9}) {
+        const auto result = take(db.execute(copy, key));
+        require(result.affected_rows == (key == 9 ? 0U : 1U) && result.rows.empty() && result.columns.empty(),
+                "each binding returns just its own affected count");
+    }
+    take(db.execute("CREATE TABLE copy_pages (id BIGINT PRIMARY KEY)"));
+    const auto feed = take(db.prepare("INSERT INTO copy_pages SELECT id FROM copy_seed ORDER BY id"));
+    const auto denied = db.query_pages(feed);
+    require(!denied && denied.error().code == ErrorCode::invalid_argument,
+            "a query source cannot authorize a mutation through the read-only pages interface");
+    auto receipt = take(db.execute_pages(feed));
+    require(receipt.affected_rows() == 2 && !take(receipt.next()),
+            "paged execution publishes the count without exposing source rows");
+    rows_equal(take(db.query("SELECT id FROM copy_pages ORDER BY id")), {{1}, {2}});
+    const auto self = take(db.execute("INSERT INTO copy_rows SELECT id+10,caption,extra FROM copy_rows"));
+    require(self.affected_rows == 2, "self-insertion reads the original two rows exactly once");
+    constexpr auto check = "SELECT id FROM copy_rows ORDER BY id";
+    rows_equal(take(db.query(check)), {{1}, {2}, {11}, {12}});
+    const auto reject = [&](std::string_view sql, ErrorCode expected) {
+        const auto result = db.execute(sql);
+        require(!result && result.error().code == expected, sql);
+        rows_equal(take(db.query(check)), {{1}, {2}, {11}, {12}});
+    };
+    reject("INSERT INTO copy_rows SELECT id FROM copy_seed WHERE FALSE", ErrorCode::invalid_argument);
+    reject("INSERT INTO copy_rows (id,id) SELECT id,id FROM copy_seed", ErrorCode::invalid_argument);
+    reject("INSERT INTO copy_rows (id,caption) SELECT id+50,id FROM copy_seed", ErrorCode::constraint);
+    reject("INSERT INTO copy_rows (id) SELECT id+50 FROM copy_seed", ErrorCode::constraint);
+    reject("INSERT INTO copy_rows (id,caption) SELECT 50,caption FROM copy_seed", ErrorCode::constraint);
+    const auto arithmetic = db.execute("INSERT INTO copy_rows (id,id) SELECT id,1/(id-2) FROM copy_seed");
+    require(!arithmetic && arithmetic.error().message == "invalid BIGINT division",
+            "the later source failure precedes duplicate destination binding");
+
+    auto writer = take(db.begin_transaction());
+    take(writer.execute("INSERT INTO copy_seed VALUES (3,'three')"));
+    constexpr auto private_copy = "INSERT INTO copy_rows SELECT id+20,caption,id FROM copy_seed WHERE id=3";
+    require(take(writer.execute(private_copy)).affected_rows == 1, "the source sees its own insertion");
+    const auto duplicate = writer.execute(
+        "INSERT INTO copy_rows (id,caption) SELECT id+21 AS next_id,caption FROM copy_seed ORDER BY next_id");
+    require(!duplicate && duplicate.error().code == ErrorCode::constraint,
+            "a later key collides with an earlier private statement");
+    rows_equal(take(writer.query(check)), {{1}, {2}, {11}, {12}, {23}});
+    rows_equal(take(db.query(check)), {{1}, {2}, {11}, {12}});
+    writer.rollback();
+    rows_equal(take(db.query("SELECT id FROM copy_seed ORDER BY id")), {{1}, {2}});
+    rows_equal(take(db.query(check)), {{1}, {2}, {11}, {12}});
+    auto accepted = take(db.begin_transaction());
+    take(accepted.execute("INSERT INTO copy_seed VALUES (3,'three')"));
+    require(take(accepted.execute(private_copy)).affected_rows == 1, "retry uses fresh private state");
+    success(accepted.commit());
+    insert_select_conflicts(db);
+    verify_insert_select(db);
+}
+
 /// A paged single-table file exercises both aliases and the nested view after reopen.
 void paged_self_join() {
     glifistore::test::ScratchDirectory scratch;
@@ -979,7 +1524,18 @@ void paged_self_join() {
 }
 } // namespace
 
-int main() try {
+int main(int argc, char** argv) try {
+    glifistore::test::ScratchDirectory scratch;
+    if (argc == 3 && std::string_view{argv[1]} == "--join-windows") {
+        const std::string_view backend{argv[2]};
+        require(backend == "memory" || backend == "durable", "unknown join window backend");
+        constexpr glifistore::DatabaseOptions windows{.max_workers = 1, .enable_join_window_pruning = true};
+        const auto path =
+            backend == "memory" ? std::filesystem::path{":memory:"} : scratch.path() / "skewed-join.gsdb";
+        skewed_join_windows(take(Database::open(path, windows)));
+        return 0;
+    }
+    require(argc == 1, "unknown relational integration test option");
     relational_statement_dispatch();
     execution_error_ownership();
     auto db = take(Database::open(":memory:", {.max_workers = 2, .enable_parallel_queries = true}));
@@ -993,6 +1549,17 @@ int main() try {
     window_and_result_order();
     tuple_key_equivalence();
     joined_columns();
+    mixed_join_residual(db);
+    insert_select(take(Database::open(":memory:")));
+    const auto copied = scratch.path() / "insert-select.gsdb";
+    insert_select(take(Database::open(copied)));
+    verify_insert_select(take(Database::open(copied)));
+    common_table_transactions(take(Database::open(":memory:")));
+    const auto common = scratch.path() / "with-query.gsdb";
+    common_table_transactions(take(Database::open(common)));
+    verify_common_table(take(Database::open(common)));
+    explain_point_choices(take(Database::open(scratch.path() / "explain-point.gsdb")));
+    mixed_join_residual(take(Database::open(scratch.path() / "mixed-on.gsdb")));
     scoped_select_preparation(db);
     derived_operands(db);
     lateral_rows();

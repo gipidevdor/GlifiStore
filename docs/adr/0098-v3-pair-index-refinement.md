@@ -1,5 +1,13 @@
 # ADR 0098 — V3 pair index refinement
 
+## Explicit audit scope
+
+The [checked audit](../spec/models/v3-current-content-verification.md) may retain
+one exact typed admission per catalog relation. Reuse the exclusive
+boundary and weak owner authority. The four learned intervals retain
+their own bounded lifetime. Charge optional memory and ordering to the
+audit. Persisted state and ordinary open keep their present contracts.
+
 ## Decision
 
 Reuse the fixed signed primary-index path planner for the admitted two-BIGINT

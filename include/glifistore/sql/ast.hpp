@@ -88,12 +88,13 @@ struct CreateTable {
     std::vector<std::size_t> primary_key_columns{}; ///< Declared ordinals for a composite primary key.
 };
 
-/// @brief INSERT with one or more VALUES rows.
+/// @brief INSERT from a SELECT block or one or more VALUES rows.
 /// @ingroup api_sql
 struct Insert {
-    std::string table;                   ///< Target table name.
-    std::vector<std::string> columns;    ///< Explicit target columns, empty when omitted.
-    std::vector<std::vector<Expr>> rows; ///< Values in statement order within each row.
+    std::string table;                     ///< Target table name.
+    std::vector<std::string> columns;      ///< Explicit target columns, empty when omitted.
+    std::vector<std::vector<Expr>> rows;   ///< Ordered VALUES rows, empty for a query source.
+    std::shared_ptr<const Select> query{}; ///< Source block, absent for VALUES.
 };
 
 /// @brief An ORDER BY key naming a projected column or alias.
@@ -158,7 +159,8 @@ struct Select {
     std::vector<std::string> group_by_qualifiers{}; ///< Empty or one optional qualifier per GROUP BY key.
     std::shared_ptr<const TableReference> from{};   ///< FROM tree when a source requires relational binding.
     std::vector<std::shared_ptr<const Select>>
-        subqueries{}; ///< Immediate expression query blocks in SQL order.
+        subqueries{};                          ///< Immediate expression query blocks in SQL order.
+    std::shared_ptr<const Select> union_all{}; ///< Optional second root operand of UNION ALL.
 };
 
 /// @brief One target column and expression in an UPDATE SET list.

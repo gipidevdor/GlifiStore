@@ -29,6 +29,7 @@
 #include <cassert>
 #include <chrono>
 #include <concepts>
+#include <expected>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -40,6 +41,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -47,6 +49,21 @@
 #include <vector>
 
 namespace glifistore {
+
+struct detail::PreparedSyntax {
+    sql::Statement statement;
+    std::size_t markers;
+};
+
+/// One invocation owns an explicit program or borrows SQL bytes through the parse boundary.
+struct detail::StatementInput {
+    explicit StatementInput(std::string_view text) noexcept : value(text) {}
+
+    explicit StatementInput(const PreparedStatement& program) noexcept : value(program.syntax_) {}
+
+    std::variant<std::string_view, std::shared_ptr<const PreparedSyntax>> value;
+};
+
 namespace {
 
 /// Admit the owning handle before either acquiring a snapshot or faulting in a page.
@@ -120,6 +137,9 @@ using TableNames = std::set<std::string, std::less<>>;
         if (auto result = observe_select(observed, *nested); !result) {
             return result;
         }
+    }
+    if (select.union_all) {
+        return observe_select(observed, *select.union_all);
     }
     return {};
 }
@@ -249,19 +269,35 @@ class PagedWriterDemand {
 /// Keep one durable writer across preparation, optional shared-read transport and publication.
 class PagedWriteAccess {
   public:
+    using Clock = std::chrono::steady_clock;
+
     explicit PagedWriteAccess(detail::DatabaseState& database) : PagedWriteAccess(database, std::defer_lock) {
         lock();
     }
 
     /// Retain the sole mutator while a checked private plan reads immutable pages.
     PagedWriteAccess(detail::DatabaseState& database, std::defer_lock_t)
-        : writer_(database.writer_mutex), waiting_(database.writer_waiting),
+        : observe_(database.collect_commit_metrics), requested_(sample_time()),
+          writer_(database.writer_mutex), acquired_(sample_time()), waiting_(database.writer_waiting),
           gate_(database.commit_mutex, std::defer_lock) {}
+
+    /// Maintenance can decline immediately without advertising demand to readers.
+    PagedWriteAccess(detail::DatabaseState& database, std::try_to_lock_t)
+        : observe_(false), requested_(), writer_(database.writer_mutex, std::try_to_lock), acquired_(),
+          waiting_(database.writer_waiting), gate_(database.commit_mutex, std::defer_lock) {}
+
+    [[nodiscard]] bool owns_writer() const noexcept {
+        return writer_.owns_lock();
+    }
 
     /// Keep uninterrupted readers on their current grant during private writer planning.
     void lock() {
+        const auto started = sample_time();
         const PagedWriterDemand demand(waiting_);
         gate_.lock();
+        if (observe_) {
+            gate_wait_ += Clock::now() - started;
+        }
     }
 
     /// The file may borrow this gate only through its synchronous checked transport.
@@ -269,8 +305,35 @@ class PagedWriteAccess {
         return gate_;
     }
 
+    /// Called once before the physical publisher can release this writer's exclusive gate.
+    [[nodiscard]] CommitSchedule schedule(CommitSchedule batch) const noexcept {
+        if (observe_) {
+            if (batch.participants == 0) {
+                batch.participants = 1;
+            }
+            batch.writer_wait_ns = nanoseconds(acquired_ - requested_);
+            batch.initial_gate_wait_ns = nanoseconds(gate_wait_);
+            batch.preparation_ns = nanoseconds(Clock::now() - acquired_);
+        }
+        return batch;
+    }
+
+    [[nodiscard]] static std::uint64_t nanoseconds(Clock::duration elapsed) noexcept {
+        // Monotonic, disjoint intervals within one live request on the native nanosecond clock.
+        return static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
+    }
+
   private:
-    const std::lock_guard<std::mutex> writer_;
+    [[nodiscard]] Clock::time_point sample_time() const noexcept {
+        return observe_ ? Clock::now() : Clock::time_point{};
+    }
+
+    const bool observe_;
+    const Clock::time_point requested_;
+    const std::unique_lock<std::mutex> writer_;
+    const Clock::time_point acquired_;
+    Clock::duration gate_wait_{};
     std::atomic<bool>& waiting_;
     std::unique_lock<std::shared_mutex> gate_;
 };
@@ -301,10 +364,10 @@ struct PreparedPagedGeneration {
 /// Publish compatible writes and release the context only after a terminal outcome.
 [[nodiscard]] Result<void> publish_paged_mutation(detail::DatabaseState& database,
                                                   detail::PagedCatalogCommitPlan& plan,
-                                                  PagedWriteAccess& access);
+                                                  PagedWriteAccess& access, CommitSchedule batch = {});
 
 [[nodiscard]] Result<void> publish_single(std::unique_ptr<detail::TransactionState>& context,
-                                          std::optional<CommitMetrics>* receipt) {
+                                          std::optional<CommitMetrics>* receipt, CommitSchedule batch = {}) {
     assert(context);
     auto& transaction = *context;
     // The local owner keeps the authority alive through the writer lock after context release.
@@ -336,7 +399,7 @@ struct PreparedPagedGeneration {
         if (private_plan) {
             access.lock();
         }
-        if (auto committed = publish_paged_mutation(database, plan->plan, access); !committed) {
+        if (auto committed = publish_paged_mutation(database, plan->plan, access, batch); !committed) {
             if (committed.error().code == ErrorCode::indeterminate) {
                 context.reset();
             }
@@ -346,7 +409,7 @@ struct PreparedPagedGeneration {
         database.paged_catalog_extent.emplace(std::move(plan->extent));
         if (receipt) {
             static_assert(std::is_nothrow_copy_assignable_v<std::optional<CommitMetrics>>);
-            *receipt = database.file->last_commit_metrics();
+            *receipt = database.publication_receipt();
         }
         context.reset();
         return {};
@@ -454,7 +517,8 @@ struct PreparedPagedGeneration {
 
 /// No file mutation occurs on a declined group. The existing writer owns the union's durable boundary.
 [[nodiscard]] Result<bool> try_publish_group(detail::DatabaseState& database,
-                                             std::span<detail::GroupCommitRequest* const> members) {
+                                             std::span<detail::GroupCommitRequest* const> members,
+                                             CommitSchedule batch) {
     if (members.size() < 2) {
         return false;
     }
@@ -479,7 +543,8 @@ struct PreparedPagedGeneration {
     if (!*plan) {
         return false;
     }
-    if (auto committed = publish_paged_mutation(database, (**plan).plan, access); !committed) {
+    batch.participants = batch.captured;
+    if (auto committed = publish_paged_mutation(database, (**plan).plan, access, batch); !committed) {
         if (committed.error().code == ErrorCode::indeterminate) {
             for (auto* member : members) {
                 member->context.reset();
@@ -490,7 +555,7 @@ struct PreparedPagedGeneration {
     database.paged_catalog_extent.emplace(std::move((**plan).extent));
     for (auto* member : members) {
         if (member->receipt) {
-            *member->receipt = database.file->last_commit_metrics();
+            *member->receipt = database.publication_receipt();
         }
         member->context.reset();
     }
@@ -498,10 +563,14 @@ struct PreparedPagedGeneration {
 }
 
 /// Complete every captured borrowed request before releasing it to its owning caller.
-void settle_group(detail::DatabaseState& database, std::span<detail::GroupCommitRequest* const> members) {
+void settle_group(detail::DatabaseState& database, std::span<detail::GroupCommitRequest* const> members,
+                  CommitSchedule batch) {
+    using Clock = PagedWriteAccess::Clock;
+    const bool speculative = database.collect_commit_metrics && members.size() > 1;
+    const auto started = speculative ? Clock::now() : Clock::time_point{};
     auto group = [&]() -> Result<bool> {
         try {
-            return try_publish_group(database, members);
+            return try_publish_group(database, members, batch);
         } catch (const std::bad_alloc&) {
             // Checked durable publication performs no allocation after the armed boundary.
             return std::unexpected(Error{ErrorCode::limit, {}});
@@ -520,10 +589,13 @@ void settle_group(detail::DatabaseState& database, std::span<detail::GroupCommit
         }
         return;
     }
+    if (speculative) {
+        batch.declined_group_ns = PagedWriteAccess::nanoseconds(Clock::now() - started);
+    }
     for (auto* member : members) {
         // Bounded speculative admission declined before arm. Preserve each ordinary predecessor.
         try {
-            member->result = publish_single(member->context, member->receipt);
+            member->result = publish_single(member->context, member->receipt, batch);
         } catch (const std::bad_alloc&) {
             member->result = std::unexpected(Error{ErrorCode::limit, {}});
         }
@@ -544,6 +616,9 @@ void settle_group(detail::DatabaseState& database, std::span<detail::GroupCommit
     if (queue.count == queue.waiting.size()) {
         lock.unlock();
         return publish_single(context, receipt);
+    }
+    if (database.collect_commit_metrics && queue.count == 0) {
+        queue.first_enqueue = PagedWriteAccess::Clock::now();
     }
     queue.waiting[queue.count++] = &request;
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
@@ -573,11 +648,22 @@ void settle_group(detail::DatabaseState& database, std::span<detail::GroupCommit
         request.changed.wait_for(lock, std::chrono::microseconds{200}, ready);
         const auto batch = queue.waiting;
         const auto members = std::span{batch}.first(queue.count);
+        CommitSchedule capture{};
+        if (database.collect_commit_metrics) {
+            assert(members.size() <= detail::kMaxGroupCommitParticipants);
+            capture.captured = static_cast<std::uint32_t>(members.size());
+            capture.queue_ns =
+                PagedWriteAccess::nanoseconds(PagedWriteAccess::Clock::now() - queue.first_enqueue);
+            if (queue.last_capture_id < std::numeric_limits<std::uint64_t>::max()) {
+                ++queue.last_capture_id;
+                capture.capture_id = queue.last_capture_id;
+            }
+        }
         queue.waiting.fill(nullptr);
         queue.count = 0;
         queue.phase = Phase::publishing;
         lock.unlock();
-        settle_group(database, members);
+        settle_group(database, members, capture);
         lock.lock();
         // A caller can destroy its stack request immediately after reacquiring this mutex.
         for (auto* member : members) {
@@ -655,10 +741,9 @@ class WriteRegistration {
 static_assert(std::is_nothrow_move_constructible_v<WorkingCatalog>);
 
 /// Stages an append against the owning catalog before acquiring its writable rows.
-[[nodiscard]] Result<std::optional<QueryResult>> stage_append(detail::TransactionState& transaction,
-                                                              const detail::CatalogState& visible,
-                                                              const sql::Insert& insert,
-                                                              std::span<const Value> parameters) {
+[[nodiscard]] Result<std::optional<QueryResult>>
+stage_append(detail::TransactionState& transaction, const detail::CatalogState& visible,
+             const sql::Insert& insert, std::span<const Value> parameters, const QueryResult* selected) {
     const auto& working = transaction.working;
     const auto prior_extent = working ? working->validated_extent : visible.canonical_catalog_extent;
     if (!prior_extent) {
@@ -684,7 +769,8 @@ static_assert(std::is_nothrow_move_constructible_v<WorkingCatalog>);
         return std::nullopt;
     }
     auto* write_workers = transaction.database->enable_parallel_writes ? transaction.database.get() : nullptr;
-    auto staged = detail::prepare_catalog_append(table, insert, parameters, ordered_prefix, write_workers);
+    auto staged =
+        detail::prepare_catalog_append(table, insert, parameters, ordered_prefix, write_workers, selected);
     if (!staged) {
         return std::unexpected(std::move(staged.error()));
     }
@@ -692,7 +778,7 @@ static_assert(std::is_nothrow_move_constructible_v<WorkingCatalog>);
         return std::nullopt;
     }
     auto& batch = **staged;
-    const auto row_count = insert.rows.size();
+    const auto row_count = detail::insert_row_count(insert, selected);
     const auto* borrowed = std::get_if<detail::AppendBatch::BorrowedCells>(&batch.rows);
 
     const auto remaining_cells = [&] {
@@ -893,7 +979,7 @@ struct CachedStatement {
     sql::Statement statement;
 };
 
-struct PreparedStatement {
+struct SyntaxLease {
     std::reference_wrapper<const sql::Statement> statement;
     std::shared_ptr<const CachedStatement> retained;
 
@@ -936,13 +1022,24 @@ struct StatementCache {
 }
 
 /// Reuses an exact SQL cache hit or parses syntax for local or cached ownership.
-[[nodiscard]] Result<PreparedStatement> prepare_statement(const detail::DatabaseState& database,
-                                                          std::string_view input, bool read_only,
-                                                          std::optional<sql::Statement>& local_owner) {
+[[nodiscard]] Result<SyntaxLease> prepare_statement(const detail::DatabaseState& database,
+                                                    const detail::StatementInput& source, bool read_only,
+                                                    std::optional<sql::Statement>& local_owner) {
     if (database.poisoned.load(std::memory_order_acquire)) {
         return detail::failure_with_optional_text(ErrorCode::indeterminate,
                                                   "database requires close and reopen");
     }
+    if (const auto* handle = std::get_if<std::shared_ptr<const detail::PreparedSyntax>>(&source.value)) {
+        if (!*handle) {
+            return detail::failure_with_optional_text(ErrorCode::closed, "prepared statement was moved");
+        }
+        const auto& syntax = (*handle)->statement;
+        if (read_only && !std::holds_alternative<sql::Select>(syntax)) {
+            return detail::failure_with_optional_text(ErrorCode::invalid_argument, "query requires SELECT");
+        }
+        return SyntaxLease{syntax, {}};
+    }
+    const auto input = std::get<std::string_view>(source.value);
     constexpr std::size_t kMaxRetainedSqlBytes = 1024;
     constexpr std::size_t kMaxRetainedPositionalBytes = 2048;
     StatementCache* cache = nullptr;
@@ -954,7 +1051,7 @@ struct StatementCache {
                 return detail::failure_with_optional_text(ErrorCode::invalid_argument,
                                                           "query requires SELECT");
             }
-            return PreparedStatement{cache->entry->statement, cache->entry};
+            return SyntaxLease{cache->entry->statement, cache->entry};
         }
     }
     auto statement = sql::parse(input);
@@ -975,29 +1072,70 @@ struct StatementCache {
                 // Forward the statement after allocation so a failed promotion leaves it available.
                 cache->entry =
                     std::make_shared<const CachedStatement>(std::move(text), std::move(*statement));
-                return PreparedStatement{cache->entry->statement, cache->entry};
+                return SyntaxLease{cache->entry->statement, cache->entry};
             } catch (const std::bad_alloc&) {
                 // Optional retention does not change statement admission.
             }
         }
     }
-    return PreparedStatement{local_owner.emplace(std::move(*statement)), {}};
+    return SyntaxLease{local_owner.emplace(std::move(*statement)), {}};
 }
 
 /// Selects the available scan and pager paths for the borrowed catalog.
-[[nodiscard]] Result<QueryResult> read_catalog(detail::DatabaseState& database,
-                                               const detail::CatalogState& visible, const sql::Select& select,
-                                               std::span<const Value> parameters, bool published,
-                                               detail::QueryPageState* page_state = nullptr) {
+[[nodiscard]] Result<QueryResult>
+read_catalog(detail::DatabaseState& database, const detail::CatalogState& visible, const sql::Select& select,
+             std::span<const Value> parameters, bool published, detail::QueryPageState* page_state = nullptr,
+             detail::SelectPurpose purpose = detail::SelectPurpose::execute) {
     auto* materialization_workers = database.enable_parallel_queries ? &database : nullptr;
     auto* scan_workers = database.enable_parallel_select_scans ? &database : nullptr;
     return detail::run_select(visible, select, parameters, materialization_workers, scan_workers,
-                              published && static_cast<bool>(database.file), page_state);
+                              published && static_cast<bool>(database.file), page_state, purpose,
+                              database.enable_join_window_pruning);
+}
+
+using detail::read_withdrawal;
+
+/// The queue mutex stays held from linking through every change of neighbor identity.
+void unlink_reader(detail::PagedReadQueue& queue, detail::PagedReadWaiter& waiter) noexcept {
+    assert(queue.waiting > 0 && !waiter.assigned);
+    if (waiter.previous) {
+        waiter.previous->next = waiter.next;
+    } else {
+        queue.head = waiter.next;
+    }
+    if (waiter.next) {
+        waiter.next->previous = waiter.previous;
+    } else {
+        queue.tail = waiter.previous;
+    }
+    --queue.waiting;
+    waiter.previous = nullptr;
+    waiter.next = nullptr;
+}
+
+/// Transfer an actual grant under the queue mutex before acknowledging its next synchronous owner.
+void handoff_reader(detail::PagedReadQueue& queue, std::size_t index) noexcept {
+    if (!queue.head) {
+        queue.available |= std::uint32_t{1} << index;
+        return;
+    }
+    auto& next = *queue.head;
+    unlink_reader(queue, next);
+    next.assigned = index;
+    if (next.interruptible) {
+        next.interruptible->notify_one();
+    } else {
+        next.changed.notify_one();
+    }
 }
 
 /// Claim a free lane or wait for the next release, never holding the file gate.
-[[nodiscard]] std::optional<std::size_t> acquire_read_lane(detail::PagedReadQueue& queue) {
+[[nodiscard]] std::expected<std::size_t, ErrorCode> acquire_read_lane(detail::PagedReadQueue& queue,
+                                                                      const ReadAdmission* admission) try {
     std::unique_lock lock(queue.mutex);
+    if (auto stop = read_withdrawal(admission)) {
+        return std::unexpected(*stop);
+    }
     if (queue.available != 0) {
         assert(!queue.head);
         const auto lane = static_cast<std::size_t>(std::countr_zero(queue.available));
@@ -1006,11 +1144,15 @@ struct StatementCache {
     }
 
     if (queue.waiting >= queue.capacity) {
-        return std::nullopt;
+        return std::unexpected(ErrorCode::busy);
     }
     // Construct the private condition before linking. The owner remains here until the
     // releasing thread has unlinked, assigned and notified under the same mutex.
     detail::PagedReadWaiter waiter;
+    if (admission && admission->stop.stop_possible()) {
+        waiter.interruptible.emplace();
+    }
+    waiter.previous = queue.tail;
     if (queue.tail) {
         queue.tail->next = &waiter;
     } else {
@@ -1021,8 +1163,38 @@ struct StatementCache {
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
     detail::group_commit_testing::observe_queued();
 #endif
-    waiter.changed.wait(lock, [&]() noexcept { return waiter.assigned.has_value(); });
-    return *waiter.assigned;
+    const auto granted = [&]() noexcept { return waiter.assigned.has_value(); };
+    try {
+        if (waiter.interruptible) {
+            if (admission->deadline == std::chrono::steady_clock::time_point::max()) {
+                waiter.interruptible->wait(lock, admission->stop, granted);
+            } else {
+                waiter.interruptible->wait_until(lock, admission->stop, admission->deadline, granted);
+            }
+        } else if (admission && admission->deadline != std::chrono::steady_clock::time_point::max()) {
+            waiter.changed.wait_until(lock, admission->deadline, granted);
+        } else {
+            waiter.changed.wait(lock, granted);
+        }
+    } catch (...) {
+        // The native wait has restored the queue mutex. Do not leave a stack link or lose a grant.
+        if (waiter.assigned) {
+            handoff_reader(queue, *waiter.assigned);
+        } else {
+            unlink_reader(queue, waiter);
+        }
+        throw;
+    }
+    if (waiter.assigned) {
+        return *waiter.assigned;
+    }
+    unlink_reader(queue, waiter);
+    return std::unexpected(admission->stop.stop_requested() ? ErrorCode::cancelled : ErrorCode::timed_out);
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(ErrorCode::limit);
+} catch (const std::system_error&) {
+    return std::unexpected(ErrorCode::busy);
 }
 
 /// Return an admitted lane only after shared file ownership and all cache borrows end.
@@ -1036,19 +1208,7 @@ class PagedReadLease {
 
     ~PagedReadLease() noexcept {
         const std::lock_guard lock(queue_.mutex);
-        if (!queue_.head) {
-            queue_.available |= std::uint32_t{1} << index_;
-            return;
-        }
-        auto& next = *queue_.head;
-        assert(queue_.waiting > 0);
-        --queue_.waiting;
-        queue_.head = next.next;
-        if (!queue_.head) {
-            queue_.tail = nullptr;
-        }
-        next.assigned = index_;
-        next.changed.notify_one();
+        handoff_reader(queue_, index_);
     }
 
     [[nodiscard]] std::size_t index() const noexcept {
@@ -1064,18 +1224,30 @@ class PagedReadLease {
 template <typename T, typename Read>
     requires std::same_as<
         std::invoke_result_t<Read&, detail::PagedReadLane&, std::shared_lock<std::shared_mutex>&>, Result<T>>
-[[nodiscard]] Result<T> with_paged_read(detail::DatabaseState& database, Read&& read) {
+[[nodiscard]] Result<T> with_paged_read(detail::DatabaseState& database, Read&& read,
+                                        const ReadAdmission* admission = nullptr) {
     assert(database.paged_reads && database.max_workers != 0);
     const auto lanes = std::span{database.paged_reads.get(), database.max_workers};
-    const auto index = acquire_read_lane(database.read_queue);
+    const auto index = acquire_read_lane(database.read_queue, admission);
     if (!index) {
         if (auto healthy = require_healthy_database(&database); !healthy) {
             return std::unexpected(std::move(healthy.error()));
         }
-        return detail::failure_with_optional_text(ErrorCode::busy, "durable read queue is full");
+        if (index.error() == ErrorCode::busy) {
+            return detail::failure_with_optional_text(ErrorCode::busy, "durable read admission unavailable");
+        }
+        return std::unexpected(Error{index.error(), {}});
     }
     const PagedReadLease lease(database.read_queue, *index);
     assert(lease.index() < lanes.size());
+    if (admission) {
+        if (auto healthy = require_healthy_database(&database); !healthy) {
+            return std::unexpected(std::move(healthy.error()));
+        }
+        if (auto reason = read_withdrawal(admission)) {
+            return std::unexpected(Error{*reason, {}});
+        }
+    }
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
     // A reserved lane holds neither admission nor file locks. Permit a deterministic publication here.
     detail::group_commit_testing::observe_lane_granted();
@@ -1092,7 +1264,9 @@ template <typename T, typename Read>
 [[nodiscard]] Result<QueryResult>
 read_paged_select(detail::DatabaseState& database, std::shared_ptr<const storage::paged::RootEpoch> retained,
                   const sql::Select& select, std::span<const Value> parameters,
-                  detail::QueryPageState* page_state, const detail::PagedSelectOverlay* overlay = nullptr) {
+                  detail::QueryPageState* page_state, const detail::PagedSelectOverlay* overlay = nullptr,
+                  const ReadAdmission* admission = nullptr,
+                  detail::SelectPurpose purpose = detail::SelectPurpose::execute) {
     assert(!overlay || retained);
     return with_paged_read<QueryResult>(
         database,
@@ -1101,6 +1275,9 @@ read_paged_select(detail::DatabaseState& database, std::shared_ptr<const storage
             assert(database.file);
             if (auto healthy = require_healthy_database(&database); !healthy) {
                 return std::unexpected(std::move(healthy.error()));
+            }
+            if (auto reason = read_withdrawal(admission)) {
+                return std::unexpected(Error{*reason, {}});
             }
             auto snapshot = std::move(retained);
             if (!snapshot) {
@@ -1113,10 +1290,13 @@ read_paged_select(detail::DatabaseState& database, std::shared_ptr<const storage
             if (auto admitted = detail::validate_select_parameters(parameters); !admitted) {
                 return std::unexpected(std::move(admitted.error()));
             }
+            detail::PagedSelectGate gate{file_gate, database.poisoned, database.writer_waiting, 0,
+                                         admission && admission->check_execution ? admission : nullptr};
             if (overlay || !detail::supports_paged_select(select)) {
-                return detail::run_paged_query(*database.file, std::move(snapshot), select, parameters,
-                                               lane.joins, lane.scalar.ranges, lane.scalar.bindings,
-                                               database.relational_rows, page_state, overlay);
+                return detail::run_paged_query(
+                    *database.file, std::move(snapshot), select, parameters, lane.joins, lane.scalar.ranges,
+                    lane.scalar.bindings, database.relational_rows, page_state, overlay,
+                    overlay ? nullptr : &gate, purpose, database.enable_join_window_pruning);
             }
             constexpr auto request_limit = std::uint64_t{1} << 22;
             auto cursor = detail::PagedTableCursor::open(
@@ -1125,24 +1305,26 @@ read_paged_select(detail::DatabaseState& database, std::shared_ptr<const storage
             if (!cursor) {
                 return std::unexpected(std::move(cursor.error()));
             }
-            detail::PagedSelectGate gate{file_gate, database.poisoned, database.writer_waiting};
             return detail::run_paged_select(*cursor, select, parameters, *snapshot, lane.scalar, page_state,
-                                            &gate);
-        });
+                                            &gate, purpose);
+        },
+        admission);
 }
 
 /// Evaluate an autocommit query from a committed generation.
-[[nodiscard]] Result<QueryResult> read_autocommit(detail::DatabaseState& database, const sql::Select& select,
-                                                  std::span<const Value> parameters,
-                                                  detail::QueryPageState* page_state) {
+[[nodiscard]] Result<QueryResult>
+read_autocommit(detail::DatabaseState& database, const sql::Select& select, std::span<const Value> parameters,
+                detail::QueryPageState* page_state, const ReadAdmission* admission = nullptr,
+                detail::SelectPurpose purpose = detail::SelectPurpose::execute) {
     if (database.paged_sql) {
-        return read_paged_select(database, nullptr, select, parameters, page_state);
+        return read_paged_select(database, nullptr, select, parameters, page_state, nullptr, admission,
+                                 purpose);
     }
     auto snapshot = pin_catalog(&database);
     if (!snapshot) {
         return std::unexpected(std::move(snapshot.error()));
     }
-    return read_catalog(database, **snapshot, select, parameters, true);
+    return read_catalog(database, **snapshot, select, parameters, true, nullptr, purpose);
 }
 
 /// Acquire a private write owner under the retained root and shared file access.
@@ -1167,12 +1349,30 @@ read_paged_select(detail::DatabaseState& database, std::shared_ptr<const storage
 /// Acknowledge one prepared mutation and publish only its checked durable generation.
 [[nodiscard]] Result<void> publish_paged_mutation(detail::DatabaseState& database,
                                                   detail::PagedCatalogCommitPlan& plan,
-                                                  PagedWriteAccess& access) {
+                                                  PagedWriteAccess& access, CommitSchedule batch) {
     auto prepared = prepare_paged_generation();
     if (!prepared) {
         return std::unexpected(std::move(prepared.error()));
     }
     // The physical owner can drop and reacquire this borrowed gate during checked transfer.
+    const auto schedule = access.schedule(batch);
+    const auto generation = plan.target().generation;
+    prepared->owner->complete_placement = plan.complete_placement();
+    prepared->owner->placed_columns = plan.placed_columns();
+    if (const auto changed = plan.placement_changes(); changed.any()) {
+        // Qualified writers preserve requested layouts and every unlisted descriptor.
+        // Borrow the prior SQL owner only until transfer starts, without pinning its epoch.
+        const auto& prior = database.paged_current.current_for_writer();
+        if (prior->epoch && prior->epoch == database.file->published_epoch_for_writer() &&
+            database.file->owns_epoch_owner(prior->epoch) && prior->epoch->anchor() == plan.base() &&
+            plan.target().identity == plan.base().identity && generation > plan.base().generation &&
+            generation - plan.base().generation == 1) {
+            prepared->owner->placed_columns = prior->placed_columns & ~changed;
+            if (prior->complete_placement && (changed & *prior->complete_placement) == changed) {
+                prepared->owner->complete_placement = prior->complete_placement;
+            }
+        }
+    }
     const PagedWriterDemand returning(database.writer_waiting);
     auto committed = detail::publish_paged_catalog(*database.file, std::move(plan),
                                                    &database.paged_reads[0].scalar.bindings, &access.gate());
@@ -1184,6 +1384,10 @@ read_paged_select(detail::DatabaseState& database, std::shared_ptr<const storage
         return committed;
     }
     std::move(*prepared).publish(database);
+    if (database.collect_commit_metrics) {
+        database.schedule_generation = generation;
+        database.schedule = schedule;
+    }
     return {};
 }
 
@@ -1389,6 +1593,54 @@ current_paged_catalog_extent(detail::DatabaseState& database, const storage::pag
     return std::optional<QueryResult>(std::in_place);
 }
 
+/// Borrow no checkpoint owner past this copy. The exclusive file gate serializes cache replacement.
+[[nodiscard]] std::optional<detail::PagedCatalogExtent>
+copy_current_measurement(detail::DatabaseState& database, const storage::paged::Anchor& base) noexcept try {
+    const auto* measured = detail::current_measured_extent(*database.file, database.paged_checkpoint);
+    if (measured && measured->anchor == base) {
+        return *measured;
+    }
+    return std::nullopt;
+} catch (const std::bad_alloc&) {
+
+    // Optional reuse cannot replace an ordinary statement or maintenance outcome.
+    return std::nullopt;
+}
+
+/// Retain numeric accounting only. Never transfer an ordinal proof to a rewritten directory.
+void account_direct_rewrite(detail::PagedCatalogExtent& extent,
+                            const detail::PagedCatalogCommitPlan::DirectMutation& change,
+                            const storage::paged::Anchor& target) noexcept {
+    const auto table =
+        std::ranges::find(extent.tables, change.table_id, &detail::PagedCatalogTableExtent::table_id);
+    if (table == extent.tables.end() || table->rows != change.visited || change.removed > table->rows ||
+        change.width == 0 || change.width > detail::kMaxColumns ||
+        change.removed_bytes > detail::kMaxCatalogBytes) {
+        return;
+    }
+    if (change.removed > detail::kMaxCells / change.width) {
+        return;
+    }
+    const auto cells = change.removed * change.width;
+    const auto bytes = change.removed_bytes;
+    const auto suffix =
+        std::span{extent.tables}.subspan(static_cast<std::size_t>(table - extent.tables.begin()));
+    if (bytes < cells || (cells == 0 && bytes != 0) || cells > extent.cells || bytes > extent.bytes ||
+        cells > table->cumulative_cells || bytes > table->cumulative_bytes) {
+        return;
+    }
+    // In a checked extent all later prefixes are at least the reached prefix.
+    for (auto& entry : suffix) {
+        entry.cumulative_cells -= cells;
+        entry.cumulative_bytes -= bytes;
+    }
+    extent.cells -= cells;
+    extent.bytes -= bytes;
+    table->rows -= change.removed;
+    table->ranked_directory = {};
+    extent.anchor = target;
+}
+
 /// Run one admitted durable mutation without installing a resident SQL catalog.
 template <typename Mutation>
     requires(std::same_as<Mutation, sql::Delete> || std::same_as<Mutation, sql::Update>)
@@ -1416,8 +1668,20 @@ template <typename Mutation>
     if (!*plan) {
         return std::nullopt;
     }
+    // Do not pay for a missing census here. The optional copy and all allocation precede arm.
+    const auto change = (**plan).direct_mutation();
+    auto& extent = database.paged_catalog_extent;
+    const bool exact = extent && extent->anchor == (**plan).base();
+    auto candidate = change && !exact ? copy_current_measurement(database, (**plan).base()) : std::nullopt;
     if (auto published = publish_paged_mutation(database, **plan, access); !published) {
         return std::unexpected(std::move(published.error()));
+    }
+    if (change && (exact || candidate)) {
+        if (candidate) {
+            static_assert(std::is_nothrow_move_constructible_v<detail::PagedCatalogExtent>);
+            extent.emplace(std::move(*candidate));
+        }
+        account_direct_rewrite(*extent, *change, (**plan).target());
     }
     static_assert(std::is_nothrow_move_constructible_v<QueryResult>);
     return std::optional<QueryResult>(std::in_place, std::move(result));
@@ -1432,9 +1696,10 @@ template <typename Mutation>
     const auto bounded_primary_writes_only = transaction->bounded_primary_writes_only;
     // Any database-dependent attempt closes the finer validation route until its bounded predicate is proven.
     transaction->bounded_primary_writes_only = false;
-    if (const auto* select = std::get_if<sql::Select>(&parsed)) {
+    const auto read_source = [&](const sql::Select& select,
+                                 detail::QueryPageState* pages) -> Result<QueryResult> {
         transaction->release_group_registration();
-        if (auto observed = observe_select(transaction->observed_tables, *select); !observed) {
+        if (auto observed = observe_select(transaction->observed_tables, select); !observed) {
             return std::unexpected(std::move(observed.error()));
         }
         if (transaction->paged_working && !transaction->paged_working->empty()) {
@@ -1442,24 +1707,40 @@ template <typename Mutation>
                 [working = transaction->paged_working.get()](std::string_view name) {
                     return working->select_table(name);
                 };
-            return read_paged_select(*transaction->database, transaction->paged_snapshot, *select, parameters,
-                                     page_state, &overlay);
+            return read_paged_select(*transaction->database, transaction->paged_snapshot, select, parameters,
+                                     pages, &overlay);
         }
         if (transaction->paged_snapshot) {
-            return read_paged_select(*transaction->database, transaction->paged_snapshot, *select, parameters,
-                                     page_state);
+            return read_paged_select(*transaction->database, transaction->paged_snapshot, select, parameters,
+                                     pages);
         }
         const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
-        return read_catalog(*transaction->database, visible, *select, parameters, !transaction->working,
-                            page_state);
+        return read_catalog(*transaction->database, visible, select, parameters, !transaction->working,
+                            pages);
+    };
+    if (const auto* select = std::get_if<sql::Select>(&parsed)) {
+        return read_source(*select, page_state);
     }
+    // Drain the pinned read (including private replacements) before acquiring the target lane.
+    // The result owns every cell through append admission and any ordinary fallback.
+    const auto* insert = std::get_if<sql::Insert>(&parsed);
+    std::optional<QueryResult> source;
+    if (insert && insert->query) {
+        auto answer = read_source(*insert->query, nullptr);
+        if (!answer) {
+            return std::unexpected(std::move(answer.error()));
+        }
+        source.emplace(std::move(*answer));
+        parameters = {};
+    }
+    const auto* selected = source ? &*source : nullptr;
     const auto* prospective_update = std::get_if<sql::Update>(&parsed);
     const auto* prospective_erase = std::get_if<sql::Delete>(&parsed);
     const GroupCandidateEvaluation group_candidate(
         *transaction, transaction->paged_snapshot && bounded_primary_writes_only &&
                           ((prospective_update && prospective_update->where) ||
                            (prospective_erase && prospective_erase->where)));
-    if (autocommit_published && transaction->paged_snapshot) {
+    if (autocommit_published && !selected && transaction->paged_snapshot) {
         auto result = std::visit(
             [&](const auto& mutation) -> Result<std::optional<QueryResult>> {
                 using Mutation = std::remove_cvref_t<decltype(mutation)>;
@@ -1515,8 +1796,8 @@ template <typename Mutation>
                 }
                 bool bounded_primary = false;
                 auto result = transaction->paged_working->stage(parsed, parameters, lane.scalar.bindings,
-                                                                &bounded_primary);
-                if (result && bounded_primary && bounded_primary_writes_only) {
+                                                                &bounded_primary, selected);
+                if (result && !selected && bounded_primary && bounded_primary_writes_only) {
                     transaction->bounded_primary_writes_only = true;
                 }
                 return result;
@@ -1526,8 +1807,20 @@ template <typename Mutation>
     if (auto observed = observe(transaction->observed_tables, table); !observed) {
         return std::unexpected(std::move(observed.error()));
     }
-    if (const auto* insert = std::get_if<sql::Insert>(&parsed)) {
-        auto appended = stage_append(*transaction, visible, *insert, parameters);
+    if (insert) {
+        if (selected && selected->rows.empty()) {
+            const auto target = visible.tables.find(table);
+            if (target == visible.tables.end()) {
+                return std::unexpected(Error{ErrorCode::invalid_argument, "unknown table: " + table});
+            }
+            if (auto bound =
+                    detail::validate_empty_insert(*insert, target->second.columns, selected->columns.size());
+                !bound) {
+                return std::unexpected(std::move(bound.error()));
+            }
+            return QueryResult{};
+        }
+        auto appended = stage_append(*transaction, visible, *insert, parameters, selected);
         if (!appended) {
             return std::unexpected(std::move(appended.error()));
         }
@@ -1558,7 +1851,7 @@ template <typename Mutation>
     auto candidate = std::make_shared<detail::CatalogState>(visible);
     auto* write_workers =
         transaction->database->enable_parallel_writes ? transaction->database.get() : nullptr;
-    auto result = detail::run_statement(*candidate, parsed, parameters, write_workers);
+    auto result = detail::run_statement(*candidate, parsed, parameters, write_workers, selected);
     if (!result) {
         return result;
     }
@@ -1574,7 +1867,8 @@ template <typename Mutation>
 }
 
 /// Binds the statement to a transaction view and stages only validated mutations.
-[[nodiscard]] Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_view input,
+[[nodiscard]] Result<QueryResult> evaluate(detail::TransactionState* transaction,
+                                           const detail::StatementInput& input,
                                            std::span<const Value> parameters, bool read_only,
                                            bool* autocommit_published = nullptr,
                                            detail::QueryPageState* page_state = nullptr) try {
@@ -1647,11 +1941,16 @@ void visit_consolidation_bigints(const detail::Table& table, std::size_t column,
 }
 
 /// Runs read-only syntax against a pinned publication.
-[[nodiscard]] Result<QueryResult> query_database(detail::DatabaseState* database, std::string_view input,
-                                                 std::span<const Value> parameters,
-                                                 detail::QueryPageState* page_state = nullptr) try {
+[[nodiscard]] Result<QueryResult>
+query_database(detail::DatabaseState* database, const detail::StatementInput& input,
+               std::span<const Value> parameters, detail::QueryPageState* page_state = nullptr,
+               const ReadAdmission* admission = nullptr,
+               detail::SelectPurpose purpose = detail::SelectPurpose::execute) try {
     if (auto healthy = require_healthy_database(database); !healthy) {
         return std::unexpected(std::move(healthy.error()));
+    }
+    if (auto reason = read_withdrawal(admission)) {
+        return std::unexpected(Error{*reason, {}});
     }
     std::shared_ptr<const detail::CatalogState> snapshot;
     if (!database->paged_sql) {
@@ -1667,14 +1966,46 @@ void visit_consolidation_bigints(const detail::Table& table, std::size_t column,
         return std::unexpected(std::move(statement.error()));
     }
     const auto& select = std::get<sql::Select>(statement->get());
-    return snapshot ? read_catalog(*database, *snapshot, select, parameters, true)
-                    : read_autocommit(*database, select, parameters, page_state);
+    if (auto reason = read_withdrawal(admission)) {
+        return std::unexpected(Error{*reason, {}});
+    }
+    auto result = snapshot ? read_catalog(*database, *snapshot, select, parameters, true, nullptr, purpose)
+                           : read_autocommit(*database, select, parameters, page_state, admission, purpose);
+    if (result && admission && admission->check_execution) {
+        if (auto reason = read_withdrawal(admission)) {
+            return std::unexpected(Error{*reason, {}});
+        }
+    }
+    return result;
 } catch (const std::bad_alloc&) {
 
     return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 } // namespace
+
+bool PreparedStatement::read_only() const noexcept {
+    return syntax_ && std::holds_alternative<sql::Select>(syntax_->statement);
+}
+
+std::size_t PreparedStatement::parameter_count() const noexcept {
+    return syntax_ ? syntax_->markers : 0;
+}
+
+Result<PreparedStatement> Database::prepare(std::string_view input) const try {
+    if (auto healthy = require_healthy_database(state_.get()); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    std::size_t markers = 0;
+    auto parsed = sql::parse_with_arity(input, markers);
+    if (!parsed) {
+        return std::unexpected(std::move(parsed.error()));
+    }
+    return PreparedStatement{std::make_shared<const detail::PreparedSyntax>(std::move(*parsed), markers)};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
 
 /// Reuses or creates the worker pool under its owner mutex.
 [[nodiscard]] Result<concurrency::ParallelExecutor*>
@@ -1732,9 +2063,11 @@ detail::acquire_executor(detail::DatabaseState& database) {
     state->enable_parallel_select_scans = options.enable_parallel_select_scans;
     state->enable_parallel_consolidation_ranges = options.enable_parallel_consolidation_ranges;
     state->enable_parallel_writes = options.enable_parallel_writes;
+    state->enable_join_window_pruning = options.enable_join_window_pruning;
     state->enable_paged_consolidation = options.enable_paged_consolidation;
     state->enable_group_commit = options.enable_group_commit;
     state->enable_automatic_group_commit = options.enable_automatic_group_commit;
+    state->collect_commit_metrics = options.collect_commit_metrics;
     state->parallel_thresholds = thresholds;
     if (path != ":memory:") {
         auto file = storage::paged::File::open_or_create_with_limits(
@@ -1819,14 +2152,20 @@ detail::acquire_executor(detail::DatabaseState& database) {
 
 [[nodiscard]] Result<QueryResult> Database::execute(std::string_view input,
                                                     std::span<const Value> parameters) const {
-    return execute_statement(input, parameters, nullptr);
+    return execute_statement(detail::StatementInput{input}, parameters, nullptr);
+}
+
+[[nodiscard]] Result<QueryResult> Database::execute(const PreparedStatement& input,
+                                                    std::span<const Value> parameters) const {
+    return execute_statement(detail::StatementInput{input}, parameters, nullptr);
 }
 
 /// Executes and commits one statement within a scoped transaction.
-Result<QueryResult> Database::execute_statement(std::string_view input, std::span<const Value> parameters,
+Result<QueryResult> Database::execute_statement(const detail::StatementInput& input,
+                                                std::span<const Value> parameters,
                                                 detail::QueryPageState* page_state) const try {
     std::optional<sql::Statement> local_owner;
-    std::optional<PreparedStatement> prepared;
+    std::optional<SyntaxLease> prepared;
     if (state_ && state_->paged_sql) {
         auto statement = prepare_statement(*state_, input, false, local_owner);
         if (!statement) {
@@ -1865,19 +2204,55 @@ Result<QueryResult> Database::execute_statement(std::string_view input, std::spa
 }
 
 Result<QueryResult> Database::query(std::string_view input, std::span<const Value> parameters) const {
-    return query_database(state_.get(), input, parameters);
+    return query_database(state_.get(), detail::StatementInput{input}, parameters);
+}
+
+Result<QueryResult> Database::query(const PreparedStatement& input, std::span<const Value> parameters) const {
+    return query_database(state_.get(), detail::StatementInput{input}, parameters);
+}
+
+Result<QueryResult> Database::explain(std::string_view input, std::span<const Value> parameters) const {
+    return query_database(state_.get(), detail::StatementInput{input}, parameters, nullptr, nullptr,
+                          detail::SelectPurpose::explain);
+}
+
+Result<QueryResult> Database::explain(const PreparedStatement& input,
+                                      std::span<const Value> parameters) const {
+    return query_database(state_.get(), detail::StatementInput{input}, parameters, nullptr, nullptr,
+                          detail::SelectPurpose::explain);
+}
+
+Result<QueryResult> Database::query_with_admission(std::string_view input, const ReadAdmission& admission,
+                                                   std::span<const Value> parameters) const {
+    return query_database(state_.get(), detail::StatementInput{input}, parameters, nullptr, &admission);
+}
+
+Result<QueryResult> Database::query_with_admission(const PreparedStatement& input,
+                                                   const ReadAdmission& admission,
+                                                   std::span<const Value> parameters) const {
+    return query_database(state_.get(), detail::StatementInput{input}, parameters, nullptr, &admission);
 }
 
 Result<QueryPages> Database::query_pages(std::string_view input, std::span<const Value> parameters) const {
-    return statement_pages(input, parameters, true);
+    return statement_pages(detail::StatementInput{input}, parameters, true);
+}
+
+Result<QueryPages> Database::query_pages(const PreparedStatement& input,
+                                         std::span<const Value> parameters) const {
+    return statement_pages(detail::StatementInput{input}, parameters, true);
 }
 
 Result<QueryPages> Database::execute_pages(std::string_view input, std::span<const Value> parameters) const {
-    return statement_pages(input, parameters, false);
+    return statement_pages(detail::StatementInput{input}, parameters, false);
 }
 
-Result<QueryPages> Database::statement_pages(std::string_view input, std::span<const Value> parameters,
-                                             bool read_only) const {
+Result<QueryPages> Database::execute_pages(const PreparedStatement& input,
+                                           std::span<const Value> parameters) const {
+    return statement_pages(detail::StatementInput{input}, parameters, false);
+}
+
+Result<QueryPages> Database::statement_pages(const detail::StatementInput& input,
+                                             std::span<const Value> parameters, bool read_only) const {
     if (auto healthy = require_healthy_database(state_.get()); !healthy) {
         return std::unexpected(std::move(healthy.error()));
     }
@@ -2309,9 +2684,19 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
                 return healthy;
             }
             const auto& current = state_->paged_current.current_for_writer();
+            if (current->complete_placement) {
+                const auto base = state_->file->anchor();
+                if (!base) {
+                    return std::unexpected(std::move(base.error()));
+                }
+                if (current->epoch == state_->file->published_epoch_for_writer() &&
+                    state_->file->owns_epoch_owner(current->epoch) && current->epoch->anchor() == *base) {
+                    return {};
+                }
+            }
             const auto& extent = state_->paged_catalog_extent;
             auto prepared = detail::prepare_paged_consolidation(*state_->file, current->epoch,
-                                                                extent ? &*extent : nullptr);
+                                                                extent ? &*extent : nullptr, current.get());
             if (!prepared) {
                 return std::unexpected(std::move(prepared.error()));
             }
@@ -2358,7 +2743,8 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
                 if (auto ready = prepare_paged_working(context); !ready) {
                     return ready;
                 }
-                return context.paged_working->stage_consolidation(context.observed_tables);
+                return context.paged_working->stage_consolidation(context.observed_tables,
+                                                                  state_->enable_paged_consolidation);
             });
         if (!staged) {
             return staged;
@@ -2388,14 +2774,14 @@ Result<std::optional<CommitMetrics>> Database::last_commit_metrics() const {
     if (auto healthy = require_healthy_database(state_.get()); !healthy) {
         return std::unexpected(std::move(healthy.error()));
     }
-    return state_->file ? state_->file->last_commit_metrics() : std::optional<CommitMetrics>{};
+    return state_->publication_receipt();
 }
 
 namespace {
 
 /// Retain the same generation across the uncached storage walk and the complete logical reconstruction.
-[[nodiscard]] Result<void> verify_committed_database(detail::DatabaseState& database,
-                                                     const std::filesystem::path* destination) {
+[[nodiscard]] Result<void> verify_committed_database(detail::DatabaseState& database, PagedWriteAccess& lock,
+                                                     const std::filesystem::path* destination = nullptr) {
     if (auto healthy = require_healthy_database(&database); !healthy) {
         return healthy;
     }
@@ -2417,9 +2803,9 @@ namespace {
     if (!destination) {
         return {};
     }
-    auto copied = file.backup_to(*destination);
-    // Uncertain target installation alone leaves the independently locked source usable.
-    if (!copied && !file.anchor()) {
+    auto copied = file.backup_to(*destination, &lock.gate());
+    // Only the exclusive settlement phase can quarantine the source. Never revisit it after handoff.
+    if (!copied && lock.gate().owns_lock() && !file.anchor()) {
         database.poisoned.store(true, std::memory_order_release);
     }
     return copied;
@@ -2432,7 +2818,7 @@ Result<void> Database::check_integrity() const try {
         return healthy;
     }
     PagedWriteAccess access(*state_);
-    return verify_committed_database(*state_, nullptr);
+    return verify_committed_database(*state_, access);
 } catch (const std::bad_alloc&) {
 
     return std::unexpected(Error{ErrorCode::limit, {}});
@@ -2443,7 +2829,7 @@ Result<void> Database::backup_to(const std::filesystem::path& destination) const
         return healthy;
     }
     PagedWriteAccess access(*state_);
-    return verify_committed_database(*state_, &destination);
+    return verify_committed_database(*state_, access, &destination);
 } catch (const std::bad_alloc&) {
 
     return std::unexpected(Error{ErrorCode::limit, {}});
@@ -2465,6 +2851,60 @@ Result<void> Database::checkpoint() const {
         state_->poisoned.store(true, std::memory_order_release);
     }
     return retired;
+}
+
+namespace {
+
+enum class CheckpointAdmission { wait, immediate };
+
+[[nodiscard]] Result<bool> conditional_checkpoint(detail::DatabaseState* database,
+                                                  std::size_t minimum_records,
+                                                  CheckpointAdmission admission) {
+    if (auto healthy = require_healthy_database(database); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    if (minimum_records == 0) {
+        return detail::failure_with_optional_text(ErrorCode::invalid_argument,
+                                                  "checkpoint record threshold must be positive");
+    }
+    if (!database->paged_sql) {
+        return false;
+    }
+    const bool wait = admission == CheckpointAdmission::wait;
+    PagedWriteAccess access =
+        wait ? PagedWriteAccess(*database, std::defer_lock) : PagedWriteAccess(*database, std::try_to_lock);
+    if (!access.owns_writer()) {
+        return detail::failure_with_optional_text(ErrorCode::busy, "checkpoint writer unavailable");
+    }
+    if (auto healthy = require_healthy_database(database); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    // No other mutator can change this count before settlement. A decline never requests the gate.
+    if (database->file->checkpoint_records_for_writer() < minimum_records) {
+        return false;
+    }
+    if (wait) {
+        access.lock();
+    } else if (!access.gate().try_lock()) {
+        return detail::failure_with_optional_text(ErrorCode::busy, "checkpoint file gate unavailable");
+    }
+    if (auto settled = database->file->settle_checkpoint(); !settled) {
+        if (settled.error().code == ErrorCode::indeterminate) {
+            database->poisoned.store(true, std::memory_order_release);
+        }
+        return std::unexpected(std::move(settled.error()));
+    }
+    return true;
+}
+
+} // namespace
+
+Result<bool> Database::checkpoint_if_needed(std::size_t minimum_records) const {
+    return conditional_checkpoint(state_.get(), minimum_records, CheckpointAdmission::wait);
+}
+
+Result<bool> Database::try_checkpoint_if_needed(std::size_t minimum_records) const {
+    return conditional_checkpoint(state_.get(), minimum_records, CheckpointAdmission::immediate);
 }
 
 Result<std::size_t> Database::release_unreachable_space() const {
@@ -2503,6 +2943,10 @@ Result<std::size_t> Database::reclaim_pages() const try {
     }
     // Copy the physical identity, never pin the predecessor across the reclamation census.
     const auto& predecessor = state_->paged_current.current_for_writer()->epoch;
+    auto& extent = state_->paged_catalog_extent;
+    const bool current = predecessor && extent && extent->anchor == predecessor->anchor();
+    auto candidate =
+        predecessor && !current ? copy_current_measurement(*state_, predecessor->anchor()) : std::nullopt;
     auto reclaimed = state_->file->reclaim_pages();
     if (!reclaimed) {
         if (reclaimed.error().code == ErrorCode::indeterminate) {
@@ -2514,8 +2958,11 @@ Result<std::size_t> Database::reclaim_pages() const try {
         successor->epoch = state_->file->published_epoch_for_writer();
         // A successful maintenance-only transition preserves the exact catalog reference.
         // Old readers and logical plans still need their own owner-qualified witnesses.
-        if (auto& extent = state_->paged_catalog_extent;
-            extent && predecessor && extent->anchor == predecessor->anchor()) {
+        if (candidate) {
+            static_assert(std::is_nothrow_move_constructible_v<detail::PagedCatalogExtent>);
+            extent.emplace(std::move(*candidate));
+        }
+        if (current || candidate) {
             extent->anchor = successor->epoch->anchor();
         }
         state_->paged_reads[0].scalar.bindings.transfer_reclaimed_census(predecessor, successor->epoch);
@@ -2537,25 +2984,45 @@ Transaction::~Transaction() = default;
 /// Executes one statement within the transaction view and write set.
 [[nodiscard]] Result<QueryResult> Transaction::execute(std::string_view input,
                                                        std::span<const Value> parameters) {
-    return evaluate(state_.get(), input, parameters, false);
+    return evaluate(state_.get(), detail::StatementInput{input}, parameters, false);
+}
+
+[[nodiscard]] Result<QueryResult> Transaction::execute(const PreparedStatement& input,
+                                                       std::span<const Value> parameters) {
+    return evaluate(state_.get(), detail::StatementInput{input}, parameters, false);
 }
 
 /// Evaluates read-only syntax within the transaction view.
 [[nodiscard]] Result<QueryResult> Transaction::query(std::string_view input,
                                                      std::span<const Value> parameters) {
-    return evaluate(state_.get(), input, parameters, true);
+    return evaluate(state_.get(), detail::StatementInput{input}, parameters, true);
+}
+
+[[nodiscard]] Result<QueryResult> Transaction::query(const PreparedStatement& input,
+                                                     std::span<const Value> parameters) {
+    return evaluate(state_.get(), detail::StatementInput{input}, parameters, true);
 }
 
 Result<QueryPages> Transaction::query_pages(std::string_view input, std::span<const Value> parameters) {
-    return statement_pages(input, parameters, true);
+    return statement_pages(detail::StatementInput{input}, parameters, true);
+}
+
+Result<QueryPages> Transaction::query_pages(const PreparedStatement& input,
+                                            std::span<const Value> parameters) {
+    return statement_pages(detail::StatementInput{input}, parameters, true);
 }
 
 Result<QueryPages> Transaction::execute_pages(std::string_view input, std::span<const Value> parameters) {
-    return statement_pages(input, parameters, false);
+    return statement_pages(detail::StatementInput{input}, parameters, false);
 }
 
-Result<QueryPages> Transaction::statement_pages(std::string_view input, std::span<const Value> parameters,
-                                                bool read_only) {
+Result<QueryPages> Transaction::execute_pages(const PreparedStatement& input,
+                                              std::span<const Value> parameters) {
+    return statement_pages(detail::StatementInput{input}, parameters, false);
+}
+
+Result<QueryPages> Transaction::statement_pages(const detail::StatementInput& input,
+                                                std::span<const Value> parameters, bool read_only) {
     if (!state_) {
         return detail::failure_with_optional_text(ErrorCode::closed, "transaction is inactive");
     }

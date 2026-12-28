@@ -18,6 +18,7 @@
 #include "vfs/native_file.hpp"
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
+#include "core/group_commit_test_hook.hpp"
 #include "platform/benchmark_child_process.hpp"
 #include "vfs/fault_hook.hpp"
 
@@ -3140,6 +3141,41 @@ void dense_row_reachability_graph() {
 }
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
+/// Separate real preview admission from an equivalent nested-loop result.
+void observe_join_windows(const std::filesystem::path& path, bool enabled) {
+    namespace hooks = glifistore::detail::group_commit_testing;
+    auto db =
+        take(glifistore::Database::open(path, {.max_workers = 1, .enable_join_window_pruning = enabled}));
+    take(db.execute("CREATE TABLE tied (k BIGINT NOT NULL, x BIGINT NOT NULL) STORAGE ROW"));
+    std::string sql = "INSERT INTO tied VALUES (1,5)";
+    for (std::size_t i = 1; i < 320; ++i) {
+        sql += ",(1,5)";
+    }
+    take(db.execute(sql));
+
+    struct Trace {
+        std::size_t calls = 0;
+        std::size_t candidates = 0;
+    } trace;
+
+    const hooks::Observer witness{.context = &trace,
+                                  .queued = nullptr,
+                                  .collect = nullptr,
+                                  .join_preview = [](void* context, std::size_t count) noexcept {
+                                      auto& observed = *static_cast<Trace*>(context);
+                                      ++observed.calls;
+                                      observed.candidates = count;
+                                  }};
+    const hooks::ObserverScope scope(witness);
+    const auto answer = take(db.query("SELECT a.x FROM tied a JOIN tied b ON a.k=b.k AND a.x<b.x"));
+    require(answer.rows.empty(), "the strict residual rejects all tied pairs");
+    require(trace.calls == static_cast<std::size_t>(enabled), !enabled ? "default preview must decline skew"
+                                                              : path == ":memory:"
+                                                                  ? "resident preview must recover skew"
+                                                                  : "file preview must recover skew");
+    require(trace.candidates == 0, "the admitted preview skips the entire tied class");
+}
+
 /// Compare an exact live-owner subgraph reuse with an independent reopened graph walk.
 void incremental_reclamation_selection(const Scratch& scratch) {
     using glifistore::Database;
@@ -3415,6 +3451,20 @@ void interrupted_relational_row_window() {
     using glifistore::detail::PagedRowSpool;
     auto spool = take(PagedRowSpool::open(64 * 1024, PagedRowSpool::IdentityMode::values_only,
                                           PagedRowSpool::TransferMode::windowed));
+    {
+        auto split = take(PagedRowSpool::open(64 * 1024, PagedRowSpool::IdentityMode::values_only,
+                                              PagedRowSpool::TransferMode::windowed));
+        const Row embedded{{std::string(12000, 'x')}};
+        const Row crossed{{std::string(6000, 'y')}};
+        const auto start = take(split.append(embedded));
+        const auto middle = take(split.append(crossed));
+        const auto end = take(split.append(embedded));
+        std::uint64_t next = 0;
+        require(take(split.read(middle, &next)).values == crossed.values && next == end &&
+                    take(split.read(start, &next)).values == embedded.values && next == middle &&
+                    take(split.read(end)).values == embedded.values,
+                "split, cached and pending bodies share checked extent and payload semantics");
+    }
     const Row first{{std::string(12'000, 'a')}};
     const Row second{{std::string(6'000, 'b')}};
     const Row oversized{{std::string(19'000, 'c')}};
@@ -3768,6 +3818,7 @@ struct Injection {
     std::optional<glifistore::test::AllocationFailure> exhausted{};
     bool after_wal_arm = false;
     bool log_write_started = false;
+    bool no_space = false;
 
     /// Matches the file, operation and occurrence before injecting a single I/O cut.
     static fault::Decision observe(void* context, const fault::Event& event) noexcept {
@@ -3801,7 +3852,7 @@ struct Injection {
             injection.exhausted.emplace();
             return {fault::Effect::fail_diagnostic_allocation};
         }
-        return {fault::Effect::fail_io, 0};
+        return {injection.no_space ? fault::Effect::fail_no_space : fault::Effect::fail_io, 0};
     }
 };
 
@@ -3922,6 +3973,92 @@ void deferred_process_loss(const Scratch& scratch, const std::filesystem::path& 
               << " stopped children killed and reaped, exact deferred bytes and two opens each\n";
 }
 
+/// Stop the copying owner inside the selected barrier without unwinding either target cleanup guard.
+void stop_backup_installation(const std::filesystem::path& source, const std::filesystem::path& target,
+                              bool installed) {
+    struct Stop {
+        std::filesystem::path member;
+        fault::Boundary boundary;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            const auto& stop = *static_cast<Stop*>(context);
+            if (event.operation == fault::Operation::sync_parent && event.boundary == stop.boundary &&
+                event.path == stop.member) {
+                static_cast<void>(glifistore::platform::benchmark_process_loss_stop());
+                return {fault::Effect::fail_io};
+            }
+            return {};
+        }
+    } stop{installed ? target : wal_path(target),
+           installed ? fault::Boundary::before : fault::Boundary::after};
+
+    const auto file = take(paged::File::open(source));
+    fault::Observer observer{&stop, Stop::observe};
+    const fault::ObserverScope scope(observer);
+    success(file->backup_to(target));
+}
+
+/// Keep both abandoned destinations isolated across successive losses of the same source owner.
+void backup_process_loss(const Scratch& scratch, const std::filesystem::path& executable) {
+    const DeferredHomeFixture fixture;
+    const auto source = scratch.path("copy-loss-source");
+    const auto orphan = scratch.path("copy-loss-private");
+    const auto uncertain = scratch.path("copy-loss-installed");
+    const auto clean = scratch.path("copy-loss-clean");
+    const auto expected = fixture.first.target_main(false);
+    auto private_image = orphan;
+    private_image += ".tmp";
+    auto retired = uncertain;
+    retired += ".tmp";
+    write_file(source, expected);
+    write_file(wal_path(source), {});
+    const auto inspect_orphan = [&] {
+        require(!std::filesystem::exists(orphan) && read_file(wal_path(orphan)).empty(),
+                "a synchronized orphan WAL cannot promote its private sibling");
+        expect_file_exact(private_image, expected);
+    };
+    const auto cut = [&](std::string_view mode, const std::filesystem::path& target) {
+        std::array<std::string, 4> arguments{executable.string(), std::string(mode), source.string(),
+                                             target.string()};
+        success(glifistore::platform::benchmark_interrupt_child_process(arguments));
+        expect_pair(source, expected, {});
+        inspect_orphan();
+    };
+    cut("--interrupt-backup-sidecar", orphan);
+    const auto missing = paged::File::open(orphan);
+    require(!missing && missing.error().code == ErrorCode::io, "existing-only open needs an installed main");
+    {
+        const auto owner = take(paged::File::open(source));
+        const auto declined = owner->backup_to(orphan);
+        require(!declined && declined.error().code == ErrorCode::conflict,
+                "the first private target stays quarantined on retry");
+    }
+    inspect_orphan();
+    cut("--interrupt-backup-installed", uncertain);
+    require(!std::filesystem::exists(retired), "the installed main has retired its temporary alias");
+    expect_pair(uncertain, expected, {});
+    {
+        const auto owner = take(paged::File::open(source));
+        const auto occupied = owner->backup_to(uncertain);
+        require(!occupied && occupied.error().code == ErrorCode::conflict &&
+                    take(owner->anchor()) == fixture.first.descriptor(),
+                "an unacknowledged installation is distinct from source uncertainty");
+        success(owner->backup_to(clean));
+    }
+    inspect_orphan();
+    require(!std::filesystem::equivalent(source, uncertain) && !std::filesystem::equivalent(source, clean) &&
+                !std::filesystem::equivalent(uncertain, clean),
+            "each installed image has its own file authority");
+    for (const auto& member : {source, uncertain, clean}) {
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const auto reopened = take(paged::File::open(member));
+            require(take(reopened->anchor()) == fixture.first.descriptor(),
+                    "clean reopen preserves both alternating slots after repeated process loss");
+        }
+        expect_pair(member, expected, {});
+    }
+}
+
 /// Source checkpoint debt must settle before a retry can transfer even one private backup byte.
 void interrupted_backup_settlement(const Scratch& scratch) {
     using enum fault::Boundary;
@@ -3995,7 +4132,44 @@ void interrupted_backup_settlement(const Scratch& scratch) {
     }
 }
 
-/// Observe real native barriers and verify that interruption leaves every acknowledged generation recoverable.
+/// A lost return after a successful target directory barrier leaves the source independently reusable.
+void interrupted_backup_parent_acknowledgement(const Scratch& scratch) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const DeferredHomeFixture fixture;
+    const auto source = scratch.path("copy-parent-source");
+    const auto target = scratch.path("copy-parent-installed");
+    const auto next = scratch.path("copy-parent-retry");
+    const auto installed = fixture.installed();
+    write_file(source, fixture.first.base_main());
+    write_file(wal_path(source), {});
+    auto file = take(paged::File::open(source, {.enable_small_deferred_commit = true}));
+    success(file->commit(fixture.first.descriptor(), fixture.first.images));
+    success(file->commit(fixture.descriptor(), fixture.images));
+    const CutPoint cut{"backup-parent-after", false, sync_parent, after, 0, 1, 0, true};
+    Injection injection{cut, target};
+    fault::Observer observer{&injection, Injection::observe};
+    {
+        const fault::ObserverScope scope(observer);
+        const auto copied = file->backup_to(target);
+        require(injection.fired && !copied && copied.error().code == ErrorCode::indeterminate,
+                "loss after the destination parent barrier requires target reconciliation");
+    }
+    require(take(file->anchor()) == fixture.descriptor() && file->checkpoint_records_for_writer() == 0,
+            "uncertain target acknowledgement leaves the source settled and usable");
+    expect_pair(source, installed, {});
+    expect_pair(target, installed, {});
+    success(file->backup_to(next));
+    file.reset();
+    for (const auto& member : {source, target, next}) {
+        const auto reopened = take(paged::File::open(member));
+        require(take(reopened->anchor()) == fixture.descriptor(),
+                "the source, uncertain target and independent retry each retain the same checked owner");
+        expect_pair(member, installed, {});
+    }
+}
+
+/// Check each native barrier against the exact recoverable generation.
 void interrupted_deferred_home(const Scratch& scratch, bool automatic) {
     using enum fault::Boundary;
     using enum fault::Operation;
@@ -4081,6 +4255,36 @@ void interrupted_deferred_home(const Scratch& scratch, bool automatic) {
         expect_pair(path, cut.recovers_target ? target : fixture.first.target_main(true), {});
     }
 
+    // Keep the actual pair from each failed attempt. Never reseed between recovery cuts.
+    const auto interrupt_repairs = [&](const CutPoint& torn_slot) {
+        auto interrupted = fixture.provisional();
+        // The odd slot is installed first. A torn even slot therefore has a complete odd peer.
+        if (torn_slot.offset == 0) {
+            std::ranges::copy(std::span{target}.first(kPageBytes), interrupted.begin() + kPageBytes);
+        }
+        const auto slot = std::span{interrupted}.subspan(torn_slot.offset, torn_slot.prefix_bytes);
+        std::ranges::copy(std::span{target}.first(torn_slot.prefix_bytes), slot.begin());
+        expect_pair(path, interrupted, archive);
+        const CutPoint full{"deferred-replay-full", false, write, before, second_home, 1, 0, true};
+        const CutPoint retire{"deferred-replay-retire", true, resize, before, 0, 1, 0, true};
+        const auto reject_open = [&](const CutPoint& point, bool no_space) {
+            Injection repair{point, point.wal ? log : path};
+            repair.no_space = no_space;
+            fault::Observer observer{&repair, Injection::observe};
+            const fault::ObserverScope scope(observer);
+            const auto opened = paged::File::open(path);
+            require(repair.fired && repair.wrote_prefix == (point.prefix_bytes != 0) && !opened &&
+                        opened.error().code == ErrorCode::indeterminate,
+                    point.name);
+        };
+        reject_open(full, true);
+        expect_pair(path, interrupted, archive);
+        reject_open(torn_slot, false);
+        expect_pair(path, interrupted, archive);
+        reject_open(retire, false);
+        expect_pair(path, target, archive);
+    };
+
     const std::array checkpoint_cuts{
         CutPoint{"deferred-first-anchor", false, write, before, kPageBytes, 1, 51, true},
         CutPoint{"deferred-first-sync", false, sync, before, 0, 1, 0, true},
@@ -4093,6 +4297,8 @@ void interrupted_deferred_home(const Scratch& scratch, bool automatic) {
         for (const bool retry_in_place : {true, false}) {
             file = prepare();
             success(file->commit(fixture.descriptor(), fixture.images));
+            require(file->checkpoint_records_for_writer() == 2,
+                    "both acknowledged deferred records count before checkpoint");
             Injection injection{cut, cut.wal ? log : path};
             fault::Observer observer{&injection, Injection::observe};
             {
@@ -4102,16 +4308,31 @@ void interrupted_deferred_home(const Scratch& scratch, bool automatic) {
                             take(file->anchor()) == fixture.descriptor(),
                         "checkpoint failure retains acknowledged logical target and retry authority");
             }
+            require(file->checkpoint_records_for_writer() == 2,
+                    "an interrupted deferred retirement keeps the exact count even after truncation");
+            const bool repeated_repair = !retry_in_place && cut.prefix_bytes != 0;
             if (retry_in_place) {
                 success(file->checkpoint());
             } else {
                 file.reset();
+                if (repeated_repair) {
+                    require(injection.wrote_prefix, "checkpoint tore the selected anchor slot");
+                    interrupt_repairs(cut);
+                }
                 file = take(paged::File::open(path));
             }
-            require(take(file->anchor()) == fixture.descriptor(),
-                    "checkpoint retry keeps durable generation");
+            require(take(file->anchor()) == fixture.descriptor() &&
+                        file->checkpoint_records_for_writer() == 0,
+                    "checkpoint retry or reopen settles the acknowledged generation exactly once");
             file.reset();
             expect_pair(path, target, {});
+            if (repeated_repair) {
+                const auto clean = take(paged::File::open(path));
+                require(take(clean->anchor()) == fixture.descriptor() &&
+                            clean->checkpoint_records_for_writer() == 0,
+                        "another ordinary reopen retains the latest descriptor without retry debt");
+                expect_pair(path, target, {});
+            }
         }
     }
 
@@ -4436,6 +4657,47 @@ void interrupted_installed_retirement(const Scratch& scratch, const RecoveryFixt
         }
     };
 
+    // Carry the actual pair across both failed opens. A short WAL after a visible truncation
+    // still requires a barrier on this descriptor before any later arm can reuse the sidecar.
+    const auto repeat_repair = [&](const std::vector<std::byte>& record, bool cow) {
+        const auto repaired = fixture.target_main(!cow);
+        const auto interrupt = [&](const CutPoint& point) {
+            Injection repair{point, log};
+            fault::Observer observer{&repair, Injection::observe};
+            const fault::ObserverScope scope(observer);
+            const auto failed = paged::File::open(path);
+            require(repair.fired && !failed && failed.error().code == ErrorCode::indeterminate, point.name);
+        };
+        interrupt(CutPoint{"installed-replay-retire", true, resize, before, 0, 1, 0, true});
+        expect_pair(path, repaired, record);
+        // The first WAL barrier binds the existing record. The second retires the truncated log.
+        interrupt(CutPoint{"installed-replay-sync", true, sync, before, 0, 2, 0, true});
+        expect_pair(path, repaired, {});
+        const auto retry = take(paged::File::open(path));
+        require(take(retry->anchor()) == descriptor && retry->checkpoint_records_for_writer() == 0,
+                "reopen after repeated cuts selects the acknowledged home generation");
+        const CutPoint binding{"installed-empty-binding", true, sync, before, 0, 1, 0, true};
+        Injection failure{binding, log};
+        fault::Observer observer{&failure, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto failed = retry->settle_checkpoint();
+            require(failure.fired && !failed && failed.error().code == ErrorCode::io &&
+                        take(retry->anchor()) == descriptor && retry->checkpoint_records_for_writer() == 0,
+                    "empty WAL barrier failure is definite and does not invent a record");
+        }
+        Trace trace{path, log, true};
+        fault::Observer count{&trace, Trace::observe};
+        {
+            const fault::ObserverScope scope(count);
+            success(retry->settle_checkpoint());
+            success(retry->settle_checkpoint());
+        }
+        require(trace.count == 1 && trace.order.front() == 'W',
+                "the retry synchronizes the empty binding exactly once");
+        expect_pair(path, repaired, {});
+    };
+
     const auto exercise = [&](const paged::Limits& limits, const std::vector<std::byte>& record,
                               std::string_view commit_order, bool cow) {
         auto file = prepare(limits);
@@ -4468,6 +4730,8 @@ void interrupted_installed_retirement(const Scratch& scratch, const RecoveryFixt
             for (const bool reopen : {false, true}) {
                 file = prepare(limits);
                 success(file->commit(descriptor, staged));
+                require(file->checkpoint_records_for_writer() == 1,
+                        "one synchronized standalone record still needs retirement");
                 Injection injection{cut, log};
                 fault::Observer cut_observer{&injection, Injection::observe};
                 {
@@ -4477,16 +4741,23 @@ void interrupted_installed_retirement(const Scratch& scratch, const RecoveryFixt
                                 take(file->anchor()) == descriptor,
                             "failed retirement rejects definitely while preserving the acknowledged epoch");
                 }
+                require(file->checkpoint_records_for_writer() == 1,
+                        "the standalone obligation survives every retirement cut");
                 const bool record_present = !read_file(log).empty();
+                require(record_present == (cut.operation == resize && cut.boundary == before),
+                        "only the refused truncation leaves the standalone record visible");
                 expect_pair(path, target, record_present ? record : std::vector<std::byte>{});
                 if (reopen) {
                     file.reset();
+                    if (record_present) {
+                        repeat_repair(record, cow);
+                    }
                     file = take(paged::File::open(path));
                 } else {
                     success(file->checkpoint());
                 }
-                require(take(file->anchor()) == descriptor,
-                        "retirement interruption never regresses a synchronized fallback");
+                require(take(file->anchor()) == descriptor && file->checkpoint_records_for_writer() == 0,
+                        "retry or reopen discharges the installed record without regressing the target");
                 file.reset();
                 expect_pair(path, reopen && record_present && !cow ? fixture.target_main(true) : target, {});
             }
@@ -4814,7 +5085,7 @@ void automatic_large_cow_dispatch(const Scratch& scratch) {
     };
 
     const auto exercise = [&](TestRoot target, const paged::StagedPageImages& source, const Limits& limits,
-                              std::uint64_t wal_bytes, std::string_view order) {
+                              std::uint64_t wal_bytes, std::string_view order, bool decline_wide = false) {
         auto measured = limits;
         measured.collect_commit_metrics = true;
         auto file = prepare(measured);
@@ -4823,7 +5094,17 @@ void automatic_large_cow_dispatch(const Scratch& scratch) {
         fault::Observer observer{&trace, Trace::observe};
         {
             const fault::ObserverScope scope(observer);
-            success(file->commit(fixture.descriptor(target), source));
+            if (decline_wide) {
+                glifistore::Result<void> committed;
+                {
+                    const glifistore::test::AllocationFailure smaller{
+                        glifistore::test::AllocationLimits{.maximum_bytes = 33 * kPageBytes}};
+                    committed = file->commit(fixture.descriptor(target), source);
+                }
+                success(std::move(committed));
+            } else {
+                success(file->commit(fixture.descriptor(target), source));
+            }
         }
         require(trace.wal_bytes == wal_bytes && trace.main_bytes == (source.size() + 1) * kPageBytes &&
                     trace.count == order.size() && std::string_view{trace.order.data(), trace.count} == order,
@@ -4848,6 +5129,11 @@ void automatic_large_cow_dispatch(const Scratch& scratch) {
                     report->main.sync_wait_ns <= report->publication_ns &&
                     report->wal.sync_wait_ns <= report->publication_ns,
                 "acknowledged large dispatch agrees with native bytes, exclusions and barriers");
+        if (wal_bytes == paged::kTailIntentMetadataBytes) {
+            const auto width = decline_wide ? 32U : 64U;
+            require(report->main.writes == (source.size() + width - 1) / width + 1,
+                    "large intent issues one home transfer per admitted window and one parity anchor");
+        }
         file.reset();
         file = take(paged::File::open(path));
         require(take(file->anchor()) == fixture.descriptor(target) && read_file(log).empty(),
@@ -4871,9 +5157,30 @@ void automatic_large_cow_dispatch(const Scratch& scratch) {
     {
         const auto source = stage(large);
         exercise(large, source, automatic, paged::kTailIntentMetadataBytes, "WMW");
+        exercise(large, source, automatic, paged::kTailIntentMetadataBytes, "WMW", true);
         exercise(large, source, {}, full_extent, "WMW");
         exercise(large, source, {.enable_tail_intent = true, .enable_large_cow_commit = true},
                  paged::kTailIntentMetadataBytes + paged::kTailCommitSealBytes, "WMWMW");
+        {
+            auto interrupted = prepare(automatic);
+            const CutPoint cut{"wide-intent-home",   false, write, before, base.size(), 1,
+                               33 * kPageBytes + 11, false};
+            Injection injection{cut, path};
+            fault::Observer observer{&injection, Injection::observe};
+            {
+                const fault::ObserverScope scope(observer);
+                const auto result = interrupted->commit(fixture.descriptor(large), source);
+                require(injection.fired && injection.wrote_prefix && !result &&
+                            result.error().code == ErrorCode::indeterminate,
+                        "an armed home cut in the second half of a wide window is indeterminate");
+            }
+            interrupted.reset();
+            auto recovered = take(paged::File::open(path));
+            require(take(recovered->anchor()) == fixture.descriptor(fixture.base),
+                    "a short fresh tail rolls back to its exact predecessor");
+            recovered.reset();
+            expect_pair(path, base, {});
+        }
         auto file = prepare({.wal_bytes = full_extent - 1, .enable_large_cow_commit = true});
         const auto rejected = file->commit(fixture.descriptor(large), source);
         require(!rejected && rejected.error().code == ErrorCode::limit &&
@@ -5952,14 +6259,27 @@ void interrupted_retained_redo(const Scratch& scratch) {
                     std::ranges::equal(first, std::span{archived}.first(first.size())),
                 "a later retained append never modifies the synchronized earlier record");
         file.reset();
-        file = take(paged::File::open(path));
-        require(take(file->anchor()) == fixture.descriptor(cut.recovers_target ? fourth : fixture.target),
-                "retained append interruption recovers the exact complete prefix");
-        file.reset();
-        expect_pair(path,
-                    cut.recovers_target ? checkpoint(fixture.identity, fourth, pages)
-                                        : fixture.target_main(true),
-                    {});
+        const auto selected = fixture.descriptor(cut.recovers_target ? fourth : fixture.target);
+        const auto repaired =
+            cut.recovers_target ? checkpoint(fixture.identity, fourth, pages) : fixture.target_main(true);
+        // The newest complete record remains authoritative across interrupted mirrored repair.
+        // Exercise both an incomplete append and a complete record with a torn home transfer.
+        const CutPoint retry{"retained-replay-truncate", true, resize, before, 0, 1, 0, true};
+        Injection second_cut{retry, log};
+        fault::Observer during_repair{&second_cut, Injection::observe};
+        {
+            const fault::ObserverScope scope(during_repair);
+            const auto failed = paged::File::open(path);
+            require(second_cut.fired && !failed && failed.error().code == ErrorCode::indeterminate,
+                    "retained repair can fail after both home barriers and before WAL truncation");
+        }
+        expect_pair(path, repaired, archived);
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const auto reopened = take(paged::File::open(path));
+            require(take(reopened->anchor()) == selected,
+                    "repeated retained recovery selects exactly the newest complete record");
+            expect_pair(path, repaired, {});
+        }
     }
 
     // All acknowledged data is already home-durable. Retirement failure leaves a definite outcome,
@@ -5969,6 +6289,8 @@ void interrupted_retained_redo(const Scratch& scratch) {
                             CutPoint{"retire-sync-before", true, sync, before, 0, 1, 0, false},
                             CutPoint{"retire-sync-after", true, sync, after, 0, 1, 0, false}}) {
         auto file = prepare();
+        require(file->checkpoint_records_for_writer() == 1,
+                "one complete installed prefix record awaits checkpoint");
         Injection injection{cut, log};
         fault::Observer observer{&injection, Injection::observe};
         {
@@ -5977,13 +6299,17 @@ void interrupted_retained_redo(const Scratch& scratch) {
             require(injection.fired && !retired && retired.error().code == ErrorCode::io,
                     "retained retirement failure is a definite I/O rejection");
         }
-        require(take(file->anchor()) == fixture.descriptor(fixture.target),
-                "checkpoint failure does not invalidate the durable current anchor");
+        require(take(file->anchor()) == fixture.descriptor(fixture.target) &&
+                    file->checkpoint_records_for_writer() == 1,
+                "a failed prefix retirement keeps the durable anchor and its exact debt");
         success(file->commit(fixture.descriptor(fourth), images));
+        require(file->checkpoint_records_for_writer() == 1,
+                "successful prior settlement leaves only the acknowledged successor outstanding");
         expect_pair(path, alternating_checkpoint(fixture.identity, fourth, fixture.target, pages),
                     aligned_redo(record));
         success(file->checkpoint());
-        require(read_file(log).empty(), "retry retires the exact complete record");
+        require(read_file(log).empty() && file->checkpoint_records_for_writer() == 0,
+                "retry retires the exact complete record and clears its debt");
         file.reset();
     }
 
@@ -6768,6 +7094,12 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
             stop_deferred_successor(argv[2], argv[3]);
             return 1;
         }
+        if (argc == 4 && (std::string_view(argv[1]) == "--interrupt-backup-sidecar" ||
+                          std::string_view(argv[1]) == "--interrupt-backup-installed")) {
+            stop_backup_installation(argv[2], argv[3],
+                                     std::string_view(argv[1]) == "--interrupt-backup-installed");
+            return 1;
+        }
         require(argc == 1, "unexpected storage fault witness arguments");
 #endif
         ordered_wal_crc_matches_full_bytes();
@@ -6813,6 +7145,9 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
         reclamation_census_windows();
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         incremental_reclamation_selection(scratch);
+        observe_join_windows(":memory:", false);
+        observe_join_windows(":memory:", true);
+        observe_join_windows(scratch.path("window-proof"), true);
         interrupted_native_create(fixture);
         interrupted_open_or_create(fixture);
         deferred_empty_wal_sync(scratch, fixture);
@@ -6822,7 +7157,9 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
         interrupted_deferred_home(scratch, false);
         interrupted_deferred_home(scratch, true);
         deferred_process_loss(scratch, std::filesystem::absolute(argv[0]));
+        backup_process_loss(scratch, std::filesystem::absolute(argv[0]));
         interrupted_backup_settlement(scratch);
+        interrupted_backup_parent_acknowledgement(scratch);
         automatic_small_checkpoint_dispatch(scratch);
         interrupted_installed_retirement(scratch, fixture);
         interrupted_tail_intent(scratch);

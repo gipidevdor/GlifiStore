@@ -170,3 +170,58 @@ Refine by erasing the optional output to obtain ordinary commit. Check
 read-only after publication, closed handles, independent successors and
 overlapping writers. Storage and work are constant per participant, bounded
 by the admitted group, with no additional I/O or allocation after arm.
+
+## Scheduling of acknowledged SQL generations [I]
+
+Refines GFS-TX-001, GFS-STORAGE-001 and GFS-BENCH-COMMIT-001.
+An observation belongs to one open file owner and one physical generation.
+An application can attach its own operation ID to the copy returned at
+commit. Recovery ignores all observations. The format, durability barriers,
+admission and SQL publication order retain their existing authorities.
+
+| State and guard | Action | Successor and observation |
+| --- | --- | --- |
+| Idle, accounting disabled | Use ordinary admission and publication. | No clock samples or receipt. |
+| Observed owner, first enqueue | Timestamp the head under the queue mutex. Freeze the count and elapsed interval at capture. | One batch description. A full queue bypasses capture. |
+| Captured, at least two members | Attempt the checked union. On success record all actual participants. | The complete observation is identical for each member. |
+| Union declined with ordinary delegation permitted | Keep the captured count, queue interval and elapsed attempt. Execute individual writers in capture order. | One participant per successful publication. Common intervals repeat as context. A singleton skips union planning. |
+| Writer requested | Time sole-writer acquisition and each initial exclusive gate request. Separately count time from writer acquisition through entry into the catalog publisher. | Preparation includes initial gate waits. A transport gate reacquisition remains in the physical interval only. |
+| Definite rejection, conflict or uncertain publication | Preserve the ordinary outcome, including context disposal and owner health. | No new schedule or receipt. |
+| File adopted and SQL owner published, writer held | Attach the prepared values to that physical generation before releasing the writer or completing any participant. | A maintenance generation cannot inherit that schedule. Capture by value and deliver under the existing mutex handoff. |
+
+Use the monotonic clock only when selected at open. Queue time includes
+waiting behind a prior publisher and timed collection, excluding mutex
+entry and acknowledgement. For a declined union, the shared attempt includes
+speculative writer wait. Successful individual preparation excludes it and
+earlier fallback publications. Measure the final writer acquisition attempt,
+excluding private statement execution and earlier speculative autocommit
+routes. An append's intervening private evaluation belongs to preparation.
+Forced retirement is nested in physical publication, as are synchronization
+waits and transport gate return. Explicit checkpoint, reconciliation and
+result delivery require independent measurement.
+
+Under the queue mutex assign one increasing owner-local capture ID when
+observing each frozen batch. Reserve zero for bypass and exhaustion. After
+the maximum value, permanently omit identification for later captures.
+Never wrap or change admission because an observation is unavailable.
+With zero ID, report shared time per receipt and omit cross-generation
+capture totals. A fully rejected batch leaves no successful receipt.
+
+Assign one application correlation ID to each request. Associate the
+receipt with its owner lifetime and generation. Count transfers once per
+generation. Count queue and declined-plan time once per capture, including
+when a member fails. A receipt cannot identify skipped or rejected peers.
+Keep caller wall time separately, including statement staging and delivery.
+
+Existing mutexes protect both capture and delivery. The sole writer installs
+the schedule before releasing authority. A read of the owner's last sample
+must check its physical generation. Observation adds constant private and
+retained space, no allocation or I/O, and O(P) fixed copies for P <= 8 callers.
+The declined plan and all ordinary successors remain charged. No scheduling
+or wait-time guarantee follows from the fields.
+
+Review against the existing [overlapping writers](../../../tests/concurrent_writer_fault_tests.cpp)
+and [receipt lifetimes](../../../tests/engine_tests.cpp). Verification of the
+new fields remains open, including independent owner replacement, disabled
+clocks, prefix settlement, interrupted publication, physical maintenance,
+unequal capture and publication counts and two adjacent groups in flight.

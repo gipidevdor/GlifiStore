@@ -5,6 +5,10 @@ remains open. [ADR 0002](../adr/0002-sql-standard-determinism.md)
 records the decision and [client semantics v1](client-semantics-v1.md)
 specifies the executable subset and native API.
 
+The C++ API provides [reusable syntax](models/explicit-sql-preparation.md)
+and [bound SELECT inspection](models/native-select-explanation.md).
+These calls establish no grammar coverage for SQL PREPARE, EXECUTE or EXPLAIN.
+
 ## Baseline and authority
 
 The selected published edition is ISO/IEC 9075:2023 (SQL:2023), with published
@@ -38,9 +42,9 @@ the normative feature taxonomy and makes no verified clause-level claim.
 | Character values | Character lengths, padding, comparison and versioned collations | Current VARCHAR byte limits need normative audit |
 | Expressions and predicates | NULL, three-valued logic, type inference and defined evaluation semantics | Typed arithmetic, scalar CASE, scalar and row comparison, IN value lists and BETWEEN, row NULL tests, null-safe comparison, Boolean tests, temporal OVERLAPS, character LIKE and bounded SIMILAR TO with ESCAPE, strict JSON member/index existence and JSON syntax tests. GlifiStore extensions include quantified comparisons on enumerated arrays of scalars or rows and whole-term text search. |
 | Queries | Duplicates, grouping, ordering, joins, subqueries, windows and diagnostics | Named and derived sources, lateral SELECT operands, parenthesized joined operands, inner and outer joins with ON, USING or NATURAL, cross joins and comma-separated references, uncorrelated scalar and predicate subqueries, ALL/DISTINCT, WHERE, grouping, HAVING, COUNT/SUM/MIN/MAX, inline ranking windows and ordered pagination |
-| Schema and constraints | Catalog visibility, DDL, keys, constraints and information schemas | CREATE TABLE, INSERT VALUES, UPDATE and DELETE with typed values, nullability and unary or composite primary keys |
+| Schema and constraints | Catalog visibility, DDL, keys, constraints and information schemas | CREATE TABLE, INSERT VALUES, [INSERT SELECT](models/insert-select-snapshot.md), UPDATE and DELETE with typed values, nullability and unary or composite primary keys |
 | Transactions | Isolation levels, statement/transaction outcomes and diagnostics | The native API exposes pinned snapshots, statement atomicity and checked table-level writer dependencies. Broader standard transaction syntax and Serializable qualification remain open. |
-| Diagnostics | SQLSTATE, conditions, warnings and native-API mapping | Custom ErrorCode today; SQLSTATE implementation pending |
+| Diagnostics | SQLSTATE, conditions, warnings and native-API mapping | [Native SQL mapping](models/sql-diagnostic-state.md) for syntax and explicit feature refusal. Broader condition coverage and warnings remain open. |
 | Optional features and parts | Explicit scope, dependencies and independent acceptance | Selection and normative inventory pending |
 
 The full normative text is required for clause-level implementation and review.
@@ -81,7 +85,7 @@ maps the current surface to native, property and differential witnesses.
 | --- | --- |
 | Scalar and grouped expressions | Extend CASE result coercion, add null-handling functions and aggregate variants with explicit type, NULL and overflow rules. Check typed results and evaluation bounds before using any expression to prune I/O or rows. |
 | Relational sources and joins | Extend the bounded table-primary profile to optional partitioned joins and additional sources such as UNNEST and JSON_TABLE. Review clause-level scope for the admitted lateral SELECT profile. |
-| Query composition | Extend bounded SELECT-derived sources to VALUES, set operations and CTEs. Specify correlated expression subqueries and INSERT SELECT. Establish type compatibility, correlation scope, duplicate semantics and transactional rejection. |
+| Query composition | [Single-use WITH](models/single-use-common-table.md) and [binary UNION ALL](models/union-all-evaluation.md) are admitted. Extend to VALUES, further set operations and recursive and reusable CTEs. Specify correlated expression subqueries. Extend query-fed INSERT beyond the materialized result limits. Establish type compatibility, correlation scope, duplicate semantics and transactional rejection. |
 | Broader schema and analytics | Define catalog, constraint and recovery contracts for DDL changes, then cover window frames, richer grouping and aggregate filters. Exercise stable order, empty partitions and checked work and output in every execution mode. |
 | Core qualification | Map verified syntax and runtime semantics to the selected clauses, Core feature IDs and corrigenda. Track the independent diagnostic, schema and transaction obligations. |
 
@@ -136,7 +140,7 @@ versioned extension mode or native API. Audit current `TEXT`, `BOOL`, `DOUBLE`,
 strict-mode acceptance. This target does not remove or reinterpret them today.
 
 Unsupported standard features and syntax errors need distinct, specified
-diagnostics. Add SQLSTATE and an explicit mapping to the native API's ErrorCode;
+diagnostics. Extend the typed SQLSTATE projection to additional checked conditions and
 do not derive a stable machine contract from human-readable messages.
 
 ## Reproducible generation and builds

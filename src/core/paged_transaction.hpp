@@ -45,9 +45,11 @@ class PagedWorkingCatalog {
     [[nodiscard]] Result<QueryResult> stage(const sql::Statement& statement,
                                             std::span<const Value> parameters,
                                             PagedTableBindingCache& bindings,
-                                            bool* bounded_primary_write = nullptr);
+                                            bool* bounded_primary_write = nullptr,
+                                            const QueryResult* selected = nullptr);
 
-    [[nodiscard]] Result<void> stage_consolidation(std::set<std::string, std::less<>>& observed);
+    [[nodiscard]] Result<void> stage_consolidation(std::set<std::string, std::less<>>& observed,
+                                                   bool inspect_overlays);
 
     /// Resolve a complete private source. The borrower serializes access for the entire query.
     [[nodiscard]] std::optional<PagedSelectTable> select_table(std::string_view name) const;

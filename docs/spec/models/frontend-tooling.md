@@ -723,6 +723,12 @@ check and selected output symlink/ownership guards. Different profiles must not
 operate concurrently in that tree. Presets reset the instrumentation switches;
 unsupported/conflicting configurations reject. Compile jobs, test jobs and
 subprocess timeouts are finite campaign controls, not engine WCET guarantees.
+Before recording each invocation, reject a symbolic link at either the log
+or its replay command, including a dangling link. Reject before writing either
+entry or launching the step. Check two paths per step in a stable, caller-owned
+directory. A concurrent replacement after validation is outside this guard.
+Exercise both entries against a sentinel and a missing target, checking that
+the other entry and target retain their original state.
 **TL-VERIFY-2.** API compile probes may be reused only on the implemented matching
 compiler/header/probe fingerprint. Source policy uses its executable, source
 dependencies and generated inventory to invalidate the success stamp, including

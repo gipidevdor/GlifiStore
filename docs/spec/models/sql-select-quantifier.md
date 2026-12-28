@@ -17,6 +17,8 @@ bindings. The output rows and membership index have one synchronous owner.
 | Parse | Explicit DISTINCT | Admit the same projections, filtering, grouping and ordering inputs as SELECT ALL. |
 | Parse | After SELECT, ALL or DISTINCT is followed by the contextual word AT | If TIME follows AT, retain ALL or DISTINCT as the column name and parse the time-zone suffix. Otherwise consume the quantifier and let AT begin a column or qualified projection. |
 | Parse | After SELECT, ALL or DISTINCT is followed by the contextual identifier BETWEEN, IN or LIKE and then FROM, AS, comma or period | Consume the quantifier. The next identifier begins the projection and the boundary ends, aliases or qualifies it. These four tokens cannot start the predicate's right operand. |
+| Parse | Bare IN after ALL or DISTINCT without an opening parenthesis, or bare BETWEEN, IN or LIKE before a comparison symbol | Consume the quantifier and parse the contextual column with its ordinary suffix. An IN predicate requires a parenthesized list or query. A comparison symbol cannot start an operand. |
+| Parse | Bare LIKE or BETWEEN after ALL or DISTINCT followed by the same word and a numeric literal, string literal or parameter marker | Consume the quantifier. The repeated word introduces the predicate on the contextual column. A lone identifier followed directly by that value cannot form the predicate operand. |
 | Bind | Projections, filters and window bind | Reuse the ordinary typed null/value checks, column resolution and projected sort keys. FETCH zero returns metadata without producing candidates. |
 | Project candidate | A row or group qualifies | Evaluate the full projection in its existing expression order. Admit at most one temporary candidate up to the result byte bound, with [borrowing](borrowed-distinct-tuples.md) for eligible direct tuples. |
 | Resolve membership | Every projected cell compares equal | Discard the candidate. A pair of NULL cells compares equal for this operation. Otherwise use the engine's exact scalar comparison, including signed zero and decimal numerical identity. |
@@ -97,13 +99,15 @@ ordinary time-zone suffix validation, including the first bad token after
 normally when AT begins the projection.
 
 The contextual predicate rule inspects the token immediately after a matched
-identifier. This token is within the input or is the end sentinel. FROM and
-AS are reserved in expression position and the comma and period cannot start
+identifier. Only a second matched word permits a further lookahead, bounded
+by the end sentinel. FROM and AS are reserved in expression position
+and the comma and period cannot start
 an expression. A token recognized as the start of an ordinary predicate
 operand leaves ALL or DISTINCT available as the left column. The guard adds
 constant work and no storage or cursor retreat beyond the existing tentative
 quantifier advance. It leaves operand binding and expression work accounting
-unchanged.
+unchanged. The contextual projection cases in `tests/sql_tests.cpp` check
+both quantifiers, the projected subject and the ordinary predicate interpretation.
 
 Refinement witnesses compare DISTINCT and ALL on repeated numbers, TEXT,
 NULL and signed zero. They exercise grouped and filtered projections, contextual

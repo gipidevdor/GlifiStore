@@ -90,7 +90,7 @@ and retain the cursor for the caller.
 | A prohibited operator follows a complete comparison | Report the syntax error at the first unconsumed operator token. |
 | Operator is admitted | Advance over the head and the matched suffix. Select the expression parser from the syntax family and copy the spelling only when the AST stores it. A comparison symbol retains the quantified-array probe. |
 | The production still needs syntax beyond the matched prefix | Parse those tokens in the usual order. For example, AT still requires TIME and ZONE, and an ordinary IS retains its NULL, DISTINCT and JSON checks. The expression node limit sees the same source position as before. |
-| SELECT examines an optional quantifier | Inspect the same descriptor without consuming the infix. A bare BETWEEN, IN or LIKE immediately before a projection boundary still allows the word to start a projection. |
+| SELECT examines an optional quantifier | Inspect the same descriptor without consuming the infix. Apply the [contextual projection guards](sql-select-quantifier.md) for bare BETWEEN, IN and LIKE before interpreting the quantifier as a column. |
 
 Classification leaves the stream unchanged and inspects at most the head and
 two following tokens. Every matched suffix is within the borrowed token

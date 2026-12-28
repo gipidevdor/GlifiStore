@@ -667,7 +667,9 @@ and the [platform boundary](https://github.com/gipidevdor/GlifiStore/blob/main/d
 CREATE TABLE assembles a private schema. A primary-key constraint binds an
 ordered list of distinct referenced columns, each non-NULL and of an admitted
 key type. INSERT VALUES checks shape and parameter values before installing a
-private append. UPDATE applies simultaneous assignments within each row by
+private append. INSERT SELECT first evaluates the entire source on the transaction view,
+including earlier edits, then stages an atomic positional append. The source
+and the private destination can coexist in memory. UPDATE applies simultaneous assignments within each row by
 first evaluating all expressions against the original row, then installing
 the checked values in the candidate. DELETE identifies rows whose predicate
 is TRUE and stages their removal. The statement adopts its prepared candidate
@@ -810,11 +812,12 @@ retains the measured residual gaps, resource counters and original first-error o
 
 ## 3.6 Scope and next obligations {#book_sql_scope}
 
-The implemented statement profile encompasses CREATE TABLE, INSERT VALUES,
+The implemented statement profile encompasses CREATE TABLE, INSERT VALUES, INSERT SELECT,
 SELECT, UPDATE and DELETE. Query composition includes bounded joins, derived
 SELECTs, lateral operands, independent expression subqueries, grouping, selected
-aggregates, ranking and pagination. Future increments include broader schema
-facilities and constraints such as foreign keys, set operations, common table
-expressions, INSERT SELECT, correlated expression subqueries, named windows
+aggregates, ranking, pagination, nonrecursive WITH lists with one use per definition
+and binary UNION ALL over equally typed projections. Future increments include
+foreign keys, duplicate-eliminating set operations, recursive and multiply
+referenced common tables, correlated expression subqueries, named windows
 and explicit frames, stored ARRAY, JSON and ROW types, and full-text indexes.
 SQL:2023 Core qualification and independent formal refinement remain open. See the [SQL conformance plan](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/sql-conformance.md).

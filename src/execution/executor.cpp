@@ -433,6 +433,9 @@ struct PreparedQuery;
 class PagedJoinSources;
 class PagedJoinRows;
 
+void admit_select_row(std::size_t rows, std::size_t width);
+void account_select_cell(const Value& value, std::size_t budget, std::size_t& row_bytes);
+
 struct SubqueryEntry {
     SubqueryDescription description;
     std::unique_ptr<PreparedNamedSubquery> named;
@@ -466,6 +469,7 @@ struct SubqueryScope {
     std::size_t projection_label_bytes = kMaxQueryBytes;
     PagedJoinSources* paged_join = nullptr;
     std::map<const sql::Select*, SubqueryEntry> entries{};
+    bool prune_windows = false;
 };
 
 const SubqueryDescription& describe_subquery(const sql::Expression& node, SubqueryScope& scope);
@@ -1555,6 +1559,9 @@ class PagedJoinRows {
           dense_resident_(width_, nullptr) {}
 
     [[nodiscard]] std::size_t size() const noexcept {
+        if (combined_ && combined_->memory) {
+            return combined_->memory->size();
+        }
         if (override_) {
             return override_->row_count;
         }
@@ -1765,8 +1772,24 @@ class PagedJoinRows {
         borrowed_small_ = source;
     }
 
+    /// One final sequential receiver across both operands. Ordinary staging keeps its own limits.
+    void begin_union_all(std::vector<Row>* memory) noexcept {
+        assert(size() == 0 && !offsets_ && !combined_);
+        combined_.emplace(CombinedAnswer{memory, 0});
+    }
+
     void append(Row row, std::uint64_t row_id = 0) {
         assert(row.values.size() == width_);
+        if (combined_) {
+            admit_select_row(size(), width_);
+            for (const auto& cell : row.values) {
+                account_select_cell(cell, kMaxQueryBytes, combined_->bytes);
+            }
+            if (combined_->memory) {
+                combined_->memory->push_back(std::move(row));
+                return;
+            }
+        }
         if (stores_dense_rows()) {
             cached_.reset();
             dense_cache_.resize(width_);
@@ -2167,6 +2190,12 @@ class PagedJoinRows {
         }
     }
 
+    struct CombinedAnswer {
+        std::vector<Row>* memory; // Borrowed only until the two synchronous calls return.
+        std::size_t bytes;
+    };
+
+    std::optional<CombinedAnswer> combined_;
     const std::size_t width_;
     const std::size_t max_rows_;
     const std::uint64_t byte_limit_;
@@ -2213,15 +2242,17 @@ const Value& SubqueryEntry::candidate(std::size_t position, Value& scratch) cons
     return paged_rows->value(static_cast<std::size_t>(ordinal), 0, scratch);
 }
 
+void finish_scan_step(PagedSelectGate* gate);
+
 /// Bind named schemas in ordinary lookup order and stage each reached table once.
 class PagedJoinSources {
   public:
     PagedJoinSources(const storage::paged::File& file, std::shared_ptr<const storage::paged::RootEpoch> epoch,
                      PagedJoinRangeCache& ranges, const PagedOrderedRangeCache& ordered_ranges,
                      PagedTableBindingCache& bindings, const PagedSelectOverlay* overlay,
-                     std::size_t resident_bytes)
+                     std::size_t resident_bytes, PagedSelectGate* file_gate)
         : file_(file), epoch_(std::move(epoch)), ranges_(ranges), ordered_ranges_(ordered_ranges),
-          bindings_(bindings), overlay_(overlay), residency_(resident_bytes) {}
+          bindings_(bindings), overlay_(overlay), gate_(file_gate), residency_(resident_bytes) {}
 
     [[nodiscard]] const storage::paged::RootEpoch& epoch() const noexcept {
         return *epoch_;
@@ -2237,6 +2268,11 @@ class PagedJoinSources {
 
     [[nodiscard]] ResidentOperatorBudget& resident_budget() noexcept {
         return residency_;
+    }
+
+    /// Share the statement quantum across completed cursor visits and settled JOIN candidates.
+    void finish_step() const {
+        finish_scan_step(gate_);
     }
 
     [[nodiscard]] bool
@@ -2328,11 +2364,15 @@ class PagedJoinSources {
                 while (auto row = checked_result(cursor.next_dense_bigint_source(scratch))) {
                     const auto row_id = point_source ? cursor.last_row_id() : 0;
                     std::visit([&](auto cells) { source.rows->append_dense(cells, row_id); }, *row);
+                    // End the cursor stream borrow before offering shared access to a writer.
+                    row.reset();
+                    finish_step();
                 }
             } else {
                 while (auto row = checked_result(cursor.next())) {
                     const auto row_id = point_source ? cursor.last_row_id() : 0;
                     source.rows->append(std::move(*row), row_id);
+                    finish_step();
                 }
             }
         }
@@ -2372,6 +2412,7 @@ class PagedJoinSources {
     const PagedOrderedRangeCache& ordered_ranges_;
     PagedTableBindingCache& bindings_;
     const PagedSelectOverlay* overlay_;
+    PagedSelectGate* const gate_;
     ResidentOperatorBudget residency_;
     std::map<std::string, Source> sources_;
 };
@@ -2607,16 +2648,20 @@ void finish_scan_step(PagedSelectGate* gate) {
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
     requested = requested || (group_commit_testing::observer && group_commit_testing::observer->scan_pause);
 #endif
-    if (!requested) {
-        return;
-    }
-    gate->access.unlock();
+    if (requested) {
+        gate->access.unlock();
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
-    group_commit_testing::observe_scan_pause();
+        group_commit_testing::observe_scan_pause();
 #endif
-    gate->access.lock();
-    if (gate->poisoned.load(std::memory_order_acquire)) {
-        fail("database requires close and reopen", ErrorCode::indeterminate);
+        gate->access.lock();
+        if (gate->poisoned.load(std::memory_order_acquire)) {
+            auto failure =
+                failure_with_optional_text(ErrorCode::indeterminate, "database requires close and reopen");
+            throw ExecutionFailure{std::move(failure.error())};
+        }
+    }
+    if (auto reason = read_withdrawal(gate->execution_guard)) {
+        throw ExecutionFailure{Error{*reason, {}}};
     }
 }
 
@@ -6336,13 +6381,16 @@ class SelectRows {
   public:
     SelectRows(std::vector<Row>& rows, bool allow_spill, std::span<const BoundSortKey> keys,
                PagedJoinRows* destination = nullptr, bool direct = false) noexcept
-        : rows_(rows), keys_(keys), destination_(destination), direct_(direct), allow_spill_(allow_spill) {}
+        : rows_(rows), keys_(keys), destination_(destination), direct_(direct),
+          output_begin_(direct ? destination->size() : 0), allow_spill_(allow_spill) {}
 
     [[nodiscard]] std::size_t size() const noexcept {
         if (compact_payload_) {
             return compact_payload_->size;
         }
-        return direct_ ? destination_->size() : positions_ ? positions_->size() : rows_.size();
+        return direct_      ? destination_->size() - output_begin_
+               : positions_ ? positions_->size()
+                            : rows_.size();
     }
 
     [[nodiscard]] bool has_paged_coordinates() const noexcept {
@@ -6752,6 +6800,8 @@ class SelectRows {
     std::span<const BoundSortKey> keys_;
     PagedJoinRows* destination_;
     const bool direct_;
+    // The branch-local admission precedes projection. The common receiver admits combined rows later.
+    const std::size_t output_begin_;
     const bool allow_spill_;
     const bool qualified_ = platform::has_qualified_comparison_work();
     bool allow_compact_keys_ = true;
@@ -9976,11 +10026,13 @@ const SubqueryEntry& demand_subquery(const sql::Expression& node, SubqueryScope&
 QueryResult select_root_block(const sql::Select& statement, const CatalogState& state,
                               std::span<const Value> parameters, std::size_t& parameter_count,
                               DatabaseState* materialization_workers = nullptr,
-                              DatabaseState* scan_workers = nullptr, bool published_file = false) {
+                              DatabaseState* scan_workers = nullptr, bool published_file = false,
+                              bool prune_windows = false) {
     std::size_t work = kStatementWorkBudget;
     std::optional<SubqueryScope> scope;
     if (statement.from || !statement.subqueries.empty()) {
         scope.emplace(SubqueryScope{state, parameters, parameter_count, work, published_file, scan_workers});
+        scope->prune_windows = prune_windows;
     }
     return select_from_catalog(statement, state, parameters, parameter_count, materialization_workers,
                                scan_workers, published_file, scope ? &*scope : nullptr, nullptr, &work);
@@ -10834,11 +10886,54 @@ struct OnJoinPreview {
     std::size_t predicate_work = 0;
 };
 
+/// A right equality run has one attained best residual. Its head's final lane is no longer
+/// compared for equality. The original, ordinal-indexed values remain intact for pair replay.
+[[nodiscard]] bool prune_disjoint_windows(OnJoinPreview& preview, std::span<SignedJoinTuple> tuples,
+                                          std::size_t equality_width, OrderRelation relation,
+                                          std::size_t remaining) {
+    const auto endpoint = interval_endpoint(relation);
+    assert(endpoint && equality_width > 0 && equality_width < kMaxSignedJoinKeys);
+    const bool greatest = endpoint->side == IntervalSide::upper;
+    const auto& order = preview.permutation;
+    for (std::size_t start = 0; start < order.size();) {
+        auto& head = tuples[order[start]];
+        auto& best = head[equality_width];
+        auto stop = start + 1;
+        while (stop < order.size()) {
+            const auto& next = tuples[order[stop]];
+            if (compare_signed_join_tuples(head, next, equality_width, []() noexcept {}) != 0) {
+                break;
+            }
+            const auto cell = next[equality_width];
+            best = greatest ? std::max(best, cell) : std::min(best, cell);
+            ++stop;
+        }
+        start = stop;
+    }
+    for (std::size_t left = 0; left < preview.windows.size(); ++left) {
+        auto& range = preview.windows[left];
+        if (range.begin == range.end) {
+            continue;
+        }
+        const auto best = tuples[order[range.begin]][equality_width];
+        if (!accepts_order(relation, preview.left_residual[left] <=> best)) {
+            range.end = range.begin;
+            continue;
+        }
+        const auto count = range.end - range.begin;
+        if (count > remaining) {
+            return false;
+        }
+        remaining -= count;
+    }
+    return true;
+}
+
 /// Prove all ordinary eager conjunction and output debits before settling any of them.
 [[nodiscard]] std::optional<OnJoinPreview>
 prepare_on_join_preview(const BoundJoinConjunction& condition, const InputRows& first,
                         const InputRows& second, std::size_t first_count, std::size_t second_count,
-                        std::size_t width, std::size_t row_limit, std::size_t work) try {
+                        std::size_t width, std::size_t row_limit, std::size_t work, bool prune_windows) try {
     constexpr std::size_t kMaxLeftRows = 4'096;
     constexpr std::size_t kMaxRightRows = 1'024;
     constexpr std::size_t kMinRows = 32;
@@ -10911,12 +11006,19 @@ prepare_on_join_preview(const BoundJoinConjunction& condition, const InputRows& 
                                               return compare(key, tuples[ordinal]) < 0;
                                           });
         const auto count = static_cast<std::size_t>(end - begin);
-        if (count > pair_limit - matched) {
+        // All windows together contain at most the checked candidate product.
+        matched += count;
+        if (matched > pair_limit && (!prune_windows || !condition.range_residual ||
+                                     (first.paged_join && first.paged_join->spools_rows()) ||
+                                     (second.paged_join && second.paged_join->spools_rows()))) {
             return std::nullopt;
         }
-        matched += count;
         result.windows.push_back({static_cast<std::size_t>(begin - result.permutation.cbegin()),
                                   static_cast<std::size_t>(end - result.permutation.cbegin())});
+    }
+    if (matched > pair_limit &&
+        !prune_disjoint_windows(result, tuples, equality_width, *condition.range_residual, pair_limit)) {
+        return std::nullopt;
     }
     return result;
 } catch (const std::bad_alloc&) {
@@ -11202,6 +11304,13 @@ class SignedJoinMatchRuns {
     std::size_t size_ = 0;
 };
 
+/// Only the synchronous caller may offer the gate, after all reached cell and scratch operations.
+void finish_join_step(const SubqueryScope& query) {
+    if (query.paged_join) {
+        query.paged_join->finish_step();
+    }
+}
+
 /// Materialize accepted pairs only. All candidate cell reads borrow the retained source tables.
 void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRows& second,
                       SubqueryScope& query, std::size_t* cardinality, PagedJoinRows* paged = nullptr,
@@ -11265,22 +11374,33 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
     JoinPair pair{first, second, left.columns.size(), kNoRow, kNoRow};
     if (stage.conjunction) {
         assert(!preserve_left && !preserve_right && keys.empty() && stage.local.delta.stores_bigints());
-        if (auto preview = prepare_on_join_preview(*stage.conjunction, first, second, first_count,
-                                                   second_count, width, row_limit, work)) {
+        if (auto preview =
+                prepare_on_join_preview(*stage.conjunction, first, second, first_count, second_count, width,
+                                        row_limit, work, query.prune_windows)) {
             // The complete checked candidate debit and every emitted-cell debit fit together.
             consume_work(work, preview->predicate_work);
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+            if (const auto* witness = group_commit_testing::observer; witness && witness->join_preview) {
+                std::size_t retained = 0;
+                for (const auto& range : preview->windows) {
+                    // Disjoint left ordinals bound this sum by the checked Cartesian product.
+                    retained += range.end - range.begin;
+                }
+                witness->join_preview(witness->context, retained);
+            }
+#endif
             for (std::size_t row = 0; row < preview->windows.size(); ++row) {
                 pair.left_row = row;
                 const auto range = preview->windows[row];
                 for (auto position = range.begin; position < range.end; ++position) {
                     pair.right_row = preview->permutation[position];
                     // Settle the prepaid range comparison without a second, fallible page read.
-                    if (const auto relation = stage.conjunction->range_residual;
-                        relation && !accepts_order(*relation, preview->left_residual[row] <=>
+                    const auto relation = stage.conjunction->range_residual;
+                    if (!relation || accepts_order(*relation, preview->left_residual[row] <=>
                                                                   preview->right_residual[pair.right_row])) {
-                        continue;
+                        output.emit(pair);
                     }
-                    output.emit(pair);
+                    finish_join_step(query);
                 }
             }
             return;
@@ -11320,6 +11440,7 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
                 if (admit_right(row)) {
                     append(row);
                 }
+                finish_join_step(query);
             }
         };
         const auto match_rows = [&](auto first_right, auto end_right) {
@@ -11390,6 +11511,8 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
                     if (preserve_right) {
                         matched_right.mark(other);
                     }
+                    // Settle each duplicate here, including a replayed signed-key run.
+                    finish_join_step(query);
                 };
                 if (!keys.empty()) {
                     if (const auto probe = find_left(row)) {
@@ -11400,12 +11523,17 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
                         pair.right_row = other;
                         if (matches_join_condition(stage, pair, query.parameters, work)) {
                             accept(other);
+                        } else {
+                            finish_join_step(query);
                         }
                     }
                 }
                 if (preserve_left && !matched) {
                     pair.right_row = kNoRow;
                     output.emit(pair);
+                }
+                if (!matched && !keys.empty()) {
+                    finish_join_step(query);
                 }
             }
             if (preserve_right) {
@@ -11415,6 +11543,7 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
                         pair.right_row = row;
                         output.emit(pair);
                     }
+                    finish_join_step(query);
                 }
             }
         };
@@ -12084,7 +12213,7 @@ bounded_dense_bigint_range(std::size_t column, const RangeEndpoints<std::int64_t
 }
 
 /// Validate the same inline carriers and retain complete cells only for a matching monotone range.
-[[nodiscard]] bool collect_complete_join_range(PagedTableCursor& cursor,
+[[nodiscard]] bool collect_complete_join_range(PagedJoinSources& sources, PagedTableCursor& cursor,
                                                const PagedTableCursor::DenseBigintRange& range,
                                                PagedJoinRange& retained,
                                                std::invocable<std::span<std::int64_t>> auto&& read) {
@@ -12117,6 +12246,7 @@ bounded_dense_bigint_range(std::size_t column, const RangeEndpoints<std::int64_t
             assert(cells.size() <= retained.values.capacity() - retained.values.size());
             retained.values.insert(retained.values.end(), cells.begin(), cells.end());
         }
+        sources.finish_step();
     }
 }
 
@@ -12245,11 +12375,11 @@ bool try_projected_join_range(const PreparedQuery& plan, SubqueryScope& query,
             }
             const auto collected =
                 projected_range
-                    ? collect_complete_join_range(*cursor, *narrow, *retained,
+                    ? collect_complete_join_range(*query.paged_join, *cursor, *narrow, *retained,
                                                   [&](std::span<std::int64_t> cells) {
                                                       return cursor->next_projected_dense_range(cells);
                                                   })
-                    : collect_complete_join_range(*cursor, *narrow, *retained,
+                    : collect_complete_join_range(*query.paged_join, *cursor, *narrow, *retained,
                                                   [&](std::span<std::int64_t> cells) {
                                                       return cursor->next_dense_bigints(cells, *narrow);
                                                   });
@@ -12330,6 +12460,7 @@ bool try_projected_join_range(const PreparedQuery& plan, SubqueryScope& query,
             if (!accept(cells[key_lane], next == PagedTableCursor::DenseBigintStep::selected, read_cell)) {
                 return false;
             }
+            query.paged_join->finish_step();
         }
     } else {
         cursor->observe_projected_bigint_order(range->column);
@@ -12340,6 +12471,7 @@ bool try_projected_join_range(const PreparedQuery& plan, SubqueryScope& query,
             if (!accept(key, range->matches_bigint(key, *bounds), read_cell)) {
                 return false;
             }
+            query.paged_join->finish_step();
         }
     }
     if (!charge_projected_join_range(live, candidates.size(), width, query.work)) {
@@ -12474,6 +12606,7 @@ scan_ranked_dense_input(PagedJoinSources& sources, const std::string& name, cons
             }
             destination->append(std::move(row));
         }
+        sources.finish_step();
     }
 }
 
@@ -12533,7 +12666,12 @@ scan_ranked_dense_input(PagedJoinSources& sources, const std::string& name, cons
     } catch (const std::bad_alloc&) {
         destination.reset();
         return false;
-    } catch (const ExecutionFailure&) {
+    } catch (const ExecutionFailure& failure) {
+        // A cooperative exit is terminal even during a speculative range scan.
+        if (failure.error.code == ErrorCode::indeterminate || failure.error.code == ErrorCode::cancelled ||
+            failure.error.code == ErrorCode::timed_out) {
+            throw;
+        }
         destination.reset();
         return false;
     }
@@ -12595,6 +12733,128 @@ QueryResult execute_query(PreparedQuery& plan, SubqueryScope& query, const Corre
     return execute_select(plan.statement(), *plan.table, query.parameters, plan.prepared, nullptr, nullptr,
                           published_input, &query.work, fill, ordered_join_input, destination);
 }
+
+/// Describe only decisions already made by the binder. Input rows and runtime guards stay untouched.
+class SelectExplanation {
+  public:
+    [[nodiscard]] static QueryResult describe(const PreparedSelect& prepared, std::size_t bound,
+                                              std::size_t supplied, const PreparedQuery* plan = nullptr,
+                                              bool paged = false,
+                                              std::string_view access = "access guarded") {
+        if (bound != supplied) {
+            fail("SQL parameter count mismatch");
+        }
+        SelectExplanation output;
+        output.block(prepared, plan, kNoRow, paged, access);
+        return std::move(output.result_);
+    }
+
+    [[nodiscard]] static QueryResult describe_union(const PreparedQuery& first, const PreparedQuery& second,
+                                                    bool paged) {
+        SelectExplanation output;
+        const auto parent = output.emit(kNoRow, "UNION ALL", 0, "append");
+        output.block(first.prepared, &first, parent, paged);
+        output.block(second.prepared, &second, parent, paged);
+        return std::move(output.result_);
+    }
+
+  private:
+    QueryResult result_{.columns = {"step", "parent", "operator", "keys", "detail"}};
+    std::size_t bytes_ = 0;
+
+    [[nodiscard]] std::size_t emit(std::size_t parent, std::string_view operation, std::size_t keys,
+                                   std::string_view detail) {
+        static_assert(std::in_range<std::int64_t>(kMaxQueryRows));
+        static_assert(std::in_range<std::int64_t>(kMaxColumns));
+        const auto step = result_.rows.size();
+        admit_select_row(step, result_.columns.size());
+        assert((parent == kNoRow || parent < step) && keys <= kMaxColumns);
+        Row row;
+        row.values.reserve(result_.columns.size());
+        row.values.emplace_back(static_cast<std::int64_t>(step));
+        if (parent == kNoRow) {
+            row.values.emplace_back(std::monostate{});
+        } else {
+            row.values.emplace_back(static_cast<std::int64_t>(parent));
+        }
+        row.values.emplace_back(std::string{operation});
+        row.values.emplace_back(static_cast<std::int64_t>(keys));
+        row.values.emplace_back(std::string{detail});
+        for (const auto& cell : row.values) {
+            account_select_cell(cell, kMaxQueryBytes, bytes_);
+        }
+        result_.rows.push_back(std::move(row));
+        return step;
+    }
+
+    void block(const PreparedSelect& prepared, const PreparedQuery* plan, std::size_t parent, bool paged,
+               std::string_view access = "access guarded") {
+        std::string_view detail = "runtime guarded";
+        if (prepared.remaining == std::uint64_t{0}) {
+            detail = "empty";
+        } else if (plan) {
+            if (counts_join_without_rows(*plan) || (paged && (!plan->from || plan->from->base) &&
+                                                    counts_query_without_rows(plan->statement(), prepared))) {
+                detail = "cardinality only";
+            } else if (paged && terminal_pair_fold(*plan)) {
+                detail = "guarded pair fold";
+            }
+        }
+        const auto step = emit(parent, "SELECT", 0, detail);
+        if (plan && plan->from) {
+            relation(*plan->from, step, paged);
+        } else {
+            static_cast<void>(emit(step, "TABLE", 0, access));
+        }
+    }
+
+    [[nodiscard]] static std::string_view join_name(sql::Join::Kind kind) {
+        using Kind = sql::Join::Kind;
+        switch (kind) {
+        case Kind::inner:
+            return "INNER JOIN";
+        case Kind::left:
+            return "LEFT JOIN";
+        case Kind::right:
+            return "RIGHT JOIN";
+        case Kind::full:
+            return "FULL JOIN";
+        case Kind::cross:
+            return "CROSS JOIN";
+        }
+        fail("invalid bound JOIN kind", ErrorCode::execution);
+    }
+
+    void relation(const RelationPlan& stage, std::size_t parent, bool paged) {
+        if (stage.base) {
+            static_cast<void>(emit(parent, "TABLE", 0, "access guarded"));
+            return;
+        }
+        if (stage.derived) {
+            const auto step =
+                emit(parent, "DERIVED", 0, stage.dependencies.empty() ? "independent" : "correlated");
+            block(stage.derived->prepared, stage.derived.get(), step, paged);
+            return;
+        }
+        auto keys = stage.keys.size();
+        std::string_view detail;
+        if (stage.dependent_right) {
+            detail = "dependent right";
+        } else if (!stage.keys.empty()) {
+            detail = "ordered keys";
+        } else if (stage.conjunction) {
+            const bool range = stage.conjunction->range_residual.has_value();
+            keys = stage.conjunction->size - static_cast<std::size_t>(range);
+            detail =
+                range ? "guarded equality plus range, fallback pairs" : "guarded equality, fallback pairs";
+        } else {
+            detail = stage.condition ? "predicate pairs" : "product";
+        }
+        const auto step = emit(parent, join_name(stage.source.join.kind), keys, detail);
+        relation(*stage.left, step, paged);
+        relation(*stage.right, step, paged);
+    }
+};
 
 /// Bind syntax at its ordinary description point and keep the plan for a later demand.
 void describe_paged_subquery(const sql::Select& statement, SubqueryEntry& entry, SubqueryScope& scope) {
@@ -12747,10 +13007,14 @@ void build_dependent_join(RelationPlan& stage, const InputRows& first, SubqueryS
                     output.emit(pair);
                     matched = true;
                 }
+                finish_join_step(query);
             }
             if (preserve_left && !matched) {
                 pair.right_row = kNoRow;
                 output.emit(pair);
+            }
+            if (second_count == 0) {
+                finish_join_step(query);
             }
         };
         if (query.paged_join) {
@@ -12857,13 +13121,8 @@ QueryResult create(CatalogState& state, const sql::CreateTable& statement) {
     return {};
 }
 
-/// Resolve destination ordinals and coerce each admitted row before passing it to the caller.
-template <typename Append>
-    requires std::invocable<Append&, Row&&>
-void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std::size_t previous_rows,
-                          std::span<const Value> parameters, std::size_t& parameter_count, Append append) {
-    std::size_t work_budget = kStatementWorkBudget;
-    ExpressionBindings bindings;
+/// Resolve the destination even when the source query produced no rows.
+std::vector<std::size_t> insert_columns(const sql::Insert& statement, const Table& table) {
     std::vector<std::size_t> indices;
     if (statement.columns.empty()) {
         for (std::size_t index = 0; index < table.columns.size(); ++index) {
@@ -12879,28 +13138,44 @@ void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std:
             indices.push_back(index);
         }
     }
-    if (previous_rows > kMaxRows || statement.rows.size() > kMaxRows - previous_rows) {
+    return indices;
+}
+
+void check_insert_degree(std::size_t supplied, std::size_t expected) {
+    if (supplied != expected) {
+        fail("SELECT count does not match INSERT columns");
+    }
+}
+
+/// Coerce each admitted row before passing it to the caller. The complete SELECT result
+/// outlives every borrowed cell, including a retry through ordinary private staging.
+template <typename Append>
+    requires std::invocable<Append&, Row&&>
+void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std::size_t previous_rows,
+                          std::span<const Value> parameters, std::size_t& parameter_count,
+                          const QueryResult* selected, Append append) {
+    if (static_cast<bool>(statement.query) != (selected != nullptr)) {
+        fail("INSERT source differs from its evaluated query", ErrorCode::invalid_argument);
+    }
+    const auto indices = insert_columns(statement, table);
+    const auto count = insert_row_count(statement, selected);
+    if (previous_rows > kMaxRows || count > kMaxRows - previous_rows) {
         fail("table exceeds row limit", ErrorCode::limit);
     }
     // The admitted schema has positive width, including for a sparse INSERT.
     const auto cell_row_limit = kMaxCells / table.columns.size();
-    if (previous_rows > cell_row_limit || statement.rows.size() > cell_row_limit - previous_rows) {
+    if (previous_rows > cell_row_limit || count > cell_row_limit - previous_rows) {
         fail("table exceeds row or cell limit", ErrorCode::limit);
     }
     auto text_budget = kMaxStatementTextBytes;
-    const Evaluation evaluation{nullptr, nullptr, parameters, nullptr, &work_budget, kNoRow, &bindings};
-    for (const auto& source : statement.rows) {
-        if (source.size() != indices.size()) {
-            fail("VALUES count does not match INSERT columns");
-        }
+    std::size_t work_budget = kStatementWorkBudget;
+    const auto emit = [&](auto read_cell) {
         Row row;
         row.values.resize(table.columns.size());
         std::vector<std::size_t> omitted_text;
-        for (std::size_t index = 0; index < source.size(); ++index) {
-            static_cast<void>(
-                bind_expression(source[index], nullptr, parameters, parameter_count, bindings, false));
+        for (std::size_t index = 0; index < indices.size(); ++index) {
             Value scratch;
-            const auto& value = evaluate_operand(source[index], evaluation, 0, scratch);
+            const auto& value = read_cell(index, scratch);
             const auto column = indices[index];
             if (const auto* text = std::get_if<std::string>(&value)) {
                 if (text->size() > text_budget) {
@@ -12931,18 +13206,41 @@ void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std:
             fail("statement TEXT staging exceeds 64 MiB limit", ErrorCode::limit);
         }
         append(std::move(row));
+    };
+    if (selected) {
+        check_insert_degree(selected->columns.size(), indices.size());
+        for (const auto& source : selected->rows) {
+            check_insert_degree(source.values.size(), indices.size());
+            emit([&](std::size_t index, Value&) -> const Value& {
+                consume_work(work_budget, 1);
+                return source.values[index];
+            });
+        }
+        return;
+    }
+    ExpressionBindings bindings;
+    const Evaluation evaluation{nullptr, nullptr, parameters, nullptr, &work_budget, kNoRow, &bindings};
+    for (const auto& source : statement.rows) {
+        if (source.size() != indices.size()) {
+            fail("VALUES count does not match INSERT columns");
+        }
+        emit([&](std::size_t index, Value& scratch) -> const Value& {
+            static_cast<void>(
+                bind_expression(source[index], nullptr, parameters, parameter_count, bindings, false));
+            return evaluate_operand(source[index], evaluation, 0, scratch);
+        });
     }
 }
 
 /// Append owned rows to the private delta and validate the resulting table constraints.
 QueryResult insert(const sql::Insert& statement, Table& table, std::span<const Value> parameters,
-                   std::size_t& parameter_count) {
+                   std::size_t& parameter_count, const QueryResult* selected) {
     const auto previous_rows = table.delta.size() + (table.base ? table.base->row_count : 0);
-    evaluate_insert_rows(statement, table, previous_rows, parameters, parameter_count,
+    evaluate_insert_rows(statement, table, previous_rows, parameters, parameter_count, selected,
                          [&table](Row&& row) { table.delta.push_back(std::move(row)); });
     table.composite_key_order = validate_rows(table, {table.base.get(), table.delta});
     QueryResult result;
-    result.affected_rows = statement.rows.size();
+    result.affected_rows = insert_row_count(statement, selected);
     return result;
 }
 
@@ -13396,6 +13694,24 @@ QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Va
 }
 } // namespace
 
+Result<void> validate_empty_insert(const sql::Insert& statement, std::span<const Column> columns,
+                                   std::size_t width) try {
+    if (statement.columns.empty()) {
+        check_insert_degree(width, columns.size());
+    } else {
+        Table table;
+        table.columns = std::vector<Column>(columns.begin(), columns.end());
+        check_insert_degree(width, insert_columns(statement, table).size());
+    }
+    return {};
+} catch (ExecutionFailure& failure) {
+
+    return std::unexpected(std::move(failure.error));
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
 Result<CatalogState> prepare_paged_create(const sql::CreateTable& statement,
                                           std::span<const Value> parameters, std::size_t existing_table_count,
                                           bool name_taken) try {
@@ -13433,7 +13749,7 @@ template <typename Admit>
 bool admit_positional_append(const sql::Insert& statement, std::span<const Value> parameters,
                              std::size_t width, Admit admit) noexcept {
     // Checking the work bounds the multiplication. Every admitted parameter leaf charges one step.
-    if (!statement.columns.empty() || statement.rows.empty() || width == 0 ||
+    if (statement.query || !statement.columns.empty() || statement.rows.empty() || width == 0 ||
         statement.rows.size() > kStatementWorkBudget / width ||
         parameters.size() != statement.rows.size() * width) {
         return false;
@@ -13517,8 +13833,8 @@ struct PagedMutationRows {
 
 Result<PagedDmlResult> transform_paged_dml(const PagedDmlTable& source, const sql::Statement& statement,
                                            std::span<const Value> parameters, const PagedDmlNextRow& next,
-                                           const PagedDmlEmitRow& emit,
-                                           const PagedDmlValidate& validate) try {
+                                           const PagedDmlEmitRow& emit, const PagedDmlValidate& validate,
+                                           const QueryResult* insert_source) try {
     for (const auto& parameter : parameters) {
         validate_value(parameter);
     }
@@ -13548,8 +13864,9 @@ Result<PagedDmlResult> transform_paged_dml(const PagedDmlTable& source, const sq
                           .affected_rows = 0};
     std::size_t parameter_count = 0;
     PagedMutationRows staged{emit, result, {}};
-    const bool exhausted = insertion && insertion->rows.size() > std::numeric_limits<std::uint64_t>::max() -
-                                                                     source.row_id_high_water;
+    const bool exhausted =
+        insertion && insert_row_count(*insertion, insert_source) >
+                         std::numeric_limits<std::uint64_t>::max() - source.row_id_high_water;
     const auto retain = [&](std::uint64_t id, const Row& row, std::size_t encoded) {
         if (exhausted) {
             id = result.rows + 1;
@@ -13578,11 +13895,12 @@ Result<PagedDmlResult> transform_paged_dml(const PagedDmlTable& source, const sq
         scan([&](const PagedWriteRow& row, std::size_t prior, std::size_t) {
             retain(row.id, row.values, prior);
         });
-        evaluate_insert_rows(*insertion, table, source.rows, parameters, parameter_count, [&](Row&& row) {
-            ++result.affected_rows;
-            const auto id = exhausted ? std::uint64_t{0} : ++result.row_id_high_water;
-            retain(id, row, encoded_row_bytes(row));
-        });
+        evaluate_insert_rows(*insertion, table, source.rows, parameters, parameter_count, insert_source,
+                             [&](Row&& row) {
+                                 ++result.affected_rows;
+                                 const auto id = exhausted ? std::uint64_t{0} : ++result.row_id_high_water;
+                                 retain(id, row, encoded_row_bytes(row));
+                             });
     } else {
         ExpressionBindings bindings;
         std::vector<std::size_t> columns;
@@ -13697,14 +14015,16 @@ Result<PagedDmlResult> transform_paged_dml(const PagedDmlTable& source, const sq
 Result<PagedDmlResult> extend_paged_insert(const PagedDmlTable& source, const sql::Insert& statement,
                                            std::size_t old_row_bytes, std::span<const Value> parameters,
                                            const PagedDmlEmitRow& emit, const PagedDmlValidate& validate,
-                                           const PagedDmlEmitBigints& emit_bigints) try {
+                                           const PagedDmlEmitBigints& emit_bigints,
+                                           const QueryResult* selected) try {
     for (const auto& parameter : parameters) {
         validate_value(parameter);
     }
     const auto width = source.schema.columns.size();
     if (!emit || width == 0 || width > kMaxColumns || source.base_rows > source.rows ||
         source.rows > source.row_id_high_water || old_row_bytes > kMaxCatalogBytes ||
-        statement.rows.size() > std::numeric_limits<std::uint64_t>::max() - source.row_id_high_water) {
+        insert_row_count(statement, selected) >
+            std::numeric_limits<std::uint64_t>::max() - source.row_id_high_water) {
         return failure_with_optional_text(ErrorCode::invalid_argument, "invalid paged append source");
     }
     Table table;
@@ -13725,8 +14045,8 @@ Result<PagedDmlResult> extend_paged_insert(const PagedDmlTable& source, const sq
     PagedMutationRows staged{emit, result, {}};
     std::size_t parameter_count = 0;
     const auto row_limit = std::min(kMaxRows, kMaxCells / width);
-    if (emit_bigints && width <= storage::paged::kMaxInlineBigintRowColumns && source.rows <= row_limit &&
-        statement.rows.size() <= row_limit - source.rows &&
+    if (!selected && emit_bigints && width <= storage::paged::kMaxInlineBigintRowColumns &&
+        source.rows <= row_limit && statement.rows.size() <= row_limit - source.rows &&
         std::ranges::all_of(table.columns,
                             [](const Column& column) {
                                 return ColumnSegment::stores_dense_bigints(column) &&
@@ -13748,10 +14068,11 @@ Result<PagedDmlResult> extend_paged_insert(const PagedDmlTable& source, const sq
         }
         parameter_count = parameters.size();
     } else {
-        evaluate_insert_rows(statement, table, source.rows, parameters, parameter_count, [&](Row&& row) {
-            ++result.affected_rows;
-            staged.retain(++result.row_id_high_water, row, encoded_row_bytes(row));
-        });
+        evaluate_insert_rows(statement, table, source.rows, parameters, parameter_count, selected,
+                             [&](Row&& row) {
+                                 ++result.affected_rows;
+                                 staged.retain(++result.row_id_high_water, row, encoded_row_bytes(row));
+                             });
     }
     staged.settle(validate, parameter_count, parameters.size());
     return result;
@@ -13784,6 +14105,47 @@ struct QueryPageState {
     std::optional<PagedJoinRows> paged;
 };
 
+namespace {
+
+/// Bind both roots before producing either prefix. The catalog, work counter, parameter ordinals
+/// and checked output allowance belong to the statement. Neither root can capture its sibling.
+QueryResult run_union_all(const sql::Select& statement, SubqueryScope& scope, QueryPageState* page_state,
+                          SelectPurpose purpose) {
+    std::vector<Type> first_types;
+    std::vector<Type> second_types;
+    SubqueryDescription left{.describe = true, .column_types = &first_types};
+    SubqueryDescription right{.describe = true, .column_types = &second_types};
+    auto first = prepare_query(statement, scope, nullptr, &left);
+    auto second = prepare_query(*statement.union_all, scope, nullptr, &right);
+    if (first_types.size() != second_types.size()) {
+        fail("UNION ALL column count mismatch");
+    }
+    for (std::size_t ordinal = 0; ordinal < first_types.size(); ++ordinal) {
+        if (first_types[ordinal] != second_types[ordinal] && first_types[ordinal] != Type::null &&
+            second_types[ordinal] != Type::null) {
+            fail("UNION ALL column type mismatch");
+        }
+    }
+    if (scope.parameter_count != scope.parameters.size()) {
+        fail("SQL parameter count mismatch");
+    }
+    if (purpose == SelectPurpose::explain) {
+        return SelectExplanation::describe_union(*first, *second, scope.paged_join != nullptr);
+    }
+
+    QueryResult answer;
+    QueryPageState local{false};
+    const bool spill = page_state && page_state->disk;
+    auto& output = (spill ? *page_state : local).start(first_types.size());
+    output.begin_union_all(spill ? nullptr : &answer.rows);
+    static_cast<void>(execute_query(*first, scope, nullptr, false, &output));
+    static_cast<void>(execute_query(*second, scope, nullptr, false, &output));
+    answer.columns = std::move(first->prepared.columns);
+    return answer;
+}
+
+} // namespace
+
 /// Gather base coordinates before delta rows into one owning row sequence.
 std::vector<Row> materialize(const Table& table) {
     std::vector<Row> rows;
@@ -13813,24 +14175,35 @@ Result<void> validate_select_parameters(std::span<const Value> parameters) try {
 }
 
 /// Validate arguments, evaluate the supplied catalog view and settle the final parameter count.
-[[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
-                                             std::span<const Value> parameters,
-                                             DatabaseState* materialization_workers,
-                                             DatabaseState* scan_workers, bool published_file,
-                                             QueryPageState* page_state) {
+[[nodiscard]] Result<QueryResult>
+run_select(const CatalogState& state, const sql::Select& statement, std::span<const Value> parameters,
+           DatabaseState* materialization_workers, DatabaseState* scan_workers, bool published_file,
+           QueryPageState* page_state, SelectPurpose purpose, bool prune_windows) {
     try {
         if (auto admitted = validate_select_parameters(parameters); !admitted) {
             return std::unexpected(std::move(admitted.error()));
         }
         std::size_t parameter_count = 0;
         auto result = [&] {
-            if (!page_state || !page_state->disk) {
+            if (statement.union_all) {
+                auto work = kStatementWorkBudget;
+                SubqueryScope scope{state, parameters, parameter_count, work, published_file, scan_workers};
+                scope.prune_windows = prune_windows;
+                return run_union_all(statement, scope, page_state, purpose);
+            }
+            if (purpose == SelectPurpose::execute && (!page_state || !page_state->disk)) {
                 return select_root_block(statement, state, parameters, parameter_count,
-                                         materialization_workers, scan_workers, published_file);
+                                         materialization_workers, scan_workers, published_file,
+                                         prune_windows);
             }
             auto work = kStatementWorkBudget;
             SubqueryScope scope{state, parameters, parameter_count, work, published_file, scan_workers};
+            scope.prune_windows = prune_windows;
             auto plan = prepare_query(statement, scope, nullptr, nullptr);
+            if (purpose == SelectPurpose::explain) {
+                return SelectExplanation::describe(plan->prepared, parameter_count, parameters.size(),
+                                                   plan.get());
+            }
             auto& destination = page_state->start(plan->prepared.columns.size());
             auto completed = execute_query(*plan, scope, nullptr, false, &destination);
             completed.columns = std::move(plan->prepared.columns);
@@ -13847,7 +14220,7 @@ Result<void> validate_select_parameters(std::span<const Value> parameters) try {
 
 bool supports_paged_select(const sql::Select& statement) noexcept {
     const bool keyed = !statement.group_by.empty();
-    if (statement.table.empty() || statement.from || !statement.subqueries.empty() ||
+    if (statement.union_all || statement.table.empty() || statement.from || !statement.subqueries.empty() ||
         statement.projections.empty() || (!keyed && !statement.group_by_qualifiers.empty()) ||
         (keyed && !platform::has_qualified_comparison_work()) || !paged_expression(statement.where) ||
         !paged_expression(statement.offset) || !paged_expression(statement.fetch) ||
@@ -13866,24 +14239,40 @@ Result<QueryResult> run_paged_query(const storage::paged::File& file,
                                     const sql::Select& statement, std::span<const Value> parameters,
                                     PagedJoinRangeCache& ranges, const PagedOrderedRangeCache& ordered_ranges,
                                     PagedTableBindingCache& bindings, ResidentOperatorPool& resident_pool,
-                                    QueryPageState* page_state, const PagedSelectOverlay* overlay) try {
+                                    QueryPageState* page_state, const PagedSelectOverlay* overlay,
+                                    PagedSelectGate* file_gate, SelectPurpose purpose,
+                                    bool prune_windows) try {
     assert(statement.from || !statement.table.empty());
-    const auto claim = resident_pool.claim();
-    PagedJoinSources sources{file,     std::move(epoch), ranges,       ordered_ranges,
-                             bindings, overlay,          claim.bytes()};
-    const CatalogState resident;
-    std::size_t parameter_count = 0;
-    std::size_t work = kStatementWorkBudget;
-    SubqueryScope scope{resident, parameters, parameter_count, work, false, nullptr};
-    scope.paged_join = &sources;
-    auto plan = prepare_query(statement, scope, nullptr, nullptr);
-    auto* destination = page_state ? &page_state->start(plan->prepared.columns.size()) : nullptr;
-    auto result = execute_query(*plan, scope, nullptr, false, destination);
-    if (parameter_count != parameters.size()) {
-        fail("SQL parameter count mismatch");
+    const auto run = [&](std::size_t row_budget) {
+        PagedJoinSources sources{file,     std::move(epoch), ranges,     ordered_ranges,
+                                 bindings, overlay,          row_budget, file_gate};
+        const CatalogState resident;
+        std::size_t parameter_count = 0;
+        std::size_t work = kStatementWorkBudget;
+        SubqueryScope scope{resident, parameters, parameter_count, work, false, nullptr};
+        scope.paged_join = &sources;
+        scope.prune_windows = prune_windows;
+        if (statement.union_all) {
+            return run_union_all(statement, scope, page_state, purpose);
+        }
+        auto plan = prepare_query(statement, scope, nullptr, nullptr);
+        if (purpose == SelectPurpose::explain) {
+            return SelectExplanation::describe(plan->prepared, parameter_count, parameters.size(), plan.get(),
+                                               true);
+        }
+        auto* destination = page_state ? &page_state->start(plan->prepared.columns.size()) : nullptr;
+        auto result = execute_query(*plan, scope, nullptr, false, destination);
+        if (parameter_count != parameters.size()) {
+            fail("SQL parameter count mismatch");
+        }
+        result.columns = std::move(plan->prepared.columns);
+        return result;
+    };
+    if (purpose == SelectPurpose::explain) {
+        return run(0);
     }
-    result.columns = std::move(plan->prepared.columns);
-    return result;
+    const auto claim = resident_pool.claim();
+    return run(claim.bytes());
 } catch (ExecutionFailure& failure) {
 
     return std::unexpected(std::move(failure.error));
@@ -14243,13 +14632,59 @@ void retain_paged_ordered_window(std::optional<PagedOrderedRange>& pending, cons
     }
 }
 
+/// A unary argument borrows the statement or caller. A pair owns its coordinates in schema order.
+struct PagedSelectProbe {
+    const Value* point = nullptr;
+    std::optional<std::array<std::int64_t, 2>> pair_point;
+};
+
+/// Bind only metadata and operands. Both routes must cover the reference scan's worst work.
+[[nodiscard]] PagedSelectProbe bind_paged_probe(const PagedTableCursor& cursor, Table& table,
+                                                const PreparedSelect& prepared, const sql::Select& statement,
+                                                std::span<const Value> parameters,
+                                                std::size_t parameter_count, std::size_t work) {
+    if (prepared.group_query || !prepared.group_indices.empty() || !prepared.ranking.slots.empty() ||
+        !prepared.streaming || statement.distinct || prepared.offset != 0 ||
+        std::ranges::any_of(prepared.projections, &SelectProjection::expression)) {
+        return {};
+    }
+    const auto upper_bound = cursor.row_id_high_water();
+    const auto projection_work = prepared.projections.size();
+    const auto fits = [&](std::size_t predicate_work) {
+        return upper_bound <= kMaxRows && projection_work <= work &&
+               upper_bound <= (work - projection_work) / predicate_work;
+    };
+    if (const auto column = cursor.indexed_primary_column(); column && fits(kComparisonPredicateWork)) {
+        const auto* argument =
+            primary_point_argument(table, *column, statement.where, parameters, &prepared.bindings, nullptr);
+        if (argument && !std::holds_alternative<std::monostate>(*argument)) {
+            return {.point = argument};
+        }
+    }
+    if (parameter_count != parameters.size() || !cursor.has_bigint_pair_index()) {
+        return {};
+    }
+    table.primary_key_columns = cursor.schema().primary_key_columns;
+    const auto key = bind_composite_point_key(table, statement.where, parameters, true);
+    if (!key || key->degree != 2 || !fits(key->work())) {
+        return {};
+    }
+    const auto* first = std::get_if<std::int64_t>(key->components[0]);
+    const auto* second = std::get_if<std::int64_t>(key->components[1]);
+    if (!first || !second) {
+        return {};
+    }
+    return {.pair_point = std::array{*first, *second}};
+}
+
 } // namespace
 
 /// Evaluate each cursor row through the ordinary scalar SELECT preparation and projector.
 Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select& statement,
                                      std::span<const Value> parameters,
                                      const storage::paged::RootEpoch& epoch, PagedScalarSelectCache& cache,
-                                     QueryPageState* page_state, PagedSelectGate* file_gate) try {
+                                     QueryPageState* page_state, PagedSelectGate* file_gate,
+                                     SelectPurpose purpose) try {
     if (!supports_paged_select(statement) || cursor.schema().table_name != statement.table) {
         return failure_with_optional_text(ErrorCode::invalid_argument, "invalid paged SELECT binding");
     }
@@ -14257,6 +14692,20 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
     table.columns = cursor.sql_columns();
     std::size_t parameter_count = 0;
     auto prepared = prepare_select(statement, table, parameters, parameter_count, nullptr, nullptr, {});
+    if (purpose == SelectPurpose::explain) {
+        std::string_view access = "access guarded";
+        if (prepared.remaining != std::uint64_t{0} && parameter_count == parameters.size()) {
+            const auto probe = bind_paged_probe(cursor, table, prepared, statement, parameters,
+                                                parameter_count, kStatementWorkBudget);
+            if (probe.point) {
+                access = "guarded primary probe";
+            } else if (probe.pair_point) {
+                access = "guarded pair probe";
+            }
+        }
+        return SelectExplanation::describe(prepared, parameter_count, parameters.size(), nullptr, true,
+                                           access);
+    }
     const bool ranked = !prepared.ranking.slots.empty();
     if (ranked) {
         assert(prepared.ranking.values.size() == 1);
@@ -14381,42 +14830,8 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
         const auto sum_key = parameter_count == parameters.size() && sum_epoch.get() == &epoch
                                  ? bind_paged_checked_sum(cursor, epoch, prepared, table, statement, bigint)
                                  : std::nullopt;
-        const auto* point = [&]() -> const Value* {
-            if (prepared.group_query || !prepared.group_indices.empty() || ranked || !prepared.streaming ||
-                distinct_rows || offset != 0 ||
-                std::ranges::any_of(prepared.projections, &SelectProjection::expression)) {
-                return nullptr;
-            }
-            const auto column = cursor.indexed_primary_column();
-            const auto upper_bound = cursor.row_id_high_water();
-            const auto projection_work = prepared.projections.size();
-            if (!column || upper_bound > kMaxRows || projection_work > work ||
-                upper_bound > (work - projection_work) / kComparisonPredicateWork) {
-                return nullptr;
-            }
-            const auto* argument = primary_point_argument(table, *column, statement.where, parameters,
-                                                          &prepared.bindings, nullptr);
-            return argument && !std::holds_alternative<std::monostate>(*argument) ? argument : nullptr;
-        }();
-        const auto pair_point = [&]() -> std::optional<std::array<std::int64_t, 2>> {
-            if (point || parameter_count != parameters.size() || !cursor.has_bigint_pair_index() ||
-                prepared.group_query || !prepared.group_indices.empty() || ranked || !prepared.streaming ||
-                distinct_rows || offset != 0 ||
-                std::ranges::any_of(prepared.projections, &SelectProjection::expression)) {
-                return std::nullopt;
-            }
-            table.primary_key_columns = cursor.schema().primary_key_columns;
-            const auto key = bind_composite_point_key(table, statement.where, parameters, true);
-            const auto upper_bound = cursor.row_id_high_water();
-            const auto projection_work = prepared.projections.size();
-            if (!key || key->degree != 2 || upper_bound > kMaxRows || projection_work > work ||
-                upper_bound > (work - projection_work) / key->work()) {
-                return std::nullopt;
-            }
-            const auto* first = std::get_if<std::int64_t>(key->components[0]);
-            const auto* second = std::get_if<std::int64_t>(key->components[1]);
-            return first && second ? std::optional{std::array{*first, *second}} : std::nullopt;
-        }();
+        const auto [point, pair_point] =
+            bind_paged_probe(cursor, table, prepared, statement, parameters, parameter_count, work);
         const auto grouping_column =
             prepared.group_indices.size() == 1 ? std::optional{prepared.group_indices.front()} : std::nullopt;
         const bool terminal_count = counts_query_without_rows(statement, prepared);
@@ -14510,6 +14925,7 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                                     return;
                                 }
                             }
+                            finish_scan_step(file_gate);
                         }
                     };
                     if (const auto* range = std::get_if<BoundSelectRange>(&residual);
@@ -14891,6 +15307,7 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                             if (step == Step::selected) {
                                 project();
                             }
+                            finish_scan_step(file_gate);
                         }
                         if (monotone) {
                             pending->monotone = std::move(monotone);
@@ -14917,6 +15334,7 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                         if (range.matches_bigint(cells[key.primary], bounds)) {
                             project();
                         }
+                        finish_scan_step(file_gate);
                     }
                 }
             }
@@ -14967,6 +15385,7 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                     if (!more) {
                         break;
                     }
+                    finish_scan_step(file_gate);
                 }
             });
         } else if (dense_identity_row) {
@@ -14976,6 +15395,7 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
             while (checked_result(cursor.next_dense_bigints(cells))) {
                 if (prepared.streaming && offset != 0) {
                     --offset;
+                    finish_scan_step(file_gate);
                     continue;
                 }
                 admit_select_row(staged_rows.size(), cells.size());
@@ -14985,11 +15405,13 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                 if (remaining == std::uint64_t{0}) {
                     break;
                 }
+                finish_scan_step(file_gate);
             }
         } else if (owns_identity_row) {
             while (auto row = checked_result(cursor.next())) {
                 if (prepared.streaming && offset != 0) {
                     --offset;
+                    finish_scan_step(file_gate);
                     continue;
                 }
                 admit_select_row(staged_rows.size(), prepared.projections.size());
@@ -15006,6 +15428,7 @@ Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select
                 if (remaining == std::uint64_t{0}) {
                     break;
                 }
+                finish_scan_step(file_gate);
             }
         } else {
             scan(
@@ -15617,7 +16040,7 @@ std::optional<MemoryKeyOrder> prepare_composite_append_order(const Table& table,
 /// Stage an append and borrow positional BIGINT values when admissible.
 [[nodiscard]] Result<std::optional<AppendBatch>>
 prepare_catalog_append(const Table& table, const sql::Insert& statement, std::span<const Value> parameters,
-                       bool ordered_prefix, DatabaseState* write_workers) {
+                       bool ordered_prefix, DatabaseState* write_workers, const QueryResult* selected) {
     const bool composite = !table.primary_key_columns.empty();
     const auto* existing = composite ? checked_composite_key_order(table) : nullptr;
     if (composite && (table.base || (!existing && !table.delta.empty()))) {
@@ -15635,7 +16058,7 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
     // The existing candidate passed catalog validation, which bounds sums and width.
     const auto previous_rows = table.delta.size() + (table.base ? table.base->row_count : 0);
     const auto row_limit = std::min(kMaxRows, kMaxCells / table.columns.size());
-    if (previous_rows > row_limit || statement.rows.size() > row_limit - previous_rows) {
+    if (previous_rows > row_limit || insert_row_count(statement, selected) > row_limit - previous_rows) {
         return std::nullopt;
     }
     const auto key_index = static_cast<std::size_t>(primary - table.columns.begin());
@@ -15686,7 +16109,7 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
              return column.type == SqlType::bigint;
          }));
     const auto width = table.columns.size();
-    if (native_arguments &&
+    if (!selected && native_arguments &&
         admit_positional_append(statement, parameters, width, [](const Value& value, std::size_t) noexcept {
             return std::holds_alternative<std::int64_t>(value);
         })) {
@@ -15711,7 +16134,7 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
             AppendBatch::BorrowedCells{parameters, parameters.size() * kCatalogBigintCellBytes, false},
             std::move(order)};
     }
-    if (text_key || composite) {
+    if (!selected && (text_key || composite)) {
         const auto bytes =
             admit_boxed_append(statement, parameters, table.columns, text_key ? key_index : width, last_text);
         if (bytes) {
@@ -15734,8 +16157,8 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
         }
         std::size_t parameter_count = 0;
         std::vector<Row> rows;
-        rows.reserve(statement.rows.size());
-        evaluate_insert_rows(statement, table, previous_rows, parameters, parameter_count,
+        rows.reserve(insert_row_count(statement, selected));
+        evaluate_insert_rows(statement, table, previous_rows, parameters, parameter_count, selected,
                              [&rows](Row&& row) { rows.push_back(std::move(row)); });
         if (keyed) {
             for (const auto& row : rows) {
@@ -15835,7 +16258,7 @@ Result<PagedInsertRows> prepare_paged_insert(const storage::paged::SchemaDefinit
             staging_failure.emplace(Error{ErrorCode::limit, {}});
         }
     };
-    evaluate_insert_rows(statement, table, previous_rows, parameters, parameter_count, append);
+    evaluate_insert_rows(statement, table, previous_rows, parameters, parameter_count, nullptr, append);
     if (parameter_count != parameters.size()) {
         fail("SQL parameter count mismatch");
     }
@@ -15858,6 +16281,7 @@ Result<PagedDeleteSelection> prepare_paged_delete(PagedTableCursor& cursor, cons
     bind_predicate(statement.where, table, parameters, parameter_count, bindings);
     auto work = kStatementWorkBudget;
     PagedDeleteSelection result;
+    const bool dense = std::ranges::all_of(table.columns, ColumnSegment::stores_dense_bigints);
     const auto pair =
         storage::paged::bigint_pair_index_binding(1, 1, table.columns, cursor.schema().primary_key_columns);
     while (auto row = checked_result(cursor.next())) {
@@ -15872,6 +16296,14 @@ Result<PagedDeleteSelection> prepare_paged_delete(PagedTableCursor& cursor, cons
                 (*result.removed)[result.visited] = true;
             }
             ++result.affected;
+            // Charge selected cells while the predicate still owns the checked row. Excessive
+            // accounting can only decline reuse, never preempt a later predicate diagnostic.
+            if (!dense && result.removed_bytes <= kMaxCatalogBytes) {
+                const auto bytes = encoded_row_bytes(*row);
+                result.removed_bytes = bytes <= kMaxCatalogBytes - result.removed_bytes
+                                           ? result.removed_bytes + bytes
+                                           : kMaxCatalogBytes + 1;
+            }
             if (pair && result.affected == 1) {
                 const auto* first = std::get_if<std::int64_t>(&row->values[pair->key_column]);
                 const auto* second = std::get_if<std::int64_t>(&row->values[*pair->second_key_column]);
@@ -15883,6 +16315,11 @@ Result<PagedDeleteSelection> prepare_paged_delete(PagedTableCursor& cursor, cons
             }
         }
         ++result.visited;
+    }
+    if (dense) {
+        static_assert(kMaxRows <=
+                      std::numeric_limits<std::size_t>::max() / kMaxColumns / kCatalogBigintCellBytes);
+        result.removed_bytes = result.affected * table.columns.size() * kCatalogBigintCellBytes;
     }
     if (parameter_count != parameters.size()) {
         fail("SQL parameter count mismatch");
@@ -16949,7 +17386,7 @@ Result<bool> proves_paged_key_extension(std::span<const Column> columns,
 /// Share the const selector and admit a mutable table only for a write target.
 [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
                                                 std::span<const Value> parameters,
-                                                DatabaseState* write_workers) {
+                                                DatabaseState* write_workers, const QueryResult* selected) {
     try {
         return std::visit(
             [&](const auto& command) -> Result<QueryResult> {
@@ -16967,7 +17404,7 @@ Result<bool> proves_paged_key_extension(std::span<const Column> columns,
                         } else {
                             auto& table = find_table(state, command.table);
                             if constexpr (std::same_as<Command, sql::Insert>) {
-                                return insert(command, table, parameters, parameter_count);
+                                return insert(command, table, parameters, parameter_count, selected);
                             } else if constexpr (std::same_as<Command, sql::Update>) {
                                 return update(command, table, parameters, parameter_count, write_workers);
                             } else {

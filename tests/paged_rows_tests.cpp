@@ -383,6 +383,32 @@ void directory_pages() {
     const auto page = take(paged::encode_row_directory_leaf(kLeft, kIdentity, kTable, entries));
     require(page == take(paged::encode_page(paged::PageKind::row_directory, kLeft, kIdentity, compact)),
             "each compact location variant has independent canonical bytes");
+    {
+        constexpr auto top = std::numeric_limits<std::uint64_t>::max();
+        auto run = compact;
+        for (std::size_t lane = 0; lane < 3; ++lane) {
+            const auto offset = 16 + 33 * lane;
+            write(run, offset, top - 2 + lane);
+            write(run, offset + 8, std::uint64_t{2});
+            write(run, offset + 16, std::uint8_t{1});
+            write(run, offset + 17, kRows.id * 1024 + paged::kMaxRowPageSlots - 2 + lane);
+            write(run, offset + 25, kRows.birth);
+        }
+        const auto open = [&] {
+            const auto image =
+                take(paged::encode_page(paged::PageKind::row_directory, kLeft, kIdentity, run));
+            return paged::RowDirectoryView::open(image, kLeft, kIdentity, kTable)
+                .transform([](const auto& admitted) { return admitted.live_rows(); });
+        };
+        require(take(open()) == 3, "the last physical slot and maximum row identity are inclusive");
+        write(run, 16 + 2 * 33 + 17, kRows.id * 1024 + paged::kMaxRowPageSlots + 1);
+        rejects(open(), ErrorCode::corruption, "a packed successor cannot exceed the physical slot bound");
+        for (std::size_t lane = 0; lane < 3; ++lane) {
+            write(run, 16 + 33 * lane, lane == 2 ? std::uint64_t{0} : top - 1 + lane);
+            write(run, 16 + 33 * lane + 17, kRows.id * 1024 + 1 + lane);
+        }
+        rejects(open(), ErrorCode::corruption, "adjacent addresses cannot justify wrapping row identities");
+    }
     const auto leaf = take(paged::RowDirectoryView::open(page, kLeft, kIdentity, kTable));
     require(leaf.size() == 3 && leaf.height() == 0 && leaf.minimum() == 5 && leaf.maximum_fence() == 20 &&
                 leaf.entry(0) == entries[0] && leaf.find(9) == entries[1] && leaf.find(20) == entries[2] &&

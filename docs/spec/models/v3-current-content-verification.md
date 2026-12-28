@@ -87,7 +87,7 @@ accounting only. The first current keyless admission can consume the vector
 through its usual guard. Changing file owner or generation revokes admission
 except for the [maintenance-only transition](v3-catalog-census-reuse.md).
 
-Separately stage up to four exact BIGINT pair relations. Require a live
+Separately stage up to the SQL table limit of 128 exact BIGINT pair relations. Require a live
 index of the exact bound ordinals, row-only dense nonnullable schema,
 no segment, no tombstones, complete inline fixed-value admission for every
 record, and live count equal to the RowId high-water mark. The ordinary
@@ -111,11 +111,21 @@ Release all scratch when leaving the audit. Backup can reuse the
 same verified source scan even if later target I/O fails. This proof cannot
 move across a reopen, an independent copy or normal SQL publication.
 Only the narrowly proved credit-only transfer in the
-[pair model](v3-pair-index-refinement.md) applies to these four admissions.
+[pair model](v3-pair-index-refinement.md) applies to all qualified relations.
 
 Additional accounting costs O(T + S) time and O(T) retained words for T
 tables and S schema bytes. Row-shape bookkeeping is O(1) per visited row.
-The relation check adds bounded O(1) work and no reads per qualified miss
+Collect exact descriptors in a private bounded vector only on the first
+eligible relation. Allocation decline disables this optional publication.
+After the final owner and catalog check, sort by table identity and move
+the whole vector into the shared owner under the exclusive gate. Never
+publish a partial failed audit. An older reader with a different epoch
+cannot access these proofs. The previous and candidate vectors each hold
+at most T <= 128 descriptors. Sorting costs O(T log T) and lookup O(log(T+1))
+with one exact comparison. Destruction and replacement cost O(T).
+The independent four-slot directory gap ring retains its original bound.
+
+The relation check adds O(log(T+1)) work and no reads per qualified miss
 after the checked typed descent. Qualification itself remains a full audit,
 outside the query timer. Fault an authority-only page after a successful
 audit, require a negative answer without a directory walk, retain ordinary

@@ -393,6 +393,8 @@ Result<RowDirectoryView> RowDirectoryView::open_body(std::span<const std::byte> 
         body.size() - kRowDirectoryHeaderBytes != count * entry_bytes) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged row-directory extent"});
     }
+    // Extent alone permits reading slot fields. Publish the view only after checking every entry.
+    RowDirectoryView candidate{body, ref, count, height, entry_bytes, std::nullopt};
     // Choose the fixed slot interpretation outside the checked traversal.
     std::uint64_t live_count = 0;
     const auto validate = [&]<std::size_t EntryBytes>() -> Result<void> {
@@ -426,6 +428,18 @@ Result<RowDirectoryView> RowDirectoryView::open_body(std::span<const std::byte> 
                     return std::unexpected(
                         Error{ErrorCode::corruption, "invalid paged row-directory location"});
                 }
+                if constexpr (EntryBytes == kRowDirectoryLeafEntryBytes) {
+                    if (const auto run = candidate.record_run(index);
+                        run && valid_record_location(ref, version, run->first) &&
+                        run->count - 1 <= kMaxRowPageSlots - run->first.slot &&
+                        run->count - 1 <= std::numeric_limits<std::uint64_t>::max() - row) {
+                        // Each encoded successor shares the validated head's owner and revision.
+                        previous = row + (run->count - 1);
+                        live_count += run->count;
+                        index += run->count - 1;
+                        continue;
+                    }
+                }
                 const auto location = [&] {
                     if constexpr (EntryBytes == kRowDirectoryLeafEntryBytes) {
                         return read_compact_location<true>(bytes, ref, version);
@@ -452,10 +466,10 @@ Result<RowDirectoryView> RowDirectoryView::open_body(std::span<const std::byte> 
     if (!checked) {
         return std::unexpected(std::move(checked.error()));
     }
-    return RowDirectoryView{
-        body,        ref,
-        count,       height,
-        entry_bytes, height == 0 || mode == kCountedBranchMode ? std::optional{live_count} : std::nullopt};
+    if (height == 0 || mode == kCountedBranchMode) {
+        candidate.live_rows_ = live_count;
+    }
+    return candidate;
 }
 
 /// Decode the ordered row ID or child minimum from its fixed slot.

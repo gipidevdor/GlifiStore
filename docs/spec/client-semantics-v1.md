@@ -27,6 +27,13 @@ their values independently of the SQL input, transaction and database. Ordinary
 C++ allocation exceptions can still propagate from operations outside the
 documented error handlers.
 
+For a SQL error, include `<glifistore/sql/diagnostics.hpp>` and use
+`sql::sqlstate(result.error().code)`. The returned optional contains
+`42601` for syntax and `0A000` for explicit unsupported features. It is
+empty for the remaining categories. Preserve the native code, position and
+transaction outcome for recovery and application decisions. The
+[diagnostic model](models/sql-diagnostic-state.md) defines this boundary.
+
 `Row::get<T>(index)` returns `Result<std::reference_wrapper<const T>>`, without
 copying the stored value. An invalid index or mismatched type returns
 `invalid_argument`; the accessor performs no conversion. Supported types are the
@@ -66,14 +73,20 @@ A supplied `offset` is a zero-based byte position. `limit` covers capacity,
 work or handled allocation exhaustion. `busy` can indicate file locking
 or bounded concurrent resource admission. `io` reports a failed storage
 operation and `corruption` reports failed integrity or format checks.
-`conflict` closes the rejected optimistic write transaction.
-`indeterminate` requires closing the owner, reopening and reconciling the
-observed outcome before any retry. See [the complete error codes](../../include/glifistore/error.hpp).
+`conflict` at commit closes the rejected optimistic write transaction.
+An existing backup name detected at preflight returns `conflict` and
+leaves transactions alone.
+For an `indeterminate` source publication, release all handles on that
+owner, reopen the same pair and reconcile before retrying. An uncertain
+backup installation concerns the destination. Follow the
+[reconciliation procedure](#restore-drill-and-reconciliation) for the
+affected pair. See [the complete error codes](../../include/glifistore/error.hpp).
 
 Allocation exhaustion during open, transaction creation, statement evaluation or
 the private merge of disjoint writes returns `limit`. Statement rejection keeps
-earlier private writes. A rejected merge keeps the transaction active for retry
-or rollback. The diagnostic may be empty when memory for it is unavailable.
+earlier private writes. A merge rejected for resource exhaustion keeps the
+transaction active for retry or rollback. The diagnostic may be empty when
+memory for it is unavailable.
 Once the authority observes an indeterminate commit, its reopen requirement
 keeps the `indeterminate` code even when memory is exhausted.
 
@@ -108,7 +121,7 @@ authority: the versioned file magic and checksums determine whether a file is va
 ## Operational verification, backup and restore
 
 Use a healthy, uniquely locked file database for the following operations.
-Each takes the writer and exclusive file gate. Keep other work short and
+Each takes the writer and exclusive file gate for the audit. Keep other work short and
 reserve an explicit maintenance window. Both commands inspect the current
 committed generation. A private transaction's edits belong to that transaction
 until acknowledged. An earlier reader retains its own view. In-memory owners
@@ -130,7 +143,9 @@ return `unsupported`.
   water. Protect it as sensitive data. It has its own empty WAL. The copy
   includes every acknowledged group before the protected snapshot. Verification
   rereads both files before [exclusive installation](models/v3-verified-backup.md).
-  Writes arriving while the owner is copying wait for the maintenance gate.
+  After the source checkpoint and pair checks, snapshot readers may run
+  during copying, comparison and installation under ordinary admission limits.
+  Writers wait until the entire backup finishes.
 
 ### First operations on a reopened owner
 
@@ -166,15 +181,17 @@ and tighter logical budgets retain the original checked paths.
    through the normal owner so recovery can settle the log. On failure
    preserve the evidence and stop. Never discard the WAL to resolve a
    mismatch. Verify integrity and look up the operation and its expected
-   payload before retrying. An acknowledged matching record settles the
+   payload before retrying. A matching committed record settles the
    database change. On verified absence retry the complete transaction with
    the same identifier. A different payload requires explicit reconciliation.
    This boundary does not include unrelated external side effects.
 3. For an interrupted backup, quarantine the target pair, any private stage
-   and any isolated empty WAL. If the source became indeterminate, follow
-   the source procedure first. A failed destination directory sync may leave
-   a complete target while the source remains healthy. Reopen that copy in
-   isolation, audit it and reconcile application markers before accepting it.
+   and any isolated empty WAL. The error code alone does not identify which
+   pair is uncertain. If a new source health check such as `begin_transaction()`
+   returns `indeterminate`, follow the source procedure first. Release any
+   transaction retained by the check. A failed destination directory sync may leave
+   a complete target while the source remains healthy. Preserve the target
+   and validate a separate working copy of the complete pair as in step 4.
    Use another fresh path for a new attempt.
 4. To restore, keep the backup pair immutable. With that pair closed, copy
    both names to a fresh, private working directory, preserving adjacency
@@ -236,6 +253,28 @@ their storage.
 
 ### Preparation and reuse
 
+`Database::prepare(sql)` parses one bounded statement and returns an owned
+`PreparedStatement`. The handle retains no database lock or catalog snapshot.
+C++ callers can share const copies across threads and pass the program to
+`execute`, `query`, `execute_pages` or `query_pages` on any live database or
+transaction. The same positional span and typed `execute` overloads apply.
+
+```cpp
+auto point = db.prepare("SELECT amount FROM ledger WHERE id = ?");
+if (!point) {
+    return std::unexpected(std::move(point.error()));
+}
+return db.execute(*point, 42);
+```
+
+`parameter_count()` and `read_only()` inspect syntax. Table and column resolution,
+key admission, type checks, parameter errors and physical choices belong to
+each execution. The same program can be used after reopen. A private edit
+is visible to the transaction that invokes it. A moved program is empty
+and returns `closed` on use. Preparation has no SQL effects. This C++ API
+is independent of SQL-language PREPARE and EXECUTE. See the
+[operation model](models/explicit-sql-preparation.md).
+
 Positional `?` markers bind one supplied value each in SQL encounter order,
 including markers in nested SELECTs. Each call checks its own parameter
 values and resolves its sources and expressions against its own snapshot.
@@ -253,6 +292,31 @@ stores SQL text and its parsed syntax tree. The engine binds names and typed
 values on each invocation. Changing threads can require
 fresh parsing.
 [Exact syntax reuse model](models/parser-token-text.md#repeated-sql-syntax-at-the-execution-boundary-i) · [LATERAL model](models/sql-lateral.md)
+
+### SELECT binding and strategy inspection
+
+`Database::explain(input, parameters)` takes SELECT text or a `PreparedStatement`.
+It pins an ordinary committed generation, admits the given cells, opens
+the reached metadata and binds the root. The result uses one owned row
+per stage with `step`, `parent`, `operator`, `keys` and `detail`.
+Preorder starts at step zero. A NULL parent identifies the root. Derived
+sources include their bound blocks. Expression subqueries keep their
+ordinary binding diagnostics and their internal plans stay private.
+
+On the scalar paged path, a TABLE can report `guarded primary probe` or
+`guarded pair probe`. These labels use the execution binder with the
+current schema, arguments and work allowance. A NULL argument or nonzero
+offset can leave `access guarded`. The description checks eligibility
+without testing key presence. The `keys` field counts join equalities.
+
+For an admitted equality and range conjunction look for
+`guarded equality plus range, fallback pairs`. The `keys` count excludes
+the residual comparison. The executable branch can depend on actual data
+and workspace availability. A missing table can fail admission. A division
+by zero reached only while visiting rows belongs to the actual query.
+This native call does not execute the query, report runtime counters or
+accept a mutation. See [the bound plan](models/native-select-explanation.md)
+for the row contract and its limits.
 
 ## Snapshots and commits
 
@@ -318,8 +382,8 @@ can also rebind across checked pure placement after comparing stable row
 identity and values under both retained roots. General stale writes still
 validate physical table revisions. See [logical and physical table revisions](models/v3-logical-table-revisions.md).
 
-Durable owners can select the retained-small-redo profile at open. Each successful
-commit fully synchronizes its WAL record and home successor before acknowledging.
+Durable owners can select the retained-small-redo profile at open. Each admitted
+mode-1 publication synchronizes its WAL record and home successor before acknowledgement.
 The installed prefix may remain in the sidecar until `Database::checkpoint()`,
 capacity pressure or reopen. Checkpoint has no logical write generation, works
 with earlier snapshots retained, and reports a retryable retirement error for a
@@ -334,9 +398,30 @@ An admitted strictly fresh small commit synchronizes its complete redo and trans
 home pages before acknowledging. The main anchors may lag the published SQL
 epoch until explicit checkpoint or the bounded prefix is drained. Checkpoint
 settles the latest home boundary and then retires the WAL; reopen replays the
-entire checked chain. A failed checkpoint is retryable without losing an
-acknowledged epoch. Earlier retained readers continue resolving their qualified
-main pages. [Deferred home checkpoint](models/v3-deferred-home-checkpoint.md).
+entire checked chain. A failed retirement leaves the checkpoint debt pending
+on a healthy owner. Retry settlement before arming another record. Earlier
+retained readers continue resolving their qualified main pages.
+[Deferred home checkpoint](models/v3-deferred-home-checkpoint.md).
+
+For maintenance between bursts, `checkpoint_if_needed(minimum_records)`
+checks the number of pending physical records under writer ownership.
+A positive threshold returns false below it, including on memory owners.
+A hit excludes readers through mandatory settlement and returns true.
+An installed standalone obligation counts as one. A failed settlement
+preserves the retry count, even after truncation. Zero raises an argument
+error. The [conditional checkpoint](models/v3-conditional-checkpoint.md)
+skips scheduled sparse release. Use `checkpoint()` for an unconditional
+barrier including any empty sidecar obligation and scheduled maintenance.
+A call can wait for a writer even below threshold. Schedule it away from
+request handling when that wait matters.
+
+For best-effort maintenance call `try_checkpoint_if_needed(minimum_records)`.
+Both lock acquisitions use one immediate attempt. `busy` permits a later
+attempt and gives no information about the record count. A successful
+decline below threshold returns `false`. A successful settlement returns
+`true`. Storage work after admission is synchronous and can block. Handle
+a reached I/O or indeterminate outcome exactly as for ordinary checkpoint.
+
 When a different transport completes its required main synchronization, the
 explicit broader profile may acknowledge before retiring the already installed WAL record.
 Compatible installed mode-1 records may share a bounded prefix. A single
@@ -346,7 +431,8 @@ Explicit checkpoint settles that record without another main barrier.
 
 The optional large fresh-tail intent profile permits only a complete,
 disjoint fresh physical extension. It synchronizes the prepared intent,
-data, separate commit seal, target anchor and retirement in that order.
+data, separate commit seal and target anchor in that order. Immediate
+retirement also synchronizes the cleared WAL before acknowledgement.
 Acknowledgement is still after the complete durable home boundary.
 Unsealed interrupted tails can roll back under the checked original
 base; the complete seal binds the checked roll-forward target.
@@ -357,8 +443,10 @@ frames through the automatic large COW profile, controlled by
 `enable_large_cow_commit`. The `enable_cow_commit` option admits the broader
 eligible COW domain; an explicitly selected sealed mode excludes the automatic
 choice. The full logical frame quota and the same independent placement and
-credit guards apply. Metadata COW uses a provisional intent. It synchronizes WAL, the complete
-fresh pages and target anchor together, and WAL retirement. A complete
+credit guards apply. Metadata COW synchronizes the provisional WAL marker
+first. The fresh pages and target anchor share the next main synchronization.
+Both intent profiles can defer installed-record retirement under the explicit
+broader checkpoint policy. A complete COW
 prepared marker identifies the sole provisional transition during recovery.
 See [COW intent](models/v3-cow-intent.md) and
 [consuming staged publication](models/v3-consuming-staged-publication.md).
@@ -405,11 +493,12 @@ and shared file access. It can therefore see a publication that completed
 while it waited. An explicit transaction keeps its original snapshot across
 admission. It can pin a root independently of this limit.
 
-An admitted file-backed scalar SELECT can let a writer publish between blocks
-of ordinary row processing. It retains its lane and exact SQL generation.
+An admitted file-backed SELECT can let a writer publish between blocks of
+ordinary scalar input or while staging complete relational source rows
+without a transaction overlay. It retains its lane and exact SQL generation.
 When it resumes, it checks owner health before further cursor access. A
 commit with an unknown outcome during this interval can therefore return
-`indeterminate` to the SELECT. After [terminal detachment](../adr/0111-v3-terminal-scalar-read.md),
+`indeterminate` to the SELECT. After [scalar detachment](../adr/0111-v3-terminal-scalar-read.md),
 ordering and result preparation can complete on already acquired data even
 if the owner later becomes unhealthy. The queue limit bounds callers, with
 no guarantee about wall-clock delay or writer priority.
@@ -419,6 +508,29 @@ checks that state before and after pinning, and an operation observing poison fa
 with the indeterminate outcome contract. Already running operations are not forcibly
 cancelled. Open rejects targets without lock-free native publication/health metadata;
 shared ownership, allocation and complete query operations have no lock-free promise.
+
+### Withdrawal during SELECT admission
+
+`Database::query_with_admission(sql, admission, values)` accepts text or
+a prepared SELECT. Use `ReadAdmission{.deadline = cutoff, .stop = token}`
+with a monotonic `std::chrono::steady_clock` cutoff and a `std::stop_token`.
+Each guard can be omitted. An inactive token and the maximum time point
+allow ordinary waiting.
+
+A stop request yields `cancelled` and expiry yields `timed_out`.
+Stop wins a simultaneous observation. Withdrawing returns any assigned lane.
+Other waiting callers keep FIFO order. Full capacity still returns `busy`.
+An already observed poisoned owner follows normal reconciliation rules.
+
+By default the last check precedes evaluation. To withdraw a running
+autocommit SELECT use `ReadAdmission{.stop = token, .check_execution = true}`.
+Both guards then apply before successful delivery and every 8,192 completed
+cooperation steps on file-backed scans. A cancellation discards the entire
+answer. A statement error reached first retains its original diagnostic.
+A short lookup, in-memory query, private sort or I/O can finish all its work
+before the next check. Lock reacquisition can extend beyond the deadline.
+Writes and transaction completion keep their usual rules. See the
+[withdrawal model](models/bounded-read-withdrawal.md).
 
 ### Explicit V3 physical release [I]
 
@@ -469,11 +581,41 @@ a measured file mutation return an empty optional, even after earlier writes.
 Failures return the ordinary commit error. The receipt is transient and
 cannot resolve an indeterminate outcome after reopening.
 
-`publication_ns` spans predecessor settlement through adoption, including gate
-reacquisition. Planning, writer queueing and later checkpoint are separate.
+The [`CommitSchedule`](models/v3-bounded-group-commit.md) in `receipt.schedule`
+describes the writer that published this generation. `participants` counts
+SQL requests in that publication. Storage-only generations have zeroes in
+every schedule field.
+`captured` counts requests collected together, including those later
+handled individually. It is zero for a bypass and one for a captured
+singleton. `queue_ns` runs from the first enqueue to capture, including
+collection and any wait behind a previous batch. It excludes entry into
+the queue mutex and delivery to callers. When the group plan declines,
+`declined_group_ns` includes its speculative waits. Each successful
+individual publication repeats these shared intervals and reports one
+participant. Count these intervals once per nonzero `capture_id` within
+that open owner. The identifier increases at capture and survives individual
+fallback across generations. Zero signals bypass or counter exhaustion.
+For zero, omit cross-generation capture totals and still count physical
+transfers once per owner and generation. Keep application request IDs to
+identify rejected peers. Equal durations cannot establish shared ownership.
+
+`writer_wait_ns` measures acquisition of the writer mutex on the successful
+path. `preparation_ns` runs from that acquisition to catalog publication
+entry and includes `initial_gate_wait_ns` for pre-transfer exclusive access.
+It can include private append evaluation under writer ownership. Earlier
+speculative routes and preceding individual fallback commits have their
+own costs. Measure request latency separately through acknowledgement.
+
+`publication_ns` starts after physical preflight and spans predecessor
+settlement through adoption. It includes `retirement_ns` for mandatory
+retirement of earlier acknowledged work, synchronization waits and
+`read_gate_wait_ns` for exclusive reacquisition after transport. Avoid
+adding these nested intervals to their enclosing totals. `read_overlap`
+records a gate opening, which can occur even when no reader enters.
 Main and WAL counters include successful native writes and synchronization,
-including any initial empty WAL binding barrier. Deferred single-record
-retirement and retained prefix counts are separate. See the
+including any initial empty WAL binding barrier. A deferred obligation
+for this generation and retained prefix counts describe different state.
+Measure explicit checkpoints independently. See the
 [measurement model](models/v3-automatic-small-deferred-commit.md).
 
 ## Parallel engine options
@@ -512,9 +654,14 @@ explicit flag.
   One commit publishes the finished candidate catalog.
 
 `enable_paged_consolidation` separately opts into bounded private staging for
-eligible durable BIGINT consolidation. It applies to explicit consolidation
-and uses the same transaction authority. See the
-[paged consolidation contract](models/v3-paged-consolidation.md).
+eligible durable fixed-coordinate columns, including nullable BIGINT and
+admitted mixed schemas. Explicit consolidation with this option also considers
+live row-record replacements within a complete logical column prefix. A
+compound key elsewhere in the catalog can require ordinary transaction
+staging for that request. A volatile witness on the current publication
+can avoid rediscovering already placed tables. Reopen requires fresh
+discovery. See the [paged consolidation contract](models/v3-paged-consolidation.md)
+and [physical placement rules](models/v3-incremental-column-groups.md).
 
 `parallel_thresholds` accepts positive minimum workload sizes at open. Zero
 returns `invalid_argument`.
@@ -547,10 +694,74 @@ auto database = glifistore::Database::open("example.gsdb", options);
 
 ## SQL subset
 
-The frontend accepts one CREATE TABLE, INSERT VALUES, SELECT, UPDATE or DELETE
+The frontend accepts one CREATE TABLE, INSERT VALUES, INSERT SELECT, SELECT, UPDATE or DELETE
 statement per parse. Positional `?` parameters carry typed values. Binding checks
 parameter count and type. Unquoted identifiers are case-folded and string
 literals preserve their contents.
+
+### Naming a source and combining two answers
+
+```sql
+WITH active(id, label) AS (SELECT id, label FROM events WHERE id >= ?)
+SELECT id, label FROM active WHERE id < ?
+```
+
+A SELECT root or an INSERT query source may define multiple nonrecursive
+common table expressions. Each definition binds exactly once as a named
+operand in the FROM tree of a later definition or the outer query, including
+either operand of UNION ALL. An alias at the use site hides the definition
+name. Supply a column list either in the declaration or after an explicit
+correlation name at the use site, as in `FROM active AS a(id, label)`. Physical source
+names are tracked through the resulting ordinary derived operands. Markers
+retain SQL text order even when the query visits definitions in reverse.
+The existing 16 nested-block and four-level depth checks cover the expanded
+tree. Recursive, unused, nested and repeated references are unsupported.
+
+```sql
+SELECT id AS item, label FROM events WHERE id < ?
+UNION ALL
+SELECT id, description FROM archive WHERE id >= ?
+```
+
+Two ordinary SELECT blocks can feed one root `UNION ALL`. Both bind on the
+same snapshot before row evaluation. Match projection width and inferred
+types by position. Untyped NULL is compatible with either side. The first
+block provides output labels. The engine appends the first answer followed
+by the second and retains duplicates, with no global sort. The statement
+shares one work budget and one result allowance across both inputs.
+A failure in the second block discards the entire answer. EXPLAIN shows
+a `UNION ALL` parent and both SELECT children in encounter order.
+
+This subset admits exactly two root blocks. Each can use DISTINCT inside
+its own SELECT. Set-level DISTINCT, ORDER BY, OFFSET, FETCH, chained or
+nested set operations remain open. See
+[common table scope](models/single-use-common-table.md) and
+[shared output accounting](models/union-all-evaluation.md).
+
+### Appending a query result
+
+```sql
+INSERT INTO archive (id, description)
+SELECT id, label FROM events WHERE id < ? ORDER BY id
+```
+
+The source can use the supported SELECT forms, including joins, aggregates
+and derived tables. It runs once against the transaction view before any
+target row is staged. This includes earlier private changes. A self-copy
+reads its original input exactly once. Placeholders belong to the SELECT.
+A source error is reached before target checks. Each projected position
+maps to the corresponding target position. VALUES coercion, omitted-column
+and key checks apply to reached rows. An empty answer still checks table,
+column names and degree and stages no edit. An error discards the whole
+append. Successful execution returns the count in `affected_rows`.
+The paged API returns the same count and no data pages.
+
+The engine retains the bounded ordinary SELECT result while staging the
+append. The source and destination have separate statement work limits.
+A writing transaction validates all observed source and target tables at
+commit, including skipped subqueries. See the [transaction model](models/insert-select-snapshot.md).
+
+### Query expressions
 
 SELECT supports WHERE, GROUP BY and HAVING with COUNT, SUM, MIN
 and MAX. HAVING evaluates a nullable Boolean over each group and emits only
@@ -721,6 +932,25 @@ Zoned calendar arithmetic applies to the normalized UTC coordinate.
 | `IS [NOT] JSON` and `JSON_EXISTS(document, path)` | Validate a TEXT document, optionally testing VALUE, OBJECT, ARRAY or SCALAR. Follow a literal strict path through named members and zero-based subscripts. SQL NULL produces UNKNOWN. A path reaching JSON null exists. [Structured predicates](models/structured-predicates.md) |
 | `FULLTEXT_MATCH(document, query)` | Test whether every distinct search term occurs as a whole term in the document. Terms may appear in any order. For non-NULL inputs the scan validates UTF-8, folds ASCII case and preserves accents. An empty set of search terms yields FALSE. [Text search model](models/sql-fulltext-match.md) |
 
+For an independent `INNER JOIN` such as `ON a.id=b.id AND a.x<b.x`, the
+engine can use equality keys to skip impossible comparisons. The bounded
+preview requires nonnullable BIGINT inputs, one to seven direct equality
+comparisons and one direct range comparison between the operands. It
+reserves the ordinary SQL work for every candidate, including unequal
+keys, and checks intermediate limits against all equality hits before
+filtering. Many duplicate keys can therefore force the ordinary nested
+loop even when few rows survive. An arithmetic expression can still fail
+on the first unequal pair because `AND` evaluates both sides.
+To try a proof for heavily repeated keys, set
+`DatabaseOptions::enable_join_window_pruning` to true when opening the owner.
+If an equality preview exceeds its pair budget, the optional check can
+eliminate entire equality runs that cannot pass the signed range condition.
+It requires resident operands. A run with even one possible survivor retains
+its full charge against the estimate. Ordinary SQL work, intermediate
+limits and first errors still apply. The default remains off pending
+comparative native qualification.
+[Admission and work accounting](models/execution-algebra.md)
+
 ```sql
 SELECT c.id, o.order_id,
        ROW_NUMBER() OVER (PARTITION BY c.id ORDER BY o.order_id) AS position
@@ -753,8 +983,8 @@ Every syntactically referenced source table counts toward a writing
 transaction's existing read dependencies, including a table inside a skipped
 branch. See [ADR 0041](../adr/0041-relational-read-dependencies.md).
 The executable subset leaves partitioned joins, correlated expression
-subqueries, named windows, explicit window frames, set operations, common
-table expressions, INSERT SELECT, foreign keys, stored ARRAY/JSON/ROW columns
+subqueries, named windows, explicit window frames, broader set operations,
+recursive common tables, foreign keys, stored ARRAY/JSON/ROW columns
 and full-text indexes open.
 
 ROW, COLUMN and HYBRID record physical intent. Explicit `consolidate()`

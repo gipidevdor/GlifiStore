@@ -1,7 +1,7 @@
 # V3 incremental column-group placement
 
 - Status [I], locally verified in the explicitly enabled prepared profile.
-- Requirements `GFS-FINAL-PAGED-HTAP-001`, `GFS-STORAGE-001`, `GFS-TX-001`.
+- Requirements `GFS-FINAL-PAGED-HTAP-001`, `GFS-HTAP-001`, `GFS-STORAGE-001`, `GFS-TX-001`.
 - Decisions [ADR 0088](../../adr/0088-v3-incremental-column-groups.md)
   and [ADR 0096](../../adr/0096-v3-mixed-coordinate-consolidation.md).
 - Composition [paged consolidation](v3-paged-consolidation.md), [durable segments](v3-durable-column-segments.md), [logical revisions](v3-logical-table-revisions.md), [root epochs](v3-root-epochs.md) and [sparse path copy](v3-sparse-transaction-write-set.md).
@@ -40,6 +40,40 @@ prefix for segment-backed rows. A subsequent bounded structural append can
 retain the earlier overlay and the old manifest. Mixed-prefix UPDATEs
 without that proof may demote the segment through ordinary mutation. This
 separate mutation-admission limit is unchanged by the placement refinement.
+
+## Completed logical prefix on the ordinary route
+
+The prepared option can encounter a key shape requiring ordinary validation
+elsewhere in the catalog or lack a reusable extent. A manifest and a
+logical prefix equal to the live count do not establish physical completion.
+If the checked route cannot inspect such an existing segment, delegate the
+entire request when reaching that descriptor. Earlier tables can already
+have paid their normal discovery costs.
+The ordinary private transaction uses its own exact epoch and checked live
+count. It independently checks directory locators, stopping at the first
+live record. At end with the admitted number of segment locators, leave the
+table untouched. Empty tables and requested ROW storage retain their earlier
+guards. The default profile retains its original admission policy.
+
+One record requires ordinary full private staging for an eligible table.
+Read every source row through the established cursor, validate keys including
+compound keys, keep encounter order and use the ordinary physical-revision
+witness. Pending changes stay private until ordinary conflict checks and
+acknowledgement. A directory failure or count disagreement rejects before
+publication. A failure during copying or key validation exposes no partial
+successor. Both routes preserve logical table revision, checked RowIds,
+values, key bindings and the first reached diagnostic. Ordinary replacement
+uses its existing destination versions. No clean full table receives a new descriptor.
+
+For H directory height, R directory slots and P directory pages, a clean
+proof visits O(R) entries and O(P) page reads, with O(H) cursor state and
+no per-row value copies. A first record can end discovery immediately.
+Late discovery can pay the whole walk followed by ordinary private staging
+and complete replacement, including ordinary column and index checks and
+retained candidate bytes. A prepared decline retains the cost of any
+earlier catalog inspections. Check an existing full COLUMN table with a
+point overlay beside a compound ROW primary key, all live coordinates after
+placement, clean repetition, pinned reads and independent reopen.
 
 ## Fixed-coordinate and nullable extension
 
@@ -101,6 +135,149 @@ stage. Other shapes retain their existing traversal and overlay bounds.
 Verify exact and partial group boundaries, exhausted shared credit,
 incompatible geometry, a dirty overlay inside a fully placed prefix and
 ordinary staging of every declined suffix.
+
+## Exact complete successor [I]
+
+One volatile placement witness belongs to the immutable SQL publication
+holding the registered root. It starts absent, including on reopen and
+physical reclamation. A private prepared writer may issue it only after matching
+the exact inspected owner and anchor to the current commit predecessor.
+For each table either rewrite every live placement, retain an independently
+certified clean column identity from this predecessor, or admit a ROW
+exemption. Only a descriptor explicitly requesting ROW storage with neither
+a segment manifest nor a logically consolidated prefix qualifies for an
+exemption. Record bit TableId − 1 only for an identity in [1, max tables].
+Require the sum of the retained and ROW populations to equal the number
+of omissions. The checked catalog admits distinct identities. Any omitted
+table with an out-of-window identity or unresolved coverage declines the
+entire witness. An engaged empty exemption set proves complete coverage
+and authorizes no direct transfer.
+
+Seed the separate placed column set with the retained identities and add
+each rewritten in-window column identity. An out-of-window rewritten table
+can contribute to immediate completion but cannot supply an exemption
+or a future individually reusable bit. Each selected full stage writes a
+physical manifest covering every live ordinal and an entirely segment-backed
+directory. A selected incremental stage checks the complete live directory,
+replaces every overlay and extends the manifest to the final ordinal.
+The eight-group limit delegates excess work to full staging. A skipped
+eligible table without a retained placement, unplaced suffix, ordinary fallback, partial request, intervening
+publication or unresolved geometry cannot issue this fact. A count of
+logically consolidated rows alone cannot exclude a later overlay.
+
+Only acknowledged SQL publication exposes the witness. A repeated explicit
+request under writer ownership checks health, the registered current file
+owner and exact anchor. A matching completed generation has no outstanding
+placement work. Return success without opening a cursor, touching any
+pages, creating scratch, entering the read gate or advancing the generation.
+This optional no-op is independent of integrity verification. A fresh request
+on any other owner follows ordinary validation and its reached errors.
+No anchor field, additional epoch reference, registry entry, persistent
+format or recovery rule changes. A rejected or indeterminate commit cannot
+install evidence.
+
+An acknowledged direct append, UPDATE or DELETE on any one recorded
+ROW table can copy the entire witness to its own successor. Require the
+same native owner, exact SQL predecessor and qualified base, and the
+immediate next generation. This writer preserves the existing TableId,
+schema and requested layout and copies every other descriptor reference.
+It cannot add or dirty a column group in any table. A direct writer changing
+a column table drops the complete fact and removes that identity from the
+placed column set. Repeated direct changes can only subtract bits. A ROW
+mutation between two removals keeps the remaining column bits.
+
+For private replacement, derive a bounded mutation set M from the actual
+sorted writes admitted against the current registered catalog. Require a
+nonempty set, every predecessor present, unique in-window identities, exact
+table name, schema, primary-key shape and requested layout. Every unlisted
+descriptor is retained. Include no-op writes, layout-only revisions and
+all fallback candidates by TableId. A missing predecessor, new table or
+out-of-window identity prevents the entire transfer. The ordinary image
+writer, point, sparse replacement union and net-edit writer all receive
+the same conservative M. An admitted group uses the checked union of its
+final private tables. On rebase, transfer only from the actual latest SQL
+publication qualifying the physical plan base, never a transaction's
+earlier snapshot.
+
+On the immediate qualified successor, subtract M from the placed column
+set. Transfer the complete witness only if it existed and M is a subset
+of its explicit ROW exemptions. Subtraction is idempotent and commutes
+for equal predecessors, without admitting any new write schedule. An
+empty set signals no authority to transfer, including for a declined plan.
+The decision is private until acknowledged SQL publication. Other writes,
+DDL, partial physical coverage or a changed selected descriptor start
+without evidence. A disjoint publication during consolidation staging remains an
+ordinary revalidation case and cannot certify the rebased plan.
+
+For partial evidence, require the same registered SQL epoch and current
+anchor, the ordinary exact extent and checked single-key catalog route.
+Retain the metadata walk. Only an otherwise inspectable, completely
+segment-backed table with a recorded clean TableId, matching high water
+and complete logical prefix can skip the cursor and locator walk. A
+changed table follows ordinary checked discovery and staging, even if its
+logical prefix looks complete. Copy only the skipped clean identities into
+the private plan. Reissue coverage only if the epoch still matches at
+publication and every omission is either independently ROW-only or a
+retained clean identity. Independent integrity checking still reads the
+underlying pages. A skipped table causes no page error for reads avoided.
+
+Checking the completed publication takes constant time, zero additional
+file transfers and two 128-bit sets per published SQL generation, one optional.
+Inspect the existing skip branch once per unselected descriptor. Initial
+count and successor copy cost O(ceil(max tables / machine word bits)) with
+the fixed 128-table cap, zero reads and zero allocations. A decline adds
+no work to file publication beyond this fixed guard. With W checked
+replacements, mark each bit during the existing predecessor pass in O(W)
+time. Keep one additional 128-bit set in the private commit plan. A
+declined sparse proposal plus full staging uses the same collected
+identities and still pays both ordinary preparation costs. A declined
+transfer adds the bounded count to ordinary discovery and staging. With T descriptors
+and dirty tables containing N live ordinals, retained clean discovery
+costs the catalog walk plus O(T + N) for dense eligible discovery,
+excluding the ordinary checked staging, manifest reads, encoding and
+publication. A fallback can still visit the entire catalog and all
+locator trees.
+
+### Cost of a private retry after empty or declined preparation
+
+A prepared request returning no plan can mean either a decline or that
+discovery selected no work. Both release writer ownership and start the
+ordinary private transaction under shared file access. Its generation can
+differ. No negative discovery result or partial skip set crosses that gap.
+For instance a cold request after reopen with a reusable extent and a
+clean dense table can finish its speculative locator walk, return no plan
+and then check the full directory again in the private transaction.
+In contrast a compound-key catalog can decline on metadata alone and pay
+only the private coverage walk on that table. The default profile and the
+acknowledged complete-owner no-op do not enter this two-step sequence.
+
+Let U and V count the slots reached by prepared discovery and ordinary
+coverage checking, respectively, and P and Q their directory page visits.
+The two walks together cost O(U + V) locator visits and O(P + Q) directory
+page reads. For an unchanged clean dense table of R live ordinals this
+can be two R-entry walks even when no generation is published. Cursors
+do not overlap. For directory heights H and J they retain O(max(H, J))
+active traversal frames.
+Charge both catalog admissions separately, including the cold inventory
+and any required compound-key verification. An overlay reached at the last
+slot can still require the entire private row staging, key checks and
+replacement after discovery. A decline after any earlier checked table
+retains all preparation costs reached there. The ordinary route rebuilds
+whole dirty tables and can hold their private row bytes until publication.
+
+### Verification obligations
+
+Check the absence of row-directory reads after full and incremental placement, an
+overlay in a completed prefix, reopen, unrelated publication during staging,
+direct and private writes to distinct explicit ROW tables, no-op UPDATE,
+concurrent rebase across another changed column table, mixed DDL and
+multi-table append or replacement alongside a
+certified clean column table with its directory read blocked, partial coverage and failed
+publication. The native fixtures include
+`completed_placement_reads` in `tests/concurrent_writer_fault_tests.cpp` under
+`--consolidation-interleaving` and
+`compound_peer_overlay` in `tests/paged_catalog_writer_tests.cpp` under
+`--incremental-column-groups`. Native qualification is pending.
 
 ## Guarded transitions
 

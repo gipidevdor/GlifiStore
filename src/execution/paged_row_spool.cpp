@@ -401,11 +401,16 @@ Result<std::uint64_t> PagedRowSpool::append_bigint_cells(Cells values, std::uint
         return row_limit();
     }
     if constexpr (std::same_as<Cells, storage::paged::CheckedInlineBigintStream>) {
-        // A borrow from this spool's own read buffer would expire on resize.
+        // A checked stream may borrow any of the three buffers invalidated by spool operations.
         const auto source = values.cells();
-        const std::less<const std::byte*> before;
-        if (!bytes_.empty() && before(source.data(), bytes_.data() + bytes_.size()) &&
-            before(bytes_.data(), source.data() + source.size())) {
+        const auto aliases = [source](std::span<const std::byte> live) {
+            const std::less<const std::byte*> before;
+            return !live.empty() && before(source.data(), live.data() + live.size()) &&
+                   before(live.data(), source.data() + source.size());
+        };
+        if (aliases(bytes_) ||
+            (windows_ && (aliases(std::span{windows_->cache}.first(windows_->cached_bytes)) ||
+                          aliases(std::span{windows_->tail}.first(windows_->pending))))) {
             return failure_with_optional_text(ErrorCode::invalid_argument,
                                               "private BIGINT stream aliases its append buffer");
         }
@@ -452,16 +457,33 @@ Result<PagedRowSpool::CheckedFrame> PagedRowSpool::read_frame(std::uint64_t offs
         body_size > extent_ - offset - kRecordOverhead) {
         return invalid_record();
     }
-    bytes_.resize(body_size);
-    if (body_size != 0) {
-        if (auto loaded = read_bytes(offset + kRecordOverhead, bytes_); !loaded) {
-            return std::unexpected(std::move(loaded.error()));
+    // The caller consumes this view synchronously before any further spool operation.
+    const auto body_offset = offset + kRecordOverhead;
+    std::span<const std::byte> body;
+    if (windows_ && body_size != 0) {
+        const auto& windows = *windows_;
+        const bool pending = body_offset >= windows.transferred;
+        const auto base = pending ? windows.transferred : windows.cached_at;
+        const auto live = pending ? std::span{windows.tail}.first(windows.pending)
+                                  : std::span{windows.cache}.first(windows.cached_bytes);
+        if (body_offset >= base && body_offset - base <= live.size()) {
+            const auto suffix = live.subspan(static_cast<std::size_t>(body_offset - base));
+            if (body_size <= suffix.size()) {
+                body = suffix.first(body_size);
+            }
         }
     }
-    if (record_checksum(metadata, bytes_) != checksum) {
+    if (body.size() != body_size) {
+        bytes_.resize(body_size);
+        if (auto loaded = read_bytes(body_offset, bytes_); !loaded) {
+            return std::unexpected(std::move(loaded.error()));
+        }
+        body = bytes_;
+    }
+    if (record_checksum(metadata, body) != checksum) {
         return invalid_record();
     }
-    return CheckedFrame{degree, body_size, bytes_};
+    return CheckedFrame{degree, body_size, body};
 }
 
 std::optional<std::uint64_t>

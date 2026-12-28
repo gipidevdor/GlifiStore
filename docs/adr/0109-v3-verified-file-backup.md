@@ -21,6 +21,16 @@ admission. The [backup transitions](../spec/models/v3-verified-backup.md),
 [current content audit](../spec/models/v3-current-content-verification.md)
 and [client contract](../spec/client-semantics-v1.md) define the scope.
 
+## Reader admission refinement
+
+Retain the writer mutex across the entire operation. Release the exclusive
+reader gate once the source pair is settled and checked. Independent
+positional reads are compatible with copying and comparing a stable extent.
+Retaining only the SQL generation would permit changes to historical bytes
+and anchor slots. Keep every source mutation and health decision inside the
+exclusive phase. This changes reader scheduling without changing any barrier,
+destination authority, recovery choice or persistent byte.
+
 Exercise normal and damaged sources, replacement guards, checked target
 transfers, failure under VFS injection and reopen with the public owner.
 The protocol keeps format and commit barriers under the existing V3

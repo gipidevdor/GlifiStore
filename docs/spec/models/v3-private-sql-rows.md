@@ -169,3 +169,24 @@ payload remains under its existing owner. SQL work, accepted row order
 and expression evaluation keep their original responsibilities. A failed
 private directory write abandons the statement and releases both scratch
 owners without publishing a result.
+
+### Window-backed frame bodies [I]
+
+After checking owner, header and body bounds, use the exact body slice if
+it fits completely inside the valid read cache or pending tail. Subtract
+the base only after checking position and bound the relative position
+before subtracting from the live length. A rejected slice falls through
+to ordinary scratch assembly, including split records and direct owners.
+Both paths check the same metadata and payload checksum before decoding.
+No refill, append, rewind, move or destruction may occur until the synchronous
+consumer releases its view. Rewind invalidates the cache and clips the tail.
+No parallel borrower is admitted. This removes one copy on a hit with O(1)
+admission, O(B) validation for B body bytes, unchanged worst-case scratch
+and transfers, and identical first errors. Exercise tail, transferred,
+split and oversized frames, reverse reads and interrupted transfer.
+
+For checked stream appends, reject a source intersecting the same owner's
+body buffer, live cache or pending tail before frame preparation. The
+existing quota and degree checks precede this rejection. An independent
+owner can still consume the borrow. Check both transferred and pending
+self-appends with unchanged extent and separately owned successful copies.

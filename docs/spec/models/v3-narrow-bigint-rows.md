@@ -45,6 +45,19 @@ previous nine-byte canonical stream is unchanged. Record page and WAL
 frame admission still use the actual prepared extent and existing limits.
 Preflight may use the checked lower bound of the all-narrow extent.
 
+For a checked tagged source on little-endian Darwin ARM64, four complete
+cells admit the same narrowing test as four native words. In a group of
+36 bytes the four unaligned, eight-byte reads start at 1, 10, 19 and 28.
+Each ends before the next tag or exactly at the group end. Tags were
+validated by the source binding. Compare all four signed words with their
+sign-extended low 16 bits. Only exact agreement permits the collective
+store and advancement by four ordinals. On disagreement replay that
+group from its original ordinal with the unchanged exceptional state,
+stopping at the second exception. Fewer than four remaining cells use
+the same ordinary lane writer. Test within-group and cross-group pairs
+of exceptions and tails of zero through three cells. This refinement
+keeps the preceding bounds, failure order and detached output contract.
+
 Verify exact signed endpoints, every exceptional position, all-narrow
 rows, second-exception and width fallback, unaligned wire spans and scalar
 tails, old modes, malformed ordinal/placeholder/exception/trailing bytes,
@@ -54,3 +67,9 @@ mutation, consolidation, reopen and pinned snapshots. Compare physical
 file length, I/O, native latency and residency with the immediate prior
 source on small, mixed-width and wide durable workloads before accepting
 the default.
+
+Admit the tagged vector loop from eight cells, enough for two full groups.
+The native width-four and width-five controls exposed an exceptional-lane
+replay penalty when only a single group was available. Short rows take
+the ordinary scalar loop. Once admitted, use every complete quartet and
+finish its zero to three residual cells in ordinal order.

@@ -27,6 +27,9 @@ work required to adopt the paged HTAP design in live SQL.
 - [0039 Primary-key deletion](0039-primary-key-delete.md)
 - [0041 Relational read dependencies](0041-relational-read-dependencies.md)
 - [0047 Composite primary keys](0047-composite-primary-keys.md)
+- [0114 Explicit SQL preparation](0114-explicit-sql-preparation.md)
+- [0115 Reader admission withdrawal](0115-bounded-read-withdrawal.md)
+- [0116 Statement-local INSERT SELECT](0116-insert-select-snapshot.md)
 
 ## Native storage and I/O
 
@@ -104,6 +107,8 @@ work required to adopt the paged HTAP design in live SQL.
 - [0109 Verified V3 file backup](0109-v3-verified-file-backup.md)
 - [0110 Autocommit snapshot after reader admission](0110-v3-admitted-read-snapshot.md)
 - [0111 Scalar scan and result handoff](0111-v3-terminal-scalar-read.md)
+- [0112 Direct SQL successor accounting](0112-v3-direct-accounting.md)
+- [0113 Conditional checkpoint admission](0113-v3-conditional-checkpoint.md)
 
 The [decision archive](https://github.com/gipidevdor/GlifiStore/tree/8a004c20f530151a4fdf59fbe01f997856e1c95d/docs/adr)
 preserves the original records for retired components.

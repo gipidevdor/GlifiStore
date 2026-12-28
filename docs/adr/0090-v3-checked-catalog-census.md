@@ -40,6 +40,18 @@ owner, extent and record checks. The model defines these guards and
 refinement witnesses without changing the persistent or transaction
 contract.
 
+## Independent accounting across physical reclamation
+
+Before reclamation, a writer lacking current owned accounting may copy
+the exact independent checkpoint extent under the same owner, ordered-key
+and page-budget admission as an unrelated append. A nonzero acknowledged
+physical successor preserves the checked catalog reference. Only then may
+the writer install the prepared accounting with the successor anchor.
+Allocation failure skips this optional copy. The SQL checkpoint keeps its
+original owner. This decision adds a bounded table-vector copy to the cold
+maintenance path and avoids repeating the catalog census on the next
+admitted write. Qualification of this case is pending.
+
 ## Consequences
 
 The ordinary scanner stays authoritative for row and index verification,

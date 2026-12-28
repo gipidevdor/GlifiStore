@@ -45,6 +45,11 @@ constexpr auto kLargeTransferPages =
 static_assert(sizeof(PageImage) == kPageBytes && 2 * kLargeStagedCommitFrames <= NativeFile::kMaxWriteSlices);
 static_assert(kLargeTransferPages == 33);
 
+// Fresh-tail intent transfers contiguous image bytes without the redo vector's slice limit.
+constexpr std::size_t kLargeCowTransferPages = 2 * kLargeStagedCommitFrames;
+static_assert(kLargeCowTransferPages * kPageBytes == 1024 * 1024);
+static_assert(kLargeCowTransferPages >= kLargeTransferPages);
+
 template <typename Read>
 concept CommitImageRead =
     requires(const Read& read, std::uint64_t ordinal, std::span<std::byte, kPageBytes> scratch) {
@@ -76,8 +81,10 @@ template <CommitImageWindow Window, typename Visit, typename Recover>
         const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(remaining, frames));
         auto images = window(first, count);
         if (!images) {
+            const auto retry_frames =
+                count > kLargeStagedCommitFrames ? kLargeStagedCommitFrames : kCommitFrames;
             auto resolved = count > kCommitFrames ? visit_commit_image_windows(window, first, count,
-                                                                               kCommitFrames, visit, recover)
+                                                                               retry_frames, visit, recover)
                                                   : recover(first, count);
             if (!resolved) {
                 return resolved;
@@ -982,6 +989,9 @@ template <bool Compact, CommitImageWindow Window>
 [[nodiscard]] Result<std::uint32_t>
 write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLocations& locations,
                     const WalHeaderImage& log_header, const Window& window, std::size_t frames) {
+    // A wide preflight can still decline intent on a page role. Cap redo independently
+    // before borrowing either its prefix array or its two native slices per frame.
+    frames = std::min(frames, kLargeStagedCommitFrames);
     std::array<WalFramePrefix, kLargeStagedCommitFrames> prefixes;
     std::array<std::span<const std::byte>, 2 * kLargeStagedCommitFrames> slices;
     auto ordered_crc = detail::storage_crc32c(log_header);
@@ -2325,6 +2335,16 @@ Result<void> File::checkpoint() {
     return {};
 }
 
+std::size_t File::checkpoint_records_for_writer() const noexcept {
+    const auto& state = *impl_;
+    // A failed prefix settlement also sets retirement_pending, even after truncation.
+    // Only a standalone installed record contributes one when the prefix is empty.
+    if (state.retained_wal_records != 0) {
+        return state.retained_wal_records;
+    }
+    return static_cast<std::size_t>(state.retirement_pending);
+}
+
 /// Perform only the mandatory redo work, independently of physical maintenance.
 Result<void> File::settle_checkpoint() try {
     auto& state = *impl_;
@@ -2372,9 +2392,13 @@ Result<void> File::verify_reachable_content() const try {
     return page_error(ErrorCode::limit, "cannot verify paged content");
 }
 
-Result<void> File::backup_to(const std::filesystem::path& destination) {
+Result<void> File::backup_to(const std::filesystem::path& destination,
+                             std::unique_lock<std::shared_mutex>* read_gate) {
     bool published = false;
     try {
+        if (read_gate && !read_gate->owns_lock()) {
+            return page_error(ErrorCode::invalid_argument, "paged backup read gate is not held");
+        }
         const auto owner = anchor();
         if (!owner) {
             return std::unexpected(owner.error());
@@ -2399,6 +2423,11 @@ Result<void> File::backup_to(const std::filesystem::path& destination) {
         const auto settled = verify_settled_pair(state.main, state.wal, *owner, state.roots);
         if (!settled) {
             return std::unexpected(settled.error());
+        }
+        // The independent writer lock freezes even unreachable bytes and both anchor slots.
+        // From here the source lends only positional reads. Target cleanup needs no file gate.
+        if (read_gate) {
+            read_gate->unlock();
         }
         StagedName cleanup{staged};
         NativeFile image;
@@ -2449,8 +2478,9 @@ Result<void> File::backup_to(const std::filesystem::path& destination) {
         }
         return {};
     } catch (const std::bad_alloc&) {
+        const bool source_uncertain = (!read_gate || read_gate->owns_lock()) && impl_->poisoned;
         return std::unexpected(
-            Error{published || impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
+            Error{published || source_uncertain ? ErrorCode::indeterminate : ErrorCode::limit, {}});
     }
 }
 
@@ -3206,12 +3236,24 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
             }
         }
     }
+    // Both pre-arm guards discharge the same debt. A successful call clears the prefix and pending
+    // flag, so its elapsed interval belongs to at most one guard within this publication.
+    const auto retire_prior = [&](CommitRetirement reason) -> Result<void> {
+        if (!observe) {
+            return state.retire_prefix();
+        }
+        sample.retirement = reason;
+        const auto start = CommitClock::now();
+        auto settled = state.retire_prefix();
+        sample.retirement_ns = elapsed_ns(start);
+        return settled;
+    };
     if (metadata_intent) {
         // A metadata-only intent needs an independently durable base before it can arm.
         if (state.deferred_base) {
-            sample.retirement = state.retirement_pending ? CommitRetirement::pending_retirement
+            const auto reason = state.retirement_pending ? CommitRetirement::pending_retirement
                                                          : CommitRetirement::incompatible_successor;
-            if (auto checkpointed = state.retire_prefix(); !checkpointed) {
+            if (auto checkpointed = retire_prior(reason); !checkpointed) {
                 return checkpointed;
             }
         }
@@ -3318,8 +3360,7 @@ File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const
         return CommitRetirement::none;
     }();
     if (retirement != CommitRetirement::none) {
-        sample.retirement = retirement;
-        if (auto cleared = state.retire_prefix(); !cleared) {
+        if (auto cleared = retire_prior(retirement); !cleared) {
             return cleared;
         }
     }
@@ -3509,19 +3550,30 @@ Result<void> File::commit_staged(const Anchor& target, const StagedPageImages& i
         }
         return std::span<const std::byte, kPageBytes>{scratch};
     };
-    std::unique_ptr<std::array<PageImage, kLargeTransferPages>> transport;
-    if (images.size() >= kLargeStagedCommitThreshold) {
+    // Admission remains in commit_source. Choose only the speculative transfer capacity here.
+    std::unique_ptr<PageImage[]> transport;
+    auto transfer = std::span<PageImage>{images.impl_->transfer};
+    std::span<std::byte> replay_scratch;
+    const auto reserve = [&](std::size_t pages, std::size_t frames) {
         try {
-            transport = std::make_unique_for_overwrite<std::array<PageImage, kLargeTransferPages>>();
+            transport = std::make_unique_for_overwrite<PageImage[]>(pages);
+            const auto buffer = std::span<PageImage>{transport.get(), pages};
+            transfer = buffer.first(frames);
+            replay_scratch = std::as_writable_bytes(buffer).first(kLargeStagedCommitFrames * kWalFrameBytes);
         } catch (const std::bad_alloc&) {
-            // Optional larger scratch does not change ordinary admission or its first failure.
+            // Optional scratch preserves the next smaller admission and its first failure.
         }
+    };
+    const auto threshold = impl_->limits.cow_frame_threshold();
+    if (threshold && images.size() >= std::max(*threshold, Limits::kLargeCowCommitMinFrames) &&
+        target.mode == AnchorMode::alternating && target.root.id == target.high_water &&
+        target.high_water >= images.size() &&
+        target.high_water - images.size() == impl_->current.high_water) {
+        reserve(kLargeCowTransferPages, kLargeCowTransferPages);
     }
-    const auto transfer = transport ? std::span<PageImage>{*transport}.first(kLargeStagedCommitFrames)
-                                    : std::span<PageImage>{images.impl_->transfer};
-    const auto replay_scratch = transport ? std::as_writable_bytes(std::span<PageImage>{*transport})
-                                                .first(kLargeStagedCommitFrames * kWalFrameBytes)
-                                          : std::span<std::byte>{};
+    if (!transport && images.size() >= kLargeStagedCommitThreshold) {
+        reserve(kLargeTransferPages, kLargeStagedCommitFrames);
+    }
     const auto window = [&](std::uint64_t first, std::size_t count) -> Result<CommitWindow> {
         if (const auto resident = images.resident_window(first, count); !resident.empty()) {
             return CommitWindow{resident, true};

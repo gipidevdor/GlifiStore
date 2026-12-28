@@ -8,6 +8,7 @@
 #include "glifistore/types.hpp"
 #include "storage/paged/file.hpp"
 
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -38,6 +39,7 @@ struct CatalogState;
 struct PagedCatalogExtent;
 struct Table;
 class PagedConsolidationPlan;
+struct PagedSqlGeneration;
 class PagedWorkingCatalog;
 
 inline constexpr std::size_t kMaxPagedPrimaryPointColumns = 32;
@@ -304,6 +306,43 @@ class PagedCatalogCommitPlan {
         return target_;
     }
 
+    /// Issued only by direct plans that keep every other existing table reference unchanged.
+    struct DirectMutation {
+        std::uint64_t table_id;
+        std::size_t visited;
+        std::size_t removed;
+        std::size_t width;
+        std::size_t removed_bytes = 0;
+    };
+
+    [[nodiscard]] std::optional<DirectMutation> direct_mutation() const noexcept {
+        return direct_mutation_;
+    }
+
+    using PlacementTables = std::bitset<PagedCatalogReadLimits{}.max_tables>;
+
+    /// Exact existing identities written with unchanged requested layouts. Empty declines transfer.
+    [[nodiscard]] PlacementTables placement_changes() const noexcept {
+        if (!direct_mutation_) {
+            return replacements_;
+        }
+        PlacementTables changed;
+        const auto id = direct_mutation_->table_id;
+        if (id != 0 && id <= changed.size()) {
+            changed[static_cast<std::size_t>(id - 1)] = true;
+        }
+        return changed;
+    }
+
+    /// Full physical coverage, with bit TableId - 1 for each exempt ROW table.
+    [[nodiscard]] std::optional<PlacementTables> complete_placement() const noexcept {
+        return complete_placement_;
+    }
+
+    [[nodiscard]] PlacementTables placed_columns() const noexcept {
+        return placed_columns_;
+    }
+
     [[nodiscard]] std::uint64_t page_count() const noexcept {
         return std::visit([](const auto& source) -> std::uint64_t { return source.size(); }, images_);
     }
@@ -383,6 +422,10 @@ class PagedCatalogCommitPlan {
     PagedDenseTableConstructions constructions_{};
     std::vector<PagedDirectoryRankCandidate> ranked_directories_;
     PagedPairTableConstructions pair_constructions_{};
+    std::optional<DirectMutation> direct_mutation_;
+    PlacementTables replacements_{};
+    std::optional<PlacementTables> complete_placement_;
+    PlacementTables placed_columns_{};
 };
 
 /// A checked row-ordered typed source without assigned durable page addresses.
@@ -402,7 +445,7 @@ class PagedConsolidationPlan {
 
     friend Result<std::optional<PagedConsolidationPlan>>
     prepare_paged_consolidation(const storage::paged::File&, std::shared_ptr<const storage::paged::RootEpoch>,
-                                const PagedCatalogExtent*);
+                                const PagedCatalogExtent*, const PagedSqlGeneration*);
     friend Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const storage::paged::File&,
                                                                           const PagedConsolidationPlan&,
                                                                           concurrency::ParallelExecutor*);
@@ -412,10 +455,10 @@ class PagedConsolidationPlan {
 /// Prepare the full supported consolidation request under the serialized file owner.
 /// A disengaged result delegates the request to ordinary consolidation.
 /// A checked extent must belong to this file and is reusable only at the retained anchor.
-[[nodiscard]] Result<std::optional<PagedConsolidationPlan>>
-prepare_paged_consolidation(const storage::paged::File& file,
-                            std::shared_ptr<const storage::paged::RootEpoch> epoch,
-                            const PagedCatalogExtent* checked = nullptr);
+/// The optional writer-owned publication is borrowed only during preparation.
+[[nodiscard]] Result<std::optional<PagedConsolidationPlan>> prepare_paged_consolidation(
+    const storage::paged::File& file, std::shared_ptr<const storage::paged::RootEpoch> epoch,
+    const PagedCatalogExtent* checked = nullptr, const PagedSqlGeneration* publication = nullptr);
 
 /// Recheck selected table revisions and assign durable addresses against the latest checkpoint.
 [[nodiscard]] Result<PagedCatalogCommitPlan>

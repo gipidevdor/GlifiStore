@@ -47,6 +47,26 @@ struct CommitIo {
     std::uint64_t sync_wait_ns{};
 };
 
+/// Scheduling of one SQL publication on the measured owner.
+struct CommitSchedule {
+    /// Physical SQL participants. Zero for storage-only publications.
+    std::uint32_t participants{};
+    /// Requests captured together, including any later delegated individually. Zero on bypass.
+    std::uint32_t captured{};
+    /// Owner-local queue capture shared across fallback generations. Zero on bypass or exhaustion.
+    std::uint64_t capture_id{};
+    /// Nanoseconds from first enqueue to capture, shared by every member of that capture.
+    std::uint64_t queue_ns{};
+    /// Common declined group attempt before individual fallback, including any speculative waits.
+    std::uint64_t declined_group_ns{};
+    /// Nanoseconds waiting for the writer mutex on the successful publication path.
+    std::uint64_t writer_wait_ns{};
+    /// Nanoseconds acquiring exclusive file access before transport, included in preparation_ns.
+    std::uint64_t initial_gate_wait_ns{};
+    /// Nanoseconds under the final writer from acquisition to entry into the catalog publisher.
+    std::uint64_t preparation_ns{};
+};
+
 /// One acknowledged physical publication. Counts are diagnostic, never recovery authority.
 struct CommitMetrics {
     /// Acknowledged physical anchor generation.
@@ -75,6 +95,10 @@ struct CommitMetrics {
     std::uint64_t read_gate_wait_ns{};
     /// Elapsed nanoseconds from predecessor settlement through adoption.
     std::uint64_t publication_ns{};
+    /// Time spent retiring prior acknowledged work, already included in publication_ns.
+    std::uint64_t retirement_ns{};
+    /// Writer-side scheduling shared by this physical generation.
+    CommitSchedule schedule{};
 };
 
 } // namespace glifistore

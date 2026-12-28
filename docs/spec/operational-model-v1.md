@@ -82,6 +82,9 @@ source line, allocation failure or memory-model interleaving has been verified.
 | --- | --- |
 | Database state, handles and open modes | [Engine/concurrency](models/engine-concurrency.md); `src/core/database.cpp`, `src/core/state.hpp` |
 | Transactions, private writes and commit visibility | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/database.hpp` |
+| Atomic query-fed INSERT | [Statement-local source](models/insert-select-snapshot.md), [ADR 0116](../adr/0116-insert-select-snapshot.md). Owners are `src/core/database.cpp`, `src/core/paged_transaction.cpp` and `src/execution/executor.cpp`. |
+| Single-use named query source | [Source ownership](models/single-use-common-table.md), [binding and publication](models/with-integration.md). Owners are `src/parser/parser.cpp` and `src/core/database.cpp`. |
+| Root UNION ALL | [Grammar](models/union-all-syntax.md), [admission and output](models/union-all-evaluation.md), [integration](models/union-all-verification.md). Owners are `src/parser/parser.cpp`, `src/core/database.cpp` and `src/execution/executor.cpp`. |
 | Table dependency validation and disjoint writer merge | [Concurrent table writers](models/concurrent-table-writers.md); `src/core/database.cpp`, `src/core/state.hpp` |
 | Owned SLT runner and optional external test reference | [SQL logic verification](models/sql-logic-tests.md); `tools/sqllogictest/main.cpp`, `tests/sql_logic/` |
 | Catalog, tables, delta/base and explicit consolidation | [Engine/concurrency](models/engine-concurrency.md); `src/core/state.hpp` |
@@ -118,8 +121,10 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Temporal endpoint and duration predicates | [OVERLAPS](models/sql-overlaps.md); `src/parser/parser.cpp`, `src/execution/executor.cpp` |
 | Bounded character pattern automaton | [SIMILAR TO](models/sql-similar.md); `src/parser/parser.cpp`, `src/execution/executor.cpp` |
 | Conditional expressions, scalar membership and text matching | [CASE](models/sql-case.md), [IN lists](models/sql-in-list.md), [LIKE](models/sql-like.md); `src/parser/parser.cpp`, `src/execution/executor.cpp` |
-| Joined and derived SELECT sources and read dependencies | [Joined tables](models/relational-joins.md), [query blocks](models/sql-subqueries.md), [transaction observations](models/concurrent-table-writers.md). Authorities are `src/parser/parser.cpp`, `src/core/database.cpp`, `src/execution/executor.cpp` |
+| Joined and derived SELECT sources and read dependencies | [Joined tables](models/relational-joins.md), [optional disjoint windows](models/join-window-verification.md), [query blocks](models/sql-subqueries.md), [transaction observations](models/concurrent-table-writers.md). Authorities are `src/parser/parser.cpp`, `src/core/database.cpp`, `src/execution/executor.cpp` |
 | Named V3 JOIN sources and intermediate rows | [Paged named JOIN execution](models/v3-paged-joins.md). Authorities are `src/core/database.cpp`, `src/execution/executor.cpp` and `src/execution/paged_row_spool.cpp` |
+| Native statement lifetime and SELECT inspection | [Reusable syntax](models/explicit-sql-preparation.md), [bound tree](models/native-select-explanation.md), [diagnostics](models/sql-diagnostic-state.md) |
+| Reader withdrawal and writer maintenance admission | [Read admission](models/bounded-read-withdrawal.md), [conditional checkpoint](models/v3-conditional-checkpoint.md) |
 | Concurrent V3 SELECT and private preparation authority | [Concurrent V3 SELECT](models/v3-concurrent-select.md), [concurrent private preparation](models/v3-concurrent-private-preparation.md). Authorities are `src/core/database.cpp`, `src/core/state.hpp` and `src/catalog/paged_catalog_reader.hpp` |
 | Concurrent immutable-root reads during durable transfer | [Durable V3 read overlap](models/v3-durable-read-overlap.md). Authorities are `src/core/database.cpp`, `src/core/state.hpp` and `src/storage/paged/file.cpp` |
 | Lateral SELECT scopes and dependent evaluation | [LATERAL derived SELECT](models/sql-lateral.md). Authorities are `src/parser/parser.cpp`, `src/execution/executor.cpp`, `src/execution/packed_bigint_match.hpp` and `src/platform/packed_bigint_match.cpp` |

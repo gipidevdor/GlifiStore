@@ -10,6 +10,7 @@
 #include "glifistore/error.hpp"
 #include "glifistore/types.hpp"
 
+#include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,7 @@
 #include <new>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -31,6 +33,8 @@ namespace detail {
 struct DatabaseState;
 struct TransactionState;
 struct QueryPageState;
+struct PreparedSyntax;
+struct StatementInput;
 
 inline constexpr std::size_t kMaxTextParameterBytes = 1024 * 1024;
 
@@ -181,7 +185,65 @@ template <Parameter... Args> [[nodiscard]] Result<std::vector<Value>> parameters
 } catch (...) {
     return failure_with_optional_text(ErrorCode::execution, "parameter conversion failed");
 }
+
+/// Keep temporary bound cells through the synchronous span invocation.
+template <typename Owner, typename Input, Parameter... Args>
+    requires requires(Owner& owner, const Input& sql, std::span<const Value> cells) {
+        { owner.execute(sql, cells) } -> std::same_as<Result<QueryResult>>;
+    }
+[[nodiscard]] Result<QueryResult> execute_bound(Owner& owner, const Input& sql, Args&&... args) {
+    if constexpr (SingleBorrowedValue<Args...>) {
+        return owner.execute(sql, std::span<const Value>{std::addressof(args)..., 1});
+    } else {
+        auto bound = parameters(std::forward<Args>(args)...);
+        if (!bound) {
+            return std::unexpected(std::move(bound.error()));
+        }
+        return owner.execute(sql, std::span<const Value>{*bound});
+    }
+}
 } // namespace detail
+
+/// @brief Immutable SQL syntax shared by copies without pinning a connection or snapshot.
+/// @ingroup api_database
+///
+/// Calls can share const handles across threads. Serialize movement and assignment against use.
+/// Catalog binding, parameters, work, errors and transaction authority belong to each invocation.
+class PreparedStatement {
+  public:
+    /// Whether this handle owns a parsed statement.
+    [[nodiscard]] bool valid() const noexcept {
+        return static_cast<bool>(syntax_);
+    }
+
+    /// True for a live SELECT. False for mutations and moved handles.
+    [[nodiscard]] bool read_only() const noexcept;
+    /// Count of positional markers across all blocks. Zero after move.
+    [[nodiscard]] std::size_t parameter_count() const noexcept;
+
+  private:
+    friend class Database;
+    friend struct detail::StatementInput;
+
+    explicit PreparedStatement(std::shared_ptr<const detail::PreparedSyntax> syntax) noexcept
+        : syntax_(std::move(syntax)) {}
+
+    std::shared_ptr<const detail::PreparedSyntax> syntax_;
+};
+
+/// @brief Caller-owned admission guards for a single autocommit SELECT.
+/// @ingroup api_database
+///
+/// By default checks end at admission. Opt in to cooperative checks during execution.
+/// Native I/O and private operators can delay observation. Writes keep their outcome rules.
+struct ReadAdmission {
+    /// Absolute monotonic cutoff. The maximum value disables the deadline.
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
+    /// Caller cancellation for this request only. An empty token never requests stop.
+    std::stop_token stop{};
+    /// Poll after each complete file scan quantum and before successful delivery on every backend.
+    bool check_execution = false;
+};
 
 /// @brief Positive workload thresholds for parallel execution.
 /// @ingroup api_database
@@ -258,6 +320,9 @@ struct DatabaseOptions {
     /// Maximum callers queued for durable SELECT lanes, including private mutation staging.
     /// Zero admits only immediately free lanes. A full queue returns busy. Maximum 65536.
     std::size_t max_waiting_readers = 64;
+    /// Opt in to checking disjoint BIGINT ranges after an INNER join's equality preview overflows.
+    /// No default performance qualification. The original work and result limits still apply.
+    bool enable_join_window_pruning = false;
 };
 
 /// @brief Move-only reader for a completed SQL statement result.
@@ -340,6 +405,19 @@ class Transaction {
     [[nodiscard]] Result<QueryPages> execute_pages(std::string_view sql,
                                                    std::span<const Value> parameters = {});
 
+    /// Run an immutable statement with new positional arguments.
+    [[nodiscard]] Result<QueryResult> execute(const PreparedStatement& statement,
+                                              std::span<const Value> parameters = {});
+    /// Run a prepared SELECT, rejecting any other verb before its first effect.
+    [[nodiscard]] Result<QueryResult> query(const PreparedStatement& statement,
+                                            std::span<const Value> parameters = {});
+    /// Run a prepared SELECT and deliver its result through owned pages.
+    [[nodiscard]] Result<QueryPages> query_pages(const PreparedStatement& statement,
+                                                 std::span<const Value> parameters = {});
+    /// Run a prepared program once and return the owning result pages.
+    [[nodiscard]] Result<QueryPages> execute_pages(const PreparedStatement& statement,
+                                                   std::span<const Value> parameters = {});
+
     /// @brief Binds typed arguments and executes one statement in this transaction.
     /// @tparam Args Supported scalar argument types.
     /// @param sql SQL text borrowed for the call.
@@ -349,15 +427,14 @@ class Transaction {
     template <detail::Parameter... Args>
         requires(sizeof...(Args) > 0)
     [[nodiscard]] Result<QueryResult> execute(std::string_view sql, Args&&... args) {
-        if constexpr (detail::SingleBorrowedValue<Args...>) {
-            return execute(sql, std::span<const Value>{std::addressof(args)..., 1});
-        } else {
-            auto parameters = detail::parameters(std::forward<Args>(args)...);
-            if (!parameters) {
-                return std::unexpected(std::move(parameters.error()));
-            }
-            return execute(sql, std::span<const Value>(*parameters));
-        }
+        return detail::execute_bound(*this, sql, std::forward<Args>(args)...);
+    }
+
+    /// Bind native arguments in encounter order and invoke this reusable program.
+    template <detail::Parameter... Args>
+        requires(sizeof...(Args) > 0)
+    [[nodiscard]] Result<QueryResult> execute(const PreparedStatement& statement, Args&&... args) {
+        return detail::execute_bound(*this, statement, std::forward<Args>(args)...);
     }
 
     /// @brief Commits staged changes and closes the transaction on success.
@@ -368,8 +445,9 @@ class Transaction {
     ///
     /// A commit without staged changes releases its snapshot on success.
     /// A file-backed write publishes the new SQL snapshot after its V3 commit
-    /// succeeds. If the file commit returns ErrorCode::indeterminate, it closes
-    /// this transaction and the database requires recovery. Release the database
+    /// succeeds. An indeterminate outcome from this transaction's own armed publication
+    /// closes it. Observing an already poisoned owner leaves the unsubmitted
+    /// transaction active for rollback. In either case release the database
     /// owner and its remaining transactions, then reopen and reconcile the
     /// result before retrying.
     [[nodiscard]] Result<void> commit();
@@ -389,8 +467,8 @@ class Transaction {
     friend class Database;
     /// Take exclusive ownership of the transaction's private state.
     explicit Transaction(std::unique_ptr<detail::TransactionState> state);
-    [[nodiscard]] Result<QueryPages> statement_pages(std::string_view sql, std::span<const Value> parameters,
-                                                     bool read_only);
+    [[nodiscard]] Result<QueryPages> statement_pages(const detail::StatementInput& sql,
+                                                     std::span<const Value> parameters, bool read_only);
     std::unique_ptr<detail::TransactionState> state_;
 };
 
@@ -441,6 +519,10 @@ class Database {
     /// acquisition can return ErrorCode::busy under contention.
     [[nodiscard]] Result<Transaction> begin_transaction() const;
 
+    /// Parse one SQL statement and own its syntax. Table, column and value checks run on each use.
+    /// The program can outlive the submitting owner and accepts the usual SQL size limits.
+    [[nodiscard]] Result<PreparedStatement> prepare(std::string_view sql) const;
+
     /// @brief Executes and commits one SQL statement in an implicit transaction.
     /// @param sql SQL text borrowed for the call.
     /// @param parameters Values bound to positional `?` markers in order.
@@ -463,12 +545,44 @@ class Database {
     [[nodiscard]] Result<QueryResult> query(std::string_view sql,
                                             std::span<const Value> parameters = {}) const;
 
+    /// Withdraw this SELECT from reader admission on stop or expiry. A full queue still reports busy.
+    /// No time limit applies to acquiring the file gate or to work following final admission.
+    [[nodiscard]] Result<QueryResult> query_with_admission(std::string_view sql,
+                                                           const ReadAdmission& admission,
+                                                           std::span<const Value> parameters = {}) const;
+    /// Apply the same reader admission to an immutable SELECT with fresh positional arguments.
+    [[nodiscard]] Result<QueryResult> query_with_admission(const PreparedStatement& statement,
+                                                           const ReadAdmission& admission,
+                                                           std::span<const Value> parameters = {}) const;
+
+    /// Describe the bound SELECT tree on a fresh snapshot. No row-producing stage runs.
+    /// Each row gives step, parent, operator, number of admitted equality keys and guarded detail.
+    /// Binding can read file metadata. Runtime choices and reached row failures remain data dependent.
+    [[nodiscard]] Result<QueryResult> explain(std::string_view sql,
+                                              std::span<const Value> parameters = {}) const;
+    /// Describe the current bindings and alternatives of one reusable SELECT.
+    [[nodiscard]] Result<QueryResult> explain(const PreparedStatement& statement,
+                                              std::span<const Value> parameters = {}) const;
+
     /// Execute a SELECT against a committed snapshot and deliver its result in owned pages.
     [[nodiscard]] Result<QueryPages> query_pages(std::string_view sql,
                                                  std::span<const Value> parameters = {}) const;
 
     /// Execute and commit one statement, then deliver its result in owned pages.
     [[nodiscard]] Result<QueryPages> execute_pages(std::string_view sql,
+                                                   std::span<const Value> parameters = {}) const;
+
+    /// Run an immutable statement with new positional arguments.
+    [[nodiscard]] Result<QueryResult> execute(const PreparedStatement& statement,
+                                              std::span<const Value> parameters = {}) const;
+    /// Run a prepared SELECT, rejecting any other verb before its first effect.
+    [[nodiscard]] Result<QueryResult> query(const PreparedStatement& statement,
+                                            std::span<const Value> parameters = {}) const;
+    /// Run a prepared SELECT and deliver its result through owned pages.
+    [[nodiscard]] Result<QueryPages> query_pages(const PreparedStatement& statement,
+                                                 std::span<const Value> parameters = {}) const;
+    /// Run a prepared program once and return the owning result pages.
+    [[nodiscard]] Result<QueryPages> execute_pages(const PreparedStatement& statement,
                                                    std::span<const Value> parameters = {}) const;
 
     /// @brief Binds typed arguments and executes one statement in an implicit transaction.
@@ -486,15 +600,14 @@ class Database {
     template <detail::Parameter... Args>
         requires(sizeof...(Args) > 0)
     [[nodiscard]] Result<QueryResult> execute(std::string_view sql, Args&&... args) const {
-        if constexpr (detail::SingleBorrowedValue<Args...>) {
-            return execute(sql, std::span<const Value>{std::addressof(args)..., 1});
-        } else {
-            auto parameters = detail::parameters(std::forward<Args>(args)...);
-            if (!parameters) {
-                return std::unexpected(std::move(parameters.error()));
-            }
-            return execute(sql, std::span<const Value>(*parameters));
-        }
+        return detail::execute_bound(*this, sql, std::forward<Args>(args)...);
+    }
+
+    /// Bind native arguments in encounter order and invoke this reusable program.
+    template <detail::Parameter... Args>
+        requires(sizeof...(Args) > 0)
+    [[nodiscard]] Result<QueryResult> execute(const PreparedStatement& statement, Args&&... args) const {
+        return detail::execute_bound(*this, statement, std::forward<Args>(args)...);
     }
 
     /// @brief Consolidates row deltas for COLUMN and HYBRID tables in one transaction.
@@ -514,6 +627,18 @@ class Database {
     /// A sparse maintenance error can follow successful durable redo retirement.
     [[nodiscard]] Result<void> checkpoint() const;
 
+    /// @brief Settle mandatory redo work when at least minimum_records physical records are pending.
+    /// @return True after successful settlement, false below threshold or in memory. Zero is invalid.
+    /// An installed standalone record counts once. An empty sidecar binding contributes zero.
+    /// A failed retirement keeps its count until the final WAL synchronization succeeds.
+    /// Waits for writer authority. Only an admitted call excludes readers. Never schedules sparse release.
+    [[nodiscard]] Result<bool> checkpoint_if_needed(std::size_t minimum_records) const;
+
+    /// @brief Apply the same checkpoint threshold with one immediate attempt at each required lock.
+    /// @return Busy if the writer or required file gate cannot be acquired. False only below threshold.
+    /// Zero is invalid. Once admitted, settlement performs synchronous I/O and can block.
+    [[nodiscard]] Result<bool> try_checkpoint_if_needed(std::size_t minimum_records) const;
+
     /// Last acknowledged physical publication on this owner, possibly shared by multiple callers.
     /// Empty when disabled, in memory, or before the first publication. Waits for active writers.
     [[nodiscard]] Result<std::optional<CommitMetrics>> last_commit_metrics() const;
@@ -525,8 +650,9 @@ class Database {
 
     /// @brief Verify and copy the committed V3 generation to a fresh main path and its own empty WAL.
     /// The caller controls a stable private directory and reserves the destination plus .wal and .tmp.
-    /// May settle outstanding checkpoint work and block readers or writers for the full copy.
-    /// A target publication failure can leave a pair requiring inspection before use.
+    /// Audit and checkpoint exclude readers. Copy and installation admit readers while writers wait.
+    /// ErrorCode::indeterminate can concern the installed target alone. Quarantine that
+    /// pair and validate an isolated working copy. A poisoned source requires its own reopen.
     [[nodiscard]] Result<void> backup_to(const std::filesystem::path& destination) const;
 
     /// @brief Certify unreachable V3 file pages for reuse by later commits.
@@ -547,11 +673,11 @@ class Database {
     /// Share the database state created by the checked open factory.
     explicit Database(std::shared_ptr<detail::DatabaseState> state) : state_(std::move(state)) {}
 
-    [[nodiscard]] Result<QueryResult> execute_statement(std::string_view sql,
+    [[nodiscard]] Result<QueryResult> execute_statement(const detail::StatementInput& sql,
                                                         std::span<const Value> parameters,
                                                         detail::QueryPageState* page_state) const;
-    [[nodiscard]] Result<QueryPages> statement_pages(std::string_view sql, std::span<const Value> parameters,
-                                                     bool read_only) const;
+    [[nodiscard]] Result<QueryPages> statement_pages(const detail::StatementInput& sql,
+                                                     std::span<const Value> parameters, bool read_only) const;
 
     std::shared_ptr<detail::DatabaseState> state_;
 };

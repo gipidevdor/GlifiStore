@@ -33,7 +33,7 @@ struct ExceptionalBigintLane {
 [[nodiscard]] std::optional<ExceptionalBigintLane>
 encode_narrow_bigint_lanes(std::span<const std::int64_t> values, std::span<std::byte> bytes) noexcept;
 
-/// The same scalar operation over an already checked canonical nine-byte stream.
+/// The same narrowing operation over an already checked canonical nine-byte stream.
 [[nodiscard]] std::optional<ExceptionalBigintLane>
 encode_narrow_bigint_tagged_lanes(std::span<const std::byte> cells, std::span<std::byte> bytes) noexcept;
 

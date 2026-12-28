@@ -475,7 +475,7 @@ issue an equivalent fresh witness for the next physical generation, before
 the prepared publication becomes visible. The proof covers consecutive
 generations of one identity with exact predecessor linkage and equal
 incarnation-qualified catalog roots. Inspect at most four completed proofs
-on this owner's shared ring. The four complete recovered relations from an
+on this owner's shared ring. The complete recovered relations from an
 [explicit audit](v3-current-content-verification.md) can retain their
 equivalent absence scope under the same exact owner transition. Require the exact old generation and live
 control block and object before rebinding the weak owner and generation.
@@ -494,3 +494,49 @@ beyond physical reclamation is constant with four slots independent of row
 and worker counts. Exercise a nonempty physical publication with a fault
 on the census-only directory, then require a fresh authoritative traversal
 after reopen and an exact new hit after changing the key set.
+
+## Complete omissions in retained tables during direct DML [I]
+
+Refinement of GFS-STORAGE-001 and GFS-TX-001. A directory walk can teach
+one bounded shared negative interval. An application audit, a lane's point,
+a partial scan and a construction retain their existing narrower lifetime.
+The normal physical-only handoff above remains independent.
+
+* Initially there is no one-table authority. Only the private direct append,
+  bounded schema UPDATE or direct DELETE writer that calls the single-table
+  catalog finisher may identify its sole changed existing TableId. That
+  writer copies every other qualified name and descriptor reference from
+  its checked input. No overlay, schema addition, general plan, failed plan
+  or placement change supplies that authority.
+* Before transport, require the catalog plan's registered current predecessor,
+  exact base, serialized SQL writer and exclusive read gate. Hold only a weak
+  owner across the physical call. A conflict, definite rejection or poisoned
+  file cannot touch any absence witness. During checked transfer additional
+  readers can complete or evict proofs under the existing ring mutex.
+* After acknowledgement under the reacquired exclusive gate, require exact
+  registered successor, predecessor identity, consecutive generation and
+  previous root, and match the original registered control block and object.
+  Only completed shared proofs for a different TableId may exchange their
+  epoch and generation. Neither audit evidence nor an absence in the written
+  table travels this way. The unrelated table retains its exact schema,
+  immutable page references including birth, logical and placement revisions,
+  live set, key order and physical incidence. Unchanged paths cannot consume
+  an allocation credit for a reachable page.
+* Every consumer still binds the new schema, checks the entire actual table
+  descriptor and budget, probes the actual index and verifies health. Apply
+  the original conservative gap debit. A pinned earlier reader never borrows
+  successor evidence. Never persist proof data or grant independent write
+  authority. Readers with a later or stale binding, including a late learner
+  under a pinned epoch, retain ordinary checked admission.
+* A missing ring or failed owner guard does nothing. Inspect at most four
+  entries after exclusive reacquisition. No cache mutex, allocation, retry
+  or I/O after acknowledgement. Weak references do not retain pages.
+  Two ownership lookups in the sorted epoch registry add O(log(E + 1))
+  time for E registered owners. The four slots need O(1) time and space.
+  A decline still pays the original point
+  probe and potentially O(N) reached row checks on the next miss.
+* Review unrelated append, DELETE and UPDATE, same-table key insertion into
+  an old gap, two successive unrelated publications, mixed lanes and older
+  snapshots, exact and tighter budgets, role rejection, absent index member,
+  indeterminate transfer, audit expiry and reopen. Physical fault obligations
+  on the ordinary reached path remain in force. Native verification pending.

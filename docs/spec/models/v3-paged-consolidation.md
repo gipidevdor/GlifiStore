@@ -14,7 +14,8 @@
 The database owner retains the V3 epoch from which it reads the catalog,
 schema and live row identities. The resident and paged preparation routes
 share the column placement rule. The paged route admits only non-ROW tables
-with nonempty durable deltas, a dense live RowId sequence, at least 256
+with nonempty durable deltas (including live record overlays in a complete
+manifest prefix), a dense live RowId sequence, at least 256
 rows and at most 32 columns of an admitted
 [fixed-coordinate schema](v3-typed-coordinate-segments.md). This includes
 nullable BIGINT, BOOLEAN, DATE, DECIMAL and exact temporal and interval
@@ -176,7 +177,9 @@ qualified directory refs under its original segment identity. The bounded
 dirty-group path preserves row versions and index authority, verifies the
 reached clean tiles and writes only the dirty groups and edited locator
 paths. See the [incremental placement model](v3-incremental-column-groups.md)
-for its warm-owner, geometry, bounded group and fallback contracts. General
+for its warm-owner, geometry, bounded group and fallback contracts,
+including the possible second directory walk after a declined plan.
+General
 multi-segment placement and adaptive scheduling remain separate obligations.
 
 ## Retained row-backed placement

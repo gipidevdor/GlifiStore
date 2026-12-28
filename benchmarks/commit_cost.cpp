@@ -44,6 +44,7 @@ struct Options {
     std::size_t iterations = 3;
     std::size_t maximum_bytes = kMaximumBytes;
     bool metrics = false;
+    std::string_view study{};
 };
 
 struct Sample {
@@ -51,6 +52,8 @@ struct Sample {
     std::uintmax_t main_growth = 0;
     std::uintmax_t wal_resident = 0;
     std::optional<glifistore::CommitMetrics> receipt = std::nullopt;
+    std::int64_t maintenance_ns{};
+    bool settled{};
 };
 
 struct Statistics {
@@ -103,12 +106,22 @@ struct FileInfo {
             options.metrics = true;
             continue;
         }
-        if ((name != "--directory" && name != "--iterations" && name != "--max-bytes") ||
+        if ((name != "--directory" && name != "--iterations" && name != "--max-bytes" &&
+             name != "--checkpoint-study") ||
             index + 1 == arguments.size()) {
             return std::unexpected(
                 Error{ErrorCode::invalid_argument, "unknown option or missing option value"});
         }
         const auto value = arguments[++index];
+        if (name == "--checkpoint-study") {
+            if (!options.study.empty() ||
+                (value != "synchronous" && value != "automatic" && value != "retained" &&
+                 value != "deferred" && value != "each" && value != "four" && value != "eight")) {
+                return std::unexpected(Error{ErrorCode::invalid_argument, "invalid checkpoint study policy"});
+            }
+            options.study = value;
+            continue;
+        }
         if (name == "--directory") {
             if (options.directory || value.empty()) {
                 return std::unexpected(
@@ -137,6 +150,7 @@ struct FileInfo {
             options.maximum_bytes = *number;
         }
     }
+    options.metrics = options.metrics || !options.study.empty();
     return options;
 }
 
@@ -467,7 +481,8 @@ char row_character(std::size_t index) noexcept {
 
 /// Measures staged commits or complete SQL updates and verifies their durable results.
 [[nodiscard]] Result<Group> run_sql(const std::filesystem::path& path, std::size_t requested,
-                                    std::size_t iterations, bool staged, bool metrics) {
+                                    std::size_t iterations, bool staged, bool metrics,
+                                    std::string_view study) {
     if (auto setup = setup_sql(path, requested); !setup) {
         return std::unexpected(setup.error());
     }
@@ -479,9 +494,18 @@ char row_character(std::size_t index) noexcept {
     group.samples.reserve(iterations);
     {
         auto database = glifistore::Database::open(
-            path, glifistore::DatabaseOptions{.max_workers = 1, .collect_commit_metrics = metrics});
+            path, glifistore::DatabaseOptions{.max_workers = 1,
+                                              .retain_small_redo = study == "retained",
+                                              .enable_deferred_checkpoint = study == "deferred",
+                                              .enable_small_deferred_commit = study != "synchronous",
+                                              .collect_commit_metrics = metrics});
         if (!database) {
             return std::unexpected(database.error());
+        }
+        if (!study.empty()) {
+            if (auto ready = database->checkpoint(); !ready) {
+                return std::unexpected(ready.error());
+            }
         }
         for (std::size_t index = 0; index < iterations; ++index) {
             Result<Sample> sample = std::unexpected(Error{ErrorCode::closed, "sample not executed"});
@@ -516,6 +540,25 @@ char row_character(std::size_t index) noexcept {
                 return std::unexpected(
                     Error{ErrorCode::corruption, "commit receipt differs from the publication"});
             }
+            if (!study.empty()) {
+                const auto start = Clock::now();
+                if (study == "each" || study == "four" || study == "eight") {
+                    auto settled = database->checkpoint_if_needed(study == "each"   ? 1U
+                                                                  : study == "four" ? 4U
+                                                                                    : 8U);
+                    if (!settled) {
+                        return std::unexpected(settled.error());
+                    }
+                    sample->settled = *settled;
+                }
+                if (index + 1 == iterations) {
+                    if (auto final = database->checkpoint(); !final) {
+                        return std::unexpected(final.error());
+                    }
+                }
+                sample->maintenance_ns =
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+            }
             group.samples.push_back(*sample);
         }
     }
@@ -548,7 +591,7 @@ char row_character(std::size_t index) noexcept {
 }
 
 /// Emits workload timings and the observed file extent changes.
-[[nodiscard]] Result<void> print_group(const Group& group) {
+[[nodiscard]] Result<void> print_group(const Group& group, std::string_view study) {
     const auto summary = statistics(group.samples);
     if (!summary) {
         return std::unexpected(summary.error());
@@ -570,6 +613,11 @@ char row_character(std::size_t index) noexcept {
                           << file.sync_wait_ns;
             }
             std::cout << ',' << receipt.read_gate_wait_ns << ',' << receipt.publication_ns;
+            if (!study.empty()) {
+                std::cout << ',' << study << ',' << sample.maintenance_ns << ',' << sample.settled << ','
+                          << receipt.retirement_ns << ',' << receipt.schedule.writer_wait_ns << ','
+                          << receipt.schedule.initial_gate_wait_ns << ',' << receipt.schedule.preparation_ns;
+            }
         }
         std::cout << '\n';
     }
@@ -588,6 +636,14 @@ char row_character(std::size_t index) noexcept {
     constexpr std::array enabled{std::string_view{"--commit-metrics"}};
     constexpr std::array repeated{enabled.front(), enabled.front()};
     const auto metrics = parse_arguments(enabled);
+    constexpr std::array study_args{std::string_view{"--checkpoint-study"}, std::string_view{"four"}};
+    constexpr std::array unknown{study_args.front(), std::string_view{"other"}};
+    constexpr std::array twice{study_args.front(), study_args.back(), study_args.front(), study_args.back()};
+    const auto study = parse_arguments(study_args);
+    if (!study || !study->metrics || study->study != study_args.back() || parse_arguments(unknown) ||
+        parse_arguments(twice) || parse_arguments(std::span{study_args}.first(1))) {
+        return std::unexpected(Error{ErrorCode::corruption, "checkpoint policy self-test failed"});
+    }
     glifistore::CommitMetrics sample{};
     sample.generation = 17;
     sample.frames = 1;
@@ -641,17 +697,21 @@ char row_character(std::size_t index) noexcept {
             << ",generation,frames,protocol,fallback,retirement,deferred_retirement,read_overlap,"
                "prior_records,prior_wal_bytes,main_write_bytes,main_writes,main_syncs,main_sync_wait_ns,"
                "wal_write_bytes,wal_writes,wal_syncs,wal_sync_wait_ns,read_gate_wait_ns,publication_ns";
+        if (!options.study.empty()) {
+            std::cout << ",policy,maintenance_ns,conditional_settled,retirement_ns,writer_wait_ns,"
+                         "initial_gate_wait_ns,preparation_ns";
+        }
     }
     std::cout << '\n';
     for (const auto bytes : sizes) {
         for (unsigned mode = 0; mode < (options.metrics ? 1U : 2U); ++mode) {
             const auto path = (*scratch)->directory() /
                               ("case-" + std::to_string(bytes) + "-" + std::to_string(mode) + ".gsdb");
-            auto group = run_sql(path, bytes, options.iterations, mode == 0, options.metrics);
+            auto group = run_sql(path, bytes, options.iterations, mode == 0, options.metrics, options.study);
             if (!group) {
                 return std::unexpected(group.error());
             }
-            if (auto printed = print_group(*group); !printed) {
+            if (auto printed = print_group(*group, options.study); !printed) {
                 return printed;
             }
             if (auto removed = remove_pair(path); !removed) {
@@ -667,11 +727,11 @@ char row_character(std::size_t index) noexcept {
 /// Parses the requested action and dispatches help, self-test or measurement.
 int main(int argc, char** argv) {
     try {
-        if (argc > 8) {
+        if (argc > 10) {
             std::cerr << "too many benchmark arguments\n";
             return 2;
         }
-        std::array<std::string_view, 7> arguments{};
+        std::array<std::string_view, 9> arguments{};
         std::size_t count = 0;
         for (int index = 1; index < argc; ++index) {
             arguments[count++] = argv[index];
@@ -683,7 +743,8 @@ int main(int argc, char** argv) {
         }
         if (options->action == Action::help) {
             std::cout << "usage: glifistore_commit_benchmark [--directory PARENT] [--iterations ODD_1_TO_9] "
-                         "[--max-bytes 0_TO_4194304] [--commit-metrics]\n"
+                         "[--max-bytes 0_TO_4194304] [--commit-metrics] "
+                         "[--checkpoint-study synchronous|automatic|retained|deferred|each|four|eight]\n"
                          "       glifistore_commit_benchmark --self-test\n";
             std::cout.flush();
             return std::cout ? 0 : 1;

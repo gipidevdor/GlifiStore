@@ -34,6 +34,7 @@
 #include <source_location>
 #include <span>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -1535,6 +1536,140 @@ class ResumeTransport {
     bool pending_ = true;
 };
 
+/// Separate writer contention during a private backup from gate contention during a cold read.
+void conditional_checkpoint_contention(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    using std::chrono::seconds;
+    current_case = "conditional checkpoint contention";
+    const Directory fixture(scratch.path() / "checkpoint-contention");
+    const auto source = fixture.path / "source.gsdb";
+    const auto target = fixture.path / "copy.gsdb";
+    {
+        const auto seed = take(Database::open(source));
+        take(seed.execute("CREATE TABLE cold_read (v BIGINT NOT NULL) STORAGE ROW"));
+        take(seed.execute("INSERT INTO cold_read VALUES (7)"));
+        take(seed.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
+        take(seed.execute("INSERT INTO edits VALUES (1, 10)"));
+        success(seed.checkpoint());
+    }
+    const auto db = take(Database::open(source, {.enable_deferred_checkpoint = true}));
+    take(db.execute("UPDATE edits SET amount = 11 WHERE id = 1"));
+    // Retry only where the required locks are free. Contended calls must report busy immediately.
+    const auto try_with_retry = [&](std::size_t minimum) {
+        auto result = db.try_checkpoint_if_needed(minimum);
+        for (std::size_t attempt = 1; attempt < 32 && !result && result.error().code == ErrorCode::busy;
+             ++attempt) {
+            result = db.try_checkpoint_if_needed(minimum);
+        }
+        return result;
+    };
+    for (const bool reader : {true, false}) {
+        DurableTransportPause pause{reader ? source : std::filesystem::path(target.string() + ".tmp"),
+                                    fault::Effect::proceed};
+        pause.planning_read = reader;
+        std::optional<Result<QueryResult>> read;
+        Result<void> copied;
+        std::binary_semaphore done{0};
+        std::optional<Result<bool>> high;
+        std::optional<Result<bool>> low;
+        std::jthread holder([&] {
+            fault::Observer observer{&pause, DurableTransportPause::observe, reader};
+            const fault::ObserverScope scope(observer);
+            if (reader) {
+                read.emplace(db.query("SELECT v FROM cold_read ORDER BY v"));
+            } else {
+                copied = db.backup_to(target);
+            }
+        });
+        std::jthread probe;
+        ResumeTransport release(pause.resume);
+        require(pause.reached.try_acquire_for(seconds(10)), "the intended lock owner reaches its I/O cut");
+        probe = std::jthread([&] {
+            high.emplace(reader ? try_with_retry(kNoTarget) : db.try_checkpoint_if_needed(kNoTarget));
+            low.emplace(db.try_checkpoint_if_needed(1));
+            done.release();
+        });
+        require(done.try_acquire_for(seconds(10)), "both admissions return while the owner is paused");
+        release.release();
+        probe.join();
+        holder.join();
+        require(low && !*low && low->error().code == ErrorCode::busy, "an occupied lock reports busy");
+        if (reader) {
+            require(high && *high && !**high && read && *read && (**read).rows.size() == 1 &&
+                        (**read).rows.front().values == std::vector<Value>{Value{7}},
+                    "a decline skips the occupied gate and the reader completes");
+            require(take(try_with_retry(1)), "gate contention preserved the pending record");
+        } else {
+            require(high && !*high && high->error().code == ErrorCode::busy,
+                    "even a high threshold needs writer authority to observe debt");
+            success(std::move(copied));
+            require(!take(try_with_retry(1)), "writer release permits an empty observation");
+        }
+    }
+}
+
+/// Block a target barrier after settlement. Only a source reader can make progress here.
+void backup_reader_handoff(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    using std::chrono::seconds;
+    current_case = "backup reader handoff";
+    const Directory fixture(scratch.path() / "backup-reader-handoff");
+    const auto source = fixture.path / "source.gsdb";
+    const auto target = fixture.path / "target.gsdb";
+    const auto db = take(Database::open(source));
+    take(db.execute("CREATE TABLE loan (id BIGINT PRIMARY KEY)"));
+    take(db.execute("INSERT INTO loan VALUES (77)"));
+
+    struct NoTransfers {
+        std::size_t events{};
+
+        static fault::Decision observe(void* context, const fault::Event&) noexcept {
+            ++static_cast<NoTransfers*>(context)->events;
+            return {fault::Effect::fail_io};
+        }
+    };
+
+    NoTransfers work;
+    {
+        fault::Observer observer{&work, NoTransfers::observe, true};
+        const fault::ObserverScope scope(observer);
+        require(!take(db.checkpoint_if_needed(kNoTarget)) && work.events == 0,
+                "a declined checkpoint never reaches either physical file");
+    }
+
+    DurableTransportPause pause{std::filesystem::path(target.string() + ".tmp"), fault::Effect::fail_io};
+    Result<void> copied;
+    std::binary_semaphore done{0};
+    std::optional<Result<QueryResult>> read;
+    std::jthread copier([&] {
+        fault::Observer observer{&pause, DurableTransportPause::observe};
+        const fault::ObserverScope scope(observer);
+        copied = db.backup_to(target);
+    });
+    std::jthread reader;
+    ResumeTransport release(pause.resume);
+    require(pause.reached.try_acquire_for(seconds(10)), "a private target reaches its first barrier");
+    reader = std::jthread([&] {
+        read.emplace(db.query("SELECT id FROM loan"));
+        done.release();
+    });
+    require(done.try_acquire_for(seconds(10)), "a reader finishes during destination synchronization");
+    release.release();
+    reader.join();
+    copier.join();
+    require(read && *read && (**read).rows.size() == 1 &&
+                (**read).rows.front().values.at(0) == Value{std::int64_t{77}},
+            "the read used the acknowledged source");
+    require(!copied && copied.error().code == ErrorCode::io && !std::filesystem::exists(target),
+            "a rejected private barrier leaves the destination vacant");
+    take(db.execute("INSERT INTO loan VALUES (78)"));
+    success(db.backup_to(target));
+    const auto restored = take(take(Database::open(target)).query("SELECT id FROM loan ORDER BY id"));
+    require(restored.rows.size() == 2 && restored.rows[0].values == std::vector<Value>{Value{77}} &&
+                restored.rows[1].values == std::vector<Value>{Value{78}},
+            "a fresh retry sees the next complete publication");
+}
+
 /// Reject the first private stage write or encoding read after both old-root readers complete.
 void check_consolidation_overlap(const glifistore::Database& database, fault::Operation operation) {
     using namespace glifistore;
@@ -1759,6 +1894,116 @@ struct SelectPause {
     }
 };
 
+/// Withdraw interior and tail borrowers, refill every credit and pass a stopped grant on in FIFO order.
+void queued_select_withdrawal(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace group = detail::group_commit_testing;
+    using std::chrono::seconds;
+    current_case = "durable SELECT queue withdrawal";
+    const Directory fixture(scratch.path() / "select-withdrawal");
+    const auto db =
+        take(Database::open(fixture.path / "database.gsdb", {.max_workers = 1, .max_waiting_readers = 3}));
+    take(db.execute("CREATE TABLE pull_read (v BIGINT NOT NULL) STORAGE ROW"));
+    take(db.execute("INSERT INTO pull_read VALUES (7)"));
+    static constexpr std::string_view sql = "SELECT v FROM pull_read ORDER BY v";
+
+    struct Borrower {
+        std::binary_semaphore linked{0};
+        std::binary_semaphore finished{0};
+        SelectPause grant;
+        std::stop_source stop;
+        std::optional<Result<QueryResult>> result;
+        bool released = false;
+    };
+
+    std::array<Borrower, 7> calls;
+    std::array<std::jthread, 7> readers;
+
+    // Release every grant and request every withdrawal before the first join during exception unwind.
+    struct Unwind {
+        std::array<Borrower, 7>& calls;
+
+        ~Unwind() {
+            for (auto& call : calls) {
+                call.stop.request_stop();
+                if (!call.released) {
+                    call.grant.resume.release();
+                }
+            }
+        }
+    } unwind{calls};
+
+    const auto start = [&](std::size_t index) {
+        readers[index] = std::jthread([&, index] {
+            auto& call = calls[index];
+            group::Observer event{
+                &call, [](void* context) noexcept { static_cast<Borrower*>(context)->linked.release(); },
+                nullptr,
+                [](void* context) noexcept { SelectPause::pause(&static_cast<Borrower*>(context)->grant); }};
+            const group::ObserverScope scope(event);
+            const auto deadline = std::chrono::steady_clock::now() + seconds(index == 5 ? 1 : 60);
+            ReadAdmission admission{.deadline = deadline, .stop = call.stop.get_token()};
+            if (index == 4) {
+                admission.deadline = std::chrono::steady_clock::time_point::max();
+            }
+            if (index == 5) {
+                admission.stop = {};
+            }
+            call.result.emplace(db.query_with_admission(sql, admission));
+            call.finished.release();
+        });
+        if (index != 0) {
+            require(calls[index].linked.try_acquire_for(seconds(10)), "a waiting credit is assigned");
+        }
+    };
+    const auto granted = [&](std::size_t index) {
+        require(calls[index].grant.reached.try_acquire_for(seconds(10)),
+                "the oldest live reader gets the lane");
+    };
+    const auto finish = [&](std::size_t index, std::optional<ErrorCode> expected) {
+        auto& call = calls[index];
+        require(call.finished.try_acquire_for(seconds(10)), "the selected reader returns independently");
+        readers[index].join();
+        require(call.result.has_value(), "the selected reader produced a result");
+        const auto& result = *call.result;
+        if (expected) {
+            require(!result && result.error().code == *expected, "withdrawal reports the exact reason");
+        } else {
+            require(result && result->rows.size() == 1 &&
+                        result->rows.front().values == std::vector<Value>{Value{7}},
+                    "the surviving reader receives the committed row");
+        }
+    };
+    const auto resume = [&](std::size_t index) {
+        calls[index].released = true;
+        calls[index].grant.resume.release();
+    };
+    start(0);
+    granted(0);
+    start(1);
+    start(2);
+    start(3);
+    calls[2].stop.request_stop();
+    finish(2, ErrorCode::cancelled);
+    start(4);
+    calls[4].stop.request_stop();
+    finish(4, ErrorCode::cancelled);
+    start(5);
+    finish(5, ErrorCode::timed_out);
+    start(6);
+    resume(0);
+    finish(0, std::nullopt);
+    granted(1);
+    calls[1].stop.request_stop();
+    resume(1);
+    finish(1, ErrorCode::cancelled);
+    for (const std::size_t next : {3U, 6U}) {
+        granted(next);
+        resume(next);
+        finish(next, std::nullopt);
+    }
+}
+
 /// A queued caller rechecks health before selecting its fresh or retained root.
 void queued_select_publication(const glifistore::test::ScratchDirectory& scratch, bool reject) {
     using namespace glifistore;
@@ -1867,7 +2112,8 @@ void queued_select_publication(const glifistore::test::ScratchDirectory& scratch
 }
 
 /// A writer completes while an older scan still owns its private sort state and result lane.
-void detached_select_publication(const glifistore::test::ScratchDirectory& scratch, bool excess) {
+void detached_select_publication(const glifistore::test::ScratchDirectory& scratch, bool excess,
+                                 bool withdraw = false) {
     using namespace glifistore;
     namespace group = detail::group_commit_testing;
     using std::chrono::seconds;
@@ -1879,6 +2125,7 @@ void detached_select_publication(const glifistore::test::ScratchDirectory& scrat
     take(db.execute("INSERT INTO scans VALUES (1, 7), (2, 3), (3, 5)"));
     auto writer = take(db.begin_transaction());
     take(writer.execute("UPDATE scans SET v = 2 WHERE id = 1"));
+    std::stop_source delivery;
     static constexpr std::string_view sql = "SELECT v FROM scans ORDER BY v";
     SelectPause detached;
     std::binary_semaphore completed{0};
@@ -1888,7 +2135,14 @@ void detached_select_publication(const glifistore::test::ScratchDirectory& scrat
         group::Observer event{&detached, nullptr, nullptr, nullptr, SelectPause::pause};
         const group::ObserverScope scope(event);
         const std::array parameters{Value{1}};
-        read.emplace(excess ? db.query(sql, parameters) : db.query(sql));
+        const ReadAdmission admission{.stop = delivery.get_token(), .check_execution = true};
+        if (excess) {
+            read.emplace(db.query_with_admission(sql, admission, parameters));
+        } else if (withdraw) {
+            read.emplace(db.query_with_admission(sql, admission));
+        } else {
+            read.emplace(db.query(sql));
+        }
     });
     std::jthread publisher;
     ResumeTransport release{detached.resume};
@@ -1902,10 +2156,14 @@ void detached_select_publication(const glifistore::test::ScratchDirectory& scrat
     require(completed.try_acquire_for(seconds(10)), "publication completes before the old reader sorts");
     publisher.join();
     success(std::move(committed));
+    delivery.request_stop();
     release.release();
     reader.join();
     require(read.has_value(), "the detached statement returns an outcome");
-    if (excess) {
+    if (withdraw) {
+        require(!*read && read->error().code == ErrorCode::cancelled,
+                "withdrawal discards the detached result and releases the sole lane");
+    } else if (excess) {
         require(!*read && read->error().message == "SQL parameter count mismatch",
                 "publication preserves the postscan parameter diagnostic");
     } else {
@@ -1946,18 +2204,11 @@ struct ScanPause {
     }
 };
 
-/// Publish a change beyond the first full scan quantum, or poison the owner before resumption.
-void suspended_scan_publication(const glifistore::test::ScratchDirectory& scratch, bool reject) {
+/// Close the construction owner so a ranked read has to inspect the checked source.
+void seed_suspended_scan(const glifistore::Database& db, std::int64_t rows) {
     using namespace glifistore;
-    namespace group = detail::group_commit_testing;
-    using std::chrono::seconds;
-    current_case = reject ? "poison at scan resumption" : "durable publication during scan";
-    const Directory fixture(scratch.path() / (reject ? "suspended-poison" : "suspended-scan"));
-    const auto path = fixture.path / "database.gsdb";
-    const auto db = take(Database::open(path, {.max_workers = 1, .max_waiting_readers = 0}));
-    constexpr std::int64_t rows = 8'320;
     constexpr std::int64_t batch = 520;
-    static_assert(rows % batch == 0 && rows > 8'192);
+    require(rows > 0 && rows % batch == 0, "the source contains complete batches");
     auto seed = take(db.begin_transaction());
     take(seed.execute(
         "CREATE TABLE measures (id BIGINT PRIMARY KEY NOT NULL, v BIGINT NOT NULL) STORAGE ROW"));
@@ -1973,10 +2224,25 @@ void suspended_scan_publication(const glifistore::test::ScratchDirectory& scratc
                 "seed the complete increasing primary key interval");
     }
     success(seed.commit());
+}
+
+/// Publish a change during a cooperative read, or poison the owner before resumption.
+void suspended_scan_publication(const glifistore::test::ScratchDirectory& scratch, bool reject,
+                                std::string_view statement = "SELECT SUM(v), COUNT(*) FROM measures",
+                                std::int64_t rows = 8'320, bool check_execution = false) {
+    using namespace glifistore;
+    namespace group = detail::group_commit_testing;
+    using std::chrono::seconds;
+    current_case = reject ? "poison at scan resumption" : "durable publication during scan";
+    const Directory fixture(scratch.path() / (reject ? "suspended-poison" : "suspended-scan"));
+    const auto path = fixture.path / "database.gsdb";
+    constexpr DatabaseOptions options{.max_workers = 1, .max_waiting_readers = 0};
+    seed_suspended_scan(take(Database::open(path, options)), rows);
+    const auto db = take(Database::open(path, options));
     auto writer = take(db.begin_transaction());
     require(take(writer.execute("UPDATE measures SET v = 5 WHERE id = ?", rows)).affected_rows == 1,
-            "stage the last unvisited row before reserving the only lane");
-    static constexpr std::string_view sql = "SELECT SUM(v), COUNT(*) FROM measures";
+            "stage the final key before reserving the only lane");
+    std::stop_source withdrawal;
     ScanPause pause;
     DurableTransportPause poison{std::filesystem::path(path.string() + ".wal"), fault::Effect::fail_io};
     poison.resume.release();
@@ -1988,7 +2254,8 @@ void suspended_scan_publication(const glifistore::test::ScratchDirectory& scratc
         const group::ObserverScope scope(event);
         fault::Observer io{&pause, ScanPause::observe, true};
         const fault::ObserverScope transport(io);
-        read.emplace(db.query(sql));
+        read.emplace(db.query_with_admission(
+            statement, {.stop = withdrawal.get_token(), .check_execution = check_execution}));
     });
     std::jthread publisher;
     ResumeTransport release{pause.gate.resume};
@@ -2012,7 +2279,7 @@ void suspended_scan_publication(const glifistore::test::ScratchDirectory& scratc
     if (!reject) {
         successor.emplace(take(db.begin_transaction()));
     }
-    const auto excess = db.query(sql);
+    const auto excess = db.query(statement);
     require(!excess && excess.error().code == (reject ? ErrorCode::indeterminate : ErrorCode::busy),
             "owner health precedes saturation while the suspended scan holds the only lane");
     const auto blocked = [&](ErrorCode expected) {
@@ -2026,6 +2293,7 @@ void suspended_scan_publication(const glifistore::test::ScratchDirectory& scratc
                 "owner health and the pinned root reject both maintenance routes before any native I/O");
     };
     blocked(reject ? ErrorCode::indeterminate : ErrorCode::busy);
+    withdrawal.request_stop();
     release.release();
     reader.join();
     require(read.has_value() && pause.resumed, "the admitted statement resumes exactly once");
@@ -2036,6 +2304,15 @@ void suspended_scan_publication(const glifistore::test::ScratchDirectory& scratc
         return;
     }
     success(std::move(committed));
+    if (check_execution) {
+        require(!*read && read->error().code == ErrorCode::cancelled && pause.subsequent_reads == 0,
+                "the first completed grant rejects before further I/O or speculative replay");
+        successor.reset();
+        require(take(db.reclaim_pages()) != 0, "withdrawal releases the retained epoch");
+        require(query_rows(db, "measures", "SUM(v), COUNT(*)") == Rows{{Value{rows + 4}, Value{rows}}},
+                "the returned lane sees the complete new publication");
+        return;
+    }
     const auto prior = take(std::move(*read));
     require(prior.rows.size() == 1 &&
                 prior.rows.front().values == std::vector<Value>{Value{rows}, Value{rows}},
@@ -2380,6 +2657,142 @@ struct CensusIndexReads {
     }
 };
 
+/// A completed physical placement survives direct changes only on its recorded ROW exceptions.
+void completed_placement_reads(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    current_case = "completed-placement-reads";
+    const Directory fixture(scratch.path() / current_case);
+    const auto path = fixture.path / "database.gsdb";
+    constexpr DatabaseOptions options{.enable_paged_consolidation = true,
+                                      .enable_small_deferred_commit = false,
+                                      .enable_automatic_group_commit = false};
+    {
+        const auto db = take(Database::open(path, options));
+        take(db.execute("CREATE TABLE placed (id BIGINT PRIMARY KEY, n BIGINT NOT NULL) STORAGE COLUMN"));
+        std::string insert = "INSERT INTO placed VALUES ";
+        for (std::size_t key = 0; key < 512; ++key) {
+            if (key != 0) {
+                insert += ',';
+            }
+            insert += '(' + std::to_string(key) + ",1)";
+        }
+        take(db.execute(insert));
+        success(db.checkpoint());
+    }
+    const auto observe = [](const Database& db) {
+        Trace trace;
+        fault::Observer observer{&trace, Trace::observe, true};
+        const fault::ObserverScope scope(observer);
+        success(db.consolidate());
+        return trace.count;
+    };
+    {
+        const auto db = take(Database::open(path, options));
+        success(db.check_integrity());
+        success(db.consolidate());
+        require(observe(db) == 0, "a complete placement requires no repeat discovery");
+        auto overlay = take(db.begin_transaction());
+        take(overlay.execute("UPDATE placed SET n = 9 WHERE id = 12"));
+        success(overlay.commit());
+        require(observe(db) != 0, "an overlay invalidates the completed prefix");
+        require(observe(db) == 0, "an acknowledged overlay rewrite supplies a new complete generation");
+        take(db.execute("CREATE TABLE journal (n BIGINT NOT NULL) STORAGE ROW"));
+        require(observe(db) != 0, "creating a disjoint table cannot borrow physical coverage");
+        take(db.execute("CREATE TABLE audit_log (n BIGINT NOT NULL) STORAGE ROW"));
+        auto refresh = take(db.begin_transaction());
+        take(refresh.execute("UPDATE placed SET n = 7 WHERE id = 13"));
+        success(refresh.commit());
+        success(db.consolidate());
+        require(observe(db) == 0, "both omitted tables explicitly request row storage");
+        take(db.execute("INSERT INTO journal VALUES (1),(2)"));
+        require(observe(db) == 0, "a direct append preserves the checked placements of other tables");
+        take(db.execute("INSERT INTO audit_log VALUES (4),(5)"));
+        require(observe(db) == 0, "a second ROW identity inherits the same checked placements");
+        take(db.execute("UPDATE journal SET n = 3 WHERE n = 2"));
+        require(observe(db) == 0, "a direct row replacement keeps the unrelated column groups clean");
+        take(db.execute("DELETE FROM journal WHERE n = 1"));
+        require(observe(db) == 0, "a direct row erasure keeps the unrelated column groups clean");
+        auto rows_only = take(db.begin_transaction());
+        take(rows_only.execute("UPDATE journal SET n = 3 WHERE n = 3"));
+        take(rows_only.execute("INSERT INTO audit_log VALUES (6)"));
+        success(rows_only.commit());
+        require(observe(db) == 0, "a private ROW append and same-value UPDATE preserve complete placement");
+        auto changed = take(db.begin_transaction());
+        take(changed.execute("UPDATE placed SET n = 11 WHERE id = 14"));
+        success(changed.commit());
+        require(observe(db) != 0, "a changed physical table cannot inherit the row-only exception");
+        success(db.checkpoint());
+    }
+    const auto db = take(Database::open(path, options));
+    success(db.check_integrity());
+    require(observe(db) != 0, "reopen discovers the actual locators under a new owner");
+    const auto visible = take(db.query("SELECT n FROM placed WHERE id = 12"));
+    require(visible.rows.size() == 1 && visible.rows.front().values.front() == Value{std::int64_t{9}},
+            "completed placement preserves the changed cell after reopen");
+    require(query_rows(db, "journal", "n") == Rows{{Value{std::int64_t{3}}}},
+            "reused placement preserves each acknowledged row edit across reopen");
+    require(query_rows(db, "audit_log", "n") ==
+                Rows{{Value{std::int64_t{4}}}, {Value{std::int64_t{5}}}, {Value{std::int64_t{6}}}},
+            "the second ROW table retains its own acknowledged append across reopen");
+
+    // Capture exact directory coordinates without closing the qualified SQL publication.
+    namespace paged = storage::paged;
+    const auto mixed = fixture.path / "partial.gsdb";
+    const auto backup = fixture.path / "placed.gsdb";
+    const auto owner = take(Database::open(mixed, options));
+    take(owner.execute("CREATE TABLE cold_data (n BIGINT NOT NULL) STORAGE COLUMN"));
+    take(owner.execute("CREATE TABLE hot_data (n BIGINT NOT NULL) STORAGE COLUMN"));
+    take(owner.execute("CREATE TABLE row_log (n BIGINT NOT NULL) STORAGE ROW"));
+    take(owner.execute("CREATE TABLE warm_data (n BIGINT NOT NULL) STORAGE COLUMN"));
+    std::string values = " VALUES (1)";
+    for (std::size_t row = 1; row < 512; ++row) {
+        values += ",(1)";
+    }
+    take(owner.execute("INSERT INTO cold_data" + values));
+    take(owner.execute("INSERT INTO hot_data" + values));
+    take(owner.execute("INSERT INTO warm_data" + values));
+    success(owner.check_integrity());
+    success(owner.consolidate());
+    require(observe(owner) == 0, "both column tables start fully placed");
+    success(owner.backup_to(backup));
+    const auto directory = [&] {
+        const auto file = take(paged::File::open(backup));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        require(metadata.tables.size() == 4 && metadata.tables.front().name == "cold_data" &&
+                    !metadata.tables.front().table.segment_manifest.is_null(),
+                "the copied catalog identifies the untouched segment");
+        return take(paged::page_offset(metadata.tables.front().table.row_directory.id));
+    }();
+    const auto settle_dirty = [&](std::string_view reason) {
+        const std::array offsets{directory};
+        CensusIndexReads blocked{mixed, offsets, directory};
+        fault::Observer observer{&blocked, CensusIndexReads::observe, true};
+        const fault::ObserverScope scope(observer);
+        success(owner.consolidate());
+        require(blocked.count == 0, reason);
+    };
+    auto later = take(owner.begin_transaction());
+    take(later.execute("INSERT INTO row_log VALUES (1)"));
+    take(owner.execute("INSERT INTO hot_data VALUES (2)"));
+    success(later.commit());
+    settle_dirty("a rebased ROW append keeps the latest dirty suffix and clean peers");
+    require(observe(owner) == 0, "the settled peer and rewritten suffix cover the new publication");
+    auto batch = take(owner.begin_transaction());
+    take(batch.execute("INSERT INTO hot_data VALUES (3)"));
+    take(batch.execute("INSERT INTO warm_data VALUES (4)"));
+    take(batch.execute("INSERT INTO row_log VALUES (2)"));
+    success(batch.commit());
+    settle_dirty("two dirty columns in one private batch leave the clean peer directory unread");
+    require(observe(owner) == 0, "the private batch settles both column suffixes together");
+    require(query_rows(owner, "hot_data WHERE n = 3", "n") == Rows{{Value{std::int64_t{3}}}} &&
+                query_rows(owner, "warm_data WHERE n = 4", "n") == Rows{{Value{std::int64_t{4}}}},
+            "each rewritten suffix retains its own appended value");
+    const auto changed = take(owner.query("SELECT COUNT(*) FROM hot_data WHERE n = 2"));
+    require(changed.rows.size() == 1 && changed.rows.front().values.front() == Value{std::int64_t{1}},
+            "the append survives selective placement exactly once");
+    success(owner.check_integrity());
+}
+
 /// Check actual commit-time metadata reads across exact ownership and a later rebase.
 void private_replacement_inventory(const glifistore::test::ScratchDirectory& scratch) {
     using namespace glifistore;
@@ -2607,6 +3020,50 @@ void cold_catalog_census(const glifistore::test::ScratchDirectory& scratch) {
     }
 }
 
+/// Cover more tables than the learned gap ring, in reverse name order.
+void wide_pair_audit(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace paged = storage::paged;
+    current_case = "wide-pair-audit";
+    const Directory fixture(scratch.path() / current_case);
+    const auto path = fixture.path / "wide.gsdb";
+    constexpr std::array names{"zz", "yy", "xx", "cc", "bb", "aa"};
+    {
+        const auto db = take(Database::open(path));
+        for (const auto* name : names) {
+            take(db.execute(std::string("CREATE TABLE ") + name +
+                            " (a BIGINT NOT NULL,b BIGINT NOT NULL, PRIMARY KEY(b,a))"));
+            take(db.execute(std::string("INSERT INTO ") + name + " VALUES (1,1),(3,3)"));
+        }
+        success(db.checkpoint());
+    }
+    const auto offsets = [&] {
+        const auto file = take(paged::File::open(path));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        std::array<std::uint64_t, names.size()> pages{};
+        require(metadata.tables.size() == pages.size(), "every audited table has its own directory");
+        for (std::size_t index = 0; index < pages.size(); ++index) {
+            pages[index] = take(paged::page_offset(metadata.tables[index].table.row_directory.id));
+        }
+        return pages;
+    }();
+    const auto db = take(Database::open(path, {.max_workers = 1}));
+    const auto check = [&] {
+        CensusIndexReads trace{path, offsets, std::nullopt};
+        fault::Observer observer{&trace, CensusIndexReads::observe, true};
+        const fault::ObserverScope scope(observer);
+        for (const auto* name : names) {
+            require(
+                take(db.query(std::string("SELECT a FROM ") + name + " WHERE a = 2 AND b = 2")).rows.empty(),
+                "each interior gap is empty");
+        }
+        return trace.count;
+    };
+    require(check() >= names.size(), "cold negative probes visit every table");
+    success(db.check_integrity());
+    require(check() == 0, "a fifth or later relation keeps its complete authority");
+}
+
 /// A credit-only successor preserves a completed key census, while reopen must recheck the directory.
 void physical_pair_census(const glifistore::test::ScratchDirectory& scratch) {
     using namespace glifistore;
@@ -2633,6 +3090,7 @@ void physical_pair_census(const glifistore::test::ScratchDirectory& scratch) {
     const std::array directory{offset};
     {
         const auto db = take(Database::open(path, options));
+        take(db.execute("CREATE TABLE unrelated_dml (payload BIGINT NOT NULL) STORAGE ROW"));
         CensusIndexReads cold{path, directory, std::nullopt};
         {
             fault::Observer observer{&cold, CensusIndexReads::observe, true};
@@ -2640,6 +3098,16 @@ void physical_pair_census(const glifistore::test::ScratchDirectory& scratch) {
             require(take(db.query(sql, args)).rows.empty(), "the first miss is authoritative");
         }
         require(cold.count != 0, "a new owner checks the live directory");
+        take(db.execute("INSERT INTO unrelated_dml VALUES (7)"));
+        take(db.execute("UPDATE unrelated_dml SET payload = 9 WHERE payload = 7"));
+        take(db.execute("DELETE FROM unrelated_dml WHERE payload = 9"));
+        CensusIndexReads retained{path, directory, offset};
+        {
+            fault::Observer observer{&retained, CensusIndexReads::observe, true};
+            const fault::ObserverScope scope(observer);
+            require(take(db.query(sql, args)).rows.empty(), "other direct edits preserve this exact gap");
+        }
+        require(!retained.fired && retained.count == 0, "other direct writers skip a repeated census");
         require(take(db.reclaim_pages()) != 0, "a reserve publication changes the physical owner");
         CensusIndexReads cut{path, directory, offset};
         {
@@ -2993,6 +3461,15 @@ void queued_group_handoff(const glifistore::test::ScratchDirectory& scratch) {
             require(elected && follower && elected->generation == generation + 1 + leader / 2 &&
                         follower->generation == elected->generation,
                     "both members retain their own group's physical generation after handoff");
+            const auto& schedule = elected->schedule;
+            require(schedule.participants == 2 && schedule.captured == 2 &&
+                        schedule.capture_id == 1 + leader / 2 &&
+                        follower->schedule.capture_id == schedule.capture_id &&
+                        follower->schedule.queue_ns == schedule.queue_ns &&
+                        follower->schedule.preparation_ns == schedule.preparation_ns &&
+                        schedule.declined_group_ns == 0 &&
+                        schedule.initial_gate_wait_ns <= schedule.preparation_ns,
+                    "overlapping captures have distinct identities and share one writer per generation");
             if (leader == 2) {
                 require(elected->publication_ns == latest->publication_ns &&
                             elected->main.write_bytes == latest->main.write_bytes &&
@@ -3383,7 +3860,8 @@ void overlapping_group_keys(const glifistore::test::ScratchDirectory& scratch, b
     namespace group = detail::group_commit_testing;
     current_case = phantom ? "group range phantom fallback" : "group same-key fallback";
     const auto path = scratch.path() / (phantom ? "group-phantom.gsdb" : "group-conflict.gsdb");
-    const auto db = take(Database::open(path, {.max_workers = 1, .enable_group_commit = true}));
+    const auto db = take(Database::open(
+        path, {.max_workers = 1, .enable_group_commit = true, .collect_commit_metrics = true}));
     take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
     take(db.execute(phantom ? "INSERT INTO edits VALUES (1, 10), (3, 30)"
                             : "INSERT INTO edits VALUES (1, 10)"));
@@ -3397,32 +3875,40 @@ void overlapping_group_keys(const glifistore::test::ScratchDirectory& scratch, b
         take(db.execute("INSERT INTO edits VALUES (4, 40)"));
     }
     GroupRendezvous rendezvous(2);
-    Result<void> first_result;
-    Result<void> second_result;
+    Result<std::optional<CommitMetrics>> first_result;
+    Result<std::optional<CommitMetrics>> second_result;
     std::jthread leader([&] {
         group::Observer event{&rendezvous, GroupRendezvous::queued, GroupRendezvous::collect};
         group::ObserverScope scope(event);
-        first_result = first.commit();
+        first_result = first.commit_with_metrics();
     });
     rendezvous.elected.acquire();
     std::jthread follower([&] {
         group::Observer event{&rendezvous, GroupRendezvous::queued, nullptr};
         group::ObserverScope scope(event);
-        second_result = second.commit();
+        second_result = second.commit_with_metrics();
     });
     rendezvous.registered.wait();
     rendezvous.resume.release();
     leader.join();
     follower.join();
+    const auto check_fallback = [&](const std::optional<CommitMetrics>& ack) {
+        const auto last = take(db.last_commit_metrics());
+        require(ack && ack->schedule.participants == 1 && ack->schedule.captured == 2 &&
+                    ack->schedule.capture_id != 0 && last && ack->generation == last->generation,
+                "a declined union identifies the capture and charges only the acknowledged writer");
+    };
     if (phantom) {
         require(!first_result && first_result.error().code == ErrorCode::conflict,
                 "the first member observes a newly filled range hole");
-        success(std::move(second_result));
+        const auto ack = take(std::move(second_result));
+        check_fallback(ack);
         require(query_rows(db, "edits", "id, amount") ==
                     Rows{{Value{1}, Value{11}}, {Value{3}, Value{30}}, {Value{4}, Value{40}}},
                 "the rejected range leaves both original hits and phantom unchanged");
     } else {
-        success(std::move(first_result));
+        const auto ack = take(std::move(first_result));
+        check_fallback(ack);
         require(!second_result && second_result.error().code == ErrorCode::conflict,
                 "the incompatible second member follows the ordinary predecessor conflict route");
         require(query_rows(db, "edits", "id, amount") == Rows{{Value{1}, Value{11}}},
@@ -3441,6 +3927,7 @@ int main(int argc, char** argv) {
             run_consolidation_interleaving(scratch, true);
             run_paged_consolidation_interleaving(scratch, false);
             run_paged_consolidation_interleaving(scratch, true);
+            completed_placement_reads(scratch);
             run_retained_placement_fault(scratch);
             return 0;
         }
@@ -3448,6 +3935,7 @@ int main(int argc, char** argv) {
             private_replacement_inventory(scratch);
             cold_catalog_census(scratch);
             physical_pair_census(scratch);
+            wide_pair_audit(scratch);
             verified_pair_edits(scratch);
             bounded_group_commit(scratch);
             queued_group_handoff(scratch);
@@ -3461,15 +3949,59 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--durable-read-overlap") {
+            conditional_checkpoint_contention(scratch);
+            backup_reader_handoff(scratch);
             read_admission_limits(scratch);
             saturated_read_handoff(scratch, true);
             saturated_read_handoff(scratch, false);
+            queued_select_withdrawal(scratch);
             queued_select_publication(scratch, false);
             queued_select_publication(scratch, true);
             detached_select_publication(scratch, false);
             detached_select_publication(scratch, true);
             suspended_scan_publication(scratch, false);
             suspended_scan_publication(scratch, true);
+            detached_select_publication(scratch, false, true);
+            static constexpr std::string_view scan = "SELECT SUM(v), COUNT(*) FROM measures";
+            suspended_scan_publication(scratch, false, scan, 8'320, true);
+            suspended_scan_publication(scratch, true, scan, 8'320, true);
+            suspended_scan_publication(scratch, false, "SELECT * FROM measures OFFSET 8192 ROWS", 8'320,
+                                       true);
+            suspended_scan_publication(scratch, false, "SELECT id,v FROM measures WHERE v=0", 8'320, true);
+            suspended_scan_publication(scratch, false,
+                                       "SELECT v,ROW_NUMBER() OVER(ORDER BY id) FROM measures WHERE id>=8320",
+                                       8'320, true);
+            suspended_scan_publication(
+                scratch, false, "SELECT SUM(a.v),COUNT(*) FROM measures a JOIN measures b ON a.id+0=b.id",
+                520, true);
+            suspended_scan_publication(
+                scratch, false, "SELECT SUM(a.v),COUNT(*) FROM measures a JOIN measures b ON a.id=b.id");
+            suspended_scan_publication(
+                scratch, false,
+                "SELECT SUM(a.v),COUNT(*) FROM "
+                "(SELECT id,v FROM measures WHERE id>=1 AND id<10000) a "
+                "JOIN (SELECT id FROM measures WHERE id>=1 AND id<10000) b ON a.id=b.id");
+            // A speculative dense ranking scan must propagate poison before ordinary replay.
+            suspended_scan_publication(
+                scratch, true, "SELECT v,ROW_NUMBER() OVER(ORDER BY id) FROM measures WHERE id>=8320");
+            // Both sources together are shorter than a grant. Arithmetic forces eager candidate visits.
+            suspended_scan_publication(scratch, true,
+                                       "SELECT SUM(a.v),COUNT(*) FROM measures a JOIN measures b "
+                                       "ON a.id+0=b.id",
+                                       520);
+            // A single repeated key contributes 520 x 16 pairs. Neither source nor the left probes
+            // alone can reach the grant. Keep one selected right ordinal per left row.
+            suspended_scan_publication(scratch, false,
+                                       "SELECT SUM(a.v),COUNT(*) FROM measures a "
+                                       "JOIN (SELECT id,v FROM measures WHERE id<=16) b "
+                                       "ON a.v=b.v WHERE b.id=1",
+                                       520);
+            // Every equality window has 128 candidates but the signed residual rejects them all.
+            suspended_scan_publication(scratch, true,
+                                       "SELECT COUNT(*) FROM measures a "
+                                       "JOIN (SELECT id,v FROM measures WHERE id<=128) b "
+                                       "ON a.v=b.v AND a.id<b.v",
+                                       520);
             run_private_preparation_overlap(scratch, false);
             run_private_preparation_overlap(scratch, true);
             row_version_writer_overlap(scratch);

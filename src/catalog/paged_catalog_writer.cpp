@@ -2275,6 +2275,7 @@ struct PagedConsolidationPlan::Impl {
     std::shared_ptr<const paged::RootEpoch> epoch;
     std::unique_ptr<vfs::detail::NativeFile> scratch;
     std::vector<ConsolidationTable> tables;
+    PagedCatalogCommitPlan::PlacementTables retained_columns{};
 };
 
 PagedConsolidationPlan::PagedConsolidationPlan(std::unique_ptr<Impl> impl) noexcept
@@ -2293,7 +2294,7 @@ bool PagedConsolidationPlan::has_parallel_work() const noexcept {
 
 Result<std::optional<PagedConsolidationPlan>>
 prepare_paged_consolidation(const paged::File& file, std::shared_ptr<const paged::RootEpoch> epoch,
-                            const PagedCatalogExtent* checked) try {
+                            const PagedCatalogExtent* checked, const PagedSqlGeneration* publication) try {
     const auto base = file.anchor();
     if (!base) {
         return std::unexpected(base.error());
@@ -2313,6 +2314,8 @@ prepare_paged_consolidation(const paged::File& file, std::shared_ptr<const paged
     }
     const bool checked_rows =
         reusable && std::ranges::none_of(metadata->tables, &PagedCatalogTableReference::compound_key);
+    const bool reuse_columns = checked_rows && publication && publication->epoch == epoch &&
+                               epoch == file.published_epoch_for_writer();
     auto plan = std::make_unique<PagedConsolidationPlan::Impl>(&file, std::move(epoch));
     std::size_t scratch_bytes = 0;
     std::size_t remaining_groups = paged::kMaxIncrementalColumnGroups;
@@ -2326,8 +2329,21 @@ prepare_paged_consolidation(const paged::File& file, std::shared_ptr<const paged
                                       checked->tables[index].rows == table.row_id_high_water &&
                                       table.row_id_high_water >= kMinPagedConsolidationRows &&
                                       table.row_id_high_water <= kMaxRows;
+        if (reuse_columns && inspect_existing && table.consolidated_rows == table.row_id_high_water &&
+            table.table_id != 0 && table.table_id <= publication->placed_columns.size()) {
+            const auto slot = static_cast<std::size_t>(table.table_id - 1);
+            if (publication->placed_columns[slot]) {
+                plan->retained_columns[slot] = true;
+                continue;
+            }
+        }
         if (!inspect_existing && table.row_id_high_water <= table.consolidated_rows) {
-            if (table.consolidated_rows != 0 && table.segment_manifest.is_null()) {
+            if (!table.segment_manifest.is_null()) {
+                // A full logical prefix can still contain record overlays. Let the ordinary
+                // transaction resolve physical coverage under its own checked snapshot.
+                return std::nullopt;
+            }
+            if (table.consolidated_rows != 0) {
                 auto cursor = PagedTableCursor::open(plan->epoch, reference.name, file);
                 if (!cursor) {
                     return std::unexpected(cursor.error());
@@ -2471,8 +2487,17 @@ Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const paged::File
     std::vector<paged::CatalogNameEntry> names;
     names.reserve(metadata->tables.size());
     auto selected = selection.begin();
+    PagedCatalogCommitPlan::PlacementTables row_only_tables;
+    auto placed = prepared.impl_->retained_columns;
+    static_assert(row_only_tables.size() == kMaxTables);
     for (const auto& current : metadata->tables) {
         if (selected == selection.end() || selected->name != current.name) {
+            const auto& table = current.table;
+            if (table.requested_layout == StorageMode::row && table.segment_manifest.is_null() &&
+                table.consolidated_rows == 0 && table.table_id != 0 &&
+                table.table_id <= row_only_tables.size()) {
+                row_only_tables[static_cast<std::size_t>(table.table_id - 1)] = true;
+            }
             names.push_back(retain_name(current));
             continue;
         }
@@ -2484,13 +2509,27 @@ Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const paged::File
             return std::unexpected(revised.error());
         }
         names.push_back(*revised);
+        const auto id = current.table_id;
+        if (id != 0 && id <= placed.size()) {
+            placed[static_cast<std::size_t>(id - 1)] = true;
+        }
         ++selected;
     }
     const auto target = finish_catalog(writer, names, metadata->table_id_high_water, *roots);
     if (!target) {
         return std::unexpected(target.error());
     }
-    return PagedCatalogCommitPlan(file, *base, *target, std::move(writer).release_images());
+    PagedCatalogCommitPlan plan(file, *base, *target, std::move(writer).release_images());
+    // Both encoders settle every live placement. Each omission must be an explicit ROW
+    // exemption or a previously placed table retained from this exact predecessor.
+    const auto skipped = metadata->tables.size() - selection.size();
+    if (skipped == row_only_tables.count() + prepared.impl_->retained_columns.count() &&
+        prepared.impl_->epoch == file.published_epoch_for_writer() &&
+        prepared.impl_->epoch->anchor() == *base) {
+        plan.complete_placement_ = row_only_tables;
+        plan.placed_columns_ = placed;
+    }
+    return plan;
 } catch (const std::bad_alloc&) {
 
     return paged::page_error(ErrorCode::limit, "cannot prepare paged consolidation publication");
@@ -3049,6 +3088,9 @@ plan_catalog_paged_delete(const paged::File& file, std::shared_ptr<const paged::
     CatalogWriter writer(*base, roots, file.reusable_root_destination(), limits,
                          (limits.wal_bytes - framing_bytes) / paged::kWalFrameBytes);
     const auto retained = selection->visited - selection->affected;
+    const PagedCatalogCommitPlan::DirectMutation removal{descriptor.table_id, selection->visited,
+                                                         selection->affected, schema.columns.size(),
+                                                         selection->removed_bytes};
     if (statement.where && pair_binding && selection->affected == 1 && selection->selected_pair &&
         !descriptor.primary_index.is_null() && !segmented) {
         auto erased = try_pair_erase(writer, file, *epoch, descriptor, schema, *pair_binding,
@@ -3067,8 +3109,10 @@ plan_catalog_paged_delete(const paged::File& file, std::shared_ptr<const paged::
                 pair_constructions.front().emplace(
                     PagedPairTableConstruction{**erased, retained, schema.columns.size(), false});
             }
-            return PagedCatalogCommitPlan(file, *base, *target, std::move(writer).release_images(), {}, {},
-                                          pair_constructions);
+            PagedCatalogCommitPlan plan(file, *base, *target, std::move(writer).release_images(), {}, {},
+                                        pair_constructions);
+            plan.direct_mutation_ = removal;
+            return plan;
         }
     }
     const bool rewrite = selection->affected != 0 || segmented;
@@ -3136,7 +3180,9 @@ plan_catalog_paged_delete(const paged::File& file, std::shared_ptr<const paged::
         return std::unexpected(std::move(target.error()));
     }
     affected = static_cast<std::uint64_t>(selection->affected);
-    return PagedCatalogCommitPlan(file, *base, *target, std::move(writer).release_images());
+    PagedCatalogCommitPlan plan(file, *base, *target, std::move(writer).release_images());
+    plan.direct_mutation_ = removal;
+    return plan;
 } catch (const std::bad_alloc&) {
 
     return paged::page_error(ErrorCode::limit, "cannot allocate paged DELETE publication");
@@ -4365,6 +4411,7 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
     };
     std::vector<TableReplacement> replacements;
     replacements.reserve(writes.size());
+    PagedCatalogCommitPlan::PlacementTables changed;
     std::size_t added = 0;
     std::size_t cells = 0;
     std::size_t minimum = 3;
@@ -4424,16 +4471,19 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
                 return paged::page_error(ErrorCode::invalid_argument,
                                          "paged replacement predecessor differs");
             }
+            if (table.table_id != 0 && table.table_id <= changed.size()) {
+                changed[static_cast<std::size_t>(table.table_id - 1)] = true;
+            }
         } else {
             ++added;
             ++minimum;
         }
         if (sparse_witness) {
-            // The private point visitor has settled the variable payload extent. All fixed-width
-            // batch and structural witnesses keep their existing independent admission.
+            // The private visitor settles variable payload extents only for exact replacements.
+            // An empty batch without a point uses ordinary reconstruction for a declined union.
             const auto payload_update = [&] {
-                if (!previous || !primary || write.columns.size() != 2 || !write.point ||
-                    write.point->kind != PagedPointWrite::Kind::update || !write.sparse_updates.empty() ||
+                if (!previous || !primary || write.columns.size() != 2 || write.storage != StorageMode::row ||
+                    (write.point && write.point->kind != PagedPointWrite::Kind::update) ||
                     !write.sparse_net_edits.empty() || !previous->table.segment_manifest.is_null() ||
                     write.consolidated_rows != 0 || previous->table.consolidated_rows != 0 ||
                     write.row_id_high_water != previous->table.row_id_high_water ||
@@ -4543,6 +4593,14 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
             return std::unexpected(ids.error());
         }
     }
+    // Both sparse and full images preserve all unlisted references. Count against the whole
+    // admitted set so that additions or out-of-window identities decline the transfer.
+    const auto qualify = [&](PagedCatalogCommitPlan plan) noexcept {
+        if (added == 0 && changed.count() == writes.size()) {
+            plan.replacements_ = changed;
+        }
+        return plan;
+    };
     if (replacements.size() == 1 && replacements.front().previous && writes.front().point) {
         const auto& point = *writes.front().point;
         auto sparse = try_sparse_table_replacement(file, latest, *metadata, replacements.front());
@@ -4555,9 +4613,10 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
         } else if (*sparse) {
             PagedPairTableConstructions pair_constructions{};
             pair_constructions.front() = (**sparse).pair_construction;
-            return PagedCatalogCommitPlan(
+            return qualify(PagedCatalogCommitPlan(
                 file, *base, (**sparse).target, std::move((**sparse).images), {},
-                {{replacements.front().previous->table_id, (**sparse).directory, false}}, pair_constructions);
+                {{replacements.front().previous->table_id, (**sparse).directory, false}},
+                pair_constructions));
         }
     }
     if (std::ranges::all_of(replacements, [](const auto& replacement) {
@@ -4569,8 +4628,9 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
                 return std::unexpected(std::move(sparse.error()));
             }
         } else if (*sparse) {
-            return PagedCatalogCommitPlan(file, *base, (**sparse).target, std::move((**sparse).images), {},
-                                          std::move((**sparse).ranked_directories));
+            return qualify(PagedCatalogCommitPlan(file, *base, (**sparse).target,
+                                                  std::move((**sparse).images), {},
+                                                  std::move((**sparse).ranked_directories)));
         }
     }
     if (replacements.size() == 1 && replacements.front().previous &&
@@ -4581,9 +4641,9 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
                 return std::unexpected(std::move(sparse.error()));
             }
         } else if (*sparse) {
-            return PagedCatalogCommitPlan(
+            return qualify(PagedCatalogCommitPlan(
                 file, *base, (**sparse).target, std::move((**sparse).images), {},
-                {{replacements.front().previous->table_id, (**sparse).directory, false}});
+                {{replacements.front().previous->table_id, (**sparse).directory, false}}));
         }
     }
     CatalogWriter writer(*base, roots, file.reusable_root_destination(), limits,
@@ -4629,8 +4689,8 @@ Result<PagedCatalogCommitPlan> plan_paged_table_replacements(const paged::File& 
         return std::unexpected(std::move(target.error()));
     }
     auto ranked_directories = writer.release_ranked_directories();
-    return PagedCatalogCommitPlan(file, *base, *target, std::move(writer).release_images(), constructions,
-                                  std::move(ranked_directories), pair_constructions);
+    return qualify(PagedCatalogCommitPlan(file, *base, *target, std::move(writer).release_images(),
+                                          constructions, std::move(ranked_directories), pair_constructions));
 } catch (const std::bad_alloc&) {
 
     return paged::page_error(ErrorCode::limit, "cannot allocate paged table replacement publication");
@@ -4718,7 +4778,9 @@ Result<PagedCatalogCommitPlan> plan_catalog_paged_insert(const paged::File& file
     if (!successor) {
         return std::unexpected(std::move(successor.error()));
     }
-    return PagedCatalogCommitPlan(file, *base, *successor, std::move(writer).release_images());
+    PagedCatalogCommitPlan plan(file, *base, *successor, std::move(writer).release_images());
+    plan.direct_mutation_ = PagedCatalogCommitPlan::DirectMutation{descriptor.table_id, existing_rows, 0, 0};
+    return plan;
 } catch (const std::bad_alloc&) {
 
     return paged::page_error(ErrorCode::limit, "cannot allocate paged INSERT publication");
@@ -4813,7 +4875,10 @@ plan_catalog_paged_update(const paged::File& file, std::shared_ptr<const paged::
         return std::unexpected(std::move(target.error()));
     }
     affected = selection.affected;
-    return PagedCatalogCommitPlan(file, *base, *target, std::move(writer).release_images());
+    PagedCatalogCommitPlan plan(file, *base, *target, std::move(writer).release_images());
+    plan.direct_mutation_ =
+        PagedCatalogCommitPlan::DirectMutation{descriptor.table_id, selection.visited, 0, width};
+    return plan;
 } catch (const std::bad_alloc&) {
 
     return paged::page_error(ErrorCode::limit, "cannot allocate paged UPDATE publication");
@@ -5598,9 +5663,9 @@ try_pair_update(CatalogWriter& writer, const paged::File& file, const paged::Roo
     return descriptor;
 }
 
-/// Pack checked fixed-width records and install their exact private page/slot coordinates.
+/// Pack checked inline records and install their exact private page/slot coordinates.
 [[nodiscard]] Result<void> pack_sparse_records(CatalogWriter& writer, const paged::TableDescriptor& table,
-                                               std::size_t width,
+                                               std::span<const Column> columns,
                                                std::span<const PagedSparseUpdatedRow> changes,
                                                std::span<SparseDirectoryEdit> edits) {
     const auto skip_tombstones = [](std::span<SparseDirectoryEdit>& remaining) {
@@ -5624,8 +5689,23 @@ try_pair_update(CatalogWriter& writer, const paged::File& file, const paged::Roo
                         return {};
                     });
     std::array<std::int64_t, kMaxPagedPrimaryPointColumns> integers{};
-    const auto cells = std::span{integers}.first(width);
+    const auto cells = std::span{integers}.first(columns.size());
+    const bool has_text =
+        std::ranges::any_of(columns, [](const Column& column) { return column.type == SqlType::text; });
     for (const auto& change : changes) {
+        if (has_text) {
+            auto encoded = encode_inline_point_values(change.replacement.get().values, columns);
+            if (!encoded) {
+                return std::unexpected(std::move(encoded.error()));
+            }
+            if (!*encoded) {
+                return plan_limit();
+            }
+            if (auto added = rows.add(change.row_id, std::move(**encoded)); !added) {
+                return std::unexpected(std::move(added.error()));
+            }
+            continue;
+        }
         std::ranges::transform(change.replacement.get().values, cells.begin(),
                                [](const Value& value) { return std::get<std::int64_t>(value); });
         if (auto added = rows.add_bigints(change.row_id, std::span<const std::int64_t>{cells}); !added) {
@@ -5658,13 +5738,22 @@ try_pair_update(CatalogWriter& writer, const paged::File& file, const paged::Roo
     };
     std::vector<SparseDirectoryEdit> edits;
     edits.reserve(source.sparse_updates.size());
+    // Admission restricts variable-width batches to one BIGINT key and one required TEXT.
+    const bool text_payload = source.columns.size() == 2 && source.columns[1 - column].type == SqlType::text;
+    const auto valid_payload = [&](const Row& row) {
+        if (text_payload) {
+            const auto* text = std::get_if<std::string>(&row.values[1 - column]);
+            return text && text->size() <= paged::kInlineTextBytes;
+        }
+        return std::ranges::all_of(
+            row.values, [](const Value& value) { return std::holds_alternative<std::int64_t>(value); });
+    };
     std::uint64_t prior = 0;
     for (const auto& change : source.sparse_updates) {
         const auto& row = change.replacement.get();
         if (change.row_id <= prior || change.row_id > source.row_id_high_water ||
             row.values.size() != source.columns.size() || row.values[column] != Value{change.key} ||
-            !std::ranges::all_of(
-                row.values, [](const Value& value) { return std::holds_alternative<std::int64_t>(value); })) {
+            !valid_payload(row)) {
             return paged::page_error(ErrorCode::corruption, "paged sparse batch row differs from its source");
         }
         PagedPrimaryReadWitness existing{};
@@ -5674,7 +5763,8 @@ try_pair_update(CatalogWriter& writer, const paged::File& file, const paged::Roo
             return std::unexpected(std::move(old.error()));
         }
         if (!*old || existing.row_id != change.row_id || existing.table != previous.table ||
-            existing.index.key_column != column || existing.row_version == 0) {
+            existing.index.key_column != column || existing.row_version == 0 ||
+            (text_payload && (existing.segment || (**old).values.size() != 2 || !valid_payload(**old)))) {
             return paged::page_error(ErrorCode::corruption, "paged sparse batch predecessor differs");
         }
         edits.push_back({{change.row_id, 0, paged::RowTombstone{}}, existing.row_version, existing.segment});
@@ -5682,7 +5772,7 @@ try_pair_update(CatalogWriter& writer, const paged::File& file, const paged::Roo
     }
 
     if (auto packed =
-            pack_sparse_records(writer, previous.table, source.columns.size(), source.sparse_updates, edits);
+            pack_sparse_records(writer, previous.table, source.columns, source.sparse_updates, edits);
         !packed) {
         return std::unexpected(std::move(packed.error()));
     }
@@ -5854,8 +5944,7 @@ try_sparse_net_batch(const paged::File& file, const paged::RootEpoch& latest,
             edits.push_back({{row.row_id, writer.generation, paged::RowTombstone{}}, 0, std::nullopt});
         }
     }
-    if (auto packed = pack_sparse_records(writer, previous.table, source.columns.size(), to_pack, edits);
-        !packed) {
+    if (auto packed = pack_sparse_records(writer, previous.table, source.columns, to_pack, edits); !packed) {
         return std::unexpected(std::move(packed.error()));
     }
     const auto directory = SparseDirectoryRewrite(writer, base, previous.table, reader).run(edits);
@@ -6566,6 +6655,14 @@ Result<void> PagedCatalogCommitPlan::publish_checked(paged::File& file, const Pa
         return paged::page_error(ErrorCode::conflict, "paged catalog plan base changed");
     }
     assert(!consuming || consuming == std::get_if<paged::StagedPageImages>(&plan.images_));
+    // A weak reference cannot change credit or predecessor-root admission during transport.
+    std::weak_ptr<const paged::RootEpoch> prior;
+    if (bindings && plan.direct_mutation_ && read_gate && read_gate->owns_lock()) {
+        const auto& current = file.published_epoch_for_writer();
+        if (current && current->anchor() == plan.base_ && file.owns_epoch_owner(current)) {
+            prior = current;
+        }
+    }
     auto committed =
         consuming
             ? file.commit(plan.target_, std::move(*consuming), read_gate)
@@ -6574,6 +6671,9 @@ Result<void> PagedCatalogCommitPlan::publish_checked(paged::File& file, const Pa
     if (committed && bindings) {
         const auto& owner = file.published_epoch_for_writer();
         if (owner && owner->anchor() == plan.target_ && file.owns_epoch_owner(owner)) {
+            if (plan.direct_mutation_ && read_gate && read_gate->owns_lock()) {
+                bindings->retain_unmodified_gaps(prior.lock(), owner, plan.direct_mutation_->table_id);
+            }
             bindings->publish_constructions(owner, plan.constructions(), plan.pair_constructions());
         }
     }

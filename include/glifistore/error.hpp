@@ -27,8 +27,10 @@ enum class ErrorCode {
     busy,             ///< A lock or bounded concurrent resource is unavailable.
     limit,            ///< A size, capacity, work, or allocation bound was reached.
     closed,           ///< The required handle or transaction is inactive.
-    indeterminate,    ///< Persistence outcome is uncertain. Reopen and reconcile.
-    execution         ///< Evaluation or operation execution failed.
+    indeterminate,    ///< Persistence outcome is uncertain. Reconcile the affected file pair.
+    execution,        ///< Evaluation or operation execution failed.
+    cancelled,        ///< A caller withdrew a SELECT at a checked boundary.
+    timed_out         ///< A SELECT missed its monotonic deadline at a checked boundary.
 };
 
 /// @brief Details of a recoverable operation failure.

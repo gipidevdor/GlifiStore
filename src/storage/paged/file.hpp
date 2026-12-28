@@ -161,12 +161,12 @@ class File {
                                                               Identity identity, Limits limits = {});
     [[nodiscard]] static Result<std::unique_ptr<File>> open(const std::filesystem::path& path,
                                                             Limits limits = {});
-    /// Open an existing V3 file, or use the supplied identity to create a definitely absent main.
     /// Open an existing owner or use the native random source for a new file.
     [[nodiscard]] static Result<std::unique_ptr<File>> open_or_create(const std::filesystem::path& path);
     [[nodiscard]] static Result<std::unique_ptr<File>>
     open_or_create_with_limits(const std::filesystem::path& path, Limits limits);
 
+    /// Open an existing V3 file, or use the supplied identity to create a definitely absent main.
     [[nodiscard]] static Result<std::unique_ptr<File>> open_or_create(const std::filesystem::path& path,
                                                                       Identity identity, Limits limits = {});
 
@@ -175,15 +175,23 @@ class File {
     [[nodiscard]] Result<Anchor> anchor() const;
 
     /// Caller holds writer authority. The returned receipt has no on-disk lifetime.
+    /// Forced prefix retirement is part of publication and includes its own file sync waits.
     [[nodiscard]] std::optional<CommitMetrics> last_commit_metrics() const noexcept;
     [[nodiscard]] Result<RootSet> root_set() const;
     /// Recheck the published boundary and physical graph under exclusive authority, without checkpointing.
     [[nodiscard]] Result<void> verify_reachable_content() const;
-    /// Publish an exact new copy of the just-verified owner under continued exclusive authority.
-    [[nodiscard]] Result<void> backup_to(const std::filesystem::path& destination);
+    /// Keep writer ownership throughout. A supplied exclusive gate is released after source settlement.
+    /// Without a gate the direct caller retains exclusive file authority throughout.
+    [[nodiscard]] Result<void> backup_to(const std::filesystem::path& destination,
+                                         std::unique_lock<std::shared_mutex>* read_gate = nullptr);
     /// Under exclusive file authority, settle deferred home and durable redo retirement obligations.
     /// A failed retirement is retryable without changing any acknowledged generation.
     [[nodiscard]] Result<void> checkpoint();
+    /// Borrow the outstanding physical record count under continuous writer ownership.
+    /// A failed retirement preserves its count through the final WAL barrier.
+    [[nodiscard]] std::size_t checkpoint_records_for_writer() const noexcept;
+    /// Under exclusive file authority, settle only the mandatory redo work.
+    [[nodiscard]] Result<void> settle_checkpoint();
     /// Return the next RootSet reference when the retired address is currently eligible.
     [[nodiscard]] std::optional<PageRef> reusable_root_destination() const noexcept;
     /// Settle checkpoints and deallocate absent physical ranges under exclusive maintenance authority.
@@ -252,7 +260,6 @@ class File {
                                       std::unique_lock<std::shared_mutex>* read_gate = nullptr);
 
   private:
-    [[nodiscard]] Result<void> settle_checkpoint();
     /// Only a scheduled checkpoint has already settled redo and can omit still-synchronized holes.
     [[nodiscard]] Result<std::size_t> release_ranges(bool checkpoint_settled);
     [[nodiscard]] Result<void> commit_staged(const Anchor& target, const StagedPageImages& images,

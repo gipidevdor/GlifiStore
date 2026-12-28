@@ -10,6 +10,7 @@
 #include "glifistore/error.hpp"
 #include "glifistore/sql/ast.hpp"
 
+#include <cstddef>
 #include <string_view>
 
 namespace glifistore::sql {
@@ -26,5 +27,9 @@ namespace glifistore::sql {
 /// column resolution, parameter binding, and execution-time validation occur
 /// when the statement is executed.
 [[nodiscard]] Result<Statement> parse(std::string_view input);
+
+/// Parse with the same grammar and report the number of ordered markers only on complete success.
+/// A rejection leaves the supplied counter intact. No binding, catalog access or statement evaluation occurs.
+[[nodiscard]] Result<Statement> parse_with_arity(std::string_view input, std::size_t& markers);
 
 } // namespace glifistore::sql

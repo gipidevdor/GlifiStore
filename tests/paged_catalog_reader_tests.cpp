@@ -3579,7 +3579,7 @@ void checked_pair_leaf_prefix() {
 }
 
 /// Each side of a cold gap needs its true tuple extremum, including peers away from both run edges.
-void cold_pair_run_neighbors() {
+void cold_pair_run_neighbors(bool aligned) {
     using detail::PagedTableBindingCache;
     using detail::PagedTableCursor;
     using Key = paged::BigintPairKey;
@@ -3604,14 +3604,13 @@ void cold_pair_run_neighbors() {
         for (std::size_t lane = 0; lane < count; ++lane) {
             const auto id = locations.size() + 1;
             const auto ordinal = static_cast<std::int64_t>(lane);
-            // A changed leading value inside the first four speculative peers preserves the
-            // nearest omitted tuple. The remaining unequal groups have lengths three, four and five.
+            // The aligned group places the omitted signed extremes in different complete quartets.
+            // The mixed variant exchanges slot two across pages, then changes the lead at the
+            // unindexed tuple. Later strict groups have lengths three, four, five and four.
             const auto interior = sign > 0 ? 4U : 2U;
-            // Exchange the second slot across the two record pages. This makes the first
-            // three leads alternate before the unindexed key, without changing the relation.
-            const auto direction = lane == 1 ? -sign : sign;
-            const Key key{direction * (lane == interior ? 4 : leading[lane]),
-                          coordinates[lane % coordinates.size()]};
+            const auto direction = !aligned && lane == 1 ? -sign : sign;
+            const bool closest = aligned ? lane < coordinates.size() : lane == interior;
+            const Key key{direction * (closest ? 4 : leading[lane]), coordinates[lane % coordinates.size()]};
             const std::array values{key[1], key[0], ordinal};
             owned[lane] = take(paged::encode_inline_bigint_row(values));
             records.push_back({id, kGeneration, owned[lane]});
@@ -4516,7 +4515,8 @@ int main() try {
     read_bigint_pair_index();
     cold_pair_record_run();
     checked_pair_leaf_prefix();
-    cold_pair_run_neighbors();
+    cold_pair_run_neighbors(false);
+    cold_pair_run_neighbors(true);
     verify_native_pair_witnesses();
     checked_positional_bigint_extension();
     transform_private_mutations();

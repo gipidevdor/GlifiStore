@@ -41,3 +41,38 @@ per admitted interval allows uncontended scans to keep their shared gate.
 Borrowed transport can need an internal exclusive return and may conservatively
 advertise through the borrow. A stale signal affects scheduling alone.
 Deterministic fault observers can still suspend an ordinary admitted scan.
+
+## Refinement for relational input staging
+
+Apply the [same writer-demand protocol](../spec/models/v3-concurrent-select.md)
+when a committed named source has fully copied a checked row to a private
+relational stage. End the cell borrow before suspension. Retain every source
+cursor and the statement root, then reacquire shared access and recheck
+health before resuming. A later join can still probe the file through a
+staged operand, so staging completion cannot authorize terminal detachment.
+Private overlays retain uninterrupted access. This decision changes only
+the scheduling opportunities during staging. The root, reclamation and
+publication protocols keep their existing authority.
+
+## Scalar cursor completion
+
+Include direct dense and owning rows, inline TEXT candidates and the
+serial range cursors in the [same grant](../spec/models/v3-concurrent-select.md).
+Yield when the step has settled and transient callbacks have returned.
+Keep the registration, full lane, order evidence and partial result until
+the next step or ordinary unwind. Preserve first failure and terminal
+handoff. An opt-in withdrawal can discard private output at each grant.
+
+## Refinement for relational computation
+
+Extend the same nonterminal offer to settled serial JOIN work in
+[the cooperative input model](../spec/models/v3-concurrent-select.md).
+An indexed walk may encounter many right duplicates for one probe, so
+visit the boundary after each accepted output and preservation mark.
+Also admit the completed right order entries, misses, preserved suffix,
+settled dependent candidates and prepaid equality windows. Keep the same
+permutation, budgets, lane and pinned epoch through every offer. A private
+spool or point source may still require further authority. Resume only
+after the ordinary shared health check. Keep ordering callbacks, speculative
+tuple reads and worker batches outside this handoff. One step observes a
+complete physical operation and carries no logical work authority.

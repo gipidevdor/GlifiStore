@@ -253,10 +253,11 @@ propagate outside documented handling boundaries.
 | `syntax`, `unsupported`, `invalid_argument`, `constraint`, `execution` | The failed statement installs no partial statement effects. Earlier accepted private statements remain available. |
 | `limit` | A checked resource or work boundary was reached. For explicit commit preparation rejection, the existing private context is eligible for retry or rollback under the contract. |
 | `busy` | File ownership or bounded operation admission could not be obtained. The relevant operation's state transition determines the retry. |
+| `cancelled`, `timed_out` | A SELECT using `query_with_admission` stopped during admission. The caller may submit a fresh read against a later snapshot. |
 | `closed` | The required handle or transaction is inactive. |
-| `conflict` | Optimistic write dependencies changed. A conflicting commit closes its transaction. A new attempt needs a new transaction and fresh reads. |
+| `conflict` | A conflicting commit closes its transaction. A new attempt needs a new transaction and fresh reads. An occupied backup destination requires a fresh path. |
 | `io`, `corruption` | A storage operation or checked storage invariant failed. The stage and operation determine whether a prior commit is still definite. |
-| `indeterminate` | Durable publication has an uncertain outcome. Release the database and retained transactions, reopen and reconcile before retrying. |
+| `indeterminate` | Release a poisoned owner and its retained transactions, reopen and reconcile before retrying. An uncertain backup installation requires isolating and verifying the target pair. |
 
 The CLI remembers errors using the Boolean equation `failed' = failed OR
 command_failed` for continuing commands. It checks stdout after each dispatch,

@@ -26,3 +26,19 @@ proof. Broader transactional observations and arbitrary group composition
 require an independently qualified refinement. The mode amortizes complete
 path-copy and synchronization effort without relying on concurrent mutation
 of an owner or WAL-backed reads before installation.
+
+## Volatile scheduling observations
+
+Adopt the [generation receipt](../spec/models/v3-bounded-group-commit.md#scheduling-of-acknowledged-sql-generations-i)
+under the existing measurement option. The queue assigns one capture
+identifier under its mutex. The writer attaches the schedule to the actual
+generation and copies the receipt before the next publication. Delegating
+a union keeps the original capture on each successful independent write.
+An application aggregates shared planning once per capture and storage
+once per generation within one owner lifetime. Observation exhaustion
+drops correlation only. Failure and recovery retain the existing protocol.
+
+Adding the schedule and forced retirement duration changes the C++ value
+layout. Rebuild consumers together with the library. Durable bytes and
+acknowledgement ordering retain their existing contract. Native verification
+of correlation, disabled cost and latency remains open.

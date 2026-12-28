@@ -8,6 +8,7 @@
 
 #include <array>
 #include <barrier>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -17,6 +18,7 @@
 #include <new>
 #include <optional>
 #include <source_location>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -890,6 +892,197 @@ void no_op_consolidation(const Scratch& scratch) {
     }
 }
 
+/// Complete one bounded four-client schedule, including a clean exit from a failed phase.
+template <typename Step>
+    requires std::invocable<const Step&, std::size_t, std::int64_t>
+void concurrent_rounds(std::int64_t rounds, const Step& step) {
+    constexpr std::size_t participants = 4;
+    std::barrier phases(static_cast<std::ptrdiff_t>(participants));
+    std::array<std::exception_ptr, participants> failures{};
+    std::vector<std::jthread> threads;
+    threads.reserve(participants);
+    try {
+        for (std::size_t lane = 0; lane < participants; ++lane) {
+            threads.emplace_back([&, lane] {
+                try {
+                    for (std::int64_t round = 0; round < rounds; ++round) {
+                        phases.arrive_and_wait();
+                        step(lane, round);
+                        phases.arrive_and_wait();
+                    }
+                } catch (...) {
+                    failures[lane] = std::current_exception();
+                    phases.arrive_and_drop();
+                }
+            });
+        }
+    } catch (...) {
+        for (std::size_t missing = threads.size(); missing < participants; ++missing) {
+            phases.arrive_and_drop();
+        }
+        throw;
+    }
+    threads.clear();
+    for (const auto& failure : failures) {
+        if (failure) {
+            std::rethrow_exception(failure);
+        }
+    }
+}
+
+/// Share one immutable SELECT across independent bindings and a pinned predecessor during publication.
+void concurrent_prepared_reads(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr std::int64_t rounds = 8;
+    auto db = take(Database::open(scratch.path() / "prepared-readers.gsdb", {.max_workers = 4}));
+    take(db.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, score BIGINT NOT NULL) STORAGE ROW"));
+    take(db.execute("INSERT INTO entries VALUES (1,11),(2,22)"));
+    const auto statement = [&] {
+        std::string source = "SELECT score FROM entries WHERE id = ?";
+        const auto parsed = take(db.prepare(source));
+        source.assign(source.size(), '!');
+        return parsed;
+    }();
+    const auto copy = statement;
+    auto pinned = take(db.begin_transaction());
+    const auto read = [&](auto& owner, std::int64_t key) {
+        const std::array<Value, 1> arguments{key};
+        const auto result = take(owner.query(statement, std::span<const Value>{arguments}));
+        require(result.rows.size() == 1 && result.rows.front().values.size() == 1,
+                "each prepared invocation returns one matching cell");
+        return take(result.rows.front().template get<std::int64_t>(0)).get();
+    };
+    require(read(pinned, 1) == 11, "the private reader owns the initial generation");
+    concurrent_rounds(rounds, [&](std::size_t lane, std::int64_t round) {
+        if (lane < 2) {
+            const auto key = static_cast<std::int64_t>(lane + 1);
+            const auto before = 11 * key + 100 * round;
+            const auto value = read(db, key);
+            require(value == before || value == before + 100,
+                    "a one-shot reader sees its own binding in one reachable generation");
+        } else if (lane == 2) {
+            const auto key = 1 + round % 2;
+            require(read(pinned, key) == 11 * key,
+                    "the prepared tree must not capture a newer SQL generation");
+        } else {
+            const auto result = take(db.execute("UPDATE entries SET score = score + 100"));
+            require(result.affected_rows == 2, "one publication advances both scores");
+        }
+    });
+    const std::array<Value, 1> second{std::int64_t{2}};
+    const auto latest = take(db.query(copy, std::span<const Value>{second}));
+    require(latest.rows.size() == 1, "the copied handle still resolves its input key");
+    const auto score = take(latest.rows.front().get<std::int64_t>(0)).get();
+    require(score == 22 + 100 * rounds && read(pinned, 2) == 22,
+            "a copied program owns syntax independently of both source bytes and the retained snapshot");
+    success(pinned.commit());
+}
+
+/// Race column placement and checkpoint settlement against short writes and two analytical views.
+void durable_mixed_publications(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr std::int64_t rows = 512;
+    constexpr std::int64_t cycles = 3;
+    const auto path = scratch.path() / "mixed-publications.gsdb";
+    constexpr DatabaseOptions options{.max_workers = 4,
+                                      .enable_paged_consolidation = true,
+                                      .enable_deferred_checkpoint = true,
+                                      .enable_automatic_group_commit = false};
+    // Both sums come from one statement. A split publication would expose the wrong pair.
+    const auto joined = [](auto& owner) {
+        const auto result = take(owner.query("SELECT COUNT(*),SUM(f.qty),SUM(w.fee) FROM facts f "
+                                             "JOIN weights w ON f.id = w.id"));
+        require(result.rows.size() == 1 && result.rows.front().values.size() == 3,
+                "the joined aggregate has one complete result");
+        const auto& row = result.rows.front();
+        return std::array{take(row.template get<std::int64_t>(0)).get(),
+                          take(row.template get<std::int64_t>(1)).get(),
+                          take(row.template get<std::int64_t>(2)).get()};
+    };
+    const auto expected = [](std::int64_t cycle, std::int64_t adjustment) {
+        return std::array{std::int64_t{2}, 2 + cycle, 300 + 10 * cycle + adjustment};
+    };
+    constexpr auto aggregate = "SELECT SUM(qty) FROM facts";
+    {
+        auto db = take(Database::open(path, options));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE facts (id BIGINT PRIMARY KEY, qty BIGINT NOT NULL) STORAGE COLUMN"));
+        take(seed.execute("CREATE TABLE weights (id BIGINT PRIMARY KEY, fee BIGINT NOT NULL) STORAGE ROW"));
+        std::string insert = "INSERT INTO facts VALUES ";
+        for (std::int64_t id = 1; id <= rows; ++id) {
+            if (id > 1) {
+                insert += ',';
+            }
+            insert += '(' + std::to_string(id) + ",1)";
+        }
+        take(seed.execute(insert));
+        take(seed.execute("INSERT INTO weights VALUES (1,100),(2,200)"));
+        success(seed.commit());
+        success(db.consolidate());
+        success(db.checkpoint());
+        auto pinned = take(db.begin_transaction());
+        require(joined(pinned) == expected(0, 0), "the reader starts on the placed predecessor");
+
+        concurrent_rounds(4 * cycles, [&](std::size_t lane, std::int64_t step) {
+            const auto cycle = step / 4;
+            const auto phase = step % 4;
+            if (lane == 0) {
+                require(joined(pinned) == expected(0, 0) && scalar(pinned, aggregate) == rows,
+                        "the original aggregate and join retain the same registered predecessor");
+            } else if (lane == 1) {
+                const auto visible = joined(db);
+                const auto before = expected(cycle, cycle);
+                const auto published = expected(cycle + 1, cycle);
+                const auto settled = expected(cycle + 1, cycle + 1);
+                const bool admitted = (phase == 0 && visible == before) ||
+                                      (phase != 3 && visible == published) ||
+                                      (phase >= 2 && visible == settled);
+                require(admitted, "the current join cannot mix revisions of one two-table transaction");
+                if (phase == 3) {
+                    require(scalar(db, aggregate) == rows + cycle + 1, "placement preserves the exact sum");
+                }
+            } else if (lane == 2 && phase == 0) {
+                auto writer = take(db.begin_transaction());
+                take(writer.execute("UPDATE facts SET qty = qty + 1 WHERE id = 1"));
+                take(writer.execute("UPDATE weights SET fee = fee + 10 WHERE id = 1"));
+                success(writer.commit());
+            } else if (lane == 2 && phase == 2) {
+                // A disjoint ROW publication can precede, overlap or follow physical staging.
+                auto writer = take(db.begin_transaction());
+                take(writer.execute("UPDATE weights SET fee = fee + 1 WHERE id = 2"));
+                success(writer.commit());
+            } else if (lane == 3 && phase == 0) {
+                require(!take(db.checkpoint_if_needed(std::numeric_limits<std::size_t>::max())),
+                        "an unreachable threshold preserves any arriving publication debt");
+            } else if (lane == 3 && phase == 2) {
+                success(db.consolidate());
+            } else if (lane == 3) {
+                require(take(db.checkpoint_if_needed(1)) && !take(db.checkpoint_if_needed(1)),
+                        "one admitted settlement drains all acknowledged records");
+                rejects(db.reclaim_pages(), ErrorCode::busy,
+                        "retirement cannot reuse a pinned reader's pages");
+            }
+        });
+        require(joined(pinned) == expected(0, 0), "the retained predecessor survives every maintenance pass");
+        pinned.rollback();
+        require(take(db.reclaim_pages()) != 0, "dropping the predecessor permits a checked reserve census");
+        success(db.checkpoint());
+        success(db.check_integrity());
+    }
+    {
+        const auto file = take(storage::paged::File::open(path));
+        const auto catalog = take(detail::recover_paged_catalog(*file));
+        const auto& facts = catalog.tables.at("facts");
+        require(facts.base && facts.base->row_count == static_cast<std::size_t>(rows) && facts.delta.empty(),
+                "the recovered physical segment covers every live analytical row");
+    }
+    auto reopened = take(Database::open(path, options));
+    require(joined(reopened) == expected(cycles, cycles) && scalar(reopened, aggregate) == rows + cycles &&
+                !take(reopened.checkpoint_if_needed(1)),
+            "reopen exposes the exact logical successor with no outstanding redo");
+    success(reopened.check_integrity());
+}
+
 /// Starts disjoint writers together and checks every committed table against its owner.
 void threaded_disjoint_writers(const std::filesystem::path& path) {
     using namespace glifistore;
@@ -1150,6 +1343,8 @@ int main() {
         consolidation_dependencies();
         consolidation_skips_unselected_tables(scratch);
         no_op_consolidation(scratch);
+        concurrent_prepared_reads(scratch);
+        durable_mixed_publications(scratch);
         threaded_disjoint_writers(":memory:");
         threaded_disjoint_writers(scratch.path() / "threaded.gsdb");
         file_reopen_and_terminal_ownership(scratch);

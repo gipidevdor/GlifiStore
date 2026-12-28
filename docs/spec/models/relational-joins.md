@@ -442,6 +442,16 @@ and competing row/work failures against an independent eager-node oracle.
 Measure the qualified selective and skewed bounded shapes separately from
 the ordinary fallback and protected workload comparisons.
 
+### Optional disjoint range evidence
+
+Use the [guarded skew proof](execution-algebra.md#recover-disjoint-equality-windows-under-skew-i-opt-in)
+only on an opted-in statement. It refines the fallback after the original
+candidate bound declines, under the same complete work authority.
+The privately held extrema have no lifetime outside the current stage.
+The ordinary comparator, residual and emitter settle every surviving pair
+in original right ordinal order. Keep the documented SQL failure prefix
+when width, budget, identity, extent or private scratch admission declines.
+
 ### Repeated signed match runs
 
 The same signed equality strategy can admit a short right input on the

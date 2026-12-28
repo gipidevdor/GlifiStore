@@ -381,17 +381,60 @@ order remain unchanged. Other keys and tighter allowances use the original
 point probe. Pinned predecessors retain their own binding and cannot
 borrow a successor's witness.
 
+### Bounded inline TEXT payload replacements [I]
+
+See `try_stage_sparse_write` and `plan_commit` in
+`src/core/paged_transaction.cpp`, and `stage_sparse_update_table` in
+`src/catalog/paged_catalog_writer.cpp`.
+
+Extend the exact singleton admission below to successive UPDATE statements
+on distinct keys of the same table, up to 64 retained keys per table.
+Each new coordinate must pass the original base probe, rank and inline
+checks. Repeated assignments read the private successor and retain the
+first original identity. At capacity, only an existing coordinate may
+continue. A miss, uncertain rank, unsupported operation or oversized old
+or new value delegates to the ordinary merged source. Evaluate expressions
+in statement order and settle the checked difference in bytes against the
+latest private footprint before accepting each statement. A failed
+statement preserves earlier edits. Rollback releases the whole overlay.
+
+Keep the singleton point planner. At commit, lend only final values with
+unchanged keys and RowIds to the existing replacement union, capped at
+64 total across tables. Visit tables by name and edits by RowId, rebind
+each original through the latest admitted predecessor, pack inline typed
+records, and copy the union of affected directory paths once. Keep the
+index and placement. A physical decline or oversized union retains the
+ordinary streamed replacement. No structural TEXT edits, row-level
+conflict relaxation or new durability state enter this route. Read or
+geometry errors abort private planning before the WAL is armed.
+
+For K retained replacements, H checked index and directory depth and B
+retained payload bytes, the private map costs O(K+B) with B at most
+1024K. Per hit, add O(log(K+1)+K) lookup and ordinal work to the checked
+probe and expression costs. Publication sorts O(K log(K+1)) and charges
+O(K H) checked path visits plus encoding and catalog preparation. At most
+K record pages and O(K H) directory pages precede catalog publication.
+A declined attempt adds that private work to ordinary reconstruction,
+full row traversal, key verification and replacement. Verify both column
+orders, private reads between edits, lengths 0/1023/1024/1025 and embedded
+zeroes, misses, same-key repetition, 64/65 distinct edits, conflicting
+revisions, rollback, reopen, first errors and interrupted publication.
+Native verification is pending.
+
 ### Exact inline TEXT payload replacement [I]
+
+The following describes the original singleton route. The bounded extension
+above relaxes only its restriction to the same private key.
 
 Enter only on the exact retained base checkpoint, a row-only two-column
 table with one nonnullable BIGINT primary column and one nonnullable TEXT
 payload, no compound key or segment, an exact encounter rank and a single
-UPDATE targeting that payload. Borrow the existing private singleton only
-for another hit on the same identity. The one admitted indexed equality
+UPDATE targeting that payload per statement. Borrow a previous private
+edit when it covers the same identity. The one admitted indexed equality
 uses the checked original owner, matching directory and record locator,
 matching typed key, live RowId and ordinary rank. An absent key declines
 to ordinary statement traversal. A rejected or unsupported speculative
-probe installs nothing. Other keys following a private singleton, ranges,
+probe installs nothing. Other keys beyond the bounded capacity, ranges,
 inserts, deletes, primary assignments, storage or rank uncertainty, and
 out-of-line values use the ordinary private source.
 
@@ -463,11 +506,17 @@ or failed authority predicate may never suppress that scan.
 
 ### Two-cell inline payload publication [I]
 
-A private key witness with variable extent may reach only one UPDATE or
-its unchanged private successor. Require the exact predecessor, one unary
+The original singleton contract below also supplies each row's admission
+for a bounded unchanged-identity replacement batch. An admitted batch uses
+the replacement union and the existing inline row codec. Its other tables
+may carry exact replacements, with a single combined edit cap. A transaction
+whose union declines retains ordinary full replacement.
+
+A private key witness with variable extent may reach only unchanged-key
+payload replacements. Require the exact predecessor, one unary
 non-null BIGINT primary column and one non-null TEXT payload, unchanged
 live count and RowId frontier, no segment, no deleted coordinate and no
-mixed batch, layout change or structural edit. The private mutator proves
+layout change or structural edit. The private mutator proves
 the old and new encoded lengths before admission. The publication visitor
 still checks the reached RowId, exact ordered key, schema, version and row
 source against its lent generation. Fall back through the existing checked

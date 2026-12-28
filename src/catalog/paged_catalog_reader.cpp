@@ -2038,13 +2038,16 @@ struct PagedTableBindingCache::PairCensus {
         std::size_t width;
     };
 
-    using Relations = std::array<std::optional<CheckedRelation>, 4>;
+    using Relations = std::vector<CheckedRelation>;
 
-    /// Exclusive verification only. A complete audit can prove reads but cannot prepare private writes.
-    void publish_audit(const std::shared_ptr<const paged::RootEpoch>& owner,
-                       const Relations& checked) noexcept {
+    [[nodiscard]] static std::uint64_t identity(const CheckedRelation& proof) noexcept {
+        return proof.descriptor.table_id;
+    }
+
+    /// Exclusive verification only. Private edits still require accounting and predecessor checks.
+    void publish_audit(const std::shared_ptr<const paged::RootEpoch>& owner, Relations&& checked) noexcept {
         audit_epoch = owner;
-        relations = checked;
+        relations = std::move(checked);
     }
 
     [[nodiscard]] std::size_t audited_rows(const std::shared_ptr<const paged::RootEpoch>& owner,
@@ -2054,12 +2057,11 @@ struct PagedTableBindingCache::PairCensus {
             audit_epoch.lock().get() != owner.get()) {
             return 0;
         }
-        for (const auto& proof : relations) {
-            if (proof && proof->descriptor == expected && proof->width == width) {
-                return proof->rows;
-            }
+        const auto proof = std::ranges::lower_bound(relations, expected.table_id, {}, identity);
+        if (proof == relations.end() || proof->descriptor != expected || proof->width != width) {
+            return 0;
         }
-        return 0;
+        return proof->rows;
     }
 
     std::weak_ptr<const paged::RootEpoch> audit_epoch;
@@ -2095,9 +2097,22 @@ void PagedTableBindingCache::transfer_reclaimed_census(
         pair_census_->audit_epoch.lock().get() == before.get()) {
         pair_census_->audit_epoch = after;
     }
+    retain_unmodified_gaps(before, after, 0);
+}
+
+void PagedTableBindingCache::retain_unmodified_gaps(const std::shared_ptr<const paged::RootEpoch>& before,
+                                                    const std::shared_ptr<const paged::RootEpoch>& after,
+                                                    std::uint64_t modified_table) noexcept {
+    if (!pair_census_ || !before || !after || before->anchor().identity != after->anchor().identity ||
+        after->anchor().generation <= before->anchor().generation ||
+        after->anchor().generation - before->anchor().generation != 1 ||
+        after->roots().previous_root != before->anchor().root) {
+        return;
+    }
     // Exclusive file authority has drained all readers. No cache mutex can fail after commit.
     for (auto& proof : pair_census_->proofs) {
-        if (proof && proof->generation == before->anchor().generation && !proof->epoch.owner_before(before) &&
+        if (proof && proof->table.table_id != modified_table &&
+            proof->generation == before->anchor().generation && !proof->epoch.owner_before(before) &&
             !before.owner_before(proof->epoch) && proof->epoch.lock().get() == before.get()) {
             proof->generation = after->anchor().generation;
             proof->epoch = after;
@@ -5237,7 +5252,7 @@ Result<std::optional<PagedCatalogExtent>> PagedTableBindingCache::audit_current(
     }
     CatalogRecovery recovery;
     PairCensus::Relations relations{};
-    std::size_t next = 0;
+    bool collect_relations = static_cast<bool>(pair_census_);
     std::size_t prior_bytes = 0;
     std::size_t width = 0;
     bool indexed_pair = false;
@@ -5271,10 +5286,16 @@ Result<std::optional<PagedCatalogExtent>> PagedTableBindingCache::audit_current(
         .finish_table = [&](const paged::TableDescriptor& table,
                             const PagedCatalogTableSummary& summary) -> Result<void> {
             const auto count = static_cast<std::size_t>(summary.live_rows);
-            if (indexed_pair && next < relations.size() && recovery.only_inline_bigints() &&
-                summary.live_rows != 0 && summary.primary_keys == summary.live_rows &&
-                summary.tombstones == 0 && table.row_id_high_water == summary.live_rows) {
-                relations[next++].emplace(PairCensus::CheckedRelation{table, count, width});
+            if (collect_relations && indexed_pair && relations.size() < kMaxTables &&
+                recovery.only_inline_bigints() && summary.live_rows != 0 &&
+                summary.primary_keys == summary.live_rows && summary.tombstones == 0 &&
+                table.row_id_high_water == summary.live_rows) {
+                try {
+                    relations.push_back({table, count, width});
+                } catch (const std::bad_alloc&) {
+                    // A missing hint cannot change the mandatory audit or its first failure.
+                    collect_relations = false;
+                }
             }
             if (extent) {
                 const auto row_bytes = recovery.charged_bytes() - prior_bytes;
@@ -5302,8 +5323,9 @@ Result<std::optional<PagedCatalogExtent>> PagedTableBindingCache::audit_current(
         owner.get() != file.published_epoch_for_writer().get()) {
         return paged::page_error(ErrorCode::conflict, "catalog owner changed during audit");
     }
-    if (pair_census_) {
-        pair_census_->publish_audit(owner, relations);
+    if (collect_relations) {
+        std::ranges::sort(relations, {}, PairCensus::identity);
+        pair_census_->publish_audit(owner, std::move(relations));
     }
     if (extent && (extent->bytes != *canonical || scanned->page_reads > kCurrentCatalogPageLimit ||
                    extent->tables.size() != scanned->tables)) {

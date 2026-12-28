@@ -33,6 +33,9 @@ file(MAKE_DIRECTORY "${LOG_DIR}")
 # Records the invocation and runs one verification step with a bounded timeout.
 function(run_step name seconds)
     set(log "${LOG_DIR}/${PROFILE}-${name}.log")
+    if(IS_SYMLINK "${log}" OR IS_SYMLINK "${log}.command")
+        message(FATAL_ERROR "Verification log and replay command must not be symlinks: ${log}")
+    endif()
     message(STATUS "${PROFILE}: ${name} (log: ${log})")
     # Keep the same list expansion as the direct launch and protect each word in the replay.
     # A literal apostrophe is emitted between two single-quoted segments.

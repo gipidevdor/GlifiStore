@@ -112,6 +112,8 @@ and publication. Durable writers retain a writer mutex throughout the
 operation. The file gate can serve shared SELECTs during private planning
 of bounded individual commits on their exact current owner and during an
 [admitted transport window](models/v3-durable-read-overlap.md).
+The [verified backup](models/v3-verified-backup.md) retains the writer mutex
+and reopens this gate after source settlement for the rest of the copy.
 The owner prepares the successor before committing
 persistence. In memory, a matching generation can use the private catalog
 with a metadata restoration guard. A stale disjoint writer builds a private
@@ -144,6 +146,7 @@ writing transactions validate table dependencies at commit.
 [Durable snapshots](models/v3-durable-sql-snapshots.md) ·
 [Scalar scan and result handoff](../adr/0111-v3-terminal-scalar-read.md) ·
 [Concurrent V3 SELECT](models/v3-concurrent-select.md) ·
+[Optional SELECT withdrawal](models/bounded-read-withdrawal.md) ·
 [Durable read overlap](models/v3-durable-read-overlap.md)
 
 ## Read and mutation ownership

@@ -105,6 +105,34 @@ credit, live page or uninvolved gap. Both transfers are synchronous
 within immutable borrows. No whole frame or page is copied into a
 second lifetime owner.
 
+## Large contiguous COW transfers
+
+The [COW intent](v3-cow-intent.md) consumes a contiguous fresh suffix
+twice. The first traversal settles page checks and the ordered marker
+digest before arming. After synchronizing the marker, the second traversal
+checks all reached images again, then writes each checked contiguous window.
+The marker and anchor sequence, replay authority, WAL limits, local owner
+and first failing phase remain those of the ordinary COW profile.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| At least 4096 staged frames, eligible COW threshold, alternating target at the end of an entirely fresh tail | Try one private 64-page transport buffer before arm. If unavailable, attempt the established 33-page allocation and then ordinary embedded scratch. | Fixed owner for both phases, chosen before any source borrow. |
+| Wide preflight or checked direct transport | Request at most 64 contiguous images, consume in ordinal order and end the borrow before the next request. | The directory and terminal roles, byte digests, exact home offsets and payloads are unchanged. |
+| A later role or credit guard declines direct COW | Limit WAL framing and replay to the existing 32-frame and 64-slice bounds independently of scratch capacity. | Original redo framing and installation authority. |
+| A wide private transfer read fails | Settle the prior 32-page windows, including 8-page and scalar fault handling. Report the first reached failure or the original wide failure when all smaller requests succeed. | Bounded descent with the original pre-arm rejection or armed indeterminate outcome. |
+| Failure during a contiguous home write | Stop at the native error. Keep the synchronized marker and ordinary poisoned owner. | Reopen using the checked provisional content boundary, preserving rollback or roll-forward. |
+
+For F images the two healthy phases each borrow at most ceil(F/64)
+windows. Each full wide window occupies 64 times 16 KiB, a constant
+one MiB. The optional region replaces the ordinary large transfer
+owner. Its leading 32 full WAL frames fit with their prefixes. Only a
+bounded suffix of at most 64 images can be reached by diagnostic replay
+after a failed wide read. No file offset or vector count grows with
+scratch ownership. All byte counts remain bounded by the original
+admitted extents. Verify at the exact automatic threshold using native
+transfer counts, unchanged durable barriers, reopened boundary images,
+scratch allocation fallback and a byte cut beyond frame 32.
+
 ## Reuse the checked frame checksum
 
 The reference footer recurrence is a CRC32C over the canonical header

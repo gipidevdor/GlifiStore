@@ -101,7 +101,8 @@ namespace {
 
 constexpr auto kNarrowWordBytes = sizeof(std::uint16_t);
 
-/// Store one admitted wire word or the sole exceptional value in encounter order.
+/// Store one admitted wire word or the sole exceptional value in encounter
+/// order.
 bool write_narrow_lane(std::int64_t value, std::size_t ordinal, std::span<std::byte> bytes,
                        ExceptionalBigintLane& exceptional) noexcept {
     if (std::in_range<std::int16_t>(value)) {
@@ -116,6 +117,21 @@ bool write_narrow_lane(std::int64_t value, std::size_t ordinal, std::span<std::b
     return true;
 }
 
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
+/// Publish all four detached words only when each lane round-trips exactly.
+bool write_narrow_group(int64x2_t first, int64x2_t second, std::span<std::byte> bytes) noexcept {
+    const auto narrow = vmovn_s32(vcombine_s32(vmovn_s64(first), vmovn_s64(second)));
+    const auto widened = vmovl_s16(narrow);
+    const auto first_match = vceqq_s64(first, vmovl_s32(vget_low_s32(widened)));
+    const auto second_match = vceqq_s64(second, vmovl_s32(vget_high_s32(widened)));
+    if (vminvq_u32(vreinterpretq_u32_u64(vandq_u64(first_match, second_match))) != 0) {
+        vst1_u8(reinterpret_cast<unsigned char*>(bytes.data()), vreinterpret_u8_s16(narrow));
+        return true;
+    }
+    return false;
+}
+#endif
+
 } // namespace
 
 std::optional<ExceptionalBigintLane> encode_narrow_bigint_lanes(std::span<const std::int64_t> values,
@@ -129,12 +145,7 @@ std::optional<ExceptionalBigintLane> encode_narrow_bigint_lanes(std::span<const 
     while (values.size() >= 4) {
         const auto first = vld1q_s64(values.data());
         const auto second = vld1q_s64(values.data() + 2);
-        const auto narrow = vmovn_s32(vcombine_s32(vmovn_s64(first), vmovn_s64(second)));
-        const auto widened = vmovl_s16(narrow);
-        const auto first_match = vceqq_s64(first, vmovl_s32(vget_low_s32(widened)));
-        const auto second_match = vceqq_s64(second, vmovl_s32(vget_high_s32(widened)));
-        if (vminvq_u32(vreinterpretq_u32_u64(vandq_u64(first_match, second_match))) != 0) {
-            vst1_u8(reinterpret_cast<unsigned char*>(bytes.data()), vreinterpret_u8_s16(narrow));
+        if (write_narrow_group(first, second, bytes)) {
             ordinal += 4;
         } else {
             for (std::size_t lane = 0; lane < 4; ++lane) {
@@ -166,6 +177,34 @@ std::optional<ExceptionalBigintLane> encode_narrow_bigint_tagged_lanes(std::span
     }
     ExceptionalBigintLane exceptional;
     std::size_t ordinal = 1;
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
+    static_assert(stride == sizeof(std::uint64_t) + 1);
+    if (cells.size() >= 8 * stride) {
+        while (cells.size() >= 4 * stride) {
+            // Each unaligned load covers only its own eight payload bytes, including
+            // the last lane.
+            const auto word = [cells](std::size_t lane) {
+                return vcreate_s64(paged::wire_fields::get<std::uint64_t>(cells, lane * stride + 1));
+            };
+            const auto first = vcombine_s64(word(0), word(1));
+            const auto second = vcombine_s64(word(2), word(3));
+            if (write_narrow_group(first, second, bytes)) {
+                ordinal += 4;
+            } else {
+                // The exceptional ordinal is global, including when a prior group
+                // retained it.
+                for (std::size_t lane = 0; lane < 4; ++lane) {
+                    if (!write_narrow_lane(vget_lane_s64(word(lane), 0), ordinal++,
+                                           bytes.subspan(lane * kNarrowWordBytes), exceptional)) {
+                        return std::nullopt;
+                    }
+                }
+            }
+            cells = cells.subspan(4 * stride);
+            bytes = bytes.subspan(4 * kNarrowWordBytes);
+        }
+    }
+#endif
     for (; !cells.empty(); cells = cells.subspan(stride)) {
         const auto value = std::bit_cast<std::int64_t>(paged::wire_fields::get<std::uint64_t>(cells, 1));
         if (!write_narrow_lane(value, ordinal++, bytes, exceptional)) {

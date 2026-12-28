@@ -22,6 +22,7 @@
 #include <atomic>
 #include <bitset>
 #include <cassert>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -261,6 +262,10 @@ struct CatalogState {
 
 struct PagedSqlGeneration {
     std::shared_ptr<const storage::paged::RootEpoch> epoch;
+    /// Engaged for complete placement, with bit TableId - 1 for each exempt ROW table.
+    std::optional<std::bitset<kMaxTables>> complete_placement{};
+    /// Physically settled tables surviving exact direct publications, indexed by TableId - 1.
+    std::bitset<kMaxTables> placed_columns{};
 };
 
 struct PagedJoinRange {
@@ -403,7 +408,10 @@ struct PagedReadLane {
 /// One saturated caller lends this node through its mutex-protected direct grant.
 struct PagedReadWaiter {
     std::condition_variable changed;
+    // Only opt-in stop requests need callback registration and its private wait signal.
+    std::optional<std::condition_variable_any> interruptible;
     std::optional<std::size_t> assigned;
+    PagedReadWaiter* previous = nullptr;
     PagedReadWaiter* next = nullptr;
 };
 
@@ -427,6 +435,9 @@ struct GroupCommitQueue {
 
     std::mutex mutex;
     std::array<GroupCommitRequest*, kMaxGroupCommitParticipants> waiting{};
+    // Only the queue mutex can start or capture this clock, once per nonempty prefix.
+    std::chrono::steady_clock::time_point first_enqueue{};
+    std::uint64_t last_capture_id{};
     std::size_t count = 0;
     Phase phase = Phase::idle;
 };
@@ -444,6 +455,18 @@ struct DatabaseState {
     concurrency::ImmutablePublication<CatalogState> current;
     concurrency::ImmutablePublication<PagedSqlGeneration> paged_current;
     std::unique_ptr<storage::paged::File> file;
+    // Serialized by writer_mutex. A maintenance publication can supersede this SQL schedule.
+    std::uint64_t schedule_generation{};
+    CommitSchedule schedule{};
+
+    [[nodiscard]] std::optional<CommitMetrics> publication_receipt() const noexcept {
+        auto receipt = file ? file->last_commit_metrics() : std::nullopt;
+        if (receipt && receipt->generation == schedule_generation) {
+            receipt->schedule = schedule;
+        }
+        return receipt;
+    }
+
     // Exactly max_workers lanes for a durable owner, and no allocation for memory-only owners.
     // The writer uses the first lane's binding cache only under exclusive file access.
     std::unique_ptr<PagedReadLane[]> paged_reads;
@@ -458,6 +481,7 @@ struct DatabaseState {
     PagedCheckpointCache paged_checkpoint;
     // Chosen once at open. The file pins roots and excludes metadata mutation from shared SELECT I/O.
     bool paged_sql = false;
+    bool collect_commit_metrics = false;
     std::atomic<bool> poisoned{false};
     std::size_t max_workers = 1;
     bool enable_parallel_queries = false;
@@ -465,6 +489,7 @@ struct DatabaseState {
     bool enable_parallel_select_scans = false;
     bool enable_parallel_consolidation_ranges = false;
     bool enable_parallel_writes = false;
+    bool enable_join_window_pruning = false;
     bool enable_paged_consolidation = false;
     bool enable_group_commit = false;
     bool enable_automatic_group_commit = false;
@@ -571,11 +596,23 @@ struct GroupCommitRequest {
 /// Validate a private memory candidate and refresh only the changed table's index.
 [[nodiscard]] Result<std::size_t> validate_memory_catalog(CatalogState& state,
                                                           std::string_view changed_table);
+
+/// A query result is private to the synchronous statement. Parsed VALUES keep their syntax rows.
+[[nodiscard]] inline std::size_t insert_row_count(const sql::Insert& insert,
+                                                  const QueryResult* selected) noexcept {
+    return selected ? selected->rows.size() : insert.rows.size();
+}
+
+/// Even an empty query must bind the target and match the projected width.
+[[nodiscard]] Result<void> validate_empty_insert(const sql::Insert& statement,
+                                                 std::span<const Column> columns, std::size_t width);
+
 /// Count validated appended row values starting at the exact current logical extent.
 [[nodiscard]] Result<std::size_t> measure_catalog_append(std::span<const Row> rows, std::size_t prior_bytes);
 [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
                                                 std::span<const Value> parameters,
-                                                DatabaseState* write_workers = nullptr);
+                                                DatabaseState* write_workers = nullptr,
+                                                const QueryResult* selected = nullptr);
 
 struct AppendBatch {
     struct BorrowedCells {
@@ -593,7 +630,8 @@ struct AppendBatch {
 /// ordered_prefix proves ascending keys for this table's current delta.
 [[nodiscard]] Result<std::optional<AppendBatch>>
 prepare_catalog_append(const Table& table, const sql::Insert& statement, std::span<const Value> parameters,
-                       bool ordered_prefix, DatabaseState* write_workers = nullptr);
+                       bool ordered_prefix, DatabaseState* write_workers = nullptr,
+                       const QueryResult* selected = nullptr);
 
 struct MemoryPointDelete {
     std::optional<std::size_t> row;
@@ -605,16 +643,22 @@ struct MemoryPointDelete {
 [[nodiscard]] Result<std::optional<MemoryPointDelete>>
 prepare_memory_delete(const Table& table, const sql::Delete& statement, std::span<const Value> parameters);
 
+/// Description stops after checked binding and cannot run a statement or access private output.
+enum class SelectPurpose { execute, explain };
+
 [[nodiscard]] Result<QueryResult>
 run_select(const CatalogState& state, const sql::Select& statement, std::span<const Value> parameters,
            DatabaseState* materialization_workers = nullptr, DatabaseState* scan_workers = nullptr,
-           bool published_file = false, QueryPageState* page_state = nullptr);
+           bool published_file = false, QueryPageState* page_state = nullptr,
+           SelectPurpose purpose = SelectPurpose::execute, bool prune_windows = false);
 
 class PagedTableCursor;
 
 struct PagedDeleteSelection {
     std::size_t visited = 0;
     std::size_t affected = 0;
+    /// Canonical selected row bytes. A charge beyond the catalog cap declines optional reuse.
+    std::size_t removed_bytes = 0;
     std::unique_ptr<std::bitset<kMaxRows>> removed;
     std::optional<std::pair<std::uint64_t, std::array<std::int64_t, 2>>> selected_pair;
 };
@@ -638,29 +682,46 @@ struct PagedSelectTable {
 /// Empty lookup delegates to the original pinned epoch. Each replacement preserves live encounter order.
 using PagedSelectOverlay = std::function<std::optional<PagedSelectTable>(std::string_view)>;
 
-/// Execute a checked relational query under the serialized file owner.
-[[nodiscard]] Result<QueryResult>
-run_paged_query(const storage::paged::File& file, std::shared_ptr<const storage::paged::RootEpoch> epoch,
-                const sql::Select& statement, std::span<const Value> parameters, PagedJoinRangeCache& ranges,
-                const PagedOrderedRangeCache& ordered_ranges, PagedTableBindingCache& bindings,
-                ResidentOperatorPool& resident_pool, QueryPageState* page_state = nullptr,
-                const PagedSelectOverlay* overlay = nullptr);
-/// Admit bound values before the caller opens a page-backed source.
-[[nodiscard]] Result<void> validate_select_parameters(std::span<const Value> parameters);
+/// Stop wins a tie with expiry. Ordinary reads never sample a clock.
+[[nodiscard]] inline std::optional<ErrorCode> read_withdrawal(const ReadAdmission* admission) noexcept {
+    if (admission) {
+        if (admission->stop.stop_requested()) {
+            return ErrorCode::cancelled;
+        }
+        using Clock = std::chrono::steady_clock;
+        if (admission->deadline != Clock::time_point::max() && Clock::now() >= admission->deadline) {
+            return ErrorCode::timed_out;
+        }
+    }
+    return std::nullopt;
+}
 
-/// Borrow one lane's shared authority and health for a synchronous scalar evaluation.
+/// Borrow one lane's shared authority and health for a synchronous SELECT.
 struct PagedSelectGate {
     std::shared_lock<std::shared_mutex>& access;
     const std::atomic<bool>& poisoned;
     const std::atomic<bool>& writer_waiting;
     std::size_t steps = 0;
+    const ReadAdmission* execution_guard = nullptr;
 };
+
+/// A supplied gate may pause after staging complete rows from committed sources.
+[[nodiscard]] Result<QueryResult>
+run_paged_query(const storage::paged::File& file, std::shared_ptr<const storage::paged::RootEpoch> epoch,
+                const sql::Select& statement, std::span<const Value> parameters, PagedJoinRangeCache& ranges,
+                const PagedOrderedRangeCache& ordered_ranges, PagedTableBindingCache& bindings,
+                ResidentOperatorPool& resident_pool, QueryPageState* page_state = nullptr,
+                const PagedSelectOverlay* overlay = nullptr, PagedSelectGate* file_gate = nullptr,
+                SelectPurpose purpose = SelectPurpose::execute, bool prune_windows = false);
+/// Admit bound values before the caller opens a page-backed source.
+[[nodiscard]] Result<void> validate_select_parameters(std::span<const Value> parameters);
 
 /// Consume the checked cursor and previously admitted bound values.
 /// A supplied file gate may pause between rows and detach before private result finalization.
 [[nodiscard]] Result<QueryResult>
 run_paged_select(PagedTableCursor& cursor, const sql::Select& statement, std::span<const Value> parameters,
                  const storage::paged::RootEpoch& epoch, PagedScalarSelectCache& cache,
-                 QueryPageState* page_state = nullptr, PagedSelectGate* file_gate = nullptr);
+                 QueryPageState* page_state = nullptr, PagedSelectGate* file_gate = nullptr,
+                 SelectPurpose purpose = SelectPurpose::execute);
 
 } // namespace glifistore::detail

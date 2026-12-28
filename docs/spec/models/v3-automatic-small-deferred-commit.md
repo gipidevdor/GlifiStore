@@ -298,3 +298,34 @@ qualification or new production failure mode follows from these examples.
 For a fixed six-boundary matrix one child and one owner are active at once,
 with O(main bytes + WAL bytes) bounded fixture work per boundary and a
 single outstanding stopped-child obligation under the test runner deadline.
+
+## Required predecessor settlement interval [I]
+
+Before arming a successor, account for the one forced `retire_prefix()`
+call in `retirement_ns` on an observed, acknowledged publication. Start
+the steady clock immediately before that call and stop immediately after
+its successful return. Include any predecessor anchor reads, validation,
+encoding, home installation and barriers, WAL resize and barrier, and
+prefix bookkeeping performed inside the call. The interval is nested
+within `publication_ns` and can overlap the recorded main and WAL sync
+times. Never add those overlapping observations to publication duration.
+
+An intent with a deferred base must settle it before independent base
+validation. Otherwise use the existing pending, incompatible, record,
+profile, physical and logical guards in their original order. Successful
+retirement clears the record count, both byte counts and pending debt.
+The two sites can time at most one repayment per publication. The reason
+identifies that transition even if clock resolution yields zero elapsed
+nanoseconds. With no repayment, report zero and reason `none`.
+
+Exclude successor validation, initial empty WAL binding, retirement of
+the successor's own record, explicit checkpoints, backup settlement,
+space release and reopen. A rejection during or after repayment discards
+the private observation and preserves the previous receipt. A retry
+charges only work in that attempt, including any still-pending barrier.
+One constant-size interval and at most one extra clock pair per observed
+commit suffice. Disabled collection reads no clock. The interval adds
+no transfer, synchronization, allocation, retry or persistent state.
+Check containment, absence, reason precedence and receipt retention
+across capacity, profile transitions, intent admission and interrupted
+repayment. Use ordered barrier observations independently of timing.

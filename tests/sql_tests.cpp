@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "allocation_failure.hpp"
+#include "glifistore/sql/diagnostics.hpp"
 #include "glifistore/sql/generated_grammar.hpp"
 #include "glifistore/sql/lexer.hpp"
 #include "glifistore/sql/parser.hpp"
@@ -45,11 +46,20 @@ void rejects(std::string_view text, glifistore::ErrorCode code = glifistore::Err
     const auto result = glifistore::sql::parse(text);
     require(!result, "invalid SQL was accepted");
     require(result.error().code == code, "incorrect parser error code");
+    const auto state = glifistore::sql::sqlstate(result.error().code);
+    if (code == glifistore::ErrorCode::syntax) {
+        require(state == "42601", "the syntax diagnostic keeps its SQLSTATE");
+    } else if (code == glifistore::ErrorCode::unsupported) {
+        require(state == "0A000", "explicit feature refusal is distinct from syntax");
+    }
 }
 
 /// Walk token and syntax allocations through their public checked return paths.
 void test_frontend_allocation_failures() {
     using glifistore::ErrorCode;
+    static_assert(!glifistore::sql::sqlstate(ErrorCode::limit));
+    static_assert(!glifistore::sql::sqlstate(ErrorCode::constraint));
+    static_assert(!glifistore::sql::sqlstate(static_cast<ErrorCode>(255)));
     const auto first_complete_cut = [](const auto& invoke, const auto& complete) {
         for (std::size_t cut = 0; cut != 64; ++cut) {
             const auto result = [&] {
@@ -70,6 +80,14 @@ void test_frontend_allocation_failures() {
     const auto syntax_cut = first_complete_cut([&] { return glifistore::sql::parse(input); },
                                                [](const auto& result) { return result.has_value(); });
     require(token_cut > 0 && syntax_cut > token_cut, "the cut sweep reaches both token and syntax storage");
+    std::size_t markers = 9;
+    const auto source_cut = first_complete_cut(
+        [&] { return glifistore::sql::parse_with_arity("INSERT INTO t SELECT ? FROM u", markers); },
+        [&](const auto& result) {
+            require(markers == (result ? 1U : 9U), "only a complete INSERT source publishes its arity");
+            return result.has_value();
+        });
+    require(source_cut > 0, "the allocation sweep reaches the owned query source");
 
     constexpr std::string_view unterminated = "  /* unterminated";
     const auto lexical_error = [](const auto& result) {
@@ -885,7 +903,8 @@ void test_mutation_ast_ownership() {
     sql.assign(sql.size(), 'x');
     const auto& insertion = std::get<Insert>(inserted);
     require(insertion.table == "Stock Moves" && insertion.columns == std::vector<std::string>{"A\"B", "id"} &&
-                insertion.rows.size() == 2 && insertion.rows[0].size() == 2 && insertion.rows[1].size() == 2,
+                !insertion.query && insertion.rows.size() == 2 && insertion.rows[0].size() == 2 &&
+                insertion.rows[1].size() == 2,
             "INSERT owns both named targets and every VALUES row after input mutation");
     const auto& signed_parameter = *insertion.rows[0][1];
     const auto& cast = *insertion.rows[1][0];
@@ -922,6 +941,270 @@ void test_mutation_ast_ownership() {
                 !std::get<Update>(parse("UPDATE t SET id = 1")).where &&
                 !std::get<Delete>(parse("DELETE FROM t")).where,
             "omitted mutation fields stay absent in the owning AST");
+}
+
+/// A query source shares SELECT parsing, ownership, marker order and nested block limits.
+void test_insert_query_source() {
+    using glifistore::sql::Insert;
+    using glifistore::sql::parse_with_arity;
+    std::size_t markers = 0;
+    std::string input = "INSERT INTO Target(\"A?\", B) SELECT ?, '?' FROM \"Source\" /* ? */ "
+                        "WHERE id IN (SELECT ? FROM refs) ORDER BY id OFFSET ? ROWS "
+                        "FETCH FIRST ? ROWS ONLY;";
+    const auto accepted = parse_with_arity(input, markers);
+    input.assign(input.size(), 'x');
+    require(accepted && markers == 4, "source markers exclude quoted text and comments");
+    const auto& insertion = std::get<Insert>(*accepted);
+    require(insertion.table == "target" && insertion.columns == std::vector<std::string>{"A?", "b"} &&
+                insertion.rows.empty() && insertion.query && insertion.query->table == "Source",
+            "INSERT retains its target and exactly one owned query source");
+    const auto& block = *insertion.query;
+    require(block.projections.size() == 2 && block.projections.front()->parameter_index == 0 &&
+                std::get<std::string>(block.projections.back()->literal) == "?" &&
+                block.subqueries.size() == 1 &&
+                block.subqueries.front()->projections.front()->parameter_index == 1 && block.offset &&
+                block.offset->parameter_index == 2 && block.fetch && block.fetch->parameter_index == 3,
+            "one marker domain spans source projections, subqueries and pagination");
+    const auto derived = std::get<Insert>(parse("INSERT INTO t SELECT d.* FROM (SELECT * FROM s) AS d"));
+    require(derived.columns.empty() && derived.query && derived.query->from && derived.query->from->query &&
+                derived.query->from->query->table == "s",
+            "the ordinary derived SELECT source stays owned after statement release");
+    const auto rejected = parse_with_arity("INSERT INTO t SELECT ? FROM s; SELECT ? FROM s", markers);
+    require(!rejected && markers == 4, "trailing SQL leaves the preceding marker count intact");
+    rejects("INSERT INTO t(a,) SELECT * FROM s");
+    rejects("INSERT INTO t SELECT id");
+    rejects("INSERT INTO t SELECT id FROM s VALUES (1)");
+    rejects("INSERT INTO t VALUES (1) SELECT id FROM s");
+    std::string source = "SELECT 1 FROM s";
+    for (int level = 0; level < 4; ++level) {
+        source = "SELECT (" + source + ") FROM s";
+    }
+    static_cast<void>(parse("INSERT INTO t " + source));
+    rejects("INSERT INTO t SELECT (" + source + ") FROM s", glifistore::ErrorCode::limit);
+}
+
+/// A single-use name lowers to one ordinary, uncorrelated operand with no SQL replay.
+void test_common_table_source() {
+    using glifistore::ErrorCode;
+    using glifistore::sql::Insert;
+    using glifistore::sql::Select;
+    using glifistore::sql::TableReference;
+    std::size_t markers = 0;
+    std::string input = "WITH Q(\"Key\",v) AS (SELECT id,? FROM base WHERE id>?) "
+                        "SELECT ?,d.v FROM other o JOIN q AS d ON o.id=d.\"Key\" WHERE d.v=?";
+    const auto parsed = glifistore::sql::parse_with_arity(input, markers);
+    input.clear();
+    require(parsed && markers == 4, "a query definition and its consumer share one positional domain");
+    const auto& block = std::get<Select>(*parsed);
+    require(block.from && block.from->kind == TableReference::Kind::joined && block.from->right &&
+                block.from->left->table == "other" && block.projections.front()->parameter_index == 2 &&
+                block.where->children.back()->parameter_index == 3,
+            "FROM order and consumer ordinals survive lowering");
+    const auto& source = *block.from->right;
+    require(source.kind == TableReference::Kind::derived && source.alias == "d" && source.table.empty() &&
+                source.column_aliases == std::vector<std::string>{"Key", "v"} && !source.lateral &&
+                source.query && source.query->table == "base" &&
+                source.query->projections.back()->parameter_index == 0 &&
+                source.query->where->children.back()->parameter_index == 1,
+            "the named operand owns the independent definition and aliases");
+    const auto single = std::get<Select>(parse("WITH \"Q\" AS (SELECT * FROM q) SELECT \"Q\".* FROM \"Q\""));
+    require(single.table.empty() && single.from && single.from->alias == "Q" && single.from->query &&
+                single.from->query->table == "q",
+            "an exact quoted name survives compact source selection");
+    const auto insert =
+        std::get<Insert>(parse("INSERT INTO dst(k) WITH q AS (SELECT id FROM src) SELECT d.k FROM q d(k)"));
+    require(insert.query && insert.query->from && insert.query->from->alias == "d" &&
+                insert.query->from->column_aliases == std::vector<std::string>{"k"},
+            "INSERT retains the same single-use source and the reference column list");
+    for (const auto text :
+         {"WITH RECURSIVE q AS (SELECT * FROM s) SELECT * FROM q",
+          "WITH q AS (SELECT * FROM q) SELECT * FROM q", "WITH q AS (SELECT * FROM t) SELECT * FROM s",
+          "WITH q AS (SELECT * FROM s) SELECT * FROM q a CROSS JOIN q b",
+          "WITH q AS (SELECT * FROM s) SELECT * FROM (SELECT * FROM q) AS t",
+          "WITH q AS (SELECT * FROM s) SELECT * FROM q WHERE EXISTS (SELECT * FROM q)",
+          "WITH q AS (SELECT * FROM s), r AS (SELECT * FROM z) SELECT * FROM q",
+          "WITH q AS (SELECT * FROM s), Q AS (SELECT * FROM z) SELECT * FROM q",
+          "WITH q AS (SELECT * FROM r), r AS (SELECT * FROM t) SELECT * FROM q,r",
+          "WITH q AS (SELECT id FROM s WHERE id IN (SELECT id FROM r)), "
+          "r AS (SELECT * FROM t) SELECT * FROM q,r",
+          "WITH q AS (SELECT * FROM s), r AS (SELECT * FROM q) SELECT * FROM r,q",
+          "WITH q AS (SELECT * FROM s), r AS (SELECT * FROM s WHERE EXISTS (SELECT * FROM q)) "
+          "SELECT * FROM r",
+          "WITH q AS (SELECT * FROM s) SELECT * FROM q UNION ALL SELECT * FROM q",
+          "WITH q AS (SELECT * FROM s) SELECT * FROM t UNION ALL SELECT * FROM t",
+          "WITH q AS (SELECT * FROM s) SELECT * FROM q ORDER BY id UNION ALL SELECT * FROM b",
+          "WITH q(k) AS (SELECT id FROM s) SELECT * FROM q AS d(n)"}) {
+        rejects(text, ErrorCode::unsupported);
+    }
+    const auto renamed = std::get<Select>(parse("WITH q AS (SELECT id FROM s) SELECT d.k FROM q AS d(k)"));
+    require(renamed.from && renamed.from->alias == "d" &&
+                renamed.from->column_aliases == std::vector<std::string>{"k"},
+            "a written correlation name admits a use-site column list with AS");
+    for (const std::string_view text :
+         {"WITH q AS (SELECT id FROM s) SELECT q.k FROM q(k)",
+          "WITH q(n) AS (SELECT id FROM s) SELECT q.k FROM q(k)",
+          "WITH q AS (SELECT id FROM s), r AS (SELECT k FROM q(k)) SELECT * FROM r"}) {
+        const auto result = glifistore::sql::parse(text);
+        require(!result && result.error().code == ErrorCode::syntax &&
+                    result.error().offset == text.find("(k)"),
+                "a default qualifier never supplies a written alias for an operand column list");
+    }
+    rejects("WITH q() AS (SELECT * FROM s) SELECT * FROM q");
+    rejects("WITH q AS (SELECT * FROM s) SELECT * FROM q; DELETE FROM s");
+    std::string nested = "SELECT 1 FROM s";
+    for (int level = 0; level < 3; ++level) {
+        nested = "SELECT (" + nested + ") FROM s";
+    }
+    static_cast<void>(parse("WITH q AS (" + nested + ") SELECT * FROM q"));
+    rejects("WITH q AS (SELECT (" + nested + ") FROM s) SELECT * FROM q", ErrorCode::limit);
+}
+
+/// A nested declaration is recognized before interpreting WITH as a contextual relation name.
+void test_nested_common_table_boundary() {
+    using glifistore::ErrorCode;
+    for (const std::string_view text :
+         {"SELECT * FROM (WITH q AS (SELECT * FROM s) SELECT * FROM q) AS t",
+          "SELECT * FROM (WITH q(k) AS (SELECT * FROM s) SELECT * FROM q) AS t",
+          "SELECT * FROM (WITH RECURSIVE q AS (SELECT * FROM q) SELECT * FROM q) AS t",
+          "SELECT * FROM (WITH RECURSIVE left(k,v) AS (SELECT * FROM s) SELECT * FROM left) AS t",
+          "SELECT * FROM (WITH right AS (SELECT * FROM s) SELECT * FROM right) AS t",
+          "SELECT * FROM (WITH recursive(a) AS (SELECT * FROM s) SELECT * FROM recursive) AS t",
+          "SELECT * FROM (WITH \"join\"(\"x\",y) AS (SELECT * FROM s) SELECT * FROM \"join\") AS t",
+          "SELECT * FROM src RIGHT JOIN (WITH full AS (SELECT * FROM s) SELECT * FROM full) t ON TRUE"}) {
+        const auto result = glifistore::sql::parse(text);
+        require(!result && result.error().code == ErrorCode::unsupported &&
+                    result.error().offset == text.find("WITH") &&
+                    result.error().message == "nested WITH is unsupported",
+                text);
+    }
+    for (const auto text : {"SELECT * FROM (with x(k) CROSS JOIN other AS y)",
+                            "SELECT * FROM (src AS with INNER JOIN t ON with.id=t.id)",
+                            "SELECT * FROM (with AS left(k) INNER JOIN src s ON left.k=s.id)",
+                            "SELECT * FROM (with recursive(k) CROSS JOIN src s)",
+                            "SELECT * FROM (\"with\" AS d CROSS JOIN s)"}) {
+        static_cast<void>(parse(text));
+    }
+    for (const auto text : {"SELECT * FROM (with", "SELECT * FROM (with recursive", "SELECT * FROM (with x(",
+                            "SELECT * FROM (with x(k,", "SELECT * FROM (with x(k) AS",
+                            "SELECT * FROM (with x(k,) CROSS JOIN s)"}) {
+        rejects(text);
+    }
+}
+
+/// Definitions are consumed once in tree order while parameters retain lexical ordinals.
+void test_common_table_list() {
+    using glifistore::ErrorCode;
+    using glifistore::sql::Insert;
+    using glifistore::sql::parse_with_arity;
+    std::size_t markers = 0;
+    std::string input = "INSERT INTO dst WITH a(k,v) AS (SELECT id,? FROM src WHERE id>?), "
+                        "b(k,v) AS (SELECT p.k,? FROM a p), c AS (SELECT ?,value FROM t) "
+                        "SELECT ?,value FROM c UNION ALL SELECT k,? FROM b";
+    const auto parsed = parse_with_arity(input, markers);
+    input.clear();
+    require(parsed && markers == 6, "markers span definitions and root consumers in lexical order");
+    const auto& left = std::get<Insert>(*parsed).query;
+    require(left && left->from && left->from->alias == "c" && left->from->query &&
+                left->from->query->projections.front()->parameter_index == 3 &&
+                left->projections.front()->parameter_index == 4 && left->union_all,
+            "an earlier branch can consume the final declaration");
+    const auto& right = *left->union_all;
+    require(right.from && right.from->alias == "b" && right.from->query &&
+                right.from->column_aliases == std::vector<std::string>{"k", "v"} &&
+                right.projections.back()->parameter_index == 5,
+            "an unconsumed predecessor is visible to the second branch");
+    const auto& body = *right.from->query;
+    require(body.from && body.from->alias == "p" && body.from->query && !body.from->lateral &&
+                body.from->column_aliases == std::vector<std::string>{"k", "v"} &&
+                body.projections.back()->parameter_index == 2 &&
+                body.from->query->projections.back()->parameter_index == 0 &&
+                body.from->query->where->children.back()->parameter_index == 1,
+            "a qualified producer retains one predecessor, its columns and its own private marker scope");
+    static_cast<void>(parse("WITH q AS (SELECT r.id FROM src r), r AS (SELECT * FROM t) SELECT * FROM q,r"));
+    static_cast<void>(parse("WITH q AS (SELECT * FROM s) SELECT * FROM t UNION ALL SELECT * FROM q"));
+    std::string chain = "WITH q1 AS (SELECT id FROM s)";
+    for (int level = 2; level <= 4; ++level) {
+        chain +=
+            ", q" + std::to_string(level) + " AS (SELECT p.id FROM q" + std::to_string(level - 1) + " p)";
+    }
+    static_cast<void>(parse(chain + " SELECT * FROM q4"));
+    rejects(chain + ", q5 AS (SELECT * FROM q4) SELECT * FROM q5", ErrorCode::limit);
+    rejects("WITH a AS (SELECT (SELECT (SELECT (SELECT 1 FROM t) FROM t) FROM t) FROM s), "
+            "b AS (SELECT * FROM a) SELECT * FROM b",
+            ErrorCode::limit);
+    std::string definitions = "WITH ";
+    std::string sources;
+    for (int index = 0; index < 16; ++index) {
+        const auto name = "q" + std::to_string(index);
+        if (index != 0) {
+            definitions += ", ";
+            sources += ", ";
+        }
+        definitions += name + " AS (SELECT * FROM src)";
+        sources += name;
+    }
+    static_cast<void>(parse(definitions + " SELECT * FROM " + sources));
+    for (const auto suffix : {",", ", more(", ", more(x,)", ", more AS", ", more(x) AS", ", more(x) ("}) {
+        rejects(definitions + suffix);
+    }
+    rejects(definitions + ", Q0 AS (SELECT * FROM t)", ErrorCode::unsupported);
+    rejects(definitions + ", src AS (SELECT * FROM t)", ErrorCode::unsupported);
+    const auto overflow = definitions + ", more(k) AS (SELECT 1 FROM t)";
+    const auto denied = glifistore::sql::parse(overflow);
+    require(!denied && denied.error().code == ErrorCode::limit &&
+                denied.error().offset == overflow.rfind("SELECT"),
+            "the first excess definition reaches the shared limit at its body after a complete header");
+    rejects(definitions + ", more AS (SELECT * FROM src) SELECT * FROM " + sources + ", more",
+            ErrorCode::limit);
+    rejects(definitions + " SELECT * FROM " + sources + " UNION ALL SELECT (SELECT 1 FROM t) FROM u",
+            ErrorCode::limit);
+}
+
+/// Two root operands keep private scopes, one marker order and one nested-block budget.
+void test_union_all_source() {
+    using glifistore::ErrorCode;
+    using glifistore::sql::Insert;
+    using glifistore::sql::parse_with_arity;
+    using glifistore::sql::Select;
+    std::size_t markers = 0;
+    std::string input = "SELECT ? AS x FROM a WHERE id=? UNION ALL "
+                        "SELECT DISTINCT ? AS y FROM b WHERE id IN (SELECT ? FROM c);";
+    const auto parsed = parse_with_arity(input, markers);
+    input.assign(input.size(), '?');
+    require(parsed && markers == 4, "one marker counter spans both ordered input blocks");
+    const auto& left = std::get<Select>(*parsed);
+    require(left.table == "a" && left.aliases.front() == "x" && !left.distinct && left.union_all &&
+                left.projections.front()->parameter_index == 0 &&
+                left.where->children.back()->parameter_index == 1,
+            "the ordinary SELECT retains the left scope and owns a second operand");
+    const auto& right = *left.union_all;
+    require(right.table == "b" && right.aliases.front() == "y" && right.distinct && !right.union_all &&
+                right.projections.front()->parameter_index == 2 && right.subqueries.size() == 1 &&
+                right.subqueries.front()->projections.front()->parameter_index == 3,
+            "the second operand preserves its aliases, quantifier and scalar dependencies");
+    const auto mutation = std::get<Insert>(parse("INSERT INTO t SELECT * FROM a UNION ALL SELECT * FROM b"));
+    require(mutation.query && mutation.query->union_all && mutation.query->union_all->table == "b",
+            "INSERT keeps a complete union source");
+    const auto names = std::get<Select>(parse("SELECT union FROM union"));
+    require(names.table == "union" && !names.union_all, "ordinary identifiers retain the name union");
+    const auto failed = parse_with_arity("SELECT ? FROM a UNION ALL SELECT ?", markers);
+    require(!failed && markers == 4, "a rejected second operand cannot publish its partial arity");
+    for (const auto text :
+         {"SELECT * FROM a UNION SELECT * FROM b", "SELECT * FROM a UNION DISTINCT SELECT * FROM b",
+          "SELECT * FROM a UNION ALL SELECT * FROM b UNION ALL SELECT * FROM c",
+          "SELECT * FROM a ORDER BY id UNION ALL SELECT * FROM b",
+          "SELECT * FROM a UNION ALL SELECT * FROM b OFFSET 1 ROW",
+          "SELECT * FROM a UNION ALL SELECT * FROM b FETCH FIRST ROW ONLY",
+          "SELECT * FROM (SELECT * FROM a UNION ALL SELECT * FROM b) AS d"}) {
+        rejects(text, ErrorCode::unsupported);
+    }
+    std::string block = "SELECT (SELECT ? FROM s)";
+    for (int index = 1; index < 8; ++index) {
+        block += ", (SELECT ? FROM s)";
+    }
+    const auto complete = parse_with_arity(block + " FROM a UNION ALL " + block + " FROM b", markers);
+    require(complete && markers == 16, "both branches fit the shared nested block budget exactly");
+    rejects(block + " FROM a UNION ALL " + block + ", (SELECT ? FROM s) FROM b", ErrorCode::limit);
 }
 
 /// Checks that an exact 1 MiB statement admits a comment through EOF.
@@ -1320,7 +1603,21 @@ void test_select_quantifiers() {
             "AT TIME ZONE still applies to columns named DISTINCT and ALL");
     for (const bool distinct : {false, true}) {
         const auto* prefix = distinct ? "SELECT DISTINCT " : "SELECT ALL ";
+        for (const auto& [projection, kind] :
+             {std::pair{"in IN (1)", Kind::in_list}, std::pair{"like LIKE 'x'", Kind::like},
+              std::pair{"between BETWEEN 1 AND 2", Kind::between}, std::pair{"like LIKE ?", Kind::like},
+              std::pair{"between BETWEEN ? AND ?", Kind::between}}) {
+            const std::string_view expression{projection};
+            const auto query = selected(std::string{prefix} + projection + " FROM t");
+            require(query.distinct == distinct && query.projections[0]->kind == kind &&
+                        query.projections[0]->children[0]->name == expression.substr(0, expression.find(' ')),
+                    "a quantified contextual column can be the subject of its namesake predicate");
+        }
         for (const std::string word : {"like", "in", "between"}) {
+            const auto comparison = selected(prefix + word + " = ? FROM t");
+            require(comparison.distinct == distinct && comparison.projections[0]->kind == Kind::binary &&
+                        comparison.projections[0]->children[0]->name == word,
+                    "a comparison symbol cannot introduce a predicate operand");
             for (const auto* suffix : {" FROM t", " AS label FROM t", ", id FROM t"}) {
                 const auto query = selected(prefix + word + suffix);
                 require(query.distinct == distinct && query.projections[0]->kind == Kind::column &&
@@ -1849,6 +2146,19 @@ void test_generated_parser() {
     constexpr auto insert =
         std::to_array<std::string_view>({"insert", "into", "identifier", "(", "identifier", ")", "values",
                                          "(", "?", ")", ",", "(", "number", ")"});
+    constexpr auto insert_query = std::to_array<std::string_view>(
+        {"insert", "into", "identifier", "(", "identifier", ")", "select", "?", "from", "identifier"});
+    constexpr auto common =
+        std::to_array<std::string_view>({"with", "identifier", "as", "(", "select", "*", "from", "identifier",
+                                         ")", "select", "*", "from", "identifier"});
+    constexpr auto chained = std::to_array<std::string_view>(
+        {"with",       "identifier", "as",         "(",          "select", "*",    "from",
+         "identifier", ")",          ",",          "identifier", "as",     "(",    "select",
+         "*",          "from",       "identifier", ")",          "select", "*",    "from",
+         "identifier", "union",      "all",        "select",     "*",      "from", "identifier"});
+    constexpr auto union_all =
+        std::to_array<std::string_view>({"insert", "into", "identifier", "select", "?", "from", "identifier",
+                                         "union", "all", "select", "?", "from", "identifier"});
     constexpr auto update = std::to_array<std::string_view>(
         {"update", "identifier", "set", "identifier", "=", "?", "where", "identifier", "=", "number"});
     constexpr auto remove = std::to_array<std::string_view>(
@@ -1858,7 +2168,9 @@ void test_generated_parser() {
          "else", "null", "end", "from", "identifier"});
     for (const std::span<const std::string_view> tokens :
          {std::span<const std::string_view>{create}, std::span<const std::string_view>{insert},
-          std::span<const std::string_view>{update}, std::span<const std::string_view>{remove},
+          std::span<const std::string_view>{insert_query}, std::span<const std::string_view>{update},
+          std::span<const std::string_view>{common}, std::span<const std::string_view>{chained},
+          std::span<const std::string_view>{union_all}, std::span<const std::string_view>{remove},
           std::span<const std::string_view>{conditional}, std::span<const std::string_view>{composite_key}}) {
         require(glifistore::sql::generated::recognize(tokens) &&
                     !glifistore::sql::generated::recognize(tokens.first(tokens.size() - 1)),
@@ -1917,6 +2229,11 @@ int main() {
         test_bigint_literal_boundaries();
         test_statement_boundaries();
         test_mutation_ast_ownership();
+        test_insert_query_source();
+        test_common_table_source();
+        test_nested_common_table_boundary();
+        test_common_table_list();
+        test_union_all_source();
         test_statement_diagnostic_order();
         test_statement_expression_budget();
         test_expression_tree_height();

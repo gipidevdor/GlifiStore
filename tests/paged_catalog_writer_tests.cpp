@@ -542,7 +542,13 @@ void publish_streamed_replacements(const std::filesystem::path& directory) {
         require(take(file->anchor()) == old->anchor(),
                 "a rejected replacement retains the exact base generation");
 
+        const std::array existing{writes.front(), writes.back()};
+        const auto revised = take(detail::plan_paged_table_replacements(*file, *old, existing));
+        require(revised.placement_changes().count() == 2 && revised.placement_changes()[0] &&
+                    revised.placement_changes()[1],
+                "ordinary replacements record both existing identities and exclude the untouched relation");
         auto plan = take(detail::plan_paged_table_replacements(*file, *old, writes));
+        require(plan.placement_changes().none(), "one new identity declines the complete mutation transfer");
         require(plan.base() == old->anchor() && plan.target().generation == old->anchor().generation + 1,
                 "three table revisions share one planned publication");
         success(detail::publish_paged_catalog(*file, plan));
@@ -646,6 +652,10 @@ void checked_private_bigint_stream(const std::filesystem::path& directory, std::
     auto same = take(typed_rows.read_bigint_stream(0));
     rejects(typed_rows.append_bigints(2 * count + 1, std::get<paged::CheckedInlineBigintStream>(same.cells)),
             ErrorCode::invalid_argument, "a same-owner borrow cannot alias the append frame buffer");
+    const auto pending = take(typed_rows.read_bigint_stream(count - 1));
+    rejects(
+        typed_rows.append_bigints(2 * count + 1, std::get<paged::CheckedInlineBigintStream>(pending.cells)),
+        ErrorCode::invalid_argument, "a trailing same-owner borrow also rejects before frame preparation");
     require(typed_rows.size() == count && typed_rows.last_row_id() == 2 * count - 1,
             "self-borrow rejection leaves the acknowledged private extent unchanged");
 
@@ -833,6 +843,39 @@ void reject_private_preparation(const std::filesystem::path& directory) {
                 std::filesystem::file_size(main) == paged::kDataOffset &&
                 std::filesystem::file_size(wal) == paged::kDataOffset,
             "private rejections leave both files at their original extent");
+}
+
+/// Compare direct DELETE accounting to independent catalog walks on either side of publication.
+void direct_delete_payload_accounting(const std::filesystem::path& directory) {
+    auto initial = catalog({"CREATE TABLE charges (id BIGINT NOT NULL, flag BOOLEAN, payload TEXT, "
+                            "amount DECIMAL(8,2)) STORAGE ROW"});
+    auto overflow = std::string(paged::kInlineTextBytes + 1, 'x');
+    overflow[10] = '\0';
+    const std::array<Value, 1> parameters{overflow};
+    const auto insert = take(sql::parse("INSERT INTO charges VALUES (1,TRUE,?,CAST('1.20' AS DECIMAL(8,2))),"
+                                        "(2,NULL,NULL,NULL),(3,FALSE,'kept',NULL)"));
+    take(detail::run_statement(initial, insert, parameters));
+    const auto file = take(paged::File::create(directory / "delete-accounting.gsdb", kDatabase));
+    success(detail::publish_paged_catalog(*file, take(detail::plan_catalog_additions(*file, initial))));
+    const auto verify = [&](std::string_view text, std::size_t count) {
+        const auto before = take(detail::measure_paged_catalog(*file));
+        const auto parsed = take(sql::parse(text));
+        std::uint64_t affected = 0;
+        auto plan = take(detail::plan_catalog_paged_delete(*file, take(file->pin_root_epoch()),
+                                                           std::get<sql::Delete>(parsed), {}, affected));
+        require(plan && affected == count, "the ordinary paged predicate visits the expected rows");
+        const auto change = plan->direct_mutation();
+        success(detail::publish_paged_catalog(*file, std::move(*plan)));
+        const auto after = take(detail::measure_paged_catalog(*file));
+        require(change && change->visited == before.tables.front().rows && change->removed == count &&
+                    change->width == 4 && after.tables.front().rows + count == change->visited &&
+                    after.cells + count * change->width == before.cells &&
+                    after.bytes + change->removed_bytes == before.bytes,
+                "selected logical bytes agree with the independent successor census");
+    };
+    verify("DELETE FROM charges WHERE id = 4", 0);
+    verify("DELETE FROM charges WHERE id < 3", 2);
+    verify("DELETE FROM charges", 1);
 }
 
 /// Publish the tombstone and key change together and retain the prior row graph.
@@ -1833,6 +1876,15 @@ void checked_consolidation(const std::filesystem::path& directory) {
             take(detail::prepare_paged_consolidation(*file, epoch, checked ? &extent : nullptr));
         require(staged && !staged->has_parallel_work(), "both routes admit unequal scalar groups");
         const auto plan = take(detail::plan_paged_consolidation_commit(*file, *staged));
+        const auto placement = plan.complete_placement();
+        const auto exempt = before.tables[2].table_id;
+        require(placement && placement->count() == 1 && exempt != 0 && exempt <= placement->size() &&
+                    (*placement)[static_cast<std::size_t>(exempt - 1)],
+                "only the untouched ROW identity can inherit placement");
+        const auto settled = plan.placed_columns();
+        require(settled.count() == 2 && settled[static_cast<std::size_t>(before.tables[0].table_id - 1)] &&
+                    settled[static_cast<std::size_t>(before.tables[1].table_id - 1)],
+                "both column identities carry independent physical coverage");
         success(detail::publish_paged_catalog(*file, plan));
         const auto after = take(detail::read_paged_catalog_metadata(*file));
         const auto current = take(detail::measure_paged_catalog(*file));
@@ -1892,6 +1944,8 @@ void consolidation_name_merge(const std::filesystem::path& path, bool conflict) 
                 before.tables[3].name == "tango" && before.tables[1].table_id > before.tables[3].table_id,
             "interleaved catalog names differ from identity order");
     const auto merged = take(detail::plan_paged_consolidation_commit(*file, *staged));
+    require(!merged.complete_placement() && merged.placed_columns().none(),
+            "a disjoint rebase cannot certify any identity on the new generation");
     if (!conflict) {
         success(detail::publish_paged_catalog(*file, merged));
         const auto after = take(detail::read_paged_catalog_metadata(*file));
@@ -1918,6 +1972,82 @@ void consolidation_name_merge(const std::filesystem::path& path, bool conflict) 
     require(take(file->anchor()) == changed, "a rejected preparation preserves the latest anchor");
     rejects(detail::publish_paged_catalog(*file, merged), ErrorCode::conflict,
             "the competing consolidation also invalidates the previously prepared merge");
+}
+
+/// A separate compound key must not hide a record in a full column prefix on ordinary staging.
+void compound_peer_overlay(const std::filesystem::path& directory) {
+    const auto path = directory / "compound-peer-overlay.gsdb";
+    constexpr DatabaseOptions options{.enable_paged_consolidation = true};
+    constexpr std::size_t rows = 512;
+    constexpr auto point = "SELECT n FROM readings WHERE id = 13";
+    {
+        const auto db = take(Database::open(path, options));
+        take(db.execute("CREATE TABLE readings (id BIGINT PRIMARY KEY, n BIGINT NOT NULL) STORAGE COLUMN"));
+        std::string sql = "INSERT INTO readings VALUES ";
+        for (std::size_t id = 1; id <= rows; ++id) {
+            sql += (id == 1 ? "(" : ",(") + std::to_string(id) + ",1)";
+        }
+        take(db.execute(sql));
+        success(db.consolidate());
+        take(db.execute("CREATE TABLE row_peer (a BIGINT NOT NULL, b BIGINT NOT NULL, "
+                        "PRIMARY KEY (a,b)) STORAGE ROW"));
+        take(db.execute("INSERT INTO row_peer VALUES (1,2),(1,3)"));
+        auto overlay = take(db.begin_transaction());
+        take(overlay.execute("UPDATE readings SET n = 91 WHERE id = 13"));
+        success(overlay.commit());
+        success(db.checkpoint());
+    }
+    const auto inspect = [&](bool dirty) {
+        const auto file = take(paged::File::open(path));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        require(metadata.tables.size() == 2 && metadata.tables.front().name == "readings" &&
+                    metadata.tables.back().compound_key,
+                "the ROW peer requires ordinary compound-key admission");
+        const auto& table = metadata.tables.front().table;
+        require(table.consolidated_rows == rows && table.row_id_high_water == rows &&
+                    !table.segment_manifest.is_null(),
+                "the logical prefix and live high water cover the same physical manifest");
+        const auto epoch = take(file->pin_root_epoch());
+        const auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_snapshot_page(*epoch, ref, kind, bytes);
+        };
+        auto cursor = take(paged::RowDirectoryCursor::open(epoch, table, read));
+        for (std::size_t id = 1; id <= rows; ++id) {
+            const auto entry = take(cursor.next());
+            const bool record = dirty && id == 13;
+            require(entry && entry->row_id == id &&
+                        (record ? std::holds_alternative<paged::RowRecordLocation>(entry->location)
+                                : std::holds_alternative<paged::SegmentRowLocation>(entry->location)),
+                    "the one record overlay is removed and every live identity is retained");
+        }
+        require(!take(cursor.next()), "the settled directory has no additional identities");
+        return table;
+    };
+    const auto before = inspect(true);
+    {
+        const auto db = take(Database::open(path, options));
+        auto pinned = take(db.begin_transaction());
+        success(db.consolidate());
+        const auto visible = take(pinned.query(point));
+        require(visible.rows.size() == 1 && visible.rows.front().values.front() == Value{91},
+                "the prior owner retains its acknowledged overlay");
+        pinned.rollback();
+        success(db.checkpoint());
+    }
+    const auto after = inspect(false);
+    require(after.revision > before.revision && after.data_revision() == before.data_revision() &&
+                after.primary_index == before.primary_index && after.schema == before.schema,
+            "ordinary placement preserves the checked logical predecessor and primary index");
+    {
+        const auto db = take(Database::open(path, options));
+        const auto visible = take(db.query(point));
+        require(visible.rows.size() == 1 && visible.rows.front().values.front() == Value{91},
+                "the replacement remains visible through the reopened index");
+        success(db.check_integrity());
+        success(db.consolidate());
+        success(db.checkpoint());
+    }
+    require(inspect(false) == after, "a completed physical directory is never rewritten merely for its peer");
 }
 
 /// A checked dirty-group placement retains exact unchanged column pages, logical versions and key paths.
@@ -3178,6 +3308,7 @@ int main(int argc, char** argv) try {
             counted_directory_rank_through_sql(scratch.path());
         } else if (profile == "--incremental-column-groups") {
             incremental_column_groups(scratch.path());
+            compound_peer_overlay(scratch.path());
         } else if (profile == "--incremental-mixed-groups") {
             incremental_coordinate_groups(scratch.path(), true);
         } else if (profile == "--incremental-geometry-fallback") {
@@ -3206,6 +3337,7 @@ int main(int argc, char** argv) try {
     restore_private_append_prefix();
     restore_buffered_row_frames();
     reject_private_preparation(scratch.path());
+    direct_delete_payload_accounting(scratch.path());
     erase_and_reopen(scratch.path());
     erase_at_full_name_probe_budget(scratch.path());
     stage_sql_successors(scratch.path());

@@ -58,7 +58,8 @@ using PagedDmlValidate = std::function<Result<void>(const PagedDmlResult&)>;
 [[nodiscard]] Result<PagedDmlResult>
 transform_paged_dml(const PagedDmlTable& table, const sql::Statement& statement,
                     std::span<const Value> parameters, const PagedDmlNextRow& next,
-                    const PagedDmlEmitRow& emit, const PagedDmlValidate& validate = {});
+                    const PagedDmlEmitRow& emit, const PagedDmlValidate& validate = {},
+                    const QueryResult* selected = nullptr);
 
 struct PagedPointUpdate {
     std::optional<PagedWriteRow> row;
@@ -135,7 +136,8 @@ prepare_paged_range_delete(const PagedDmlTable& table, const sql::Delete& statem
 [[nodiscard]] Result<PagedDmlResult>
 extend_paged_insert(const PagedDmlTable& table, const sql::Insert& statement, std::size_t old_row_bytes,
                     std::span<const Value> parameters, const PagedDmlEmitRow& emit,
-                    const PagedDmlValidate& validate = {}, const PagedDmlEmitBigints& emit_bigints = {});
+                    const PagedDmlValidate& validate = {}, const PagedDmlEmitBigints& emit_bigints = {},
+                    const QueryResult* selected = nullptr);
 
 using PagedKeyRead = std::function<Result<PagedWriteRow>(std::size_t)>;
 /// A checked unary BIGINT source that still admits the whole reached row frame.

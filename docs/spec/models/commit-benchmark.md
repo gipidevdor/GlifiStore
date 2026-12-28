@@ -1,8 +1,19 @@
 # Explicit durable commit measurement [I]
 
 The [native commit workload](../../development/commit-benchmark.md) accepts
-one optional `--commit-metrics` flag. Ordinary invocation retains both its
-original modes, transport options, checked timing intervals and CSV schema.
+an optional `--commit-metrics` flag.
+The optional `--checkpoint-study` takes exactly one policy argument per
+invocation (synchronous, automatic, retained, deferred, each, four, eight) and implies metrics.
+It uses the same successful-generation witness. Settle the fixture on
+open. For each admitted request retain the original commit sample, then
+time the chosen conditional call if any and charge the final ordinary
+checkpoint to the last row. Abort on any error before group delivery.
+Add the policy, maintenance elapsed, conditional hit and nested writer
+observations only to study rows. Memory stays bounded by nine receipts
+per fixture. The extra setup and close barriers are described in the
+[measurement boundary](../../development/commit-benchmark.md).
+
+Ordinary invocation retains both its original modes, transport options, checked timing intervals and CSV schema.
 Reject duplicates, unknown controls, missing values and the existing invalid
 sizes before creating private files. The flag selects only staged transactions
 and opts their file owner into commit accounting. Preserve the same bounded

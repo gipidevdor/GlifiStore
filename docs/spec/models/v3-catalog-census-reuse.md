@@ -243,6 +243,39 @@ verifying untrusted cold rows.
 
 ## One-step physical maintenance [I]
 
+### Optional promotion of independent accounting [I]
+
+When the current extent is absent or belongs to an older anchor, apply
+the current writer's admission to the single private checkpoint under both
+gates. See `current_measured_extent` in `src/core/paged_transaction.cpp`
+and `Database::reclaim_pages` in `src/core/database.cpp`.
+Require the exact registered predecessor owner, its
+entire anchor, an independent completed measurement within the current
+logical page allowance and an ordered witness for every unindexed compound
+key. A spool-only uniqueness check is insufficient. Copy only its numeric
+accounting and qualified directory references into a private candidate
+before the storage call. End the borrow before the reachability walk.
+
+An ineligible proof or allocation failure discards this optimization and
+continues ordinary reclamation. A storage error, blocked snapshot or zero
+result discards the candidate. Only a nonzero acknowledged transition
+installs the candidate by nonthrowing move and advances its anchor in the
+same critical section as SQL publication. The existing exact owned extent
+takes precedence. No SQL checkpoint, snapshot pin or query authority
+crosses this boundary.
+
+For T cached tables, checking and copying costs O(T) time and O(T) temporary
+and successor space with no additional file reads. The existing exact
+extent route takes O(1) additional work. A declined attempt adds at most
+the bounded check and copy to ordinary reclamation and leaves the next
+writer's ordinary measurement and first failure authoritative. Verify a
+rolled-back cold writer followed by reclamation and an unrelated append,
+an incompatible compound proof, stale and absent measurements, allocation
+failure, no-op, blocked reader and indeterminate publication. Native
+qualification of this extension is pending.
+
+### Existing owned accounting
+
 Hold the single writer and exclusive read gate. Before reclaim, admit the
 optional owned extent only when its entire anchor equals the registered
 current predecessor. Copy no epoch handle that could itself prevent reuse.
@@ -260,3 +293,46 @@ checkpoints, secondary lane witnesses, borrowed locators or construction
 authority to the successor. Reopening retains ordinary validation. A fault
 on an untouched primary leaf during the next unrelated append must stay
 unreached when the exact predecessor accounting was already established.
+
+## Accounting after a checked direct rewrite [I]
+
+Refines GFS-STORAGE-001 and GFS-TX-001. Under exclusive writer and file
+authority, an accepted direct UPDATE retains the exact row count, schema and
+required BIGINT width and changes no key. A direct DELETE visits all live
+rows before planning and leaves a stable encounter subsequence. If each
+column has a fixed required BIGINT cell charge, removing R rows of width C
+removes R*C cells and exactly R*C*9 logical bytes. Empty deletions preserve
+the payload extent for any schema. For other shapes, charge only selected
+rows in the existing predicate traversal. Use the private SQL row codec's
+canonical extent including every NULL tag, BOOLEAN byte, DATE, DECIMAL
+scale and exact TEXT length, including embedded zeroes and overflow values.
+Saturate an inadmissible debit above the catalog limit and continue the
+ordinary predicate walk. The optional charge owns no row, allocates nothing
+and introduces no read, SQL work debit or diagnostic. An earlier error or
+final parameter mismatch discards the complete candidate. The fixed-width
+case retains its constant-time count after the scan. Mixed layouts add
+O(R*C) cell visits, constant scratch and zero payload copies. A successful direct mutation must
+clear the affected directory rank witness. Preserve compound encounter
+order only as a previously proved subsequence. Unrelated qualified directories
+and schema facts keep their exact previous references.
+
+The private one-table plan supplies the TableId, admitted live counts
+and exact removed byte count under its actual base. Before publication borrow
+only the exact owned extent or independently measured current extent under
+the ordinary checkpoint guard. The optional borrowed vector must become
+an independent copy before any durability boundary. A failed allocation,
+absent proof, differing count, arithmetic failure or unsupported shape
+declines reuse without changing statement admission. Do not start a census
+to fill missing evidence. Validate suffix debits before changing the first
+entry. On success install only acknowledged accounting for the actual
+successor. On no plan, rollback, failure or poison retain the old binding.
+Do not promote a supplied accounting vector into a construction or full audit.
+
+Copying and suffix accounting cost O(T) time and at most one optional
+O(T) allocation with T <= 128. Owned fixed-size replacement can reuse the
+existing vector. No new file reads, scan, wire fields or snapshot pin.
+A decline adds this bounded effort before the next independently charged
+catalog verification. Exercise first and last relation, holes, no match,
+mixed schema, partial deletion, retained private checkpoint, old snapshot,
+fallback and the first reached failure before installation. Native checks
+against full catalog measurement remain open.

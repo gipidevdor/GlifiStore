@@ -49,6 +49,28 @@ prefix append and checkpoint transitions remain unchanged. The mode-1 fallback
 amortizes a single retirement across its original maximum eight records and
 one MiB physical/logical cap.
 
+## Retry after an interrupted standalone retirement
+
+For GFS-STORAGE-001 and GFS-TX-001, exercise the three standalone records
+in `interrupted_installed_retirement` in `tests/paged_storage_tests.cpp`.
+Start from an acknowledged home generation. A checkpoint cut before WAL
+truncation returns a definite I/O error. Close the owner and carry the same
+main and sidecar files forward through every transition.
+
+| Reached cut | Required visible state and result |
+| --- | --- |
+| Recovery fails before truncation again | Indeterminate open after repair. Complete original WAL. Ordinary redo and sealed tail have mirrored target anchors. COW preserves the independently required prior slot. |
+| Next recovery truncates but misses the WAL barrier | Indeterminate open. Exact repaired main image, visibly empty sidecar. A surviving complete WAL after real device loss would require the preceding recovery branch again. |
+| Ordinary reopen | A healthy owner sees exactly the acknowledged descriptor and zero outstanding records. An empty binding can still require synchronization before reuse. |
+| Explicit settlement interrupted at that empty WAL barrier | Definite I/O failure. Preserve the descriptor and zero count. A successful retry must reach the same descriptor barrier before clearing the empty binding. |
+| Further clean reopen | The same descriptor, main bytes and empty sidecar. No successor was armed. |
+
+Use the native fault observer to require each attempted cut. Compare both
+files against independently encoded bytes at each boundary. Charge the
+ordinary validation and reached repairs separately on every open. Storage
+for this fixed sequence is bounded by the existing fixture and one retained
+record. These synchronous refusals do not qualify physical power loss.
+
 ## Invariants and bounds
 
 The only newly admitted healthy pending-record state has completed every required

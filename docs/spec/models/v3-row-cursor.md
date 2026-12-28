@@ -192,3 +192,19 @@ costs O(N) for N directory positions, O(1) additional space and zero I/O.
 A run of K records removes K−1 visitor calls and repeated page checks.
 Arbitrary placement may reduce every run to one. The complete authoritative
 walk, exact logical charges and first error remain the scalar oracle.
+
+### Compact directory validation by unit strides [I]
+
+Given a checked body extent, previous key, and a valid first compact record,
+recognize only exact successors with the same tag, version and page birth,
+and both identity and packed address incremented by the lane. Bound the group
+by slots left on that page and reject arithmetic wrap before using the end.
+The head proves the common page, revision and positive slot. Unit steps
+prove strict ordering and the last slot proves all physical bounds.
+Advance the live count and previous key by the proven prefix. A mismatching
+or unprovable group replays individual checks in wire order, preserving
+the first error. No branch or legacy node uses this proof. Reuse the
+same recognition when the cursor later requests a run. At most one extra
+lookahead per group plus bounded replay, O(R) slot work, O(1) scratch,
+unchanged transfers. Check slot overflow, RowId wrap, version transitions,
+branch counts and tombstones.

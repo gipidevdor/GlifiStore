@@ -223,6 +223,11 @@ class PagedTableBindingCache {
     void transfer_reclaimed_census(const std::shared_ptr<const storage::paged::RootEpoch>& before,
                                    const std::shared_ptr<const storage::paged::RootEpoch>& after) noexcept;
 
+    /// Called only by the single-table finisher under exclusive file access after acknowledgement.
+    void retain_unmodified_gaps(const std::shared_ptr<const storage::paged::RootEpoch>& before,
+                                const std::shared_ptr<const storage::paged::RootEpoch>& after,
+                                std::uint64_t modified_table) noexcept;
+
     /// Only canonical plan publication installs a construction for its acknowledged successor.
     void publish_constructions(const std::shared_ptr<const storage::paged::RootEpoch>& epoch,
                                const PagedDenseTableConstructions& constructions,
@@ -260,7 +265,7 @@ class PagedTableBindingCache {
 /// Read one bound row-backed table under an immutable append-only epoch.
 /// The caller retains all private dependencies and the registered root until destruction.
 /// File authority covers every cursor operation and borrow of mutable file state. A quiescent
-/// cursor may suspend at an admitted scalar boundary and must recheck health before resuming.
+/// cursor may suspend between settled rows and must recheck health before resuming.
 class PagedTableCursor {
     struct Impl;
 

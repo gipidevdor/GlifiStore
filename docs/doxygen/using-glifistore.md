@@ -253,7 +253,8 @@ starting at zero.
 | `busy` opening a file or acquiring a snapshot | Release the prior file owner or retry acquisition according to the application's bounded policy. |
 | `conflict` at commit | The stale writer has rolled back. Begin a fresh transaction, read its dependencies again, and decide whether the application still wants to apply the change. |
 | Known persistence rejection with an active C++ transaction | The public generation stays in place. Resolve the cause and retry the commit if appropriate, or roll back the retained private changes. A failed CLI `.commit` already ended that CLI transaction. |
-| `indeterminate` after a persistence attempt | Stop using the affected database. An active transaction can retain the file owner after the original handle is released. Roll back or destroy the remaining transaction handles, release the database, and reopen the same file pair. Inspect the recovered state before attempting the operation again. |
+| `indeterminate` after a source commit | Stop using the affected database. An active transaction can retain the file owner after the original handle is released. Roll back or destroy the remaining transaction handles, release the database, and reopen the same file pair. Inspect the recovered state before attempting the operation again. |
+| `indeterminate` after backup installation | Quarantine the installed target and any remaining stage. Verify an isolated working copy of the complete pair. A destination sync failure can leave the source healthy. |
 | `corruption` on open | Preserve the main file and WAL for diagnosis. Use a known-good copy or the documented recovery path for that failure. |
 
 For a complete description of conflicts, errors and ownership see the

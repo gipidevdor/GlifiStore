@@ -33,17 +33,16 @@ struct ParseFailure {
 };
 
 constexpr auto kContextualKeywords = std::to_array<std::string_view>(
-    {"join",       "on",        "inner",     "left",    "right",    "full",    "outer",
-     "cross",      "natural",   "using",     "lateral", "exists",   "rank",    "dense_rank",
-     "row_number", "partition", "over",      "offset",  "rows",     "fetch",   "first",
-     "next",       "only",      "order",     "asc",     "desc",     "nulls",   "last",
-     "date",       "timestamp", "without",   "time",    "zone",     "decimal", "dec",
-     "numeric",    "cast",      "precision", "with",    "interval", "year",    "month",
-     "day",        "hour",      "minute",    "second",  "to",       "round",   "at",
-     "all",        "distinct",  "having",    "min",     "max",      "between", "asymmetric",
-     "symmetric",  "unknown",   "case",      "when",    "then",     "else",    "any",
-     "some",       "array",     "json",      "value",   "object",   "scalar",  "json_exists",
-     "end",        "in",        "like",      "escape",  "overlaps", "similar", "fulltext_match"});
+    {"join",      "on",      "inner",    "left",     "right",   "full",          "outer",      "cross",
+     "natural",   "using",   "lateral",  "exists",   "rank",    "dense_rank",    "row_number", "partition",
+     "over",      "offset",  "rows",     "fetch",    "first",   "next",          "only",       "order",
+     "asc",       "desc",    "nulls",    "last",     "date",    "timestamp",     "without",    "time",
+     "zone",      "decimal", "dec",      "numeric",  "cast",    "precision",     "with",       "interval",
+     "year",      "month",   "day",      "hour",     "minute",  "second",        "to",         "round",
+     "at",        "all",     "distinct", "having",   "min",     "max",           "between",    "asymmetric",
+     "symmetric", "unknown", "case",     "when",     "then",    "else",          "any",        "some",
+     "array",     "json",    "value",    "object",   "scalar",  "json_exists",   "union",      "end",
+     "in",        "like",    "escape",   "overlaps", "similar", "fulltext_match"});
 constexpr auto kKeywordLengthsByInitial = [] {
     std::array<std::uint32_t, 128> masks{};
     for (const auto word : generated::reserved_keywords) {
@@ -56,6 +55,8 @@ constexpr auto kKeywordLengthsByInitial = [] {
 }();
 constexpr std::size_t kMaxExpressionDepth = 128;
 constexpr std::size_t kMaxJoinSources = 64;
+constexpr std::size_t kMaxNestedSelects = 16;
+constexpr std::size_t kMaxSelectDepth = 4;
 constexpr std::size_t kMaxJoinParentheses = 16;
 constexpr std::size_t kMaxJoinColumnNames = 10'000;
 constexpr std::size_t kMaxTableColumns = 10'000;
@@ -214,6 +215,11 @@ class Parser {
         assert(!tokens_.empty() && tokens_.back().kind == TokenKind::end);
     }
 
+    /// Read the statement-wide marker sequence after successful end-of-input admission.
+    [[nodiscard]] std::size_t arity() const noexcept {
+        return parameter_count_;
+    }
+
     /// Dispatch the leading verb and require the end marker after one statement.
     Statement run() {
         Statement statement;
@@ -221,8 +227,8 @@ class Parser {
             statement = create_table();
         } else if (take("insert")) {
             statement = insert();
-        } else if (take("select")) {
-            statement = select();
+        } else if (matches("select") || matches("with")) {
+            statement = root_query();
         } else if (take("update")) {
             statement = update();
         } else if (take("delete")) {
@@ -826,7 +832,7 @@ class Parser {
         return {std::move(round), height};
     }
 
-    /// Collect supplied VALUES rows in order and bound reservations by the preceding row width.
+    /// Bind one source syntax to the target, sharing the statement-wide marker sequence.
     Insert insert() {
         expect("into");
         Insert result;
@@ -836,6 +842,10 @@ class Parser {
                 result.columns.push_back(identifier());
             } while (take(","));
             expect(")");
+        }
+        if (matches("select") || matches("with")) {
+            result.query = std::make_shared<const Select>(root_query());
+            return result;
         }
         expect("values");
         do {
@@ -867,10 +877,22 @@ class Parser {
         if (operation.suffix_tokens == 0 &&
             (operation.syntax == InfixSyntax::between || operation.syntax == InfixSyntax::membership ||
              operation.syntax == InfixSyntax::pattern)) {
-            // A projection boundary cannot begin the right operand of these predicates.
             const auto& next = lookahead(1);
-            if (matches(next, "from") || matches(next, "as") || matches(next, ",") || matches(next, ".")) {
+            if (operation.syntax == InfixSyntax::membership && !matches(next, "(")) {
                 return distinct;
+            }
+            // Neither a projection boundary nor a comparison can start the right operand.
+            if (matches(next, "from") || matches(next, "as") || matches(next, ",") || matches(next, ".") ||
+                (next.kind == TokenKind::symbol && detail::read_order_relation(next.text))) {
+                return distinct;
+            }
+            // A repeated predicate word followed by a literal or marker has its own left column.
+            if (next.kind == TokenKind::identifier && matches(next, operation.name)) {
+                const auto& operand = lookahead(2);
+                if (operand.kind == TokenKind::number || operand.kind == TokenKind::string ||
+                    matches(operand, "?")) {
+                    return distinct;
+                }
             }
         }
         const bool explicit_column =
@@ -940,6 +962,101 @@ class Parser {
         return names;
     }
 
+    struct CommonTable {
+        std::string name;
+        std::vector<std::string> columns;
+        std::shared_ptr<const Select> query;
+        std::size_t height = 1;
+        bool used = false;
+    };
+
+    /// Only the last definition can be under construction. No body admits another WITH.
+    [[nodiscard]] CommonTable* pending_definition() noexcept {
+        return !common_tables_.empty() && !common_tables_.back().query ? &common_tables_.back() : nullptr;
+    }
+
+    /// Resolve each earlier owner once before compacting a named source. Remember physical
+    /// spellings reached in definitions so a future declaration cannot capture one silently.
+    void resolve_common_table(TableReference& source) {
+        if (common_tables_.empty()) {
+            return;
+        }
+        auto* const consumer = pending_definition();
+        const auto found = std::ranges::find(common_tables_, source.table, &CommonTable::name);
+        if (found == common_tables_.end()) {
+            if (consumer) {
+                definition_tables_.push_back(source.table);
+            }
+            return;
+        }
+        auto& definition = *found;
+        if (!definition.query) {
+            fail("recursive common table reference is unsupported", ErrorCode::unsupported);
+        }
+        if (subquery_depth_ != (consumer ? 1U : 0U) || definition.used) {
+            fail("WITH requires a single direct FROM reference", ErrorCode::unsupported);
+        }
+        if (definition.height > kMaxSelectDepth - subquery_depth_) {
+            fail("WITH expansion exceeds SELECT nesting limit", ErrorCode::limit);
+        }
+        // The implicit qualifier supplied below cannot introduce a reference column list.
+        if (source.alias.empty() && matches("(")) {
+            fail("WITH reference column list requires a correlation name");
+        }
+        if (consumer) {
+            consumer->height = std::max(consumer->height, definition.height + 1);
+        }
+        definition.used = true;
+        source.kind = TableReference::Kind::derived;
+        source.query = definition.query;
+        source.column_aliases = std::move(definition.columns);
+        if (source.alias.empty()) {
+            source.alias = std::move(source.table);
+        }
+        source.table.clear();
+    }
+
+    /// RECURSIVE immediately before AS or a column list is itself the contextual name.
+    [[nodiscard]] bool recursive_modifier(std::size_t distance) const {
+        return matches(lookahead(distance), "recursive") && !matches(lookahead(distance + 1), "as") &&
+               !matches(lookahead(distance + 1), "(");
+    }
+
+    /// Distinguish a nested definition from an ordinary joined table named with.
+    /// Every advance passes a checked non-end token, including the bounded alias list.
+    [[nodiscard]] bool nested_common_table_ahead() const {
+        if (!matches("with")) {
+            return false;
+        }
+        std::size_t next = recursive_modifier(1) ? 2 : 1;
+        const auto name_at = [&](std::size_t index) {
+            const auto kind = lookahead(index).kind;
+            return kind == TokenKind::identifier || kind == TokenKind::quoted_identifier;
+        };
+        if (!name_at(next)) {
+            return false;
+        }
+        ++next;
+        if (matches(lookahead(next), "(")) {
+            ++next;
+            for (std::size_t names = 0;; ++names) {
+                if (names == kMaxJoinColumnNames || !name_at(next)) {
+                    return false;
+                }
+                ++next;
+                if (!matches(lookahead(next), ",")) {
+                    break;
+                }
+                ++next;
+            }
+            if (!matches(lookahead(next), ")")) {
+                return false;
+            }
+            ++next;
+        }
+        return matches(lookahead(next), "as") && matches(lookahead(next + 1), "(");
+    }
+
     /// Parse one named, derived or parenthesized joined operand before admitting its siblings.
     TableReference table_factor(std::size_t& sources, std::size_t depth, bool join_condition_pending) {
         const bool lateral = matches("lateral") && matches(lookahead(1), "(");
@@ -953,6 +1070,7 @@ class Parser {
             if (take("as") || implicit_table_alias(join_condition_pending)) {
                 result.alias = identifier();
             }
+            resolve_common_table(result);
         } else if (lateral || matches("select")) {
             admit_join_source(sources);
             begin_nested_select();
@@ -969,6 +1087,9 @@ class Parser {
             if (depth == kMaxJoinParentheses) {
                 fail("JOIN exceeds 16 levels of table parentheses", ErrorCode::limit);
             }
+            if (nested_common_table_ahead()) {
+                fail("nested WITH is unsupported", ErrorCode::unsupported);
+            }
             result = table_reference(sources, depth + 1);
             if (result.kind != TableReference::Kind::joined) {
                 fail("expected joined table inside parentheses");
@@ -976,6 +1097,9 @@ class Parser {
             expect(")");
         }
         if (!result.alias.empty() && take("(")) {
+            if (!result.column_aliases.empty()) {
+                fail("two WITH column alias lists are unsupported", ErrorCode::unsupported);
+            }
             result.column_aliases = join_column_names();
         }
         if (partitioned_operand_ahead()) {
@@ -1076,6 +1200,67 @@ class Parser {
         }
     }
 
+    /// Validate the complete header before charging its block. Publish the name for recursion checks
+    /// only after admission, so the pending owner also fits the statement-wide count.
+    void common_table_definition() {
+        auto name = identifier();
+        if (std::ranges::find(common_tables_, name, &CommonTable::name) != common_tables_.end()) {
+            fail("duplicate WITH definition", ErrorCode::unsupported);
+        }
+        if (std::ranges::find(definition_tables_, name) != definition_tables_.end()) {
+            fail("forward common table reference is unsupported", ErrorCode::unsupported);
+        }
+        std::vector<std::string> columns;
+        if (take("(")) {
+            columns = join_column_names();
+        }
+        expect("as");
+        expect("(");
+        begin_nested_select();
+        auto& definition = common_tables_.emplace_back();
+        definition.name = std::move(name);
+        definition.columns = std::move(columns);
+        definition.query = std::make_shared<const Select>(select());
+        expect(")");
+        --subquery_depth_;
+    }
+
+    /// Consume an independent block with the existing statement-wide budgets.
+    Select root_query() {
+        if (take("with")) {
+            if (recursive_modifier(0)) {
+                fail("WITH RECURSIVE is unsupported", ErrorCode::unsupported);
+            }
+            do {
+                common_table_definition();
+            } while (take(","));
+        }
+        expect("select");
+        auto first = select();
+        if (take("union")) {
+            if (!take("all")) {
+                fail("only two ordinary SELECT blocks with UNION ALL are supported", ErrorCode::unsupported);
+            }
+            const auto check_operand = [&](const Select& operand) {
+                if (!operand.order_by.empty() || operand.offset || operand.fetch) {
+                    fail("ordered or paginated UNION ALL is unsupported", ErrorCode::unsupported);
+                }
+            };
+            check_operand(first);
+            expect("select");
+            auto second = select();
+            check_operand(second);
+            if (matches("union")) {
+                fail("UNION ALL supports two SELECT blocks", ErrorCode::unsupported);
+            }
+            first.union_all = std::make_shared<const Select>(std::move(second));
+        }
+        if (std::ranges::any_of(common_tables_, [](const CommonTable& entry) { return !entry.used; })) {
+            fail("WITH requires a single direct FROM reference", ErrorCode::unsupported);
+        }
+        return first;
+    }
+
     /// Parse projections and subsequent clauses in SQL order while preserving aliases.
     Select select() {
         Select result;
@@ -1157,6 +1342,9 @@ class Parser {
                 fail("FETCH PERCENT is unsupported", ErrorCode::unsupported);
             }
         }
+        if (subquery_depth_ != 0 && matches("union")) {
+            fail("nested UNION is unsupported", ErrorCode::unsupported);
+        }
         select_block_ = parent;
         completed_block_height_ = std::exchange(block_expression_height_, parent_expression_height);
         return result;
@@ -1164,19 +1352,25 @@ class Parser {
 
     /// Share the count and depth budget between expression and derived SELECT blocks.
     void begin_nested_select() {
-        if (!select_block_) {
-            fail("subqueries are supported in SELECT", ErrorCode::unsupported);
+        if (matches("with")) {
+            fail("nested WITH is unsupported", ErrorCode::unsupported);
         }
-        if (subquery_count_ >= 16 || subquery_depth_ >= 4) {
+        if (subquery_count_ >= kMaxNestedSelects || subquery_depth_ >= kMaxSelectDepth) {
             fail("SELECT exceeds subquery count or nesting limit", ErrorCode::limit);
         }
         ++subquery_count_;
         ++subquery_depth_;
+        if (auto* definition = pending_definition()) {
+            definition->height = std::max(definition->height, subquery_depth_);
+        }
         expect("select");
     }
 
     /// Admit a nested SELECT before descending and retain its direct source dependency.
     ParsedExpression nested_select(std::string mode) {
+        if (!select_block_) {
+            fail("subqueries are supported in SELECT", ErrorCode::unsupported);
+        }
         begin_nested_select();
         auto expression = node(Expression::Kind::subquery, std::move(mode));
         expression->subquery = std::make_shared<const Select>(select());
@@ -1902,6 +2096,8 @@ class Parser {
     std::size_t parameter_count_ = 0;
     std::size_t node_count_ = 0;
     std::size_t expression_depth_ = 0;
+    std::vector<CommonTable> common_tables_;
+    std::vector<std::string> definition_tables_;
     Select* select_block_ = nullptr;
     std::size_t block_expression_height_ = 1;
     std::size_t completed_block_height_ = 1;
@@ -1912,12 +2108,20 @@ class Parser {
 } // namespace
 
 /// Keep borrowed tokens live through AST construction and return the first diagnostic.
-[[nodiscard]] Result<Statement> parse(std::string_view input) try {
+[[nodiscard]] Result<Statement> parse(std::string_view input) {
+    std::size_t ignored = 0;
+    return parse_with_arity(input, ignored);
+}
+
+[[nodiscard]] Result<Statement> parse_with_arity(std::string_view input, std::size_t& markers) try {
     auto tokens = tokenize(input);
     if (!tokens) {
         return std::unexpected(std::move(tokens.error()));
     }
-    return Parser(*tokens).run();
+    Parser parser(*tokens);
+    auto statement = parser.run();
+    markers = parser.arity();
+    return statement;
 } catch (ParseFailure& failure) {
 
     return std::unexpected(std::move(failure.error));

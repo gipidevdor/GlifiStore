@@ -51,7 +51,8 @@ if(BUILD_TESTING)
         paged_resident_join_spill paged_resident_join_partial paged_resident_join_resident
         paged_resident_join_spill_work paged_resident_join_resident_work
         PROPERTIES LABELS "quick;concurrency;storage")
-    set_tests_properties(relational_integration PROPERTIES LABELS "quick;concurrency;integration")
+    set_tests_properties(relational_integration join_windows_memory join_windows_durable
+        PROPERTIES LABELS "quick;concurrency;integration")
     set_tests_properties(property PROPERTIES LABELS "property")
     set_tests_properties(grammar_analysis grammar_check grammar_generation_reproducibility
         iso_grammar_auditor iso_grammar_provenance iso_grammar_reproducibility
@@ -131,6 +132,8 @@ if(GLIFISTORE_COVERAGE)
         set_property(TEST ${suite} APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_${suite}_tests/%p-%m.profraw")
     endforeach()
+    set_property(TEST join_windows_memory join_windows_durable APPEND PROPERTY ENVIRONMENT
+        "LLVM_PROFILE_FILE=${profile_root}/glifistore_relational_integration_tests/%p-%m.profraw")
     set_property(TEST v3_metadata_only_erasure APPEND PROPERTY ENVIRONMENT
         "LLVM_PROFILE_FILE=${profile_root}/glifistore_v3_public_database_tests/%p-%m.profraw")
     set_property(TEST adaptive_execution paged_execution paged_filtered_sum paged_join_coordinates

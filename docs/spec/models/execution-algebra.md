@@ -186,6 +186,108 @@ make E = LR. Conservative admission bounds E by the output allowance even
 when M is zero. Verify duplicate order, reversed operands, extremes,
 exact work and one unit short against the eager expression route.
 
+#### Cooperative settlement of admitted equality windows [I]
+
+The [owner's shared grant](v3-concurrent-select.md) can be sampled after
+the residual decision and any required pair have settled. The preview
+already owns the complete checked predicate debit. Keep it unchanged for
+an empty, partially filtered or fully emitted interval. A settled candidate
+has finished the ordinary emitter or is FALSE under the total signed proof.
+The next coordinate is the next permutation position in the same private
+window. Pause neither speculative tuple access nor the preview sort.
+Indeterminate health on return retires the stage before any later operation.
+An earlier emitter error wins. An uninterrupted healthy replay preserves the
+entire observation, including the original work counter and ordered bag.
+
+The same completion law holds for the ordinary keyed walk. Settle the
+comparison debit, the shared pair admission, then the right-preservation mark.
+An optional repeated-key run performs the same equality debit immediately
+before the emitter. The lower debit belongs to the preceding lookup, and a
+terminal mismatch remains after the complete accepted run. No intervening
+grant can authorize their repetition. A miss settles after any left extension.
+The caller retains the key permutation and every checked private operand.
+At most one constant-cost counter visit per indexed hit, miss, settled right
+entry and preservation slot preserves the operator's original bounds. A
+declined preview can add only its ordinary adoption-free preprocessing
+before the synchronous fallback. Worker strategy and work authority stay
+independent of this caller-thread counter.
+
+#### Recover disjoint equality windows under skew [I, opt-in]
+
+Refine only the existing bounded INNER preview above. A low-cardinality
+equality key can exhaust its conservative output allowance even when every
+range comparison fails. Preserve the original guards, prepayment law and
+ordinary nested route. Require one bound range lane and two complete resident
+inputs. Exclude fallible private sources, including ordinal pairs, scratch
+pages and private transaction row callbacks. Require total signed cells,
+validated input widths and one immutable statement owner through emission.
+Keep the qualified dispatch unchanged before native comparison.
+`DatabaseOptions::enable_join_window_pruning` selects this candidate
+only at open. The default is false. Borrow the immutable setting through
+the statement coordinator, independently of worker count and storage.
+Apply it to autocommit and private SELECTs, including admitted INSERT
+sources. It authorizes no plan change on fallible inputs. A paged owner
+must have staged both inputs without scratch, pair coordinates or a
+private row callback. Neither owner publishes this fact or changes the
+reevaluation of prepared calls. EXPLAIN keeps its existing conditional
+equality-plus-range description. It has no visited row or skew evidence.
+
+| State and guard | Action | Successor |
+| --- | --- | --- |
+| Original preview admits every equality hit | Keep its original proof and visit order. | Ordinary preview, no extra pass. |
+| First excess over the pair allowance, ineligible input | Retire the preview before the next speculative input read. | Ordinary nested route with its initial work and empty output. |
+| First excess, eligible input | Finish collecting consecutive left windows without a logical debit. Retain the original permutation, residual arrays and right tuples. | Complete private evidence or ordinary fallback on any failed capture. |
+| Complete evidence | Visit each right equality run once. Record the greatest right residual for left less or at most, the least for left greater or at least, in the run head's spare final tuple lane. | An attained favorable endpoint per run. Equality lanes remain unchanged. |
+| One left window | Ignore empty intervals before dereferencing an ordinal. Apply the bound relation to the left residual and its run endpoint. Empty the interval only on FALSE. Otherwise reserve its entire original length against the remaining pair allowance by subtraction. | A conservative witness or immediate ordinary fallback on excess. |
+| All retained windows fit | Commit the full ordinary predicate debit once. Traverse surviving windows in their original order with the original right residuals and the common pair emitter. | The original JOIN result or the first reached output failure. |
+
+Let A be the original remaining work and P = L + (4D−1)LR. Require
+L ≤ A and LR ≤ floor((A−L)/(4D−1)) before forming P. The existing extent
+caps prove LR representable and the output width W is positive. Start
+with B equal to the lesser of the checked intermediate row limit and
+floor((A−P)/W). Each nonempty window fits in R. Its most favorable right
+endpoint is an actual member of that equality class. Monotonicity proves
+that failure there rejects every member, including equal endpoint ties
+under strict comparison. Use the same signed order primitive on reflected
+operands without adding to or subtracting from either key. Keep every
+potentially matching window intact. Its encounter order, repeated rows and
+TRUE decisions are unchanged. No NULL, cast, subquery, nullable outer
+extension or expression with a reachable failure qualifies.
+
+If F pairs remain in these windows then M ≤ F ≤ B, every emitted payload
+fits and every prefix fits P + MW ≤ A. The exact eager conjunction and
+emitter debits are unchanged. Even discarded pairs consume all 4D−1
+units. Admission cannot suppress an earlier row or work error. Preflight
+uses only owned signed lanes after complete capture, with no second source
+read, allocation or I/O for the refinement. A declined proof restores
+ordinary diagnostic precedence. After settlement an emitter or downstream
+failure abandons private output with the same encounter prefix and without
+replay. No retained proof, cancellation point or shared mutable state is
+introduced.
+
+The extra pass costs O(DR + L) time and O(1) extra space within the original
+preview owners. Total admitted time becomes O(D(L+R) log(R+1) + F + MW).
+All-disjoint hot runs can give F = 0. A single surviving right extreme
+per window can leave F = LR and force ordinary fallback even for small M.
+A failed proof adds the bounded preparation and pass to the ordinary
+O(DLR + MW) traversal up to the reached guard. Output ownership and I/O
+keep their existing bounds. Compare exact ordered bags, diagnostics and
+debits under all four relations, reversed inputs, duplicate extrema,
+empty windows, all-disjoint runs, a lone accepted extreme, and competing
+work and intermediate limits. Compare native Release time and memory for
+the declined control, the originally admitted route and skewed inputs.
+Native performance qualification and any default change remain open.
+The [verification matrix](join-window-verification.md) covers the exact
+order and ordinary failure oracles. In addition, compare an exact physical
+work boundary and a one-unit short admission under the candidate flag.
+For a completely rejected run keep paying its complete logical cost.
+Use a duplicate dense bucket plus one sparse run and all signed endpoints.
+A late inability to fit a nonempty peer group declines even when the
+would-be answer has room. No cancellation, cooperative handoff or owner
+borrow is allowed during the speculative pass. When only a bounded number
+of candidates survive, these are the only ones requiring settlement
+visits. This changes scheduling opportunities under contention.
+
 `predicate_order.hpp` implements the determined relation and nullable row
 fold. `executor.cpp` uses that fold for both owning expression evaluation
 and bound integer field reads. It also supplies the eager quantifier, bounded
@@ -208,3 +310,26 @@ forms, all row and work boundaries, and all failures under each owner.
 Hold cardinalities and encounter order fixed. The original standalone
 selector still runs both owners in sequence. Independent scratch roots
 avoid shared table state. The logical and aggregate test work remain the same.
+
+### Mixed ON witness with duplicate signed endpoints
+
+For GFS-SQL-001, exercise the current ordered-window and ordinary routes in
+`tests/relational_integration_tests.cpp`. Retain one statement snapshot for a
+self JOIN with 66 complete non-null signed rows in eleven equality classes.
+Each class alternates three signed minima and three maxima in insertion order.
+The first class has nine strict survivors in three left runs of three right
+ordinals. Check this bag under reflected range-first and equality-first
+spellings. Require every duplicate in explicit final order. Force ordinary
+eager evaluation by conjoining TRUE and compare its complete bag.
+The existing preview guards admit 66² candidates and 396 equality hits of
+width six at full work.
+
+Replace the first two right maxima in the first class with an unknown key
+and an unknown residual respectively. Each left minimum still meets the
+last maximum once. A LEFT extension preserves the other three rows exactly
+once with NULLs. A fallible right negation on the first minimum must still
+raise BIGINT overflow when the equality is FALSE or UNKNOWN. A later
+division and a final filter cannot mask that earlier diagnostic. Verify
+under both resident and file owners. Retain the existing eager work-boundary
+oracle for the unchanged physical strategy. Native execution of this fixture
+remains to be verified.

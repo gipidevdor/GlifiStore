@@ -19,6 +19,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <concepts>
 #include <cstdint>
@@ -38,6 +39,7 @@
 #include <source_location>
 #include <span>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -271,7 +273,9 @@ void checked_admission_under_exhaustion() {
     // C.64: a moved-from Database explicitly rejects operations with closed.
     // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     require(rejected_as(under_exhaustion([&] { return database.begin_transaction(); }), ErrorCode::closed) &&
-                rejected_as(under_exhaustion([&] { return database.query(read); }), ErrorCode::closed),
+                rejected_as(under_exhaustion([&] { return database.query(read); }), ErrorCode::closed) &&
+                rejected_as(under_exhaustion([&] { return database.checkpoint_if_needed(0); }),
+                            ErrorCode::closed),
             "moved-from database keeps the closed result");
     // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     require(take(owner.query(read)).rows.empty(), "rejected operations preserve the live owner's catalog");
@@ -1060,6 +1064,306 @@ void durable_paged_point_queries(const Scratch& scratch) {
             "a multi-table V3 catalog retains both tables after reopen");
 }
 
+/// Explicit programs own only syntax. Rebinding and private changes belong to each invocation.
+void explicit_sql_preparation(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr std::string_view malformed = "SELECT key FROM";
+    auto home = take(Database::open(":memory:"));
+    const auto rejected = home.prepare(malformed);
+    const auto reference = home.query(malformed);
+    require(!rejected && !reference && rejected.error().code == reference.error().code &&
+                rejected.error().offset == reference.error().offset &&
+                rejected.error().message == reference.error().message,
+            "preparation preserves the parser's first failure");
+    const auto no_memory = [&] {
+        const test::AllocationFailure exhausted;
+        return home.prepare("SELECT id FROM programs");
+    }();
+    require(!no_memory && no_memory.error().code == ErrorCode::limit,
+            "mandatory parsing reports allocation rejection");
+    auto select = [&] {
+        const auto temporary = take(Database::open(":memory:"));
+        std::string sql = "SELECT v, '?' AS mark FROM programs WHERE id = ? ";
+        sql.append(2050, ' ');
+        auto statement = take(temporary.prepare(sql));
+        sql.assign(sql.size(), 'x');
+        return statement;
+    }();
+    const auto read = std::move(select);
+    require(read.valid() && read.read_only() && read.parameter_count() == 1,
+            "syntax survives source and owner");
+    const auto elapsed = std::chrono::steady_clock::time_point::min();
+    const auto late = home.query_with_admission(read, {.deadline = elapsed});
+    require(!late && late.error().code == ErrorCode::timed_out,
+            "an early memory decline precedes catalog binding");
+    std::stop_source source;
+    source.request_stop();
+    const auto stopped =
+        home.query_with_admission(malformed, {.deadline = elapsed, .stop = source.get_token()});
+    require(!stopped && stopped.error().code == ErrorCode::cancelled,
+            "caller withdrawal wins a tie before parsing");
+    const auto copied_read = read;
+    require(copied_read.valid() && copied_read.parameter_count() == 1,
+            "a copied program can be invoked independently of its source");
+    const auto add = take(home.prepare("INSERT INTO programs VALUES (?, ?)"));
+    const auto edit = take(home.prepare("UPDATE programs SET v = ? WHERE id = ?"));
+    require(!add.read_only() && add.parameter_count() == 2, "modification and arity are syntax facts");
+    require(!home.execute(read, 1), "names are checked only at execution");
+    const auto path = scratch.path() / "native-preparation.gsdb";
+    {
+        const auto db = take(Database::open(path));
+        take(db.execute("CREATE TABLE programs (id BIGINT PRIMARY KEY, v BIGINT NOT NULL) STORAGE ROW"));
+        auto tx = take(db.begin_transaction());
+        const auto forbidden = tx.query(add);
+        const auto forbidden_pages = db.query_pages(add);
+        require(!forbidden && !forbidden_pages && forbidden.error().code == ErrorCode::invalid_argument &&
+                    forbidden_pages.error().code == forbidden.error().code,
+                "read-only entry points reject mutation ahead of marker admission");
+        take(tx.execute(add, 1, 21));
+        const auto duplicate = tx.execute(add, 1, 10);
+        require(!duplicate && duplicate.error().code == ErrorCode::constraint,
+                "duplicate preserves staged state");
+        require(take(db.execute(read, 1)).rows.empty(), "autocommit cannot see the earlier private insert");
+        const auto copied = read;
+        const auto expired = db.query_with_admission(copied, {.deadline = elapsed});
+        require(!expired && expired.error().code == ErrorCode::timed_out,
+                "a free file lane still checks expiry");
+        const std::array params{Value{std::int64_t{1}}};
+        require(take(db.query_with_admission(copied, {}, params)).rows.empty(),
+                "prepared admission observes only the committed snapshot");
+        auto pages = take(tx.query_pages(copied, params));
+        const std::array edits{Value{std::int64_t{34}}, Value{std::int64_t{1}}};
+        require(take(tx.execute_pages(edit, edits)).affected_rows() == 1, "one private replacement");
+        const auto previous = take(pages.next());
+        require(previous && previous->size() == 1 && previous->front().values[0] == Value{std::int64_t{21}},
+                "earlier page output does not alias current private changes");
+        require(take(tx.query(read, params)).rows.front().values[0] == Value{std::int64_t{34}},
+                "transaction binds against its own current overlay");
+        success(tx.commit());
+        const auto shape = take(db.explain(read, params));
+        require(shape.columns == std::vector<std::string>{"step", "parent", "operator", "keys", "detail"} &&
+                    shape.affected_rows == 0 && shape.rows.size() == 2 &&
+                    std::holds_alternative<std::monostate>(shape.rows[0].values[1]) &&
+                    shape.rows[1].values[2] == Value{std::string{"TABLE"}},
+                "a simple read shows the reached source");
+        const auto rejected_plan = db.explain(add);
+        const auto extra = db.explain("SELECT v FROM programs", params);
+        const auto missing = db.explain("SELECT id FROM programs WHERE id = ?");
+        require(!rejected_plan && rejected_plan.error().code == ErrorCode::invalid_argument && !extra &&
+                    !missing && !db.explain("SELECT missing_key FROM programs"),
+                "the plan rejects a write, extra cells, unbound markers and unknown columns");
+        constexpr auto unexecuted = "SELECT 12 / (id - 1) FROM programs";
+        require(take(db.explain(unexecuted)).rows.size() == 2 && !db.query(unexecuted),
+                "the checked plan cannot reach a data-dependent failure");
+        require(take(db.query("SELECT id FROM programs")).rows.size() == 1,
+                "the admitted catalog stays intact");
+        auto pages_after = take(db.execute_pages(read, params));
+        require(take(pages_after.next())->front().values[0] == Value{std::int64_t{34}},
+                "autocommit page admission shares the typed execution route");
+        auto cancelled = take(db.begin_transaction());
+        take(cancelled.execute(edit, 55, 1));
+        cancelled.rollback();
+        require(!cancelled.query(read, params), "a retained program cannot reactivate a transaction");
+        const auto wrong = db.query(read);
+        require(!wrong && wrong.error().code == ErrorCode::invalid_argument,
+                "a binding error leaves subsequent calls reusable");
+    }
+    {
+        const auto db = take(Database::open(path));
+        require(take(db.execute(read, 1)).rows.front().values[0] == Value{std::int64_t{34}},
+                "a reopened owner resolves the acknowledged value");
+        take(home.execute("CREATE TABLE programs (v TEXT, id BIGINT PRIMARY KEY)"));
+        take(home.execute("INSERT INTO programs VALUES ('fresh',1)"));
+        require(take(home.execute(read, 1)).rows.front().values[0] == Value{std::string{"fresh"}},
+                "new schema supplies the ordinal and domain each time");
+    }
+}
+
+/// Run a binary bag through binding, page delivery, ordinary mutation and dependency validation.
+void union_all_contract(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.path() / "binary-bag.gsdb";
+    constexpr std::string_view source =
+        "SELECT a.id AS item, a.note AS label FROM bag_a a WHERE a.id = ? "
+        "UNION ALL SELECT b.id AS other_id, b.note AS other_label FROM bag_b b "
+        "JOIN bag_a x ON b.id = x.id WHERE b.id = ?";
+    const std::array<Value, 2> markers{std::int64_t{2}, std::int64_t{1}};
+    const std::array expected{Row{{std::int64_t{2}, std::string{"left"}}},
+                              Row{{std::int64_t{1}, std::string{"same"}}}};
+    const auto check_output = [&](const Database& db) {
+        const auto answer = take(db.query("SELECT id, note FROM bag_out ORDER BY id DESC"));
+        require(std::ranges::equal(answer.rows, expected, {}, &Row::values, &Row::values),
+                "only the acknowledged statement supplies the two destination rows");
+    };
+    const auto exercise = [&](const Database& db) {
+        take(db.execute("CREATE TABLE bag_a (id BIGINT PRIMARY KEY, note TEXT)"));
+        take(db.execute("CREATE TABLE bag_b (id BIGINT PRIMARY KEY, note TEXT)"));
+        take(db.execute("CREATE TABLE bag_out (id BIGINT, note TEXT)"));
+        take(db.execute("INSERT INTO bag_a VALUES (1,'same'), (2,'left')"));
+        take(db.execute("INSERT INTO bag_b VALUES (1,'same'), (2,'right')"));
+        const auto read = take(db.prepare(source));
+        require(read.read_only() && read.parameter_count() == 2, "one marker domain spans both roots");
+        const auto result = take(db.query(read, markers));
+        require(result.columns == std::vector<std::string>{"item", "label"} &&
+                    std::ranges::equal(result.rows, expected, {}, &Row::values, &Row::values),
+                "first labels and encounter order survive a joined right source");
+        const auto duplicate = take(db.execute(read, 1, 1));
+        require(duplicate.rows.size() == 2 && duplicate.rows[0].values == expected.back().values &&
+                    duplicate.rows[1].values == expected.back().values,
+                "equal rows on opposite sides of the boundary are both emitted");
+        auto pages = take(db.query_pages(read, markers));
+        require(std::ranges::equal(pages.columns(), result.columns),
+                "page labels come from the first source");
+        std::size_t visited = 0;
+        while (const auto batch = take(pages.next())) {
+            for (const auto& row : *batch) {
+                require(visited < expected.size() && expected[visited].values == row.values,
+                        "pages preserve every branch value and position");
+                ++visited;
+            }
+        }
+        require(visited == expected.size(), "page replay reaches the right source exactly once");
+        const auto plan = take(db.explain(read, markers));
+        const auto child = [](const Row& row) {
+            return row.values.size() == 5 && row.values[1] == Value{std::int64_t{0}} &&
+                   row.values[2] == Value{std::string{"SELECT"}};
+        };
+        require(!plan.rows.empty() &&
+                    plan.rows.front().values == std::vector<Value>{0, Value{}, "UNION ALL", 0, "append"} &&
+                    std::ranges::count_if(plan.rows, child) == 2,
+                "the append explanation exposes both immediate SELECT children");
+        const auto nullable = take(db.query("SELECT NULL AS n, id FROM bag_a WHERE id = 1 "
+                                            "UNION ALL SELECT id, NULL FROM bag_b WHERE id = 2"));
+        const std::array nulls{Row{{Value{}, std::int64_t{1}}}, Row{{std::int64_t{2}, Value{}}}};
+        require(std::ranges::equal(nullable.rows, nulls, {}, &Row::values, &Row::values),
+                "NULL matches the known domain independently at either position");
+        for (const auto* invalid :
+             {"SELECT id FROM bag_a WHERE FALSE UNION ALL SELECT note FROM bag_b WHERE FALSE",
+              "SELECT id FROM bag_a UNION ALL SELECT id, note FROM bag_b WHERE FALSE",
+              "SELECT id, note FROM bag_a WHERE FALSE UNION ALL SELECT id, id FROM bag_b WHERE FALSE"}) {
+            const auto answer = db.query(invalid);
+            const auto rejected = db.query_pages(invalid);
+            require(!answer && answer.error().code == ErrorCode::invalid_argument && !rejected &&
+                        rejected.error().code == ErrorCode::invalid_argument,
+                    "empty branches cannot conceal a degree or domain mismatch");
+        }
+        for (const auto* rejected :
+             {"SELECT id FROM bag_a UNION ALL SELECT id FROM bag_b ORDER BY id",
+              "SELECT id FROM bag_a OFFSET 1 ROW UNION ALL SELECT id FROM bag_b",
+              "SELECT id FROM bag_a UNION ALL SELECT id FROM bag_b FETCH FIRST ROW ONLY",
+              "SELECT id FROM bag_a UNION ALL SELECT id FROM bag_b UNION ALL SELECT id FROM bag_a"}) {
+            const auto denied = db.prepare(rejected);
+            require(!denied && denied.error().code == ErrorCode::unsupported,
+                    "unsupported root windows and additional branches never expose a prefix");
+        }
+        const auto append = take(db.prepare("INSERT INTO bag_out (id, note) " + std::string(source)));
+        require(!append.read_only() && append.parameter_count() == 2 && !db.query(append, markers),
+                "query-only admission rejects the enclosing INSERT");
+        const auto few = db.execute(append, 2);
+        const auto failed = db.execute("INSERT INTO bag_out SELECT id, note FROM bag_a "
+                                       "UNION ALL SELECT id / (id - 1), note FROM bag_b");
+        require(!few && few.error().code == ErrorCode::invalid_argument && !failed &&
+                    failed.error().message == "invalid BIGINT division" &&
+                    take(db.query("SELECT id FROM bag_out")).rows.empty(),
+                "a missing second marker or late expression error leaves the destination empty");
+        auto prior = take(db.begin_transaction());
+        require(take(prior.execute(append, markers)).affected_rows == 2,
+                "the writing transaction counts both inputs");
+        take(db.execute("UPDATE bag_b SET note = 'after' WHERE id = 1"));
+        const auto conflict = prior.commit();
+        require(!conflict && conflict.error().code == ErrorCode::conflict &&
+                    take(db.query("SELECT id FROM bag_out")).rows.empty(),
+                "the right-only dependency prevents publication of a stale batch");
+        take(db.execute("UPDATE bag_b SET note = 'same' WHERE id = 1"));
+        const auto stored = take(db.execute(append, markers));
+        require(stored.affected_rows == 2 && stored.rows.empty(), "the bag is appended as one mutation");
+        check_output(db);
+        auto self = take(db.begin_transaction());
+        const auto copied = take(self.execute("INSERT INTO bag_out SELECT id, note FROM bag_out "
+                                              "UNION ALL SELECT id, note FROM bag_out"));
+        require(copied.affected_rows == 4 && take(self.query("SELECT id FROM bag_out")).rows.size() == 6,
+                "both self-copy operands see the pre-insert extent");
+        self.rollback();
+        check_output(db);
+    };
+    exercise(take(Database::open(":memory:")));
+    exercise(take(Database::open(path)));
+    check_output(take(Database::open(path)));
+}
+
+/// Check private and reopened bytes at the inline payload and sparse replacement boundaries.
+void bounded_text_replacements(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.path() / "bounded-text-replacements.gsdb";
+    constexpr auto update = "UPDATE notes SET body = ? WHERE id = ?";
+    const auto payload = [](std::size_t length, std::size_t key) {
+        std::string text(length, static_cast<char>('a' + key % 26));
+        text[length / 2] = '\0';
+        return text;
+    };
+    std::array<std::string, 65> expected;
+    const auto verify = [](auto& reader, const auto& values) {
+        const auto result = take(reader.query("SELECT id,body FROM notes ORDER BY id"));
+        require(result.rows.size() == values.size(), "payload edits retain every key");
+        for (std::size_t key = 0; key < values.size(); ++key) {
+            const auto& row = result.rows[key];
+            require(take(row.template get<std::int64_t>(0)).get() == static_cast<std::int64_t>(key) &&
+                        take(row.template get<std::string>(1)).get() == values[key],
+                    "the retained identity and every payload byte agree");
+        }
+    };
+    {
+        auto db = take(Database::open(path));
+        take(db.execute("CREATE TABLE notes (id BIGINT PRIMARY KEY, body TEXT NOT NULL) STORAGE ROW"));
+        auto seed = take(db.begin_transaction());
+        for (std::size_t key = 0; key < expected.size(); ++key) {
+            expected[key] = payload(1023 + key % 2, key);
+            take(seed.execute("INSERT INTO notes VALUES (?, ?)", static_cast<std::int64_t>(key),
+                              expected[key]));
+        }
+        success(seed.commit());
+        auto abandoned = take(db.begin_transaction());
+        take(abandoned.execute(update, payload(1024, 8), 0));
+        take(abandoned.execute(update, payload(1023, 9), 1));
+        abandoned.rollback();
+        verify(db, expected);
+    }
+    for (const std::size_t count : {1U, 64U, 65U}) {
+        auto db = take(Database::open(path));
+        verify(db, expected);
+        auto old = take(db.begin_transaction());
+        auto writer = take(db.begin_transaction());
+        auto next = expected;
+        for (std::size_t key = 0; key < count; ++key) {
+            next[key] = payload(1024 - key % 2, key + count);
+            const auto result = take(writer.execute(update, next[key], static_cast<std::int64_t>(key)));
+            require(result.affected_rows == 1, "each distinct inline key replaces exactly one row");
+        }
+        next[0] = payload(1023, count + 1);
+        take(writer.execute(update, next[0], 0));
+        verify(writer, next);
+        verify(db, expected);
+        success(writer.commit());
+        verify(old, expected);
+        verify(db, next);
+        expected = std::move(next);
+    }
+    {
+        auto db = take(Database::open(path));
+        verify(db, expected);
+        auto writer = take(db.begin_transaction());
+        take(writer.execute(update, std::string{}, 0));
+        expected[0].clear();
+        expected[1] = payload(1025, 1);
+        take(writer.execute(update, expected[1], 1));
+        verify(writer, expected);
+        success(writer.commit());
+    }
+    auto reopened = take(Database::open(path));
+    verify(reopened, expected);
+    success(reopened.check_integrity());
+}
+
 /// A reported physical generation is borrowed from one durable owner, independently of SQL reads.
 void physical_commit_receipts(const Scratch& scratch) {
     using namespace glifistore;
@@ -1096,6 +1400,14 @@ void physical_commit_receipts(const Scratch& scratch) {
         const auto own = take(writer.commit_with_metrics());
         require(own && own->generation == installed->generation + 1 && own->wal.write_bytes != 0,
                 "transaction captures its published generation");
+        const auto& timing = own->schedule;
+        require(timing.participants == 1 && timing.captured <= 1 &&
+                    ((timing.capture_id == 0) == (timing.captured == 0)) &&
+                    timing.initial_gate_wait_ns <= timing.preparation_ns &&
+                    own->retirement_ns <= own->publication_ns,
+                "a single writer owns a bounded schedule with nested intervals");
+        require(take(owner.last_commit_metrics())->schedule.capture_id == timing.capture_id,
+                "the owner and caller name the same queue capture");
         take(owner.execute("INSERT INTO items VALUES (46)"));
         success(owner.checkpoint());
         require(take(owner.last_commit_metrics())->generation == own->generation + 1 &&
@@ -1111,6 +1423,83 @@ void physical_commit_receipts(const Scratch& scratch) {
     take(disabled.execute("INSERT INTO items VALUES (44)"));
     require(!take(disabled.commit_with_metrics()), "disabled instrumentation returns no transaction receipt");
     require(!take(ordinary.last_commit_metrics()), "default publication has no instrumentation");
+}
+
+/// Check threshold admission on all three forms of acknowledged checkpoint debt.
+void conditional_checkpoint(const Scratch& scratch) {
+    using namespace glifistore;
+    // A native try-lock may fail spuriously even with no competing owner.
+    const auto try_with_retry = [](const Database& owner, std::size_t minimum) {
+        auto result = owner.try_checkpoint_if_needed(minimum);
+        for (std::size_t attempt = 1; attempt < 32 && !result && result.error().code == ErrorCode::busy;
+             ++attempt) {
+            result = owner.try_checkpoint_if_needed(minimum);
+        }
+        return result;
+    };
+    auto memory = take(Database::open(":memory:"));
+    const auto invalid = memory.checkpoint_if_needed(0);
+    const auto invalid_try = memory.try_checkpoint_if_needed(0);
+    require(!invalid && invalid.error().code == ErrorCode::invalid_argument && !invalid_try &&
+                invalid_try.error().code == ErrorCode::invalid_argument,
+            "zero is an invalid checkpoint threshold even in memory");
+    require(!take(memory.checkpoint_if_needed(1)) && !take(memory.try_checkpoint_if_needed(1)),
+            "memory storage carries no acknowledged redo");
+    constexpr auto query = "SELECT amount FROM edits WHERE id = 1";
+    for (const bool retained : {false, true}) {
+        const auto path = scratch.path() / (retained ? "retained-threshold.gsdb" : "deferred-threshold.gsdb");
+        const auto wal = std::filesystem::path(path.string() + ".wal");
+        {
+            const auto db = take(Database::open(path, {.retain_small_redo = retained,
+                                                       .enable_deferred_checkpoint = !retained,
+                                                       .collect_commit_metrics = true}));
+            require(!take(db.checkpoint_if_needed(1)), "fresh database has no acknowledged records");
+            take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
+            take(db.execute("INSERT INTO edits VALUES (1, 10)"));
+            success(db.checkpoint());
+            auto pinned = take(db.begin_transaction());
+            for (std::size_t count = 1; count <= 2; ++count) {
+                take(db.execute("UPDATE edits SET amount = amount + 1 WHERE id = 1"));
+                const auto receipt = take(db.last_commit_metrics());
+                require(receipt && receipt->prior_records == count - 1 &&
+                            receipt->protocol ==
+                                (retained ? CommitProtocol::retained_redo : CommitProtocol::deferred_home),
+                        "one physical record is added to the selected prefix");
+                const auto extent = std::filesystem::file_size(wal);
+                require(extent != 0 && !take(db.checkpoint_if_needed(count + 1)) &&
+                            !take(db.checkpoint_if_needed(std::numeric_limits<std::size_t>::max())) &&
+                            !take(try_with_retry(db, count + 1)) && std::filesystem::file_size(wal) == extent,
+                        "declined thresholds preserve every retained byte");
+            }
+            const auto previous = take(db.last_commit_metrics());
+            auto admitted = retained ? try_with_retry(db, 2) : db.checkpoint_if_needed(2);
+            require(take(std::move(admitted)) && std::filesystem::file_size(wal) == 0 &&
+                        !take(db.checkpoint_if_needed(1)) && !take(try_with_retry(db, 1)),
+                    "an exact threshold settles the entire prefix once");
+            const auto after = take(db.last_commit_metrics());
+            require(previous && after && after->generation == previous->generation,
+                    "conditional settlement preserves the last physical receipt");
+            require(take(pinned.query(query)).rows.at(0).values.at(0) == Value{10} &&
+                        take(db.query(query)).rows.at(0).values.at(0) == Value{12},
+                    "retirement keeps the exact pinned and published views");
+        }
+        const auto reopened = take(Database::open(path));
+        require(!take(reopened.checkpoint_if_needed(1)) &&
+                    take(reopened.query(query)).rows.at(0).values.at(0) == Value{12},
+                "reopen with an empty WAL binding owes no publication record");
+    }
+
+    const auto path = scratch.path() / "installed-threshold.gsdb";
+    constexpr DatabaseOptions options{.enable_deferred_checkpoint = true, .collect_commit_metrics = true};
+    const auto db = take(Database::open(path, options));
+    take(db.execute("CREATE TABLE payload (v TEXT NOT NULL) STORAGE ROW"));
+    success(db.checkpoint());
+    const std::array<Value, 1> input{std::string(1024 * 1024, 'x')};
+    take(db.execute("INSERT INTO payload VALUES (?)", input));
+    const auto installed = take(db.last_commit_metrics());
+    require(installed && installed->deferred_retirement && !take(db.checkpoint_if_needed(2)) &&
+                take(try_with_retry(db, 1)) && !take(db.checkpoint_if_needed(1)),
+            "one installed record awaiting retirement counts exactly once");
 }
 
 /// Checks that ordinary point read resolves the physical row and projected alias.
@@ -2366,6 +2755,44 @@ void select_subquery_retention_limits() {
     const std::array<Value, 2> text{std::string(1024 * 1024, 'v'), std::string(1024 * 1024, 'v')};
     check_membership("'x' IN (SELECT ? FROM dim FETCH FIRST 32 ROWS ONLY)", text, false,
                      "retained subquery values exceed statement byte limit");
+
+    const auto combined_limit = [&](std::string_view arm, std::span<const Value> supplied,
+                                    std::string_view expected) {
+        const auto both = std::string{arm} + " UNION ALL " + std::string{arm};
+        const auto owned = writer.query(both, supplied);
+        const auto pages = writer.query_pages(both, supplied);
+        require(!owned && !pages && owned.error().code == ErrorCode::limit &&
+                    pages.error().code == ErrorCode::limit && owned.error().message == expected &&
+                    pages.error().message == expected,
+                "both operands consume the same final output allowance");
+    };
+    combined_limit("SELECT a.n FROM dim a CROSS JOIN dim b", {}, "query result exceeds row or cell limit");
+    take(writer.execute("CREATE TABLE bag_text (v BIGINT)"));
+    std::string seed_text = "INSERT INTO bag_text VALUES (1)";
+    for (std::size_t row = 1; row < 32; ++row) {
+        seed_text += ",(1)";
+    }
+    take(writer.execute(seed_text));
+    combined_limit("SELECT ? FROM bag_text", text, "query result exceeds 64 MiB limit");
+
+    // The full first operand leaves no room for even one successfully evaluated right row.
+    const auto populate = [&](std::string_view table, std::size_t count) {
+        take(writer.execute("CREATE TABLE " + std::string{table} + " (v BIGINT)"));
+        auto batch = "INSERT INTO " + std::string{table} + " VALUES (1)";
+        for (std::size_t index = 1; index < count; ++index) {
+            batch += ",(1)";
+        }
+        take(writer.execute(batch));
+    };
+    populate("bag_left", 400);
+    populate("bag_right", 250);
+    constexpr std::string_view prefix = "SELECT a.v FROM bag_left a CROSS JOIN bag_right b UNION ALL SELECT ";
+    for (const auto* operation : {"1/(v-1)", "DISTINCT 1/(v-1)"}) {
+        const auto sql = std::string{prefix} + operation + " FROM bag_text";
+        const auto failure = writer.query(sql);
+        require(!failure && failure.error().message == "invalid BIGINT division",
+                "the first reached right projection precedes admission of the combined overflow row");
+    }
 }
 
 /// Checks that unfiltered OFFSET preserves the first retained projection failure.
@@ -8833,6 +9260,30 @@ void paged_resident_join_arrays(const Scratch& scratch, std::size_t bytes, bool 
 /// Verify that the total ON preview preserves eager expression debit and ordered duplicate pairs.
 void paged_total_join_conjunction(const std::filesystem::path& path) {
     using namespace glifistore;
+    if (path == ":memory:") {
+        const auto owner = take(Database::open(path, {.max_workers = 1, .enable_join_window_pruning = true}));
+        constexpr std::int64_t hot = 320;
+        constexpr std::int64_t extent = hot + 64;
+        for (const std::string_view table : {"skew_left", "skew_right"}) {
+            take(owner.execute("CREATE TABLE " + std::string(table) +
+                               " (id BIGINT NOT NULL,k BIGINT NOT NULL,q BIGINT NOT NULL) STORAGE ROW"));
+            const auto append_row = [table](std::string& sql, std::int64_t row) {
+                sql += '(' + std::to_string(row);
+                if (row < hot) {
+                    sql += ",0,0)";
+                } else {
+                    sql += table == "skew_left" ? ",1,1)" : ",1,0)";
+                }
+            };
+            seed_paged_operator_rows(owner, "INSERT INTO " + std::string(table) + " VALUES ", extent,
+                                     append_row);
+        }
+        // The tied prefix fails the strict residual. Every pair still pays the full ON debit.
+        constexpr std::size_t hits = (extent - hot) * (extent - hot);
+        constexpr std::size_t charge = extent + 7 * extent * extent + 6 * hits;
+        verify_exact_join_work([&](const std::string& sql) { return owner.query(sql); },
+                               " FROM skew_left a JOIN skew_right b ON a.k=b.k AND a.q>b.q", charge, hits);
+    }
     constexpr std::int64_t count = 256;
     constexpr std::size_t matches = static_cast<std::size_t>(count) * static_cast<std::size_t>(count / 8);
     constexpr std::size_t debit =
@@ -10381,7 +10832,11 @@ int main(int argc, char** argv) {
             Scratch scratch;
             consolidated_bigint_sum(scratch);
             durable_paged_point_queries(scratch);
+            explicit_sql_preparation(scratch);
+            union_all_contract(scratch);
+            bounded_text_replacements(scratch);
             physical_commit_receipts(scratch);
+            conditional_checkpoint(scratch);
             ordinary_file_point_queries(scratch);
             multipage_catalog_point_queries(scratch);
             derived_join_file_ranges(scratch);

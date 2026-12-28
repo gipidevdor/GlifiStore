@@ -7,8 +7,9 @@ There is no new encoding, publication authority or recovery mode.
 
 ## States and guards
 
-The caller retains exclusive writer and file authority and has just admitted
-the physical and logical current catalog on this owner. The caller controls
+The caller retains writer authority throughout and holds the exclusive file
+gate through source settlement. It has just admitted the physical and logical
+current catalog on this owner. The caller controls
 a stable target directory and excludes concurrent name changes, including
 renames, alias substitutions, opens and sidecar creation. Source descriptors
 and retained epochs remain owned throughout. The target needs a new main
@@ -24,7 +25,10 @@ name and a new appended WAL name in the same directory.
    extent, exact main extent and both native anchor slots. The selected slot
    must equal the acknowledged anchor, the peer must coincide or be its
    checked exact predecessor. Empty generation zero has mirrored anchors.
-3. Exclusively create and lock a private sibling. Copy the full checked extent
+3. After successful settlement and pair checks, the SQL owner releases
+   the reader gate once, keeping the writer mutex. A direct file caller
+   without a gate retains exclusive authority. Exclusively create and lock
+   a private sibling. Copy the full checked extent
    including stale bytes and sparse zeros. Synchronize and require the exact
    length. Reread both images independently and compare every byte. Fail on
    the first shape, transfer or comparison error.
@@ -39,6 +43,40 @@ name and a new appended WAL name in the same directory.
    installed names and retain the source's ordinary healthy authority.
    The target always requires its own normal open and validation.
 
+## Reader overlap after settlement [I]
+
+Acquire the writer mutex before the exclusive gate. Keep the gate for both
+audit walks, admission of the three names, retirement and verification of
+the settled pair. A rejection here retains the gate for source health
+inspection and any required quarantine. Only a healthy, settled image crosses
+the handoff. Release the gate before staging and never reacquire it on this
+request. Return directly after target cleanup under the same writer mutex.
+
+Writer ownership prevents another publication, anchor replacement, sparse
+release, credit reuse, checkpoint or owner replacement. This protects even
+unreachable bytes, which a logical epoch alone cannot protect. The copy
+borrows only the immutable main descriptor for checked positional reads and
+the captured byte extent. No read lane, epoch registry, source cache, catalog
+proof or health update is used by the transfer. Snapshot readers can run
+under their existing admission and retention bounds. Both paths use
+positional reads on the same descriptor with disjoint scratch. A reader
+can overwrite its scratch on a failed page check. A private edit can write
+its own staging file. Neither has a main or WAL write capability through
+these paths. Admission, verification evidence and poisoning still require
+their ordinary source authority. A failed transfer, allocation, target barrier or link
+preserves the source, including when the target outcome is indeterminate.
+The installed target remains tied to the exact audited generation.
+
+The public result carries a code without a file-pair discriminator.
+On `indeterminate`, isolate the target and any remaining stage. A source
+health check that observes poison requires source reconciliation too.
+While a backup retains the writer mutex, a new source publication cannot
+intervene. After return a later writer can fail independently. Attribute
+health to the owner at the time it is checked. An active transaction
+released for reconciliation simply drops its own unsubmitted edits.
+Normal owner admission applies if checking a working copy. See the
+[outcome table](v3-public-sql-publication.md) for the application boundary.
+
 ## Bounds and verification
 
 For B admitted main bytes, positive transfers of at most 256 KiB advance
@@ -52,6 +90,22 @@ is admitted. An early failure adds at most one bounded prefix and fixed
 cleanup. Exercise empty, deferred and alternating generations, short tails,
 existing main and sidecar aliases, target transfer and synchronization
 failures, read-back damage and independent reopen after further source edits.
+
+The handoff costs one unlock and no additional I/O or retained images. The
+writer still covers all B bytes, target barriers and cleanup. The exclusive
+gate covers only the audit, name checks and mandatory source settlement
+including boundary verification. I/O and reader admission remain subject
+to scheduling and device delays. At a paused private write and a paused
+target parent barrier, require an ordinary snapshot read to complete and
+a concurrent publisher to wait. Repeat with read-back and installation
+failures, checking the same source generation and the existing target rules.
+
+In `tests/concurrent_writer_fault_tests.cpp` pause the private staging
+synchronization. Require the ordinary reader to complete before resuming,
+reject the destination barrier, then publish another source edit and
+verify the complete successor in an independent backup. The installed
+parent barrier interruption in `tests/paged_storage_tests.cpp` leaves
+an uncertain target with an independently usable source.
 
 ## Interrupted source settlement before staging [I]
 
@@ -72,3 +126,24 @@ reopen the new owner at that generation. The second request has the ordinary
 single checkpoint and transfer bounds. No autonomous retry, new persistent
 state or additional recovery branch is authorized. Transport cuts witness
 ordering and visibility, independently of physical power-loss qualification.
+
+## Two lost publishers during target installation
+
+Refine step 5 for one alternating, clean source. The witness
+`backup_process_loss` in `tests/paged_storage_tests.cpp` uses two independent
+child owners in succession. Stop the actual owner within the native fault
+observer. Only its supervising parent may interrupt and reap it. Preserve
+the exact original pair and the first attempt's residual entries throughout.
+
+| Last reached boundary | Observed state after process loss | Next authorized action |
+| --- | --- | --- |
+| First target, after synchronization of the sidecar parent, before main link | Full private stage and empty WAL, absent requested main. | Treat the names as occupied. Existing-only open cannot select the stage as the target. An ordinary backup retry must preserve both entries. |
+| Distinct second target, before synchronizing the main parent after installation | Full linked main and empty WAL, retired staging name, no publication acknowledgement. | Isolate this pair. Refuse replacement, verify the exact bytes and require two independent ordinary opens on this fixture. |
+| Original source after each cut | Exact alternating slots and empty WAL, original descriptor still usable. | Continue only with a third, fresh name. Compare every member to the independent image and require distinct main inodes. |
+
+This schedule adds two bounded child lifetimes and at most three complete
+fixture extents besides the source. Charge each reached transfer independently
+under the preceding bounds. Rejections inspect a fixed number of names after
+source verification. The transport fixture observes process-visible namespace
+state without unwinding normal cleanup. It does not simulate loss of device
+cache, directory ordering after power failure or an adversarial directory.
