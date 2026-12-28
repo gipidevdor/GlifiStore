@@ -27,6 +27,19 @@ require an independently qualified refinement. The mode amortizes complete
 path-copy and synchronization effort without relying on concurrent mutation
 of an owner or WAL-backed reads before installation.
 
+For a captured group on the exact current predecessor, extend the existing
+bounded single-writer private planning window to the checked union. Require
+each member's complete observed-table set, native owner and immutable
+checkpoint qualification. Under the writer, try the checkpoint mutex once and require an ordinary
+cache hit shared by every member. A miss or contention delegates to gated
+planning. Release this mutex before any file gate acquisition or I/O.
+Use no mutable reader cache during private planning.
+The writer mutex stabilizes the exact root through private positional work.
+Acquire the ordinary exclusive file gate before publication preparation.
+All unqualified groups keep the existing gated admission, rebase and decline
+rules. The borrowed requests remain live until normal acknowledgement.
+This changes no SQL serialization point or physical transfer guard.
+
 ## Volatile scheduling observations
 
 Adopt the [generation receipt](../spec/models/v3-bounded-group-commit.md#scheduling-of-acknowledged-sql-generations-i)

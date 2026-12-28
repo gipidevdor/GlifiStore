@@ -245,8 +245,41 @@ class PagedTableBindingCache {
     PagedTableBindingCache& operator=(PagedTableBindingCache&&) = delete;
     ~PagedTableBindingCache() = default;
 
-    /// Full native SQL audit, under exclusive writer and file authority. Admit only complete current accounting.
-    [[nodiscard]] Result<std::optional<PagedCatalogExtent>> audit_current(const storage::paged::File& file);
+    /// One writer's private reconstruction. Borrow no lane during the walk.
+    class CurrentAudit {
+        friend class PagedTableBindingCache;
+        friend struct PairCensus;
+
+        struct CheckedRelation {
+            storage::paged::TableDescriptor descriptor;
+            std::size_t rows;
+            std::size_t width;
+        };
+
+        explicit CurrentAudit(const std::shared_ptr<PairCensus>& census) noexcept : census_(census) {}
+
+        std::shared_ptr<PairCensus> census_;
+        std::vector<CheckedRelation> relations_;
+        std::optional<PagedCatalogExtent> extent_;
+        std::shared_ptr<const storage::paged::RootEpoch> checked_;
+
+      public:
+        CurrentAudit(const CurrentAudit&) = delete;
+        CurrentAudit& operator=(const CurrentAudit&) = delete;
+        CurrentAudit(CurrentAudit&&) = delete;
+        CurrentAudit& operator=(CurrentAudit&&) = delete;
+        ~CurrentAudit() = default;
+
+        /// Requires continuous writer ownership. Only a complete recovery can authorize publication.
+        [[nodiscard]] Result<void> inspect(const storage::paged::File& file);
+        /// Requires exclusive file access again and the same healthy writer.
+        [[nodiscard]] Result<std::optional<PagedCatalogExtent>> publish(const storage::paged::File& file) &&;
+    };
+
+    /// Capture the optional proof destination under the exclusive file gate.
+    [[nodiscard]] CurrentAudit begin_audit() const noexcept {
+        return CurrentAudit{pair_census_};
+    }
 
     /// Link a secondary lane to its durable owner's optional absence ring before admitting readers.
     void link_pair_census(PagedTableBindingCache& first_cache) noexcept;

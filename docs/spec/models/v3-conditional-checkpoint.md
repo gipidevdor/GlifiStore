@@ -31,7 +31,8 @@ checkpoint rules. This count excludes private statements and queued writers.
 | Healthy file, positive minimum | Acquire writer ownership and recheck health before reading debt. The blocking call waits. The try call attempts ownership once and returns `busy` on failure, even for a very high threshold. |
 | Debt below minimum | Return `false` under writer serialization. Leave every obligation pending, including an empty WAL binding or incomplete retry. |
 | Debt at least the minimum | Keep the writer and acquire the exclusive file gate. The blocking call advertises demand and waits. The try call makes one attempt without asking readers to yield. On failure release the writer and return `busy` without settlement. |
-| Both locks held above or at threshold | Invoke the ordinary mandatory settlement once. A successful call returns `true` after the last required barrier. |
+| Both locks held above or at threshold | Invoke mandatory settlement once. Check any deferred boundary and install and synchronize the required home anchors under both locks. An installed record already has this boundary. |
+| Durable home established and retirement pending | Release the file gate once, retain writer ownership, truncate the WAL and synchronize it. Clear the counters and pending flag only after synchronization. Return `true`. |
 | Reached settlement failure | Propagate the original diagnostic and retain all remaining debt. Earlier completed home installation can stand. Poison is published before gate release if authority becomes indeterminate. |
 
 Linearize `busy` at failed acquisition, a decline at the serialized count
@@ -44,6 +45,30 @@ retirement receipt, sparse maintenance, record encoding or recovery choice
 is produced. Retained readers keep their generations. An earlier crash uses
 the same prefix and partial-checkpoint guards as ordinary settlement.
 
+## Reader overlap during conditional retirement [I]
+
+Only the two admitted conditional calls lend an owned exclusive gate to
+settlement. Reject a supplied unowned gate before I/O. A failed anchor
+check, write or synchronization leaves the gate held and redo intact.
+After the final required home barrier, discard the deferred base and
+release the gate before truncation. An already installed record or a
+retry with synchronized home follows the same handoff directly. Keep
+the writer mutex until return. No gate reacquisition, new reader lease,
+publication or file-health transition is needed during this suffix.
+
+Readers borrow only the published owner and positional main pages. Their
+authority excludes the WAL descriptor, pending obligations and writer
+counters. The writer changes none of the epochs, page bindings, accounting,
+main images or health flags during the suffix. New commits, maintenance,
+backup and reopen on this owner cannot race that work. Truncation failure,
+barrier failure and diagnostic allocation failure all preserve the retry
+count. A retry takes both locks again, even if the WAL appears empty.
+Any interruption follows the same installed-home recovery guards.
+
+Ordinary checkpoint, sparse release, backup settlement and a successor's
+mandatory prefix retirement keep their existing gate across settlement.
+Their callers can still need exclusive access after the WAL barrier.
+
 ## Bounds and verification
 
 Compare positive counts directly, including the maximum representable
@@ -52,7 +77,10 @@ takes constant work and space after writer admission, zero file requests and
 zero exclusive gate acquisitions. A hit adds this same check to settlement.
 Installed redo takes a WAL truncation and synchronization. Deferred home
 can also require reading two anchors and writing and synchronizing up to
-two home slots. Scratch remains a constant number of checked pages. On a
+two home slots. The exclusive interval ends before one truncation and
+one WAL barrier, with one unlock and no additional I/O or allocation.
+Writer occupancy includes these operations and reader admission has no
+elapsed-time guarantee. Scratch remains a constant number of checked pages. On a
 failed attempt charge the reached prefix again on each caller-directed retry.
 There is no internal retry of the request, timer, cancellation or new owner.
 The try form takes at most one writer attempt and one gate attempt, with
@@ -78,7 +106,11 @@ allow at most 32 caller attempts, stopping at the first outcome other than
 `busy`. Exhaustion is a test progress failure. Every forced contention probe
 must return `busy` on its first call. The installed and deferred shared fault cuts in
 `tests/paged_storage_tests.cpp` verify retry counts before and after the
-final WAL barrier.
+final WAL barrier. Pause the conditional owner before WAL truncation and
+synchronization. Require an ordinary reader to finish at the acknowledged
+generation and a second conditional writer to report `busy`. Inject a WAL
+failure after handoff and require the original error, preserved debt,
+successful retry, a later decline and the same generation after reopen.
 
 ### Repeated interruption of a two-record deferred checkpoint
 

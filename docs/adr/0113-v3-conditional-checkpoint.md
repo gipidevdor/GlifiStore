@@ -33,6 +33,21 @@ wait, and an admitted request can encounter
 the full cost of synchronous home installation. Reverting callers to the
 unconditional API requires no file conversion.
 
+## Limit exclusive access to home installation
+
+The admitted conditional calls retain sole writer ownership through the
+final WAL barrier. Keep the exclusive file gate for every required home
+anchor write and synchronization. Once the installed home is durable,
+release the gate before truncating and synchronizing the WAL. Snapshot
+readers use immutable main pages and never consult the writer's sidecar
+or debt counters. Failure here cannot arm another publication or change
+source health. Keep the full pending count until the final barrier succeeds.
+
+This removes the WAL retirement wait from reader exclusion while preserving
+the same writer occupancy, lock admission, barrier order and retry rules.
+Keep ordinary checkpoint, backup and mandatory pre-commit retirement on
+their existing exclusive path because they may perform further gated work.
+
 Review the public engine boundary and the shared native retirement fault
 witnesses against the model before qualification. Reader overlap and tail
 latency need separate native evidence.

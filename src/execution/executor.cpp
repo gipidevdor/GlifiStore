@@ -2270,7 +2270,7 @@ class PagedJoinSources {
         return residency_;
     }
 
-    /// Share the statement quantum across completed cursor visits and settled JOIN candidates.
+    /// Share one statement quantum across settled source, JOIN, group and ranking steps.
     void finish_step() const {
         finish_scan_step(gate_);
     }
@@ -6253,7 +6253,7 @@ class WindowInputRows {
 
 /// Compute ranks in private arrays indexed by the filtered or grouped encounter position.
 void compute_ranking(RankingPlan& plan, const InputRows& input, const WindowInputRows& rows,
-                     std::size_t& work_budget) {
+                     std::size_t& work_budget, const PagedJoinSources* sources) {
     static_assert(std::in_range<std::int64_t>(kMaxQueryRows));
     if (rows.size() == 0) {
         return;
@@ -6280,6 +6280,18 @@ void compute_ranking(RankingPlan& plan, const InputRows& input, const WindowInpu
             plan.values[slot][ordinal] = rank;
         }
     };
+    // The calling block keeps the source owners and private permutation. No cell borrow,
+    // comparison or page callback may cross the grant, even when several functions share a key.
+    const auto settle_ordinal = [&] {
+        if (sources) {
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+            if (const auto* witness = group_commit_testing::observer; witness && witness->rank_ordinal) {
+                witness->rank_ordinal(witness->context, plan.paged_values.has_value());
+            }
+#endif
+            sources->finish_step();
+        }
+    };
     std::vector<std::size_t> permutation;
     std::optional<PagedSqlCells> permutation_pages;
     const bool page_permutation = input.paged_join && rows.size() > PagedSqlCells::kResidentEntries &&
@@ -6289,6 +6301,7 @@ void compute_ranking(RankingPlan& plan, const InputRows& input, const WindowInpu
             const auto slot = *slots[static_cast<std::size_t>(RankingFunction::row_number)];
             for (std::size_t ordinal = 0; ordinal < rows.size(); ++ordinal) {
                 store(slot, ordinal, static_cast<std::int64_t>(ordinal + 1));
+                settle_ordinal();
             }
             continue;
         }
@@ -6303,7 +6316,18 @@ void compute_ranking(RankingPlan& plan, const InputRows& input, const WindowInpu
         };
         const auto before = [&](std::size_t left, std::size_t right) {
             const auto order = compare_keys(left, right, keys);
-            return order == 0 ? left < right : order < 0;
+            const bool decision = order == 0 ? left < right : order < 0;
+            // Both ordinals are owned and all key scratch is gone. The sequential sort retains
+            // only its private permutation and must regain shared access before using the answer.
+            if (sources) {
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+                if (const auto* witness = group_commit_testing::observer; witness && witness->rank_decision) {
+                    witness->rank_decision(witness->context);
+                }
+#endif
+                sources->finish_step();
+            }
+            return decision;
         };
         const auto split = std::ranges::find(keys, false, &WindowKey::partition);
         const std::span<const WindowKey> partition_keys{keys.begin(), split};
@@ -6335,6 +6359,7 @@ void compute_ranking(RankingPlan& plan, const InputRows& input, const WindowInpu
                     }
                 }
                 previous = ordinal;
+                settle_ordinal();
             }
         };
         if (page_permutation) {
@@ -9627,10 +9652,20 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
                  const auto* operand = direct_count_operand(*projection.expression);
                  return operand && operand->kind == Kind::star;
              }));
+        // The synchronous statement owns the staged input and private groups. Finish the visit
+        // only after residual borrows, membership updates and lookup witnesses have settled.
+        const auto* group_sources =
+            input.paged_join && bindings->subqueries ? bindings->subqueries->paged_join : nullptr;
+        const auto settle_visit = [&] {
+            if (group_sources) {
+                group_sources->finish_step();
+            }
+        };
         const auto scan_selected = [&](const auto& accept) {
             if (!statement.where) {
                 for (std::size_t row = first_row; row < *row_count; ++row) {
                     accept(row);
+                    settle_visit();
                 }
                 return;
             }
@@ -9640,6 +9675,7 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
                             Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings})) {
                         accept(row);
                     }
+                    settle_visit();
                 }
             });
         };
@@ -9855,7 +9891,8 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
         }
     }
     if (ranked) {
-        compute_ranking(ranking, input, window_rows, work_budget);
+        const auto* sources = bindings->subqueries ? bindings->subqueries->paged_join : nullptr;
+        compute_ranking(ranking, input, window_rows, work_budget, sources);
         for (std::size_t ordinal = 0; ordinal < window_rows.size(); ++ordinal) {
             if (window_group_nodes && !distinct_rows && streaming && offset != 0) {
                 --offset;

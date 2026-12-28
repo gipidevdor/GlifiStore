@@ -2032,12 +2032,7 @@ struct PagedTableBindingCache::PairCensus {
         }
     }
 
-    struct CheckedRelation {
-        paged::TableDescriptor descriptor;
-        std::size_t rows;
-        std::size_t width;
-    };
-
+    using CheckedRelation = CurrentAudit::CheckedRelation;
     using Relations = std::vector<CheckedRelation>;
 
     [[nodiscard]] static std::uint64_t identity(const CheckedRelation& proof) noexcept {
@@ -5244,7 +5239,8 @@ Result<PagedCatalogExtent> measure_paged_catalog(const paged::File& file, const 
         measured_pages);
 }
 
-Result<std::optional<PagedCatalogExtent>> PagedTableBindingCache::audit_current(const paged::File& file) try {
+Result<void> PagedTableBindingCache::CurrentAudit::inspect(const paged::File& file) try {
+    checked_.reset();
     const auto owner = file.published_epoch_for_writer();
     if (!owner || !file.owns_epoch_owner(owner)) {
         return paged::page_error(ErrorCode::invalid_argument,
@@ -5252,7 +5248,7 @@ Result<std::optional<PagedCatalogExtent>> PagedTableBindingCache::audit_current(
     }
     CatalogRecovery recovery;
     PairCensus::Relations relations{};
-    bool collect_relations = static_cast<bool>(pair_census_);
+    bool collect_relations = static_cast<bool>(census_);
     std::size_t prior_bytes = 0;
     std::size_t width = 0;
     bool indexed_pair = false;
@@ -5325,16 +5321,32 @@ Result<std::optional<PagedCatalogExtent>> PagedTableBindingCache::audit_current(
     }
     if (collect_relations) {
         std::ranges::sort(relations, {}, PairCensus::identity);
-        pair_census_->publish_audit(owner, std::move(relations));
+        relations_ = std::move(relations);
+    } else {
+        census_.reset();
     }
     if (extent && (extent->bytes != *canonical || scanned->page_reads > kCurrentCatalogPageLimit ||
                    extent->tables.size() != scanned->tables)) {
         extent.reset();
     }
-    return extent;
+    extent_ = std::move(extent);
+    checked_ = owner;
+    return {};
 } catch (const std::bad_alloc&) {
 
     return limit("cannot allocate paged catalog audit");
+}
+
+Result<std::optional<PagedCatalogExtent>>
+PagedTableBindingCache::CurrentAudit::publish(const paged::File& file) && {
+    const auto owner = std::move(checked_);
+    if (!owner || owner.get() != file.published_epoch_for_writer().get() || !file.owns_epoch_owner(owner)) {
+        return paged::page_error(ErrorCode::conflict, "catalog owner changed before audit publication");
+    }
+    if (census_) {
+        census_->publish_audit(owner, std::move(relations_));
+    }
+    return std::move(extent_);
 }
 
 Result<CatalogState> recover_paged_catalog(const paged::File& file) try {

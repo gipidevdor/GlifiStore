@@ -281,6 +281,9 @@ The guards are in `read_paged_select` in `src/core/database.cpp`.
 | Finishing a RIGHT or FULL walk | Settle each preserved-right check after any required NULL extension. | The original matched bitmap and ordered suffix remain authoritative. |
 | Replaying an admitted eager preview | After the total predicate debit, settle one retained equality candidate after the range check and any required pair emission. A window with no retained candidates settles once for the left probe, including a run eliminated by a checked residual endpoint. | Both rejected and emitted candidates count. A nonempty range has no extra step at its end. A failed preview makes no scheduling advances. |
 | Walking a dependent relational operand | Keep the left correlation frame and private right bag alive. Finish every visited pair, including predicate checks and emission, before sampling. Count an empty right invocation after its optional outer extension. | No invocation or correlation replay. |
+| Building ordinary relational GROUP BY membership | Settle one staged input ordinal after its WHERE result and, on selection, the complete group update including any cached comparison debit, bucket or member change and proof update. Finish a filtered visit after the predicate alone. | A checked failure prevents settlement for that ordinal. A group can have any number of already settled members. |
+| Ordering a relational window permutation | Resolve two owned encounter ordinals, finish the whole key comparison and its tie decision. Release all scratch and cell borrows before the offer. | Settle one successful sort decision. A failed comparison has no offer. |
+| Assigning relational window ranks | Once per encounter ordinal and distinct specification, complete all reached key comparisons and rank stores. For a keyed specification also record the predecessor before the grant. For an empty specification store its ROW_NUMBER before the grant. | Each fully assigned ordinal settles once. A failed read, comparison, debit or store unwinds before the observation. |
 | Settled step | Count once per admitted boundary across the statement. Apply the scalar demand and observer rule every 8192 steps. | Continue under the shared gate or suspend with every cursor quiescent. |
 | Suspended | Keep the lane, epoch, cursor positions, budgets, operator credits and staged prefix. Touch no file, binding or registry state until shared access returns. | After reacquisition resume the same walk if healthy. Poison rejects with `indeterminate` before the next read, including the end probe. |
 | End or failure | Retire private sources and release ordinary statement ownership on return or unwind. | A complete staged source or the first reached failure, with no partial result delivered. |
@@ -293,11 +296,13 @@ Competing publication cannot invalidate the old pages. Never rebind to the
 latest root or retry an append. No page transfer, work debit or row copy is
 added. For R completed cursor visits across attempts, C completed ordinary
 or prepaid pair visits, B completed right builds, H indexed hits, U missed
-probes including empty prepaid windows, T preserved-right visits and Z empty dependent invocations, define
-S = R+C+B+H+U+T+Z over the visited prefix. The grant costs O(S) checks, O(1)
+probes including empty prepaid windows, T preserved-right visits, Z empty dependent invocations,
+W completed rank ordinals, J window sort decisions across specifications
+and G completed ordinary group input visits, define
+S = R+C+B+H+U+T+Z+W+J+G over the visited prefix. The grant costs O(S) checks, O(1)
 space and at most floor(S/8192) further shared acquisitions. Count
 shortcuts, speculative window construction, speculative tuple preparation,
-sorting, search comparisons and parallel batches consume no such steps.
+other sorting, search comparisons and parallel batches consume no such steps.
 Long private work, scheduling and I/O still have unbounded elapsed time.
 
 The synchronous keyed matcher has only an ordinal, a copied key or a
@@ -309,7 +314,7 @@ The terminal miss stays after the last pair. Keep the match run, work prefix
 and right extension bits in place while suspended. A subsequent comparison,
 charge or storage access can run only after the health guard. A writer can
 change scheduling, never the active key permutation or retained page owner.
-The ordering comparison callback and speculative preview retain uninterrupted
+The join ordering callback and speculative preview retain uninterrupted
 authority through return. No worker borrows a gate or counters. A failed
 parallel batch completes its ordinary acknowledgement before scalar replay.
 
@@ -342,8 +347,8 @@ resumption always escapes the speculative ranking handler before any
 fallback or cache installation. Keep its error code even if diagnostic
 allocation fails. During a nested walk every correlation frame and private
 spool stays owned by the synchronous caller. Slots refer to encounter
-ordinals. No comparator, live predicate pin or worker callback may cross
-the release. A terminal pair error precedes the scheduling step, and an
+ordinals. No speculative comparator, live predicate pin or worker callback
+may cross the release. A terminal pair error precedes the scheduling step, and an
 outer extension still follows the complete inner walk.
 
 Verify both row encodings and a second source bound before a pause. Force
@@ -355,3 +360,81 @@ logical work and diagnostics with a declined projection. Use the
 exercise self joins, wide derived ranges, poison during speculative ranking
 and arithmetic JOIN predicates with both inputs too short for a scan pause.
 Native race and paired writer-wait measurements remain open.
+
+### Settled relational window ordinals
+
+The synchronous SELECT keeps the [ranking state](sql-ranking-windows.md)
+and, for a paged relational input, the same statement source holder as a
+JOIN. The latter already owns the lane's registered immutable epoch and
+borrows the caller's active scheduling gate. Keep row staging, scope,
+source owners, rank arrays or private checked cells, group coordinates
+and the private permutation live through every grant. A sequential sort
+can keep its current stack, positions, private proxies and moved ordinals.
+Each proxy contains only a private owner and position. Convert both arguments
+to owning ordinals before comparing. Return from the full key comparison,
+destroy its scratch and settle ties by encounter ordinal. Hold only the
+decision in the ordering callback while offering access. The caller must
+regain the gate before returning that decision to the sort. A failure
+abandons the partly rearranged permutation through normal unwind.
+For assignment, finish peer comparisons and every reached slot write first.
+No live input cell borrow, page operation, file metadata access, key
+evaluation or worker task participates in either release.
+
+Resume inside the same sort or at the next ordinal or specification.
+Health precedes optional withdrawal. Discard all private coordinates and
+results through normal cleanup on failure. Paths without a paged relational
+gate make no ownership transition. The detached scalar tail, input
+gathering, permutation population, individual key visits, final projection,
+private output ordering and parallel batches acquire no new boundary.
+Consequently one wide comparison or checked page operation can still delay a
+writer. No wall-time fairness or performance bound follows.
+
+In the overlap fixture use a fresh 4,160-row named source, one lane and
+an explicit derived operand. With keyless ROW_NUMBER first in specification
+order require exactly 4,032 complete assignments and zero sort decisions,
+both for resident values and for enough additional slots to force pages.
+With ordered specifications alone require 4,032 complete sort decisions
+and no rank store. Count via thread-local nonblocking fault observers.
+Force durable publication with
+the predecessor retained, then test old-root completion, checked stop and
+poison before any later native read. Preserve the existing timeout and
+reuse checks. Native race and writer-wait observations remain separate.
+
+### Settled relational grouping input
+
+The ordinary membership builder in `execute_select` scans a synchronous
+paged relational source. The active statement scope supplies the same
+source holder, registered generation and gate as its rank evaluator.
+The [owner admission](../../../src/core/database.cpp) supplies no gate
+for an overlay. A resident catalog and the detached scalar tail never
+enter the paged relational handoff.
+
+The caller owns the staged input, lookup map or private page index,
+scratch files, aggregate evidence, correlation frames and budget. A
+completed ordinal has returned from residual matching and every reached
+comparison, insertion, representative update, count or member link
+transfer. A signed scratch value may persist privately. No pointer to
+that value or to an input cell, predicate callback activation, active
+tree traversal or pending page operation crosses the boundary. Lookup
+witnesses store only private map node identities or page ordinals and
+their ordinary generation and comparison charges. Publication cannot
+reorder or invalidate private groups.
+
+Resume on the same input at its next ordinal. Abandon private groups on
+poison or requested checked withdrawal before any further operand use.
+An earlier predicate or group error wins, even at the grant threshold.
+Existing health precedence applies on reacquisition. Named source staging
+and grouping the retained bag are distinct reached visits. Terminal group
+proofs, global aggregates, final group traversal, HAVING, projection, map
+comparators and parallel batches retain their earlier boundaries. This
+change adds no scheduling step inside any of them. One expensive
+comparison or later aggregate can still delay a writer.
+
+Use the existing overlap fixture with one fresh 4,160-row source and
+one derived operand. Require old-epoch completion on a repeated key after
+publishing a changed last key. Exercise a filter rejecting every row under
+checked withdrawal. For a ranked GROUP BY make the next input after
+4,032 successful group visits fail arithmetic. Poison while suspended and
+check health before that comparison or any ranking visit. Keep timeout,
+reclamation and lane reuse checks unchanged. Compare against the same
+undisturbed division diagnostic. Timing qualification remains open.

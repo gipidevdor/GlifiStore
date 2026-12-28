@@ -220,14 +220,24 @@ template <typename Append>
     return true;
 }
 
+[[nodiscard]] bool matches_checkpoint(const PagedCheckpointCache& slot,
+                                      const std::shared_ptr<const paged::RootEpoch>& epoch,
+                                      const PagedCatalogExtent* checked) noexcept {
+    if (!slot.value || slot.epoch.lock().get() != epoch.get() || slot.epoch.owner_before(epoch) ||
+        epoch.owner_before(slot.epoch)) {
+        return false;
+    }
+    return checked && checked->anchor == epoch->anchor()
+               ? same_checkpoint_extent(slot.value->extent, *checked)
+               : slot.independently_measured;
+}
+
 [[nodiscard]] Result<std::shared_ptr<const Checkpoint>>
 read_checkpoint(const paged::File& file, const std::shared_ptr<const paged::RootEpoch>& epoch,
                 const PagedCatalogExtent* checked, PagedCheckpointCache* cache) {
     const bool reusable = checked && checked->anchor == epoch->anchor();
     const bool may_retain = cache && file.owns_epoch_owner(epoch);
-    if (may_retain && cache->value && cache->epoch.lock().get() == epoch.get() &&
-        !cache->epoch.owner_before(epoch) && !epoch.owner_before(cache->epoch) &&
-        (reusable ? same_checkpoint_extent(cache->value->extent, *checked) : cache->independently_measured)) {
+    if (may_retain && matches_checkpoint(*cache, epoch, checked)) {
         if (auto healthy = file.anchor(); !healthy) {
             return std::unexpected(std::move(healthy.error()));
         }
@@ -1876,6 +1886,22 @@ bool PagedWorkingCatalog::empty() const noexcept {
     return state_->changes.empty();
 }
 
+bool PagedWorkingCatalog::allows_private_group(const paged::File& file,
+                                               const std::shared_ptr<const paged::RootEpoch>& owner,
+                                               const std::set<std::string, std::less<>>& observed,
+                                               const PagedWorkingCatalog& first) const noexcept {
+    return &state_->file == &file && owner && state_->epoch == owner && !state_->epoch.owner_before(owner) &&
+           !owner.owner_before(state_->epoch) && state_->base == first.state_->base &&
+           observed.size() == state_->changes.size() &&
+           std::ranges::equal(observed, state_->changes, {}, std::identity{}, &Changes::value_type::first);
+}
+
+bool PagedWorkingCatalog::matches_group_checkpoint(const PagedCheckpointCache& slot,
+                                                   const PagedCatalogExtent* checked) const noexcept {
+    return slot.value == state_->base && state_->file.owns_epoch_owner(state_->epoch) &&
+           matches_checkpoint(slot, state_->epoch, checked);
+}
+
 Result<std::optional<PreparedPagedWrite>>
 PagedWorkingCatalog::plan_group(const paged::File& file, const paged::RootEpoch& latest,
                                 std::span<const PagedWorkingCatalog* const> members,
@@ -1888,7 +1914,7 @@ PagedWorkingCatalog::plan_group(const paged::File& file, const paged::RootEpoch&
     // These private maps are immutable while their callers await acknowledgement.
     for (const auto* member : members) {
         if (!member || &member->state_->file != &file || member->state_->changes.empty() ||
-            !file.owns_epoch_owner(member->state_->epoch)) {
+            (!cache && member->state_->epoch != owner) || !file.owns_epoch_owner(member->state_->epoch)) {
             return std::nullopt;
         }
         for (const auto& [name, source] : member->state_->changes) {
@@ -1899,7 +1925,15 @@ PagedWorkingCatalog::plan_group(const paged::File& file, const paged::RootEpoch&
             key_count += rebase_key_count(*source);
         }
     }
-    auto base = read_checkpoint(file, owner, checked, cache);
+    if (!cache) {
+        if (auto healthy = file.anchor(); !healthy) {
+            return std::unexpected(std::move(healthy.error()));
+        }
+    }
+    // Private dispatch qualified every immutable checkpoint at this exact owner. The queue
+    // keeps the first participant alive through preparation, even on a later sparse decline.
+    auto base = cache ? read_checkpoint(file, owner, checked, cache)
+                      : Result<std::shared_ptr<const Checkpoint>>{members.front()->state_->base};
     if (!base) {
         return std::unexpected(std::move(base.error()));
     }

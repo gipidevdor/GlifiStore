@@ -56,8 +56,19 @@ class PagedWorkingCatalog {
 
     [[nodiscard]] bool empty() const noexcept;
 
-    /// Under exclusive write authority, combine compatible bounded primary mutation histories into one generation.
-    /// The caller verifies each member's observation admission; a disengaged result delegates them.
+    /// With writer ownership, qualify each member and try the ordinary checkpoint slot once.
+    [[nodiscard]] bool allows_private_group(const storage::paged::File& file,
+                                            const std::shared_ptr<const storage::paged::RootEpoch>& owner,
+                                            const std::set<std::string, std::less<>>& observed,
+                                            const PagedWorkingCatalog& first) const noexcept;
+
+    /// Requires the checkpoint mutex. The first member retains the immutable hit after release.
+    [[nodiscard]] bool matches_group_checkpoint(const PagedCheckpointCache& slot,
+                                                const PagedCatalogExtent* checked) const noexcept;
+
+    /// Under writer authority combine compatible bounded primary mutation histories into one generation.
+    /// Pass no cache only when every captured member allows private planning on this same predecessor.
+    /// Ordinary planning needs the exclusive file gate. An empty plan delegates the entire group.
     [[nodiscard]] static Result<std::optional<PreparedPagedWrite>>
     plan_group(const storage::paged::File& file, const storage::paged::RootEpoch& latest,
                std::span<const PagedWorkingCatalog* const> members, const PagedCatalogExtent* checked,

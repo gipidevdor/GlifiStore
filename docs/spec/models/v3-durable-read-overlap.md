@@ -25,6 +25,7 @@ reader cache entries during released gate ownership.
 | State and guard | Action | Outcome |
 | --- | --- | --- |
 | Single bounded primary writer, exact retained owner equals current published epoch | Keep writer ownership. Prepare the private catalog plan using its immutable source and ordinary checked positional reads. Pass no shared checkpoint cache. | Readers can finish with the currently published generation. A rejected plan returns the original error without opening a physical commit. |
+| Captured bounded group, every observation and [immutable checkpoint](v3-bounded-group-commit.md#exact-predecessor-under-writer-ownership) qualified at the exact current root | Keep writer ownership through the complete union proof and positional preparation. Borrow the first admitted checkpoint and no mutable cache. Acquire the ordinary exclusive gate only after a fully prepared candidate. | Prior committed readers can finish while the group is checked. A stale or unqualified capture retains ordinary exclusive preparation. |
 | Opt-in [paged consolidation](v3-paged-consolidation.md), capture or successor encoding | Serialize each phase separately under writer ownership. Capture through immutable positional reads into private scratch. Release writer ownership between phases. Revalidate selected descriptors against the latest protected catalog before producing private images. | Concurrent readers see only published roots. A stale selection or private failure discards the candidate before arm. |
 | Prepared private plan | Acquire exclusive gate while retaining writer ownership before publication preparation, file commit or access to the first reader lane. | The serialized writer retains the exact base and no intermediate state can escape. |
 | Other writer enters private preparation | Acquire writer ownership and exclusive file gate. Validate health, observations, resource limits, target images and the ordinary checked file commit plan. Prepare the eventual SQL publication before arm. | One private successor or the ordinary checked pre-arm rejection. |
@@ -39,8 +40,9 @@ reader cache entries during released gate ownership.
 The individual bounded planner needs only the writer mutex for read authority:
 every mutation of file state, file cache, current root, accounting and health
 requires that same mutex throughout. SQL readers and private DML use positional
-reads, per-lane scratch and separate checkpoint cache admission. A writer never
-touches those caches during overlapping preparation. The exact owner precludes
+reads, per-lane scratch and separate checkpoint cache admission. Only a group
+can inspect the checkpoint slot under its own mutex at admission. No writer
+uses the mutable slot or lane caches during private positional planning. The exact owner precludes
 rebasing. The current root remains registered throughout. A reader can only pin
 an already published generation and cannot lower the observed reuse floor.
 The later exclusive physical admission rechecks ordinary successor validity
@@ -55,10 +57,50 @@ already admitted may delay publication. Pause a private scratch write and
 then, on a fresh attempt, a private scratch read. Verify published and
 pinned SQL while paused, pre-arm rejection and the ordinary retry.
 
-The point planner retains its original time, I/O and space bounds. Rebased,
-grouped and general writes retain exclusive planning. Pause the first physical
+The point planner retains its original time, I/O and space bounds. Rebased
+and unqualified plans retain exclusive validation. Pause the first physical
 catalog read during point commit and require both pinned and fresh SELECTs
 to finish before resuming the writer. Check successor visibility and reopen.
+
+### Direct statement planning [I]
+
+The single durable writer is the sole authority changing the file. It
+keeps readers on the preceding checked SQL publication while it evaluates
+and constructs a statement-local candidate. This is a gate boundary,
+not an additional authorization to change data.
+
+| State and guard | Action | Observable outcome |
+| --- | --- | --- |
+| Direct autocommit UPDATE or DELETE, writer acquired, health checked | Under writer ownership alone compare the captured generation with the current one. Use the existing positional catalog and retained-epoch cursors, checked private selections, statement cells, scratch and image owners. | Same invalid input, checked file failure, declined shape or fully private candidate. An old generation declines through the ordinary planner. |
+| Declined or failed direct route | Unwind the temporary borrows before ordinary transaction admission or error return. | No gate acquisition for the declined plan, no shared cache read, receipt, mutation, extra observation or statement replay after an error. |
+| Eligible keyless VALUES, writer already owns its exact checked extent | Release the gate after ordinary source admission. Keep the existing private expression and scratch work and run the checked suffix accounting, scratch error check, locator and image preparation in that same private interval. | Rejection leaves the published catalog intact. The optional writer-owned accounting remains a proof about the base. |
+| Private candidate accepted | Take the exclusive gate while retaining the writer mutex, before consulting the mutable checkpoint, preparing publication or installing any image. | Ordinary placement validation, commit and receipt rules, including terminal poison. No ordinary statement error may be delayed behind the new gate acquisition. |
+
+The file anchor, RootSet, owner registry, scratch-independent limits and
+catalog authority cannot change under continuous writer ownership. Physical
+catalog reads borrow the main descriptor for checked positional I/O only.
+The optional predecessor destination uses the ordinary registry floor.
+No reader can create an older epoch, and a disappearing pin can only make
+more addresses available. Physical admission still verifies every reused
+coordinate before transfer. First-lane bindings, checkpoint owners,
+publication, cache invalidation and WAL admission remain exclusive.
+A subsequent private transaction may plan concurrently and take the
+ordinary later write conflict. No stronger ordering between overlapping
+statements or different observers' first I/O failures is promised.
+
+Let N be reached rows, P the pages read, E the expression work, D staged
+bytes and F the planned frames. Keep the original cursor, lookup, rebuild,
+charged work and scratch bounds including the existing O(N) selection
+bitmap and optional second walk. All P positional reads, O(E) work and
+O(D + F times frame size) private transfers remain charged to this writer.
+Additional bounded synchronization uses O(1) space. A failed trial plus
+ordinary evaluation pays both prefixes. Exact UPDATE and DELETE defer
+one exclusive acquisition to the publication path. Appends keep their
+early binding and extent acquisition. There is no bound on waiting for
+active readers, on competing writers or on elapsed I/O. Exercise a reader
+of the published table while a direct native planning read is suspended,
+including a retained transaction, a busy maintenance probe, definite I/O
+rejection, independent retry and exact reopened results.
 
 A live database owner retains the native file, publication owner and gate
 through all accesses. The file's synchronous commit borrows the exclusively

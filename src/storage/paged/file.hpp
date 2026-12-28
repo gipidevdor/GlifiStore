@@ -187,8 +187,10 @@ class File {
     /// Forced prefix retirement is part of publication and includes its own file sync waits.
     [[nodiscard]] std::optional<CommitMetrics> last_commit_metrics() const noexcept;
     [[nodiscard]] Result<RootSet> root_set() const;
-    /// Recheck the published boundary and physical graph under exclusive authority, without checkpointing.
-    [[nodiscard]] Result<void> verify_reachable_content() const;
+    /// Keep sole writer authority. A supplied exclusive gate is released after a nonempty
+    /// boundary passes, even if the private walk then fails. The caller handles reacquisition.
+    [[nodiscard]] Result<void>
+    verify_reachable_content(std::unique_lock<std::shared_mutex>* read_gate = nullptr) const;
     /// Keep writer ownership throughout. A supplied exclusive gate is released after source settlement.
     /// Without a gate the direct caller retains exclusive file authority throughout.
     [[nodiscard]] Result<void> backup_to(const std::filesystem::path& destination,
@@ -199,8 +201,10 @@ class File {
     /// Borrow the outstanding physical record count under continuous writer ownership.
     /// A failed retirement preserves its count through the final WAL barrier.
     [[nodiscard]] std::size_t checkpoint_records_for_writer() const noexcept;
-    /// Under exclusive file authority, settle only the mandatory redo work.
-    [[nodiscard]] Result<void> settle_checkpoint();
+    /// Keep sole writer authority throughout. Conditional callers can lend an owned exclusive
+    /// gate. It stays released once durable home permits WAL truncation, even on a retryable error.
+    /// Without a gate the caller retains exclusive authority throughout.
+    [[nodiscard]] Result<void> settle_checkpoint(std::unique_lock<std::shared_mutex>* read_gate = nullptr);
     /// Return the next RootSet reference when the retired address is currently eligible.
     [[nodiscard]] std::optional<PageRef> reusable_root_destination() const noexcept;
     /// Settle checkpoints and deallocate absent physical ranges under exclusive maintenance authority.

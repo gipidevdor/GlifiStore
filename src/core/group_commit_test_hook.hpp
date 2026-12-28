@@ -28,6 +28,10 @@ struct Observer {
     void (*join_preview)(void*, std::size_t) noexcept = nullptr;
     // Signal one failed initial shared attempt without owning a file or queue lock.
     void (*gate_wait)(void*) noexcept = nullptr;
+    // Record a fully assigned ordinal before the ordinary demand check. Never block or reenter.
+    void (*rank_ordinal)(void*, bool) noexcept = nullptr;
+    // Count one settled private sort decision under the gate. Never block or reenter.
+    void (*rank_decision)(void*) noexcept = nullptr;
 };
 
 inline thread_local const Observer* observer = nullptr;

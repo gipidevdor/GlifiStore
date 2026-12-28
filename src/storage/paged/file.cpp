@@ -1559,7 +1559,7 @@ struct File::Impl {
                   const ReclamationSelection* selection = nullptr, StagedPageImages* consuming = nullptr);
 
     /// Retire the durable installed prefix before reusing its bytes. Failure cannot publish a new target.
-    [[nodiscard]] Result<void> retire_prefix() {
+    [[nodiscard]] Result<void> retire_prefix(std::unique_lock<std::shared_mutex>* read_gate = nullptr) {
         if (retained_wal_records == 0 && !retirement_pending) {
             return {};
         }
@@ -1586,6 +1586,10 @@ struct File::Impl {
                 return installed;
             }
             deferred_base.reset();
+        }
+        // Home is durable. Readers consult neither the sidecar nor this writer's retry counters.
+        if (read_gate) {
+            read_gate->unlock();
         }
         if (auto cleared = wal.resize(0); !cleared) {
             return cleared;
@@ -2346,7 +2350,10 @@ std::size_t File::checkpoint_records_for_writer() const noexcept {
 }
 
 /// Perform only the mandatory redo work, independently of physical maintenance.
-Result<void> File::settle_checkpoint() try {
+Result<void> File::settle_checkpoint(std::unique_lock<std::shared_mutex>* read_gate) try {
+    if (read_gate && !read_gate->owns_lock()) {
+        return page_error(ErrorCode::invalid_argument, "checkpoint settlement needs an owned gate");
+    }
     auto& state = *impl_;
     if (state.poisoned) {
         return page_error(ErrorCode::indeterminate, "paged file must be reopened");
@@ -2357,7 +2364,7 @@ Result<void> File::settle_checkpoint() try {
         }
         state.pending_empty_wal_sync = false;
     }
-    return state.retire_prefix();
+    return state.retire_prefix(read_gate);
 } catch (const std::bad_alloc&) {
 
     return std::unexpected(Error{impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
@@ -2367,7 +2374,10 @@ std::optional<PageRef> File::reusable_root_destination() const noexcept {
     return impl_->reusable_root_destination();
 }
 
-Result<void> File::verify_reachable_content() const try {
+Result<void> File::verify_reachable_content(std::unique_lock<std::shared_mutex>* read_gate) const try {
+    if (read_gate && !read_gate->owns_lock()) {
+        return page_error(ErrorCode::invalid_argument, "content verification needs an owned gate");
+    }
     const auto owner = anchor();
     if (!owner) {
         return std::unexpected(owner.error());
@@ -2384,6 +2394,10 @@ Result<void> File::verify_reachable_content() const try {
     }
     if (auto checked = verify_current_boundary(state.main, *owner, state.roots); !checked) {
         return checked;
+    }
+    // The writer freezes the current roots and main images. No shared maintenance cache is borrowed.
+    if (read_gate) {
+        read_gate->unlock();
     }
     // A previous maintenance witness cannot qualify fresh reads. No selection or reuse follows.
     return inspect_content(state.main, *owner, state.roots, [](std::uint64_t) -> Result<void> { return {}; });

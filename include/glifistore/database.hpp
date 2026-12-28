@@ -632,7 +632,8 @@ class Database {
     /// @return True after successful settlement, false below threshold or in memory. Zero is invalid.
     /// An installed standalone record counts once. An empty sidecar binding contributes zero.
     /// A failed retirement keeps its count until the final WAL synchronization succeeds.
-    /// Waits for writer authority. Only an admitted call excludes readers. Never schedules sparse release.
+    /// Waits for writer authority. A hit excludes readers through durable home installation.
+    /// Readers may overlap WAL retirement while the writer remains held. Never schedules sparse release.
     [[nodiscard]] Result<bool> checkpoint_if_needed(std::size_t minimum_records) const;
 
     /// @brief Apply the same checkpoint threshold with one immediate attempt at each required lock.

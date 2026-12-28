@@ -23,12 +23,19 @@ and [client contract](../spec/client-semantics-v1.md) define the scope.
 
 ## Reader admission refinement
 
-Retain the writer mutex across the entire operation. Release the exclusive
-reader gate once the source pair is settled and checked. Independent
+Retain the writer mutex across the entire operation. Both integrity and
+backup admit the installed boundary with the exclusive reader gate. Allow
+readers during the immutable graph walk and private SQL reconstruction.
+The writer alone freezes health, file roots and home pages. Borrow no
+lane scratch or mutable binding during this interval. Reacquire the gate
+with ordinary writer demand and recheck health and the exact owner before
+installing any derived fact. Failed walks can discard private work directly.
+Keep the gate for backup name checks, source settlement and pair verification.
+Release it again before copying the verified source. Independent
 positional reads are compatible with copying and comparing a stable extent.
 Retaining only the SQL generation would permit changes to historical bytes
 and anchor slots. Keep every source mutation and health decision inside the
-exclusive phase. This changes reader scheduling without changing any barrier,
+exclusive phases. This changes reader scheduling without changing any barrier,
 destination authority, recovery choice or persistent byte.
 
 Exercise normal and damaged sources, replacement guards, checked target

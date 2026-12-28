@@ -76,3 +76,37 @@ spool or point source may still require further authority. Resume only
 after the ordinary shared health check. Keep ordering callbacks, speculative
 tuple reads and worker batches outside this handoff. One step observes a
 complete physical operation and carries no logical work authority.
+
+## Refinement for relational windows
+
+An admitted paged relational SELECT can offer the same shared access
+after a [complete rank assignment](../spec/models/v3-concurrent-select.md#settled-relational-window-ordinals).
+One ordinal settles after every slot of one specification succeeds, with
+the keyed predecessor recorded. A slot may target private pages. No
+key evaluation, live value borrow, worker or checked transfer spans this offer.
+Keep the statement pin, lane and private owners until return or unwind.
+This is a nonterminal pause. The detached scalar result tail has no gate
+to lend. Initialization and final projection keep their existing
+boundaries and can still defer publication. The existing grant size and
+owner-health precedence continue to govern reentry.
+
+The synchronous window sort also settles a step after comparing both
+owning ordinals, destroying key scratch and deciding encounter ties.
+The comparator can keep its scalar answer while the caller owns the
+private permutation and the statement pin protects input. Resume before
+returning the answer to the same sort. Never suspend inside key evaluation,
+page access or permutation mutation. On rejection discard the private
+sort state. Keep peer detection, result ordering and worker paths separate.
+
+## Refinement for relational grouping
+
+The [shared demand rule](../spec/models/v3-concurrent-select.md#settled-relational-grouping-input)
+also applies to a fully visited input of the ordinary serial GROUP BY
+membership scan. For an accepted input finish all bucket, member and
+lookup-witness operations before making this nonterminal offer. For a
+rejected input finish the WHERE evaluation. Keep the immutable operator
+input, pinned statement and private grouping state on the synchronous
+caller. No shared metadata access, comparator, scratch-cell borrow or
+active index modification can participate in the pause. A health failure
+precedes optional withdrawal. Existing scalar handoff, group emission,
+worker boundaries, comparison accounting and logical limits stay in force.

@@ -11,6 +11,15 @@ admission permits a fresh tail and the sole qualified predecessor RootSet
 reuse. Other reused destinations and reclamation keep the ordinary
 exclusive gate.
 
+Under uninterrupted writer ownership also admit checked direct autocommit
+UPDATE and DELETE discovery and construction using positional reads and
+private output only. Extend the admitted keyless VALUES evaluation window
+through its image plan. A private layout is not a reservation. The same
+exclusive gate protects mutable cache admission and physical publication
+under the [statement rules](../spec/models/v3-durable-read-overlap.md#direct-statement-planning-i).
+The writer mutex is still occupied for the complete plan. This permits
+more reader overlap and can defer acquisition of the publication gate.
+
 Readers retain their checked immutable roots, bounded private SELECT lanes
 and ordinary page admissions. The writer exposes no target epoch or mutable
 file metadata during transfer. It reacquires the exclusive gate before

@@ -7,9 +7,9 @@ There is no new encoding, publication authority or recovery mode.
 
 ## States and guards
 
-The caller retains writer authority throughout and holds the exclusive file
-gate through source settlement. It has just admitted the physical and logical
-current catalog on this owner. The caller controls
+The caller retains writer authority throughout and reacquires the exclusive
+file gate before audit publication and source settlement. It has just
+admitted the physical and logical current catalog on this owner. The caller controls
 a stable target directory and excludes concurrent name changes, including
 renames, alias substitutions, opens and sidecar creation. Source descriptors
 and retained epochs remain owned throughout. The target needs a new main
@@ -45,9 +45,10 @@ name and a new appended WAL name in the same directory.
 
 ## Reader overlap after settlement [I]
 
-Acquire the writer mutex before the exclusive gate. Keep the gate for both
-audit walks, admission of the three names, retirement and verification of
-the settled pair. A rejection here retains the gate for source health
+Acquire the writer mutex before the exclusive gate. Follow the
+[current audit](v3-current-content-verification.md) reader window for both
+walks. Hold the gate for proof publication, admission of the three names,
+retirement and verification of the settled pair. A rejection here retains the gate for source health
 inspection and any required quarantine. Only a healthy, settled image crosses
 the handoff. Release the gate before staging and never reacquire it on this
 request. Return directly after target cleanup under the same writer mutex.
@@ -93,8 +94,8 @@ failures, read-back damage and independent reopen after further source edits.
 
 The handoff costs one unlock and no additional I/O or retained images. The
 writer still covers all B bytes, target barriers and cleanup. The exclusive
-gate covers only the audit, name checks and mandatory source settlement
-including boundary verification. I/O and reader admission remain subject
+gate covers only audit admission and publication, name checks and mandatory
+source settlement including boundary verification. I/O and reader admission remain subject
 to scheduling and device delays. At a paused private write and a paused
 target parent barrier, require an ordinary snapshot read to complete and
 a concurrent publisher to wait. Repeat with read-back and installation

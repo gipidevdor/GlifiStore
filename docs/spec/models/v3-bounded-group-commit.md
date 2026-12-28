@@ -36,7 +36,7 @@ lock is held while a caller waits. The first queued participant becomes the
 leader, optionally waiting up to 200 microseconds on the monotone clock for
 additional callers; reaching capacity ends this collection. The leader
 captures exactly the queued prefix and relinquishes the queue lock before
-acquiring ordinary exclusive writer and file authority. Subsequent callers
+acquiring writer ownership. Subsequent callers
 can enqueue while it transfers pages. A full queue delegates the current
 request to the existing serialized commit route. Its overlapping invocation
 may linearize before or after a captured group. This admission does not claim
@@ -46,7 +46,7 @@ fair mutex scheduling or whole-operation wait freedom.
 | --- | --- | --- |
 | Eligible private transaction, queue space | Register its borrowed request under the queue lock. During collection only, signal the front request if the collection guard admits capture. | Waiting, with the caller and database owner live. |
 | First waiting request, idle queue | Become collector, wait for the bounded interval or the existing capture guard, remove the current queue and enter publication. | At most eight captured requests, all still live. Admission during publication is silent. |
-| Captured request set, one writer and exclusive file gate | Check current healthy epoch and exact provenance; select immutable-key writes ordered by table and key. Compare every member with each actual latest descriptor and its retained original owner. | Compatible private union, decline, or checked pre-arm failure. |
+| Captured request set, sole writer | Check health and the current registered generation. For the exact private guard below, use retained immutable inventory. Otherwise acquire exclusive file access before ordinary checkpoint admission. Select immutable-key writes ordered by table and key and compare each member against the actual latest descriptor and retained original owner. | Compatible private union, decline or checked pre-arm failure. |
 | Member's original descriptor changed | Reuse exact row-dependency proof against original and latest, with schema, cardinality/work, placement and version/value guards. | Stale disjoint rows may rebase; a newly present key, changed hit or incompatible shape declines grouping. |
 | All member witnesses admitted | Require disjoint (table, key) pairs, unchanged selected RowIds, exact current fixed-cell extent and total at most 64 observed keys. Copy bounded replacement rows into per-table private overlays bound to the latest owner; stage row-directory path copies and catalog descriptors together with one writer and publish one catalog root. | One prepared successor. Two members requiring one key in the same table cannot share a group. |
 | Group declined by shape, overlapping key, dependency or definite conflict/capacity/unsupported resource rejection before arm | Invoke ordinary individual commit in captured request order; each validates actual preceding publication. | Independent success, definite rejection, conflict or indeterminate as in the existing route. |
@@ -54,6 +54,67 @@ fair mutex scheduling or whole-operation wait freedom.
 | Complete group plan | Use one existing file commit and the prepared publication owner. | After durable acknowledgement update exact catalog extent, publish once, tear down every successful member's private context. |
 | Common returned indeterminate from the armed publication | Mark file/database poison through ordinary publication path and release all captured private contexts. | Every member receives indeterminate; reopen resolves complete union. An already poisoned owner rejects before preparation and preserves active private contexts as on the ordinary route. |
 | Leader completion | Under the queue lock mark each captured request complete and signal each follower individually. Return to idle and signal only the next queued front, if present. | No request pointer is used after releasing the completion lock. Each caller returns only after its own acknowledgement. |
+
+### Exact predecessor under writer ownership
+
+The [private preparation window](v3-durable-read-overlap.md) applies to
+the whole captured set only when every private catalog belongs to the same
+file and exact registered current root. Require each SQL snapshot to agree
+with that root and each observed name to correspond to a private write,
+including the reverse inclusion. Compare the equally sized ordered sets in
+one simultaneous walk, stopping at the first mismatch. This costs linear
+name bytes in the admitted observations with constant extra space and no
+lookup or allocation per name. Never substitute a logical revision for
+this exact epoch. Each participant must own the same immutable checkpoint from ordinary
+admission at this anchor. With writer ownership try the existing checkpoint
+mutex once. A busy slot or a miss declines to ordinary gated admission.
+Require matching epoch address and shared ownership in the slot, exact
+checkpoint identity in all members and ordinary cache eligibility (128
+tables and 16 KiB of names). Check the shared immutable extent once.
+Release the mutex before waiting on a gate, reading a page or planning.
+An older private transaction may replace the slot after admission without
+revoking the pinned proof. Never skip a miss and its possible I/O error.
+Match the current checked extent through
+every table identity, row, cell, byte, key-order and rank coordinate, or
+require an independently measured checkpoint if there is no such extent.
+An unqualified participant routes the entire set to existing gated planning
+and revalidation. Inspect no shared reader bindings. The cache
+lookup retains no mutable borrow.
+
+The writer mutex keeps the actual predecessor fixed. Retain the first
+qualified immutable inventory synchronously through combination. Keep all
+registered roots and borrowed requests live under the existing captured
+request protocol. Every schema, observation, original key, absence, work,
+dependency, shape, duplicate and catalog capacity guard retains its order.
+The inventory removes only repeated current-root discovery. The union
+writer reads registered immutable pages into private storage and prepares
+one ordinary candidate. Decline or reached rejection releases sole writer
+ownership before any existing independent retry. A complete candidate
+takes the exclusive file gate under the same writer before any publication
+owner, mutable file transfer, arm, cache settlement or acknowledgement.
+All worker observations and earlier snapshots remain ordinary. A stop
+request, scan grant or queue event conveys no durable commit authority.
+
+For P captured callers, T tables and observed names of total length B,
+charge at most O(P + T + B) additional predecessor and name checks
+under the writer, plus existing root membership and statement eligibility.
+The fixed bounds P ≤ 8 and T ≤ 128 admit no catalog-dependent allocation
+for this guard. One existing checkpoint owner is copied privately, with
+no extra file read for the inventory. All sparse positional reads, union
+storage and rejected preparation followed by ordinary per-member planning
+retain their reached costs. The writer remains serialized throughout,
+while readers can admit the older publication until the gate request.
+No writer-gate fairness or elapsed deadline follows.
+
+Hold the leader on an actual root-qualified planning read after capture.
+Require a new SELECT to finish on the predecessor during that pause, then
+one common successor receipt and the ordinary pinned answer. Prepare a
+second exact group and open an older private mutation that replaces the
+slot. Cut the current catalog read on the miss. Both callers must retain
+their active requests, receive the same I/O failure and publish nothing.
+Check changed
+roots, overlapping edits, ordinary first errors, allocation rejection and
+indeterminate transfer separately. Native qualification remains pending.
 
 ### Directed handoff
 

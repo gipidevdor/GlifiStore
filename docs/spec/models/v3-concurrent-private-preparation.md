@@ -20,12 +20,15 @@ latest root and publication remain serialized under the writer authority.
 | No private catalog yet | Under shared file access, serialize checkpoint-cache admission with its dedicated mutex. Read or reuse the immutable checkpoint for the exact retained epoch and supplied extent. Release the checkpoint mutex when the owner has been acquired. | Private catalog initialized or the original admission error. |
 | Initialized private catalog and shared file access | Register the ordinary table observation, prepare SQL using the admitted lane's binding cache, and install only a complete private transition. Keep private owners confined to the transaction. | Existing affected-row count, checked failure or private rollback semantics. |
 | Explicit private consolidation | Use the same lane and read gate for checkpoint acquisition and private layout planning. | Complete private candidate or ordinary failure. |
-| Admitted keyless autocommit append, exact extent and cursor already bound under writer and exclusive file ownership | Retain writer ownership and release the exclusive file gate while evaluating input expressions and staging wholly private row bytes. Reacquire exclusive file access before applying the ordinary accounting and physical plan. | Independent shared readers or private transactions can proceed during row staging. The exact published base and accounting proof remain stable. |
+| Admitted keyless autocommit append, exact extent and cursor already bound under writer and exclusive file ownership | Retain writer ownership and release the exclusive file gate while evaluating input expressions and staging wholly private row bytes. Extend private access through the [checked image plan](v3-durable-read-overlap.md#direct-statement-planning-i). Acquire exclusive file authority before publishing. | Independent shared readers or private transactions can proceed during row staging. The exact published base and accounting proof remain stable. |
 | Mutation completion | Release shared file access after all borrowed reads, then return the lane. | No mutable shared row state and no new publication. |
 | Commit or active-file mutation | Acquire writer ownership before exclusive file access. A single bounded writer on its exact current owner may [plan privately](v3-durable-read-overlap.md) before acquiring exclusive file access. Validate exact table dependencies, current extent, allocation and redo before publishing. | Existing conflict, rejection, durable acknowledgement or indeterminate outcome. |
 
-Lane admission precedes file access. Checkpoint admission, when needed,
-follows file access. The checkpoint mutex protects its mutable weak epoch
+Lane admission precedes file access. Reader checkpoint admission, when needed,
+follows file access. A [captured writer](v3-bounded-group-commit.md#exact-predecessor-under-writer-ownership)
+can try the checkpoint mutex once under sole writer ownership before taking
+the file gate. It releases the mutex before proceeding on either outcome.
+The checkpoint mutex protects its mutable weak epoch
 and immutable checkpoint owner between shared preparations. Exclusive file
 access alone excludes all shared preparations and therefore also authorizes
 the existing commit-side cache access. No code holding the checkpoint mutex
@@ -42,7 +45,9 @@ cache authority. The held writer mutex excludes all file/accounting
 publication, so those witnesses survive the release. On exceptional unwind
 before arm no active-file mutation has occurred and the writer ownership
 can be released directly. The ordinary post-evaluation checks and staging
-error order remain under the reacquired exclusive file gate.
+error order remain unchanged. The physical planner additionally borrows
+checked positional input only and holds every candidate image privately.
+The first shared cache or publication step requires exclusive gate reentry.
 
 Readers and independently prepared transactions check health and exact epoch
 ownership before reading. The retained root remains pinned between private

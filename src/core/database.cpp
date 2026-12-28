@@ -523,26 +523,43 @@ struct PreparedPagedGeneration {
     if (members.size() < 2) {
         return false;
     }
-    PagedWriteAccess access(database);
+    PagedWriteAccess access(database, std::defer_lock);
     if (auto healthy = require_healthy_database(&database); !healthy) {
         return std::unexpected(std::move(healthy.error()));
     }
+    const auto& latest = database.file->published_epoch_for_writer();
+    const auto* extent = database.paged_catalog_extent ? &*database.paged_catalog_extent : nullptr;
+    bool private_plan = true;
     std::array<const detail::PagedWorkingCatalog*, detail::kMaxGroupCommitParticipants> working{};
     for (std::size_t index = 0; index < members.size(); ++index) {
         const auto& context = members[index]->context;
         assert(context && context->database.get() == &database && may_group_commit(*context));
         working[index] = context->paged_working.get();
+        private_plan = private_plan && context->paged_snapshot == latest &&
+                       working[index]->allows_private_group(*database.file, latest, context->observed_tables,
+                                                            *working.front());
     }
-    const auto& latest = database.file->published_epoch_for_writer();
-    const auto* extent = database.paged_catalog_extent ? &*database.paged_catalog_extent : nullptr;
+    if (private_plan) {
+        // Release the slot before any gate wait. The first participant pins the immutable hit.
+        const std::unique_lock slot(database.paged_checkpoint_mutex, std::try_to_lock);
+        private_plan =
+            slot.owns_lock() && working.front()->matches_group_checkpoint(database.paged_checkpoint, extent);
+    }
+    if (!private_plan) {
+        access.lock();
+    }
     auto plan = detail::PagedWorkingCatalog::plan_group(*database.file, *latest,
                                                         std::span{working}.first(members.size()), extent,
-                                                        &database.paged_checkpoint);
+                                                        private_plan ? nullptr : &database.paged_checkpoint);
     if (!plan) {
         return std::unexpected(std::move(plan.error()));
     }
     if (!*plan) {
         return false;
+    }
+    // The writer is still the sole mutator. Close reader admission to file state before arm.
+    if (private_plan) {
+        access.lock();
     }
     batch.participants = batch.captured;
     if (auto committed = publish_paged_mutation(database, (**plan).plan, access, batch); !committed) {
@@ -1530,7 +1547,6 @@ current_paged_catalog_extent(detail::DatabaseState& database, const storage::pag
     // or reader-cache mutation occurs until exclusive access is reacquired.
     access.gate().unlock();
     auto rows = detail::prepare_paged_insert(schema, found->rows, statement, parameters);
-    access.lock();
     if (!rows) {
         return std::unexpected(std::move(rows.error()));
     }
@@ -1560,6 +1576,8 @@ current_paged_catalog_extent(detail::DatabaseState& database, const storage::pag
     if (!plan) {
         return std::unexpected(plan.error());
     }
+    // The checked locator walk and private images need no reader binding or checkpoint cache.
+    access.lock();
     if (auto published = publish_paged_mutation(database, *plan, access); !published) {
         return std::unexpected(std::move(published.error()));
     }
@@ -1705,7 +1723,9 @@ template <typename Mutation>
                                                                     const Mutation& statement,
                                                                     std::span<const Value> parameters) {
     auto& database = *transaction.database;
-    PagedWriteAccess access(database);
+    // The direct planners check their retained root under the sole writer. Source scans and
+    // successor construction use checked positional reads and private scratch only.
+    PagedWriteAccess access(database, std::defer_lock);
     if (auto healthy = require_healthy_database(&database); !healthy) {
         return std::unexpected(std::move(healthy.error()));
     }
@@ -1725,6 +1745,8 @@ template <typename Mutation>
     if (!*plan) {
         return std::nullopt;
     }
+    // The optional census below can borrow mutable checkpoint state. Close the read window first.
+    access.lock();
     // Do not pay for a missing census here. The optional copy and all allocation precede arm.
     const auto change = (**plan).direct_mutation();
     auto& extent = database.paged_catalog_extent;
@@ -2851,10 +2873,20 @@ namespace {
                                                   "content verification needs a V3 file");
     }
     auto& file = *database.file;
-    if (auto checked = file.verify_reachable_content(); !checked) {
+    auto audit = database.paged_reads[0].scalar.bindings.begin_audit();
+    if (auto checked = file.verify_reachable_content(&lock.gate()); !checked) {
         return checked;
     }
-    auto measured = database.paged_reads[0].scalar.bindings.audit_current(file);
+    if (auto scanned = audit.inspect(file); !scanned) {
+        return scanned;
+    }
+    if (!lock.gate().owns_lock()) {
+        lock.lock();
+    }
+    if (auto healthy = require_healthy_database(&database); !healthy) {
+        return healthy;
+    }
+    auto measured = std::move(audit).publish(file);
     if (!measured) {
         return std::unexpected(std::move(measured.error()));
     }
@@ -2949,7 +2981,9 @@ enum class CheckpointAdmission { wait, immediate };
     } else if (!access.gate().try_lock()) {
         return detail::failure_with_optional_text(ErrorCode::busy, "checkpoint file gate unavailable");
     }
-    if (auto settled = database->file->settle_checkpoint(); !settled) {
+    // The writer owns the outstanding count through the WAL barrier. Once home is durable
+    // the file can return reader access without changing the published epoch.
+    if (auto settled = database->file->settle_checkpoint(&access.gate()); !settled) {
         if (settled.error().code == ErrorCode::indeterminate) {
             database->poisoned.store(true, std::memory_order_release);
         }

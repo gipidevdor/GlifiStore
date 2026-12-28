@@ -23,7 +23,10 @@ are outside this contract.
 
 The initial state owns only the parsed request or starts from admitted SQL
 bytes. One synchronous query owns all arrays, borrows input until completion
-and has no retries, locks, I/O or worker callbacks in ranking. Existing input
+and in the original in-memory route has no retries, locks, I/O or worker
+callbacks in ranking. For paged inputs the [window handoff](v3-concurrent-select.md#settled-relational-window-ordinals)
+can yield file access after an entire private ordering decision or all
+ranks for a position are complete. Existing input
 acquisition and output paths retain their existing accounting and authority.
 A runtime error in a later WHERE row can precede projection of an earlier row
 because complete window input is required.

@@ -1490,14 +1490,24 @@ struct DurableTransportPause {
     bool write_started = false;
 
     bool planning_read = false;
+    bool await_spill = false;
+    std::filesystem::path log_path{};
 
     /// Pause at the first commit-plan read or the selected completed synchronization.
     static fault::Decision observe(void* context, const fault::Event& event) noexcept {
         auto& pause = *static_cast<DurableTransportPause*>(context);
-        if (event.path == pause.boundary_path && event.operation == fault::Operation::write &&
-            event.boundary == fault::Boundary::before) {
+        if (event.operation == fault::Operation::write && event.boundary == fault::Boundary::before &&
+            (event.path == pause.boundary_path ||
+             (!pause.log_path.empty() && event.path == pause.log_path))) {
             pause.write_started = true;
         }
+        if (pause.await_spill) {
+            if (event.operation == fault::Operation::write && event.path.native().ends_with("/payload")) {
+                pause.await_spill = false;
+            }
+            return {};
+        }
+
         const bool reached = pause.planning_read
                                  ? !pause.write_started && event.operation == fault::Operation::read &&
                                        event.boundary == fault::Boundary::before
@@ -1536,6 +1546,17 @@ class ResumeTransport {
     bool pending_ = true;
 };
 
+/// Retry only where the required locks are free. Contended calls must report busy immediately.
+[[nodiscard]] glifistore::Result<bool> try_checkpoint_with_retry(const glifistore::Database& db,
+                                                                 std::size_t minimum) {
+    auto result = db.try_checkpoint_if_needed(minimum);
+    for (std::size_t attempt = 1;
+         attempt < 32 && !result && result.error().code == glifistore::ErrorCode::busy; ++attempt) {
+        result = db.try_checkpoint_if_needed(minimum);
+    }
+    return result;
+}
+
 /// Separate writer contention during a private backup from gate contention during a cold read.
 void conditional_checkpoint_contention(const glifistore::test::ScratchDirectory& scratch) {
     using namespace glifistore;
@@ -1554,15 +1575,6 @@ void conditional_checkpoint_contention(const glifistore::test::ScratchDirectory&
     }
     const auto db = take(Database::open(source, {.enable_deferred_checkpoint = true}));
     take(db.execute("UPDATE edits SET amount = 11 WHERE id = 1"));
-    // Retry only where the required locks are free. Contended calls must report busy immediately.
-    const auto try_with_retry = [&](std::size_t minimum) {
-        auto result = db.try_checkpoint_if_needed(minimum);
-        for (std::size_t attempt = 1; attempt < 32 && !result && result.error().code == ErrorCode::busy;
-             ++attempt) {
-            result = db.try_checkpoint_if_needed(minimum);
-        }
-        return result;
-    };
     for (const bool reader : {true, false}) {
         DurableTransportPause pause{reader ? source : std::filesystem::path(target.string() + ".tmp"),
                                     fault::Effect::proceed};
@@ -1585,7 +1597,8 @@ void conditional_checkpoint_contention(const glifistore::test::ScratchDirectory&
         ResumeTransport release(pause.resume);
         require(pause.reached.try_acquire_for(seconds(10)), "the intended lock owner reaches its I/O cut");
         probe = std::jthread([&] {
-            high.emplace(reader ? try_with_retry(kNoTarget) : db.try_checkpoint_if_needed(kNoTarget));
+            high.emplace(reader ? try_checkpoint_with_retry(db, kNoTarget)
+                                : db.try_checkpoint_if_needed(kNoTarget));
             low.emplace(db.try_checkpoint_if_needed(1));
             done.release();
         });
@@ -1598,14 +1611,184 @@ void conditional_checkpoint_contention(const glifistore::test::ScratchDirectory&
             require(high && *high && !**high && read && *read && (**read).rows.size() == 1 &&
                         (**read).rows.front().values == std::vector<Value>{Value{7}},
                     "a decline skips the occupied gate and the reader completes");
-            require(take(try_with_retry(1)), "gate contention preserved the pending record");
+            require(take(try_checkpoint_with_retry(db, 1)), "gate contention preserved the pending record");
         } else {
             require(high && !*high && high->error().code == ErrorCode::busy,
                     "even a high threshold needs writer authority to observe debt");
             success(std::move(copied));
-            require(!take(try_with_retry(1)), "writer release permits an empty observation");
+            require(!take(try_checkpoint_with_retry(db, 1)), "writer release permits an empty observation");
         }
     }
+}
+
+/// Readers may enter after durable home installation while only the conditional writer owns the WAL.
+void conditional_checkpoint_handoff(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    using std::chrono::seconds;
+    current_case = "conditional checkpoint WAL handoff";
+    const Directory fixture(scratch.path() / "checkpoint-handoff");
+    const auto source = fixture.path / "source.gsdb";
+    const std::filesystem::path wal(source.string() + ".wal");
+    constexpr std::string_view query = "SELECT amount FROM edits WHERE id = 1";
+    const auto latest = [](const QueryResult& result) {
+        return result.rows.size() == 1 && result.rows.front().values == std::vector<Value>{Value{12}};
+    };
+
+    struct RetirementPause {
+        const std::filesystem::path& path;
+        fault::Operation operation;
+        std::binary_semaphore reached{0};
+        std::binary_semaphore resume{0};
+        bool fired = false;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& pause = *static_cast<RetirementPause*>(context);
+            if (!pause.fired && event.boundary == fault::Boundary::before &&
+                event.operation == pause.operation && event.path == pause.path) {
+                pause.fired = true;
+                pause.reached.release();
+                pause.resume.acquire();
+                return {fault::Effect::fail_io};
+            }
+            return {};
+        }
+    };
+
+    {
+        const auto db = take(
+            Database::open(source, {.enable_deferred_checkpoint = true, .collect_commit_metrics = true}));
+        take(db.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
+        take(db.execute("INSERT INTO edits VALUES (1, 10)"));
+        success(db.checkpoint());
+        take(db.execute("UPDATE edits SET amount = 11 WHERE id = 1"));
+        take(db.execute("UPDATE edits SET amount = 12 WHERE id = 1"));
+        const auto receipt = take(db.last_commit_metrics());
+        require(receipt && receipt->prior_records == 1 && receipt->protocol == CommitProtocol::deferred_home,
+                "two deferred records precede the conditional handoff");
+        const auto extent = std::filesystem::file_size(wal);
+        for (const auto operation : {fault::Operation::resize, fault::Operation::sync}) {
+            RetirementPause pause{wal, operation};
+            std::optional<Result<bool>> outcome;
+            std::optional<Result<QueryResult>> read;
+            std::binary_semaphore done{0};
+            std::jthread writer([&] {
+                fault::Observer observer{&pause, RetirementPause::observe};
+                const fault::ObserverScope scope(observer);
+                outcome.emplace(operation == fault::Operation::resize ? db.checkpoint_if_needed(2)
+                                                                      : try_checkpoint_with_retry(db, 2));
+            });
+            std::jthread reader;
+            ResumeTransport release(pause.resume);
+            require(pause.reached.try_acquire_for(seconds(10)), "conditional settlement reaches the WAL cut");
+            const auto competing = db.try_checkpoint_if_needed(1);
+            require(!competing && competing.error().code == ErrorCode::busy, "retirement retains the writer");
+            reader = std::jthread([&] {
+                read.emplace(db.query(query));
+                done.release();
+            });
+            require(done.try_acquire_for(seconds(10)), "reader completes before WAL retirement resumes");
+            release.release();
+            reader.join();
+            writer.join();
+            require(read && *read && latest(**read), "the reader observes the acknowledged generation");
+            require(outcome && !*outcome && outcome->error().code == ErrorCode::io &&
+                        std::filesystem::file_size(wal) ==
+                            (operation == fault::Operation::resize ? extent : 0),
+                    "the WAL error preserves the reached truncation state");
+            require(!take(db.checkpoint_if_needed(3)), "a larger threshold skips the interrupted suffix");
+        }
+        require(take(db.checkpoint_if_needed(2)) && !take(db.checkpoint_if_needed(1)),
+                "the full count survives both failures until the successful barrier");
+        const auto after = take(db.last_commit_metrics());
+        require(after && after->generation == receipt->generation && latest(take(db.query(query))),
+                "retry preserves the logical generation and receipt");
+    }
+    const auto reopened = take(Database::open(source));
+    require(latest(take(reopened.query(query))) && !take(reopened.checkpoint_if_needed(1)),
+            "reopen exposes the latest row with settled WAL");
+}
+
+/// Hold an uncached directory read in each audit walk, before any backup settlement.
+void audit_reader_handoff(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace paged = storage::paged;
+    using std::chrono::seconds;
+    current_case = "audit reader handoff";
+    const Directory fixture(scratch.path() / "audit-reader-handoff");
+    const auto source = fixture.path / "source.gsdb";
+    const auto target = fixture.path / "target.gsdb";
+    {
+        const auto seed = take(Database::open(source));
+        take(seed.execute("CREATE TABLE loan (id BIGINT PRIMARY KEY) STORAGE ROW"));
+        take(seed.execute("INSERT INTO loan VALUES (77)"));
+        success(seed.checkpoint());
+    }
+    const auto offset = [&] {
+        const auto file = take(paged::File::open(source));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        return take(paged::page_offset(metadata.tables.at(0).table.row_directory.id));
+    }();
+    const auto db = take(Database::open(source));
+
+    struct DirectoryPause {
+        const std::filesystem::path& path;
+        std::uint64_t offset;
+        std::size_t remaining;
+        std::binary_semaphore reached{0};
+        std::binary_semaphore resume{0};
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& pause = *static_cast<DirectoryPause*>(context);
+            if (event.operation == fault::Operation::read && event.boundary == fault::Boundary::before &&
+                event.path == pause.path && event.offset == pause.offset && pause.remaining != 0 &&
+                --pause.remaining == 0) {
+                pause.reached.release();
+                pause.resume.acquire();
+                return {fault::Effect::fail_io};
+            }
+            return {};
+        }
+    };
+
+    // The graph reaches the single directory leaf once, then SQL recovery visits it independently.
+    for (const bool backup : {false, true}) {
+        DirectoryPause pause{source, offset, backup ? 2U : 1U};
+        Result<void> checked;
+        std::optional<Result<QueryResult>> read;
+        std::binary_semaphore done{0};
+        std::jthread auditor([&] {
+            fault::Observer observer{&pause, DirectoryPause::observe, true};
+            const fault::ObserverScope scope(observer);
+            checked = backup ? db.backup_to(target) : db.check_integrity();
+        });
+        std::jthread reader;
+        ResumeTransport release(pause.resume);
+        require(pause.reached.try_acquire_for(seconds(10)), "audit reaches the selected directory read");
+        const auto competing = db.try_checkpoint_if_needed(1);
+        require(!competing && competing.error().code == ErrorCode::busy, "audit retains the writer");
+        reader = std::jthread([&] {
+            read.emplace(db.query("SELECT id FROM loan"));
+            done.release();
+        });
+        require(done.try_acquire_for(seconds(10)), "the committed row is readable during the private walk");
+        release.release();
+        reader.join();
+        auditor.join();
+        require(read && *read && (**read).rows.size() == 1 &&
+                    (**read).rows.front().values.at(0) == Value{std::int64_t{77}},
+                "the reader used its own checked buffers");
+        require(!checked && checked.error().code == ErrorCode::io && !std::filesystem::exists(target) &&
+                    !std::filesystem::exists(target.string() + ".wal") &&
+                    !std::filesystem::exists(target.string() + ".tmp"),
+                "the original walk error precedes all target activity");
+    }
+    success(db.check_integrity());
+    take(db.execute("INSERT INTO loan VALUES (78)"));
+    success(db.backup_to(target));
+    const auto restored = take(take(Database::open(target)).query("SELECT id FROM loan ORDER BY id"));
+    require(restored.rows.size() == 2 && restored.rows[0].values == std::vector<Value>{Value{77}} &&
+                restored.rows[1].values == std::vector<Value>{Value{78}},
+            "a fresh audit publishes the successor and permits verified backup");
 }
 
 /// Block a target barrier after settlement. Only a source reader can make progress here.
@@ -2259,6 +2442,26 @@ struct ScanPause {
     bool resumed = false;
     std::size_t subsequent_reads = 0;
     std::size_t empty_previews_before_pause = 0;
+    std::size_t ranked_before_pause = 0;
+    std::size_t paged_ranks_before_pause = 0;
+    std::size_t decisions_before_pause = 0;
+
+    static void compared(void* context) noexcept {
+        auto& pause = *static_cast<ScanPause*>(context);
+        if (!pause.resumed) {
+            ++pause.decisions_before_pause;
+        }
+    }
+
+    static void ranked(void* context, bool paged) noexcept {
+        auto& pause = *static_cast<ScanPause*>(context);
+        if (!pause.resumed) {
+            ++pause.ranked_before_pause;
+            if (paged) {
+                ++pause.paged_ranks_before_pause;
+            }
+        }
+    }
 
     static void preview(void* context, std::size_t retained) noexcept {
         auto& pause = *static_cast<ScanPause*>(context);
@@ -2307,13 +2510,13 @@ void seed_suspended_scan(const glifistore::Database& db, std::int64_t rows) {
     success(seed.commit());
 }
 
-enum class EmptyPreview { unchecked, disjoint, pruned };
+enum class GrantWitness { unchecked, disjoint, pruned, resident_ranks, paged_ranks, group_prefix, rank_sort };
 
 /// Publish a change during a cooperative read, or poison the owner before resumption.
 void suspended_scan_publication(const glifistore::test::ScratchDirectory& scratch, bool reject,
                                 std::string_view statement = "SELECT SUM(v), COUNT(*) FROM measures",
                                 std::int64_t rows = 8'320, bool check_execution = false,
-                                EmptyPreview preview = EmptyPreview::unchecked) {
+                                GrantWitness witness = GrantWitness::unchecked) {
     using namespace glifistore;
     namespace group = detail::group_commit_testing;
     using std::chrono::seconds;
@@ -2322,8 +2525,17 @@ void suspended_scan_publication(const glifistore::test::ScratchDirectory& scratc
     const auto path = fixture.path / "database.gsdb";
     const DatabaseOptions options{.max_workers = 1,
                                   .max_waiting_readers = 0,
-                                  .enable_join_window_pruning = preview == EmptyPreview::pruned};
-    seed_suspended_scan(take(Database::open(path, options)), rows);
+                                  .enable_join_window_pruning = witness == GrantWitness::pruned};
+    {
+        const auto seed = take(Database::open(path, options));
+        seed_suspended_scan(seed, rows);
+        if (witness == GrantWitness::group_prefix) {
+            const auto plain = seed.query(statement);
+            require(!plain && plain.error().code == ErrorCode::invalid_argument &&
+                        plain.error().message == "invalid BIGINT division",
+                    "the undisturbed predicate fails immediately after the complete group prefix");
+        }
+    }
     const auto db = take(Database::open(path, options));
     auto writer = take(db.begin_transaction());
     require(take(writer.execute("UPDATE measures SET v = 5 WHERE id = ?", rows)).affected_rows == 1,
@@ -2336,8 +2548,16 @@ void suspended_scan_publication(const glifistore::test::ScratchDirectory& scratc
     std::optional<Result<QueryResult>> read;
     Result<void> committed;
     std::jthread reader([&] {
-        group::Observer event{&pause,  nullptr,         nullptr,           nullptr,
-                              nullptr, ScanPause::stop, ScanPause::preview};
+        group::Observer event{&pause,
+                              nullptr,
+                              nullptr,
+                              nullptr,
+                              nullptr,
+                              ScanPause::stop,
+                              ScanPause::preview,
+                              nullptr,
+                              ScanPause::ranked,
+                              ScanPause::compared};
         const group::ObserverScope scope(event);
         fault::Observer io{&pause, ScanPause::observe, true};
         const fault::ObserverScope transport(io);
@@ -2384,9 +2604,23 @@ void suspended_scan_publication(const glifistore::test::ScratchDirectory& scratc
     release.release();
     reader.join();
     require(read.has_value() && pause.resumed, "the admitted statement resumes exactly once");
-    if (preview != EmptyPreview::unchecked) {
+    if (witness == GrantWitness::disjoint || witness == GrantWitness::pruned) {
         require(pause.empty_previews_before_pause == 1,
                 "the first grant follows an admitted preview with no retained candidates");
+    }
+    if (witness == GrantWitness::group_prefix) {
+        require(pause.ranked_before_pause == 0 && pause.decisions_before_pause == 0,
+                "group membership yields before any window ordering or assignment");
+    }
+    constexpr std::size_t prefix = 8'192 - 4'160;
+    if (witness == GrantWitness::rank_sort) {
+        require(pause.decisions_before_pause == prefix && pause.ranked_before_pause == 0,
+                "the writer enters after complete window comparisons before the first rank store");
+    }
+    if (witness == GrantWitness::resident_ranks || witness == GrantWitness::paged_ranks) {
+        require(pause.decisions_before_pause == 0 && pause.ranked_before_pause == prefix &&
+                    pause.paged_ranks_before_pause == (witness == GrantWitness::paged_ranks ? prefix : 0),
+                "one whole ordinal per step completes the staging quantum on the reached rank owner");
     }
     if (reject) {
         require(poison.fired && !committed && committed.error().code == ErrorCode::indeterminate && !*read &&
@@ -2523,6 +2757,104 @@ void run_private_preparation_overlap(const glifistore::test::ScratchDirectory& s
                 query_rows(db, "right_table", "id, payload") == old &&
                 query_rows(pinned, "left_table", "id, payload") == old,
             "commit and rollback preserve the published and pinned generations");
+}
+
+struct DirectPlanCase {
+    std::string_view name;
+    std::string_view sql;
+    Rows expected;
+    bool reject = false;
+    std::string payload{};
+};
+
+/// Stop the writer on a real source read before it can arm a commit or change the reader bindings.
+void direct_plan_overlap(const glifistore::test::ScratchDirectory& scratch, const DirectPlanCase& scenario) {
+    using namespace glifistore;
+    using std::chrono::seconds;
+    current_case = std::string(scenario.name);
+    const Directory fixture(scratch.path() / scenario.name);
+    const auto path = fixture.path / "database.gsdb";
+    const DatabaseOptions options{.max_workers = 2};
+    {
+        const auto seed = take(Database::open(path, options));
+        if (scenario.payload.empty()) {
+            take(seed.execute("CREATE TABLE edits (id BIGINT NOT NULL, v BIGINT NOT NULL) STORAGE ROW"));
+            take(seed.execute("INSERT INTO edits VALUES (1,10),(2,20)"));
+        } else {
+            take(seed.execute("CREATE TABLE edits (id BIGINT NOT NULL, v TEXT) STORAGE ROW"));
+            take(seed.execute("INSERT INTO edits VALUES (1, 'old')"));
+        }
+    }
+    const Rows old = scenario.payload.empty() ? Rows{{Value{1}, Value{10}}, {Value{2}, Value{20}}}
+                                              : Rows{{Value{1}, Value{std::string{"old"}}}};
+    {
+        const auto db = take(Database::open(path, options));
+        auto pinned = take(db.begin_transaction());
+        DurableTransportPause pause{path, scenario.reject ? fault::Effect::fail_io : fault::Effect::proceed};
+        pause.planning_read = true;
+        std::optional<Result<QueryResult>> outcome;
+        pause.await_spill = !scenario.payload.empty();
+        pause.log_path = path.string() + ".wal";
+        std::exception_ptr writer_failure;
+        std::exception_ptr reader_failure;
+        std::binary_semaphore done{0};
+        std::jthread writer([&] {
+            try {
+                fault::Observer observer{&pause, DurableTransportPause::observe, true};
+                const fault::ObserverScope scope(observer);
+                if (scenario.payload.empty()) {
+                    outcome.emplace(db.execute(scenario.sql));
+                } else {
+                    outcome.emplace(db.execute(scenario.sql, scenario.payload));
+                }
+            } catch (...) {
+                writer_failure = std::current_exception();
+            }
+        });
+        std::jthread reader;
+        ResumeTransport resume(pause.resume);
+        const bool reached = pause.reached.try_acquire_for(seconds(10));
+        if (reached) {
+            reader = std::jthread([&] {
+                try {
+                    const auto probe = db.try_checkpoint_if_needed(1);
+                    require(!probe && probe.error().code == ErrorCode::busy, "direct plan retains writer");
+                    require(query_rows(db, "edits", "id, v") == old &&
+                                query_rows(pinned, "edits", "id, v") == old,
+                            "both readers see the predecessor while planning");
+                } catch (...) {
+                    reader_failure = std::current_exception();
+                }
+                done.release();
+            });
+        }
+        const bool overlapped = reached && done.try_acquire_for(seconds(10));
+        resume.release();
+        writer.join();
+        if (reader.joinable()) {
+            reader.join();
+        }
+        if (writer_failure) {
+            std::rethrow_exception(writer_failure);
+        }
+        if (reader_failure) {
+            std::rethrow_exception(reader_failure);
+        }
+        require(overlapped && outcome, "direct plan admits a concurrent read");
+        if (scenario.reject) {
+            require(!*outcome && outcome->error().code == ErrorCode::io && !pause.write_started &&
+                        query_rows(db, "edits", "id, v") == old,
+                    "failed private read rejects before publication");
+            outcome.emplace(db.execute(scenario.sql));
+        }
+        require(take(std::move(*outcome)).affected_rows == 1 &&
+                    query_rows(db, "edits", "id, v") == scenario.expected &&
+                    query_rows(pinned, "edits", "id, v") == old,
+                "the successful statement publishes exactly once");
+    }
+    const auto reopened = take(Database::open(path, options));
+    require(query_rows(reopened, "edits", "id, v") == scenario.expected, "direct result survives reopen");
+    success(reopened.check_integrity());
 }
 
 struct ReadOverlapCase {
@@ -3359,6 +3691,126 @@ void verified_pair_edits(const glifistore::test::ScratchDirectory& scratch) {
     success(reopened.check_integrity());
 }
 
+/// A checked same-root group stages real page images without closing the gate to old readers.
+void private_group_planning(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace group = detail::group_commit_testing;
+    using std::chrono::seconds;
+    current_case = "private group planning";
+    const Directory fixture(scratch.path() / "private-group-plan");
+    const auto path = fixture.path / "database.gsdb";
+    const DatabaseOptions options{.max_workers = 1,
+                                  .enable_group_commit = true,
+                                  .enable_small_deferred_commit = false,
+                                  .collect_commit_metrics = true};
+    {
+        const auto seed = take(Database::open(path, options));
+        take(seed.execute("CREATE TABLE edits (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+        take(seed.execute("INSERT INTO edits VALUES (1,10),(2,20)"));
+        success(seed.checkpoint());
+    }
+    const auto db = take(Database::open(path, options));
+    auto pinned = take(db.begin_transaction());
+    auto first = take(db.begin_transaction());
+    auto second = take(db.begin_transaction());
+    constexpr auto update = "UPDATE edits SET amount=amount+1 WHERE id=?";
+    take(first.execute(update, 1));
+    take(second.execute(update, 2));
+    GroupRendezvous admitted(2);
+    DurableTransportPause pause{path, fault::Effect::proceed};
+    pause.planning_read = true;
+    pause.log_path = path.string() + ".wal";
+    std::array<Result<std::optional<CommitMetrics>>, 2> outcomes;
+    std::optional<Result<QueryResult>> read;
+    std::binary_semaphore delivered{0};
+    std::jthread follower;
+    std::jthread reader;
+    std::jthread leader([&] {
+        group::Observer event{&admitted, GroupRendezvous::queued, GroupRendezvous::collect};
+        const group::ObserverScope capture(event);
+        fault::Observer io{&pause, DurableTransportPause::observe, true};
+        const fault::ObserverScope scope(io);
+        outcomes[0] = first.commit_with_metrics();
+    });
+    ResumeTransport release_capture(admitted.resume);
+    ResumeTransport release_plan(pause.resume);
+    require(admitted.elected.try_acquire_for(seconds(10)), "a collector owns the captured prefix");
+    follower = std::jthread([&] {
+        group::Observer event{&admitted, GroupRendezvous::queued, nullptr};
+        const group::ObserverScope scope(event);
+        outcomes[1] = second.commit_with_metrics();
+    });
+    admitted.registered.wait();
+    release_capture.release();
+    require(pause.reached.try_acquire_for(seconds(10)), "the union reaches its first private file read");
+    reader = std::jthread([&] {
+        read.emplace(db.query("SELECT id, amount FROM edits ORDER BY id"));
+        delivered.release();
+    });
+    const bool overlapped = delivered.try_acquire_for(seconds(10));
+    release_plan.release();
+    reader.join();
+    leader.join();
+    follower.join();
+    const Rows old{{Value{1}, Value{10}}, {Value{2}, Value{20}}};
+    const Rows current{{Value{1}, Value{11}}, {Value{2}, Value{21}}};
+    require(overlapped && pause.fired && read && *read && (**read).rows.size() == 2 &&
+                (**read).rows[0].values == old[0] && (**read).rows[1].values == old[1],
+            "a newly admitted SELECT returns the whole prior answer before staging resumes");
+    const auto primary = take(std::move(outcomes[0]));
+    const auto peer = take(std::move(outcomes[1]));
+    require(primary && peer && primary->schedule.participants == 2 && primary->schedule.captured == 2 &&
+                primary->schedule.capture_id == peer->schedule.capture_id &&
+                primary->generation == peer->generation,
+            "private admission still acknowledges exactly one common two-member generation");
+    require(query_rows(pinned, "edits", "id, amount") == old &&
+                query_rows(db, "edits", "id, amount") == current,
+            "the pinned predecessor and the acknowledged successor retain their independent contents");
+    // Opening an older private source can evict the successor from the one shared slot.
+    auto left = take(db.begin_transaction());
+    auto right = take(db.begin_transaction());
+    take(left.execute(update, 1));
+    take(right.execute(update, 2));
+    take(pinned.execute(update, 1));
+    GroupRendezvous retry(2);
+    DurableTransportPause miss{path, fault::Effect::fail_io};
+    miss.planning_read = true;
+    miss.log_path = path.string() + ".wal";
+    leader = std::jthread([&] {
+        group::Observer event{&retry, GroupRendezvous::queued, GroupRendezvous::collect};
+        const group::ObserverScope capture(event);
+        fault::Observer io{&miss, DurableTransportPause::observe, true};
+        const fault::ObserverScope scope(io);
+        outcomes[0] = left.commit_with_metrics();
+    });
+    ResumeTransport release_retry(retry.resume);
+    ResumeTransport release_failure(miss.resume);
+    require(retry.elected.try_acquire_for(seconds(10)), "a collector captures the next pair");
+    follower = std::jthread([&] {
+        group::Observer event{&retry, GroupRendezvous::queued, nullptr};
+        const group::ObserverScope scope(event);
+        outcomes[1] = right.commit_with_metrics();
+    });
+    retry.registered.wait();
+    release_retry.release();
+    require(miss.reached.try_acquire_for(seconds(10)), "a displaced slot requires an ordinary reread");
+    release_failure.release();
+    leader.join();
+    follower.join();
+    require(!miss.write_started && !outcomes[0] && !outcomes[1] &&
+                outcomes[0].error().code == ErrorCode::io && outcomes[1].error().code == ErrorCode::io &&
+                query_rows(db, "edits", "id, amount") == current,
+            "a failed cache miss is shared and does not publish");
+    const Rows own_left{{Value{1}, Value{12}}, {Value{2}, Value{21}}};
+    const Rows own_right{{Value{1}, Value{11}}, {Value{2}, Value{22}}};
+    require(query_rows(left, "edits", "id, amount") == own_left &&
+                query_rows(right, "edits", "id, amount") == own_right,
+            "each member still owns the original uncommitted changes");
+    left.rollback();
+    right.rollback();
+    pinned.rollback();
+}
+
 /// The exact group fixture exercises capacity fallback, stale validation, and common armed outcomes.
 void bounded_group_commit(const glifistore::test::ScratchDirectory& scratch) {
     using namespace glifistore;
@@ -4050,6 +4502,7 @@ int main(int argc, char** argv) {
             physical_pair_census(scratch);
             wide_pair_audit(scratch);
             verified_pair_edits(scratch);
+            private_group_planning(scratch);
             bounded_group_commit(scratch);
             queued_group_handoff(scratch);
             automatic_group_registration(scratch);
@@ -4063,6 +4516,8 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string_view(argv[1]) == "--durable-read-overlap") {
             conditional_checkpoint_contention(scratch);
+            conditional_checkpoint_handoff(scratch);
+            audit_reader_handoff(scratch);
             backup_reader_handoff(scratch);
             read_admission_limits(scratch);
             saturated_read_handoff(scratch, true);
@@ -4122,15 +4577,63 @@ int main(int argc, char** argv) {
                                        "SELECT COUNT(*) FROM (SELECT id,v FROM measures WHERE id+0<=4096) a "
                                        "JOIN (SELECT id,v FROM measures WHERE id>1 AND id<=129) b "
                                        "ON a.v=b.id AND a.id<b.v",
-                                       4'160, true, EmptyPreview::disjoint);
+                                       4'160, true, GrantWitness::disjoint);
             // Here all keys tie. The optional range proof empties every over-budget run.
             suspended_scan_publication(scratch, true,
                                        "SELECT COUNT(*) FROM (SELECT id,v FROM measures WHERE id+0<=4096) a "
                                        "JOIN (SELECT id,v FROM measures WHERE id<=128) b "
                                        "ON a.v=b.v AND a.id<b.v",
-                                       4'160, true, EmptyPreview::pruned);
+                                       4'160, true, GrantWitness::pruned);
+            // Staging borrows one owner. Keyless numbering supplies the remaining 4,032 steps.
+            suspended_scan_publication(scratch, false,
+                                       "SELECT SUM(v),COUNT(*) FROM "
+                                       "(SELECT v,ROW_NUMBER() OVER () AS n FROM measures) d WHERE n>0",
+                                       4'160, false, GrantWitness::resident_ranks);
+            // Six occupied slots force private cells. Three functions settle together per key order.
+            constexpr std::string_view ranked =
+                "SELECT ROW_NUMBER() OVER (ORDER BY v),RANK() OVER (ORDER BY v),"
+                "DENSE_RANK() OVER (ORDER BY v),ROW_NUMBER() OVER (ORDER BY id),"
+                "RANK() OVER (ORDER BY id),DENSE_RANK() OVER (ORDER BY id) "
+                "FROM (SELECT id,v FROM measures) d";
+            suspended_scan_publication(scratch, false, ranked, 4'160, true, GrantWitness::rank_sort);
+            suspended_scan_publication(scratch, true, ranked, 4'160, true, GrantWitness::rank_sort);
+            // Empty keys precede every ordered specification. Keep the private assignment oracle
+            // independent of the number of comparisons chosen by the native library.
+            constexpr std::string_view keyless_first =
+                "SELECT ROW_NUMBER() OVER (),ROW_NUMBER() OVER (ORDER BY v),"
+                "RANK() OVER (ORDER BY v),DENSE_RANK() OVER (ORDER BY v) "
+                "FROM (SELECT id,v FROM measures) d";
+            suspended_scan_publication(scratch, false, keyless_first, 4'160, true, GrantWitness::paged_ranks);
+            suspended_scan_publication(scratch, true, keyless_first, 4'160, true, GrantWitness::paged_ranks);
+            // The named source stages 4,160 rows. Membership or rejection supplies the next 4,032.
+            suspended_scan_publication(scratch, false,
+                                       "SELECT COUNT(*) AS hits,COUNT(*) AS total "
+                                       "FROM (SELECT id,v FROM measures) d GROUP BY v",
+                                       4'160);
+            suspended_scan_publication(scratch, false,
+                                       "SELECT v,COUNT(*) FROM (SELECT id,v FROM measures) d "
+                                       "WHERE v=0 GROUP BY v",
+                                       4'160, true);
+            suspended_scan_publication(
+                scratch, true,
+                "SELECT id,COUNT(*) AS n,ROW_NUMBER() OVER (ORDER BY id) AS r "
+                "FROM (SELECT id,v FROM measures) d WHERE 100/(4033-id)>=0 GROUP BY id",
+                4'160, true, GrantWitness::group_prefix);
             run_private_preparation_overlap(scratch, false);
             run_private_preparation_overlap(scratch, true);
+            using glifistore::Value;
+            constexpr std::string_view increment = "UPDATE edits SET v=v+1 WHERE id<2";
+            const Rows updated{{Value{1}, Value{11}}, {Value{2}, Value{20}}};
+            const std::string wide(200'000, '7');
+            direct_plan_overlap(scratch, {"direct-insert",
+                                          "INSERT INTO edits VALUES (2,?)",
+                                          {{Value{1}, Value{std::string{"old"}}}, {Value{2}, Value{wide}}},
+                                          false,
+                                          wide});
+            direct_plan_overlap(scratch, {"direct-update", increment, updated});
+            direct_plan_overlap(scratch, {"direct-reject", increment, updated, true});
+            direct_plan_overlap(scratch,
+                                {"direct-delete", "DELETE FROM edits WHERE id<2", {{Value{2}, Value{20}}}});
             row_version_writer_overlap(scratch);
             row_version_membership_and_tables(scratch);
             point_rebase_work_bound();

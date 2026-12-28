@@ -347,3 +347,60 @@ division and a final filter cannot mask that earlier diagnostic. Verify
 under both resident and file owners. Retain the existing eager work-boundary
 oracle for the unchanged physical strategy. Native execution of this fixture
 remains to be verified.
+
+### Relational window assignment under contention [I]
+
+Refine [ranking windows](sql-ranking-windows.md) for a synchronous
+[paged grant](v3-concurrent-select.md#settled-relational-window-ordinals).
+Before ranking keep the original admission for N retained rows and K
+value slots, then consume N K logical units once before allocation. Iterate
+the original specifications. A keyless ROW_NUMBER settles after its checked
+encounter-position write. A keyed ordinal settles after that specification's
+complete ordering pass, partition and peer decisions, all reached rank
+slot writes and predecessor assignment. An equal-key run has one step per
+encounter ordinal even when several functions share a specification.
+For each keyed sort settle one separate step after the typed key helper
+returns, scratch is destroyed and the encounter tie decision is complete.
+Retain the same sequential sort, comparator type, operand order and work
+charges. Preserve private permutation progress and return the saved boolean
+only after healthy reentry. A failed comparison unwinds before settlement.
+Do not yield inside key evaluation or between two slots. An empty input,
+rejected admission or failed ordinal contributes no completed step there.
+
+Invariant after a settled prefix: the original permutation, output cells,
+ordinal, predecessor, partition position, rank gaps and dense ranks equal
+uninterrupted execution. Every reached comparison uses its ordinary debit
+at its original position. A healthy return advances exactly once. A failed
+grant abandons the private arrays before subsequent evaluation. No safe
+point catches or reorders a reached comparison, allocation or storage error.
+For D specifications and J reached successful ordering decisions the
+additional caller cost is O(N D + J) time and O(1) space, with D at most K
+and J in O(D N log(1+N)) for complete sorts. There is no new SQL charge, storage transfer,
+speculative fallback, worker acknowledgement or replay of projection.
+Initial sorting and the final private output retain their ordinary costs.
+
+### Relational GROUP BY membership under contention [I]
+
+Refine ordinary grouped evaluation over [paged statement operands](v3-concurrent-select.md#settled-relational-grouping-input).
+At each candidate evaluate the reached residual with its original typed
+arguments, NULL semantics and work budget. FALSE or UNKNOWN has completed
+the visit. TRUE or absent WHERE must first complete the ordinary membership
+operation. The latter includes key retrieval, comparison debits, reached
+map or private index writes, ordered membership and any lookup witness.
+Observe the scheduling grant only after this entire callback returns.
+
+Invariant on a settled prefix: encounter ordinals, retained representative,
+membership, aggregate counters, comparison witnesses, private operator
+credits and remaining statement work equal ordinary execution. A successful
+grant advances exactly once, with no row replay, re-probe, catalog lookup
+or debit. A failure during this visit precedes its observation. A failure
+at a completed grant discards private state before the next predicate.
+No new poll occurs during fallback admission, pointer comparison, private
+page transfer or sorted group emission. Without an active paged gate the
+settled prefixes have their ordinary uninterrupted behavior.
+
+For N visited ordinals and H reached membership updates, H at most N,
+retain all predicate, key-comparison, storage, output and fallback costs.
+Add O(N) constant-time caller observations and O(1) space with no additional
+SQL work, page read or group storage. A zero-row source contributes zero
+steps. Shared-gate reentry follows the existing 8,192-step statement bound.

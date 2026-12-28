@@ -8,7 +8,7 @@ row against the key relation, including an omitted primary entry.
 
 ## Authority and transitions
 
-The caller keeps exclusive file authority from admission through the final
+The caller keeps sole writer authority from admission through the final
 logical check. The owner, published boundary and page roles cannot change
 during the operation. Old epochs and page pins confer no write authority.
 A deferred anchor can lag the acknowledged owner. Its installed main-file
@@ -22,7 +22,9 @@ images are authoritative for this inspection under the existing file lock.
 3. Check each current credit's canonical Reserve image, then the previous
    RootSet witness under its admitted incarnation. Previously spent credits
    can now hold ordinary current content. Never revalidate their preimages.
-4. Inspect the current catalog graph through ordinary uncached typed reads.
+4. After the boundary succeeds the SQL caller releases the exclusive file
+   gate, retaining the writer. A direct caller keeps its original authority.
+   Inspect the current catalog graph through ordinary uncached typed reads.
    Each reached reference must fit the current identity, incarnation, page
    role and bounds, excluding the current root and protected credits.
    Propagate the first failure including I/O, corruption and read limits.
@@ -70,10 +72,41 @@ unreachable history or an externally modified, live file. Verify steady
 and deferred generations, a held older reader, allocation rejection and
 ordinary lazy reads of files that fail the whole-graph check.
 
+## Reader overlap and exclusive publication [I]
+
+Before lending the gate, capture only the optional pair census handle.
+The first lane links it at open. During both walks keep this handle opaque.
+The physical walk passes no reachability cache. Logical recovery uses
+current positional page and row readers with private checked scratch, never
+a lane cursor, point frame, absence ring or shared accounting. Readers may
+populate their own caches, retain epochs and edit private files. A second
+writer, quarantine, checkpoint, reclamation and publication all require the
+same writer mutex, so no home byte, current epoch or health decision can
+change. Generation zero skips the physical walk and keeps the original gate.
+
+On the first physical or logical failure drop private scratch and return
+without publication or settlement. Preserve the order of boundary, graph,
+catalog, canonical validation and owner checks. On success discard recovered
+rows and retain only the exact epoch, optional accounting and sorted proofs.
+Advertise ordinary writer demand while reacquiring the exclusive gate. Check
+health and the same published owner before replacing proof or accounting
+state. On mismatch discard both. No reader waits on a writer while holding
+the gate for this handoff. Backup then enters the existing settlement phase.
+
+The writer still covers every read and the full recovery cost. Exclusive
+work covers boundary checks, O(T) replacement and any subsequent settlement.
+One unlock and reacquisition add scheduler-dependent wait, no page reads,
+rescans or new allocations. Existing concurrent reader bounds apply in
+addition to audit scratch. Pause a directory read in each walk. Require a
+reader to see the committed row, a conditional writer to report busy and
+the original first error on a failed second walk. Verify no target appears
+on rejection, then retry and reopen. Keep the initial boundary contention
+test and the post-settlement transfer test.
+
 ## Derived admission after explicit audit [I]
 
-Require the same serialized writer and exclusive file gate throughout both
-walks and publication. Reopening begins with no evidence. Mere directory
+Require the same serialized writer throughout both walks and the exclusive
+file gate for publication. Reopening begins with no evidence. Mere directory
 traversal, opening metadata or a failed check grants nothing. Stage two
 independent facts during ordinary logical reconstruction. Accept an optional
 bounded accounting vector only if all table header measurements, per-table
