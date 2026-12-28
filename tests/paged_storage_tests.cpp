@@ -3973,9 +3973,19 @@ void deferred_process_loss(const Scratch& scratch, const std::filesystem::path& 
               << " stopped children killed and reaped, exact deferred bytes and two opens each\n";
 }
 
-/// Stop the copying owner inside the selected barrier without unwinding either target cleanup guard.
+/// Stop the copying owner without unwinding either target cleanup guard.
 void stop_backup_installation(const std::filesystem::path& source, const std::filesystem::path& target,
-                              bool installed) {
+                              std::string_view mode) {
+    const auto file = take(paged::File::open(source));
+    if (mode == "--interrupt-backup-linked") {
+        paged::backup_testing::after_link = []() noexcept {
+            static_cast<void>(glifistore::platform::benchmark_process_loss_stop());
+        };
+        success(file->backup_to(target));
+        return;
+    }
+    const bool installed = mode == "--interrupt-backup-installed";
+
     struct Stop {
         std::filesystem::path member;
         fault::Boundary boundary;
@@ -3992,30 +4002,42 @@ void stop_backup_installation(const std::filesystem::path& source, const std::fi
     } stop{installed ? target : wal_path(target),
            installed ? fault::Boundary::before : fault::Boundary::after};
 
-    const auto file = take(paged::File::open(source));
     fault::Observer observer{&stop, Stop::observe};
     const fault::ObserverScope scope(observer);
     success(file->backup_to(target));
 }
 
-/// Keep both abandoned destinations isolated across successive losses of the same source owner.
+/// Keep all abandoned destinations isolated across successive losses of the same source owner.
 void backup_process_loss(const Scratch& scratch, const std::filesystem::path& executable) {
     const DeferredHomeFixture fixture;
     const auto source = scratch.path("copy-loss-source");
     const auto orphan = scratch.path("copy-loss-private");
+    const auto linked = scratch.path("copy-loss-linked");
     const auto uncertain = scratch.path("copy-loss-installed");
     const auto clean = scratch.path("copy-loss-clean");
+    const auto restore_directory = source.parent_path() / "copy-loss-restore";
+    const auto restored = restore_directory / linked.filename();
     const auto expected = fixture.first.target_main(false);
     auto private_image = orphan;
     private_image += ".tmp";
     auto retired = uncertain;
     retired += ".tmp";
+    auto alias = linked;
+    alias += ".tmp";
     write_file(source, expected);
     write_file(wal_path(source), {});
     const auto inspect_orphan = [&] {
         require(!std::filesystem::exists(orphan) && read_file(wal_path(orphan)).empty(),
                 "a synchronized orphan WAL cannot promote its private sibling");
         expect_file_exact(private_image, expected);
+    };
+    const auto inspect_alias = [&] {
+        expect_pair(linked, expected, {});
+        expect_file_exact(alias, expected);
+        require(std::filesystem::equivalent(linked, alias) && !std::filesystem::equivalent(source, linked) &&
+                    !std::filesystem::equivalent(wal_path(source), wal_path(linked)) &&
+                    !std::filesystem::exists(wal_path(alias)),
+                "the private alias lends no second database or independent WAL authority");
     };
     const auto cut = [&](std::string_view mode, const std::filesystem::path& target) {
         std::array<std::string, 4> arguments{executable.string(), std::string(mode), source.string(),
@@ -4034,7 +4056,20 @@ void backup_process_loss(const Scratch& scratch, const std::filesystem::path& ex
                 "the first private target stays quarantined on retry");
     }
     inspect_orphan();
+    cut("--interrupt-backup-linked", linked);
+    inspect_alias();
+    {
+        const auto owner = take(paged::File::open(source));
+        for (const auto& occupied : {linked, alias}) {
+            const auto retry = owner->backup_to(occupied);
+            require(!retry && retry.error().code == ErrorCode::conflict &&
+                        take(owner->anchor()) == fixture.first.descriptor(),
+                    "neither surviving name may be reused after interrupted publication");
+            inspect_alias();
+        }
+    }
     cut("--interrupt-backup-installed", uncertain);
+    inspect_alias();
     require(!std::filesystem::exists(retired), "the installed main has retired its temporary alias");
     expect_pair(uncertain, expected, {});
     {
@@ -4046,10 +4081,20 @@ void backup_process_loss(const Scratch& scratch, const std::filesystem::path& ex
         success(owner->backup_to(clean));
     }
     inspect_orphan();
+    inspect_alias();
+    require(std::filesystem::create_directory(restore_directory), "restore uses a vacant directory");
+    std::filesystem::copy_file(linked, restored);
+    std::filesystem::copy_file(wal_path(linked), wal_path(restored));
+    expect_pair(restored, expected, {});
+    require(!std::filesystem::equivalent(linked, restored) &&
+                !std::filesystem::equivalent(wal_path(linked), wal_path(restored)),
+            "restore validates an independent copy of the canonical pair");
     require(!std::filesystem::equivalent(source, uncertain) && !std::filesystem::equivalent(source, clean) &&
-                !std::filesystem::equivalent(uncertain, clean),
+                !std::filesystem::equivalent(uncertain, clean) &&
+                !std::filesystem::equivalent(linked, clean) &&
+                !std::filesystem::equivalent(linked, uncertain),
             "each installed image has its own file authority");
-    for (const auto& member : {source, uncertain, clean}) {
+    for (const auto& member : {source, uncertain, clean, restored}) {
         for (int attempt = 0; attempt < 2; ++attempt) {
             const auto reopened = take(paged::File::open(member));
             require(take(reopened->anchor()) == fixture.first.descriptor(),
@@ -4057,6 +4102,101 @@ void backup_process_loss(const Scratch& scratch, const std::filesystem::path& ex
         }
         expect_pair(member, expected, {});
     }
+    inspect_alias();
+}
+
+/// Refuse destination work for lack of space without changing the quota or filling the native volume.
+void backup_no_space(const Scratch& scratch, const RecoveryFixture& fixture) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const auto source = scratch.path("copy-no-space-source");
+    const auto expected = checkpoint(fixture.identity, kLargeStagedTarget, large_staged_images(fixture));
+    const auto descriptor = wire_anchor(fixture, kLargeStagedTarget);
+    write_file(source, expected);
+    write_file(wal_path(source), {});
+    const auto checked_copy = [&](const std::filesystem::path& member) {
+        expect_file_exact(member, expected);
+        expect_file_exact(wal_path(member), {});
+    };
+    constexpr std::size_t window = 256 * 1024;
+    require(expected.size() > window, "the image spans multiple backup transfers");
+    const std::array cuts{CutPoint{"copy-space-second-transfer", false, write, before, window, 1, 0, false},
+                          CutPoint{"copy-space-wal-sync", true, sync, before, 0, 1, 0, false},
+                          CutPoint{"copy-space-wal-parent", true, sync_parent, before, 0, 1, 0, false},
+                          CutPoint{"copy-space-installed-parent", false, sync_parent, before, 0, 1, 0, true}};
+
+    struct Transfer {
+        const std::filesystem::path& stage;
+        Injection& refusal;
+        std::uint64_t written = 0;
+        std::uint64_t verified = 0;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& attempt = *static_cast<Transfer*>(context);
+            if (event.path == attempt.stage && event.boundary == fault::Boundary::after) {
+                if (event.operation == fault::Operation::write) {
+                    attempt.written += event.completed;
+                } else if (event.operation == fault::Operation::read) {
+                    attempt.verified += event.completed;
+                }
+            }
+            return Injection::observe(&attempt.refusal, event);
+        }
+    };
+
+    auto file = take(paged::File::open(source));
+    for (const auto& cut : cuts) {
+        const auto target = scratch.path(cut.name);
+        const auto log = wal_path(target);
+        auto stage = target;
+        stage += ".tmp";
+        const auto& member = cut.wal ? log : cut.operation == write ? stage : target;
+        Injection refusal{cut, member};
+        refusal.no_space = true;
+        Transfer trace{stage, refusal};
+        fault::Observer observer{&trace, Transfer::observe, true};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto outcome = file->backup_to(target);
+            const auto code = cut.recovers_target ? ErrorCode::indeterminate : ErrorCode::io;
+            require(refusal.fired && !outcome && outcome.error().code == code &&
+                        outcome.error().message ==
+                            fault::injected_error(fault::Effect::fail_no_space).message,
+                    cut.name);
+        }
+        const bool prefix = cut.operation == write;
+        require(trace.written == (prefix ? window : expected.size()) &&
+                    trace.verified == (prefix ? 0 : expected.size()),
+                "the refused request follows exactly the admitted target prefix and verification");
+        require(take(file->anchor()) == descriptor && file->checkpoint_records_for_writer() == 0 &&
+                    !std::filesystem::exists(stage),
+                "no destination failure poisons the settled source or preserves a normal private stage");
+        checked_copy(source);
+        if (cut.recovers_target) {
+            checked_copy(target);
+            const auto conflict = file->backup_to(target);
+            require(!conflict && conflict.error().code == ErrorCode::conflict,
+                    "an uncertain installed pair cannot be replaced");
+        } else {
+            require(!std::filesystem::exists(target) && !std::filesystem::exists(log),
+                    "unwinding before installation frees both reserved target names");
+        }
+        const auto retry = cut.recovers_target ? scratch.path("copy-space-fresh") : target;
+        success(file->backup_to(retry));
+        checked_copy(retry);
+        const auto reopened = take(paged::File::open(retry));
+        require(take(reopened->anchor()) == descriptor, "the retry confirms the entire original snapshot");
+        if (cut.recovers_target) {
+            const auto installed = take(paged::File::open(target));
+            require(take(installed->anchor()) == descriptor, "the quarantined pair independently reopens");
+            checked_copy(target);
+        }
+    }
+    file.reset();
+    checked_copy(source);
+    const auto original = take(paged::File::open(source));
+    require(take(original->anchor()) == descriptor,
+            "repeated destination refusal preserves the original authority on reopen");
 }
 
 /// Source checkpoint debt must settle before a retry can transfer even one private backup byte.
@@ -7095,9 +7235,9 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
             return 1;
         }
         if (argc == 4 && (std::string_view(argv[1]) == "--interrupt-backup-sidecar" ||
+                          std::string_view(argv[1]) == "--interrupt-backup-linked" ||
                           std::string_view(argv[1]) == "--interrupt-backup-installed")) {
-            stop_backup_installation(argv[2], argv[3],
-                                     std::string_view(argv[1]) == "--interrupt-backup-installed");
+            stop_backup_installation(argv[2], argv[3], argv[1]);
             return 1;
         }
         require(argc == 1, "unexpected storage fault witness arguments");
@@ -7158,6 +7298,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
         interrupted_deferred_home(scratch, true);
         deferred_process_loss(scratch, std::filesystem::absolute(argv[0]));
         backup_process_loss(scratch, std::filesystem::absolute(argv[0]));
+        backup_no_space(scratch, fixture);
         interrupted_backup_settlement(scratch);
         interrupted_backup_parent_acknowledgement(scratch);
         automatic_small_checkpoint_dispatch(scratch);

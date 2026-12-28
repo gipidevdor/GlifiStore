@@ -1894,6 +1894,79 @@ struct SelectPause {
     }
 };
 
+/// A checked request can give back its lane before a long exclusive integrity walk finishes.
+void initial_gate_withdrawal(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace group = detail::group_commit_testing;
+    using std::chrono::seconds;
+    current_case = "durable SELECT initial gate withdrawal";
+    const Directory fixture(scratch.path() / "select-gate-withdrawal");
+    const auto path = fixture.path / "database.gsdb";
+    {
+        const auto seed = take(Database::open(path));
+        take(seed.execute("CREATE TABLE gate_data (v BIGINT NOT NULL) STORAGE ROW"));
+        take(seed.execute("INSERT INTO gate_data VALUES (42)"));
+        success(seed.checkpoint());
+    }
+    // The creation descriptor retains its private stage spelling. Observe a fresh named owner.
+    const auto db = take(Database::open(path, {.max_workers = 1, .max_waiting_readers = 0}));
+    constexpr auto sql = "SELECT v FROM gate_data";
+    const auto prepared = take(db.prepare(sql));
+    DurableTransportPause pause{path, fault::Effect::proceed};
+    pause.planning_read = true;
+    Result<void> checked;
+    std::binary_semaphore contended{0};
+    std::binary_semaphore finished{0};
+    std::optional<Result<QueryResult>> read;
+    std::stop_source stop;
+    std::jthread audit([&] {
+        fault::Observer observer{&pause, DurableTransportPause::observe, true};
+        const fault::ObserverScope scope(observer);
+        checked = db.check_integrity();
+    });
+    std::jthread reader;
+    // On any thrown assertion release the exclusive owner before joining either borrower.
+    ResumeTransport release(pause.resume);
+    require(pause.reached.try_acquire_for(seconds(10)), "integrity owns the file gate before lane admission");
+    const auto probe = [&](bool timed) {
+        reader = std::jthread([&, timed] {
+            group::Observer event{.context = &contended,
+                                  .queued = nullptr,
+                                  .collect = nullptr,
+                                  .gate_wait = [](void* context) noexcept {
+                                      static_cast<std::binary_semaphore*>(context)->release();
+                                  }};
+            const group::ObserverScope scope(event);
+            if (timed) {
+                read.emplace(db.query_with_admission(
+                    prepared,
+                    {.deadline = std::chrono::steady_clock::now() + seconds(1), .check_execution = true}));
+            } else {
+                read.emplace(
+                    db.query_with_admission(sql, {.stop = stop.get_token(), .check_execution = true}));
+            }
+            finished.release();
+        });
+        require(contended.try_acquire_for(seconds(10)), "the reserved lane misses its first shared probe");
+        if (!timed) {
+            stop.request_stop();
+        }
+        require(finished.try_acquire_for(seconds(10)),
+                "the reader withdraws while the file remains exclusive");
+        reader.join();
+        require(read && !*read && read->error().code == (timed ? ErrorCode::timed_out : ErrorCode::cancelled),
+                "the first-gate wait preserves the exact withdrawal category");
+    };
+    probe(false);
+    probe(true);
+    release.release();
+    audit.join();
+    success(checked);
+    const auto answer = take(db.query_with_admission(prepared, {.check_execution = true}));
+    require(answer.rows.size() == 1 && answer.rows.front().values == std::vector<Value>{Value{42}},
+            "both early exits restored the sole grant and the committed owner");
+}
+
 /// Withdraw interior and tail borrowers, refill every credit and pass a stopped grant on in FIFO order.
 void queued_select_withdrawal(const glifistore::test::ScratchDirectory& scratch) {
     using namespace glifistore;
@@ -2185,6 +2258,14 @@ struct ScanPause {
     SelectPause gate;
     bool resumed = false;
     std::size_t subsequent_reads = 0;
+    std::size_t empty_previews_before_pause = 0;
+
+    static void preview(void* context, std::size_t retained) noexcept {
+        auto& pause = *static_cast<ScanPause*>(context);
+        if (!pause.resumed && retained == 0) {
+            ++pause.empty_previews_before_pause;
+        }
+    }
 
     static void stop(void* context) noexcept {
         auto& pause = *static_cast<ScanPause*>(context);
@@ -2226,17 +2307,22 @@ void seed_suspended_scan(const glifistore::Database& db, std::int64_t rows) {
     success(seed.commit());
 }
 
+enum class EmptyPreview { unchecked, disjoint, pruned };
+
 /// Publish a change during a cooperative read, or poison the owner before resumption.
 void suspended_scan_publication(const glifistore::test::ScratchDirectory& scratch, bool reject,
                                 std::string_view statement = "SELECT SUM(v), COUNT(*) FROM measures",
-                                std::int64_t rows = 8'320, bool check_execution = false) {
+                                std::int64_t rows = 8'320, bool check_execution = false,
+                                EmptyPreview preview = EmptyPreview::unchecked) {
     using namespace glifistore;
     namespace group = detail::group_commit_testing;
     using std::chrono::seconds;
     current_case = reject ? "poison at scan resumption" : "durable publication during scan";
     const Directory fixture(scratch.path() / (reject ? "suspended-poison" : "suspended-scan"));
     const auto path = fixture.path / "database.gsdb";
-    constexpr DatabaseOptions options{.max_workers = 1, .max_waiting_readers = 0};
+    const DatabaseOptions options{.max_workers = 1,
+                                  .max_waiting_readers = 0,
+                                  .enable_join_window_pruning = preview == EmptyPreview::pruned};
     seed_suspended_scan(take(Database::open(path, options)), rows);
     const auto db = take(Database::open(path, options));
     auto writer = take(db.begin_transaction());
@@ -2250,7 +2336,8 @@ void suspended_scan_publication(const glifistore::test::ScratchDirectory& scratc
     std::optional<Result<QueryResult>> read;
     Result<void> committed;
     std::jthread reader([&] {
-        group::Observer event{&pause, nullptr, nullptr, nullptr, nullptr, ScanPause::stop};
+        group::Observer event{&pause,  nullptr,         nullptr,           nullptr,
+                              nullptr, ScanPause::stop, ScanPause::preview};
         const group::ObserverScope scope(event);
         fault::Observer io{&pause, ScanPause::observe, true};
         const fault::ObserverScope transport(io);
@@ -2297,6 +2384,10 @@ void suspended_scan_publication(const glifistore::test::ScratchDirectory& scratc
     release.release();
     reader.join();
     require(read.has_value() && pause.resumed, "the admitted statement resumes exactly once");
+    if (preview != EmptyPreview::unchecked) {
+        require(pause.empty_previews_before_pause == 1,
+                "the first grant follows an admitted preview with no retained candidates");
+    }
     if (reject) {
         require(poison.fired && !committed && committed.error().code == ErrorCode::indeterminate && !*read &&
                     read->error().code == ErrorCode::indeterminate && pause.subsequent_reads == 0,
@@ -2722,6 +2813,28 @@ void completed_placement_reads(const glifistore::test::ScratchDirectory& scratch
         success(changed.commit());
         require(observe(db) != 0, "a changed physical table cannot inherit the row-only exception");
         success(db.checkpoint());
+    }
+    {
+        const auto reopened = take(Database::open(path, options));
+        success(reopened.check_integrity());
+        std::size_t grants = 0;
+        namespace group = detail::group_commit_testing;
+        const group::Observer witness{
+            .context = &grants,
+            .queued = nullptr,
+            .collect = nullptr,
+            .lane_granted = [](void* context) noexcept { ++*static_cast<std::size_t*>(context); }};
+        const group::ObserverScope hooks(witness);
+        require(observe(reopened) != 0 && grants == 0,
+                "a verified clean directory completes before a second private admission");
+        const auto before = take(reopened.query("SELECT n FROM placed WHERE id = 14"));
+        require(grants == 1 && observe(reopened) != 0 && grants == 1,
+                "another clean request rechecks physical coverage without borrowing a lane");
+        const auto after = take(reopened.query("SELECT n FROM placed WHERE id = 14"));
+        require(before.rows.size() == 1 && after.rows.size() == 1 &&
+                    before.rows.front().values == std::vector<Value>{Value{std::int64_t{11}}} &&
+                    before.rows.front().values == after.rows.front().values && grants == 2,
+                "only the point readers need grants and the acknowledged overlay remains settled");
     }
     const auto db = take(Database::open(path, options));
     success(db.check_integrity());
@@ -3954,6 +4067,7 @@ int main(int argc, char** argv) {
             read_admission_limits(scratch);
             saturated_read_handoff(scratch, true);
             saturated_read_handoff(scratch, false);
+            initial_gate_withdrawal(scratch);
             queued_select_withdrawal(scratch);
             queued_select_publication(scratch, false);
             queued_select_publication(scratch, true);
@@ -4002,6 +4116,19 @@ int main(int argc, char** argv) {
                                        "JOIN (SELECT id,v FROM measures WHERE id<=128) b "
                                        "ON a.v=b.v AND a.id<b.v",
                                        520);
+            // The first derived input stages the common table in 4,160 steps. The other input
+            // reuses it. Only the 4,096 empty probe windows can complete the first grant.
+            suspended_scan_publication(scratch, false,
+                                       "SELECT COUNT(*) FROM (SELECT id,v FROM measures WHERE id+0<=4096) a "
+                                       "JOIN (SELECT id,v FROM measures WHERE id>1 AND id<=129) b "
+                                       "ON a.v=b.id AND a.id<b.v",
+                                       4'160, true, EmptyPreview::disjoint);
+            // Here all keys tie. The optional range proof empties every over-budget run.
+            suspended_scan_publication(scratch, true,
+                                       "SELECT COUNT(*) FROM (SELECT id,v FROM measures WHERE id+0<=4096) a "
+                                       "JOIN (SELECT id,v FROM measures WHERE id<=128) b "
+                                       "ON a.v=b.v AND a.id<b.v",
+                                       4'160, true, EmptyPreview::pruned);
             run_private_preparation_overlap(scratch, false);
             run_private_preparation_overlap(scratch, true);
             row_version_writer_overlap(scratch);

@@ -2467,6 +2467,12 @@ Result<void> File::backup_to(const std::filesystem::path& destination,
         }
         published = true;
         sidecar.owned = false;
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+        // The WAL must survive publication even if the private alias has not yet been removed.
+        if (const auto stop = std::exchange(backup_testing::after_link, nullptr)) {
+            stop();
+        }
+#endif
         std::error_code failure;
         std::filesystem::remove(staged, failure);
         if (failure) {

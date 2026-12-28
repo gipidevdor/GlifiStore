@@ -29,6 +29,7 @@
 #include <cassert>
 #include <chrono>
 #include <concepts>
+#include <condition_variable>
 #include <expected>
 #include <functional>
 #include <iterator>
@@ -1220,6 +1221,50 @@ class PagedReadLease {
     std::size_t index_;
 };
 
+/// The native shared gate has no stop-aware wait. Only a contended guarded first borrow
+/// needs a private sleeper. No file or queue lock is held during the bounded backoff.
+[[nodiscard]] Result<void> await_initial_gate(const detail::DatabaseState& database,
+                                              std::shared_lock<std::shared_mutex>& gate,
+                                              const ReadAdmission& admission) try {
+    if (gate.try_lock()) {
+        return {};
+    }
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+    detail::group_commit_testing::observe_gate_wait();
+#endif
+    if (auto reason = read_withdrawal(&admission)) {
+        return std::unexpected(Error{*reason, {}});
+    }
+    using Clock = std::chrono::steady_clock;
+    constexpr auto ceiling = std::chrono::microseconds{1024};
+    auto pause = std::chrono::microseconds{32};
+    std::mutex private_mutex;
+    std::condition_variable_any interruptible;
+    std::unique_lock lock(private_mutex);
+    for (;;) {
+        const auto now = Clock::now();
+        const auto next = now > Clock::time_point::max() - pause ? Clock::time_point::max() : now + pause;
+        const auto wake = std::min(admission.deadline, next);
+        // Only a stop can notify this private wait. A timeout authorizes another probe, not a read.
+        static_cast<void>(interruptible.wait_until(lock, admission.stop, wake, [] { return false; }));
+        if (auto healthy = require_healthy_database(&database); !healthy) {
+            return healthy;
+        }
+        if (auto reason = read_withdrawal(&admission)) {
+            return std::unexpected(Error{*reason, {}});
+        }
+        if (gate.try_lock()) {
+            return {};
+        }
+        pause = std::min(pause * 2, ceiling);
+    }
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+} catch (const std::system_error&) {
+    return detail::failure_with_optional_text(ErrorCode::busy, "durable read admission unavailable");
+}
+
 /// Admit one independent cache owner before acquiring shared access to the file authority.
 template <typename T, typename Read>
     requires std::same_as<
@@ -1252,7 +1297,19 @@ template <typename T, typename Read>
     // A reserved lane holds neither admission nor file locks. Permit a deterministic publication here.
     detail::group_commit_testing::observe_lane_granted();
 #endif
-    std::shared_lock file_lock(database.commit_mutex);
+    std::shared_lock file_lock(database.commit_mutex, std::defer_lock);
+    if (admission && admission->check_execution &&
+        (admission->stop.stop_possible() ||
+         admission->deadline != std::chrono::steady_clock::time_point::max())) {
+        if (auto acquired = await_initial_gate(database, file_lock, *admission); !acquired) {
+            if (auto healthy = require_healthy_database(&database); !healthy) {
+                return std::unexpected(std::move(healthy.error()));
+            }
+            return std::unexpected(std::move(acquired.error()));
+        }
+    } else {
+        file_lock.lock();
+    }
     auto& lane = lanes[lease.index()];
     if (lease.index() != 0) {
         lane.scalar.bindings.inherit_constructions(lanes.front().scalar.bindings);
@@ -2699,6 +2756,10 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
                                                                 extent ? &*extent : nullptr, current.get());
             if (!prepared) {
                 return std::unexpected(std::move(prepared.error()));
+            }
+            if (*prepared && (*prepared)->verified_noop()) {
+                // Consume complete discovery while the selected epoch is still writer-stable.
+                return {};
             }
             staged = std::move(*prepared);
         }

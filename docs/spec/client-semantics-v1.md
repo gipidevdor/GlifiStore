@@ -524,8 +524,12 @@ An already observed poisoned owner follows normal reconciliation rules.
 
 By default the last check precedes evaluation. To withdraw a running
 autocommit SELECT use `ReadAdmission{.stop = token, .check_execution = true}`.
-Both guards then apply before successful delivery and every 8,192 completed
-cooperation steps on file-backed scans. A cancellation discards the entire
+With either guard active, an admitted durable call also checks while
+waiting for its first shared file access. It returns its lane without
+pinning a snapshot on withdrawal. After a successful grant it selects
+the current publication as usual. This option also checks both guards
+before successful delivery and every 8,192 completed cooperation steps
+on file-backed scans. A cancellation discards the entire
 answer. A statement error reached first retains its original diagnostic.
 A short lookup, in-memory query, private sort or I/O can finish all its work
 before the next check. Lock reacquisition can extend beyond the deadline.

@@ -17,6 +17,10 @@ handoff before the first statement step. When requested, the coordinator
 also observes withdrawal after the existing writer offer and health check
 at each full grant. Discard its private answer and unwind the normal owners.
 The delivery check needs no reacquisition after terminal detachment.
+With an active guard and execution checks, a granted reader can also
+withdraw while waiting for initial shared file access. This optional
+backoff follows lane selection and collects no snapshot during a wait.
+It preserves ordinary FIFO admission and scan gate reacquisition.
 
 ### Complete scalar scan steps
 
@@ -165,8 +169,8 @@ Admission, enqueue, directed grant and release each take O(1) protected
 work. The owner retains one mask, a mutex, two counters and two queue endpoints. Q ≤ W
 saturated synchronous callers retain O(Q) additional stack storage, one
 fixed waiter per blocked call, without owner heap growth. An immediately
-admitted call constructs no waiter. No worker, internal job, polling or
-broadcast is needed. Clients waiting for a lane retain no shared file
+admitted call constructs no FIFO waiter. No worker, internal job, polling or
+broadcast is needed for lane admission. Clients waiting for a lane retain no shared file
 access. FIFO assignment begins at enqueue and does not guarantee execution
 order, bounded scheduling time or writer fairness. No lock-free assertion
 is made for SELECT, writer progress or the
@@ -275,7 +279,7 @@ The guards are in `read_paged_select` in `src/core/database.cpp`.
 | Building the right key order | Settle key capture and the private ordinal store for an admitted row, or finish rejecting the NULL key. | One settled build visit. Comparator and permutation operations run under continuous access. |
 | Probing the completed key order | Account for a settled match after the ordinary emitter and any right preservation mark. Count a probe without a match after any left extension. | Every duplicate is settled individually, including those from a cached run. No re-probe, duplicate mark or repeated work charge. |
 | Finishing a RIGHT or FULL walk | Settle each preserved-right check after any required NULL extension. | The original matched bitmap and ordered suffix remain authoritative. |
-| Replaying an admitted eager preview | After the total predicate debit, settle one retained equality candidate after the range check and any required pair emission. | Both rejected and emitted candidates count. A failed preview makes no scheduling advances. |
+| Replaying an admitted eager preview | After the total predicate debit, settle one retained equality candidate after the range check and any required pair emission. A window with no retained candidates settles once for the left probe, including a run eliminated by a checked residual endpoint. | Both rejected and emitted candidates count. A nonempty range has no extra step at its end. A failed preview makes no scheduling advances. |
 | Walking a dependent relational operand | Keep the left correlation frame and private right bag alive. Finish every visited pair, including predicate checks and emission, before sampling. Count an empty right invocation after its optional outer extension. | No invocation or correlation replay. |
 | Settled step | Count once per admitted boundary across the statement. Apply the scalar demand and observer rule every 8192 steps. | Continue under the shared gate or suspend with every cursor quiescent. |
 | Suspended | Keep the lane, epoch, cursor positions, budgets, operator credits and staged prefix. Touch no file, binding or registry state until shared access returns. | After reacquisition resume the same walk if healthy. Poison rejects with `indeterminate` before the next read, including the end probe. |
@@ -289,10 +293,10 @@ Competing publication cannot invalidate the old pages. Never rebind to the
 latest root or retry an append. No page transfer, work debit or row copy is
 added. For R completed cursor visits across attempts, C completed ordinary
 or prepaid pair visits, B completed right builds, H indexed hits, U missed
-probes, T preserved-right visits and Z empty dependent invocations, define
+probes including empty prepaid windows, T preserved-right visits and Z empty dependent invocations, define
 S = R+C+B+H+U+T+Z over the visited prefix. The grant costs O(S) checks, O(1)
 space and at most floor(S/8192) further shared acquisitions. Count
-shortcuts, retained or constructed windows, speculative tuple preparation,
+shortcuts, speculative window construction, speculative tuple preparation,
 sorting, search comparisons and parallel batches consume no such steps.
 Long private work, scheduling and I/O still have unbounded elapsed time.
 
@@ -313,6 +317,20 @@ The [overlap fixture](../../../tests/concurrent_writer_fault_tests.cpp)
 must isolate a single hot key with repeated right matches and two short
 operands. Include a completely rejected prepaid residual. Verify poison
 before the next private read and publication before old-root completion.
+
+An admitted empty probe keeps only private range indexes, input owners
+and the registered root. After its settled boundary resume at the next
+left ordinal, without retrieving a right position, replaying the predicate
+or charging a cell. Any grant error unwinds outside the speculative catch.
+Health at reentry precedes checked execution withdrawal. An earlier
+preview refusal retains the ordinary first-error path. One empty window
+represents one visit regardless of the Cartesian product. For an isolated
+oracle, stage 4,160 source visits then project 4,096 left and 128 right
+rows from the same materialized owner. Establish zero retained candidates
+before the first 8,192-step pause. Verify both a missing key run and
+disjoint range pruning under explicit admission, with publication plus
+withdrawal and a poisoning outcome. This tests a work boundary without
+claiming a duration bound.
 The [relational fixture](../../../tests/relational_integration_tests.cpp)
 must cover matched-right multiplicity and both NULL-extension tails.
 

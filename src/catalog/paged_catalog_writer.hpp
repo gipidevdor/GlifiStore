@@ -437,6 +437,8 @@ class PagedConsolidationPlan {
     PagedConsolidationPlan& operator=(const PagedConsolidationPlan&) = delete;
     ~PagedConsolidationPlan();
 
+    /// Only the writer holding the inspected generation may consume this result.
+    [[nodiscard]] bool verified_noop() const noexcept;
     [[nodiscard]] bool has_parallel_work() const noexcept;
 
   private:
@@ -454,6 +456,7 @@ class PagedConsolidationPlan {
 
 /// Prepare the full supported consolidation request under the serialized file owner.
 /// A disengaged result delegates the request to ordinary consolidation.
+/// An engaged verified no-op must be consumed immediately under that same writer.
 /// A checked extent must belong to this file and is reusable only at the retained anchor.
 /// The optional writer-owned publication is borrowed only during preparation.
 [[nodiscard]] Result<std::optional<PagedConsolidationPlan>> prepare_paged_consolidation(

@@ -238,25 +238,44 @@ excluding the ordinary checked staging, manifest reads, encoding and
 publication. A fallback can still visit the entire catalog and all
 locator trees.
 
-### Cost of a private retry after empty or declined preparation
+### Finish a verified clean request under writer ownership [I]
 
-A prepared request returning no plan can mean either a decline or that
-discovery selected no work. Both release writer ownership and start the
-ordinary private transaction under shared file access. Its generation can
-differ. No negative discovery result or partial skip set crosses that gap.
-For instance a cold request after reopen with a reusable extent and a
-clean dense table can finish its speculative locator walk, return no plan
-and then check the full directory again in the private transaction.
-In contrast a compound-key catalog can decline on metadata alone and pay
-only the private coverage walk on that table. The default profile and the
-acknowledged complete-owner no-op do not enter this two-step sequence.
+Before the optional staged path, require normal owner health, the exact
+registered publication and its current anchor, the checked accounting with
+the same ordered table identities, and the existing guard excluding compound
+keys. Remain under the same writer mutex through the decision.
 
-Let U and V count the slots reached by prepared discovery and ordinary
-coverage checking, respectively, and P and Q their directory page visits.
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Discovering | Count every non-ROW descriptor, including empty and unsupported shapes. Admit the ordinary retained clean set and independently count successful empty dirty-group walks with full logical coverage. | The two counts represent disjoint operands of one immutable catalog. A failed walk supplies no coverage. |
+| No staged tables and at least one fresh proof | Require exact current authority and complete coverage of all non-ROW operands. | Return an engaged empty stage. Finish before dropping writer ownership. No observer pause, transaction, reader lane, change of root, transient completion witness, receipt or file writes. |
+| Declined, unproved, partially covered or no fresh proof | Release writer ownership before ordinary private admission. Reopen using that transaction's own catalog, possibly newer. | No negative result or partial skip set crosses the gap. A selected table still needs the entire ordinary staging and revalidation contract. |
+| Attempt to encode an empty stage | Reject before fetching a successor or arming publication. | Invalid argument. An old stage cannot decide the outcome on another generation. |
+
+The full checked locator sequence is stronger than the ordinary count and
+absence-of-record test. The segment reader checks the manifest, and the
+directory must terminate after precisely the admitted dense coordinates.
+For T tables and U visited slots with P page visits, the clean case pays
+catalog and schema admission once plus O(T + U) time and O(P) directory
+reads. Keep two bounded counts and one bit population over the fixed catalog
+limit. Scratch and peak cursor bounds are unchanged. Repeating an independent
+call can still cost U visits. The eliminated private retry would also
+allocate a transaction, acquire a reader lane and revisit the directories.
+Exercise an exact cold census without inherited column bits, a ROW peer,
+an absent proof, a mismatched identity and refused empty publication.
+For the public path close the owner after settlement, reopen with one
+clean column table and ROW peers, and issue an independent integrity walk.
+Count admission callbacks only during consolidation. Require locator I/O
+but zero private read grants. A standalone SELECT under the same observer
+must still obtain a grant. A second request with no new publication must
+perform discovery again. Compare visible rows across the two requests.
+
+For a decline let U and V count the slots reached by prepared discovery
+and ordinary coverage checking and P and Q their directory page visits.
 The two walks together cost O(U + V) locator visits and O(P + Q) directory
-page reads. For an unchanged clean dense table of R live ordinals this
-can be two R-entry walks even when no generation is published. Cursors
-do not overlap. For directory heights H and J they retain O(max(H, J))
+page reads. This can still include two full walks of a clean peer if a
+later table declines. A compound-key catalog can decline on metadata alone.
+Cursors do not overlap. For directory heights H and J they retain O(max(H, J))
 active traversal frames.
 Charge both catalog admissions separately, including the cold inventory
 and any required compound-key verification. An overlay reached at the last

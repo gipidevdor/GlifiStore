@@ -1897,6 +1897,23 @@ void checked_consolidation(const std::filesystem::path& directory) {
                     current.bytes == extent.bytes && current.cells == extent.cells &&
                     current.tables[0].rows == rows && current.tables[1].rows == unit_rows,
                 "placement retains the exact catalog charge, both indexes and the untouched relation");
+        // Recreate writer authority without inherited placement bits. A bare epoch or an
+        // old accounting proof cannot finish a catalog request on the writer's behalf.
+        const auto settled_epoch = take(file->pin_root_epoch());
+        const detail::PagedSqlGeneration publication{settled_epoch};
+        require(!take(detail::prepare_paged_consolidation(*file, settled_epoch, nullptr, &publication)) &&
+                    !take(detail::prepare_paged_consolidation(*file, settled_epoch, &extent, &publication)) &&
+                    !take(detail::prepare_paged_consolidation(*file, settled_epoch, &current)),
+                "absent, stale and unbound placement evidence delegates to private preparation");
+        const auto clean =
+            take(detail::prepare_paged_consolidation(*file, settled_epoch, &current, &publication));
+        require(clean && clean->verified_noop() && !clean->has_parallel_work(),
+                "a complete clean directory walk and a ROW peer finish under one writer");
+        rejects(detail::plan_paged_consolidation_commit(*file, *clean), ErrorCode::invalid_argument,
+                "a verified no-op cannot request an empty WAL publication");
+        require(take(file->anchor()) == current.anchor && !publication.complete_placement &&
+                    publication.placed_columns.none(),
+                "a fresh no-op can neither advance nor seed the registered publication");
         std::vector<Reading> actual;
         take(detail::read_paged_catalog(*file, {}, collect_rows(actual)));
         require(actual == expected, "cross-table staging preserves every owner and every cell");

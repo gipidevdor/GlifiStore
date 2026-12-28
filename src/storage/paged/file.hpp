@@ -22,6 +22,15 @@
 
 namespace glifistore::storage::paged {
 
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+namespace backup_testing {
+
+/// One fault-owner thread lends a static stop function for the next installed backup only.
+inline thread_local void (*after_link)() noexcept = nullptr;
+
+} // namespace backup_testing
+#endif
+
 struct Limits {
     std::uint64_t main_bytes = kMaxFileOffset;
     std::uint64_t wal_bytes = std::uint64_t{1} << 30;

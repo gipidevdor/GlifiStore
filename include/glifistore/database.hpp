@@ -241,7 +241,8 @@ struct ReadAdmission {
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
     /// Caller cancellation for this request only. An empty token never requests stop.
     std::stop_token stop{};
-    /// Poll after each complete file scan quantum and before successful delivery on every backend.
+    /// Also check during initial file-gate contention, after complete file scan quanta
+    /// and before successful delivery on every backend.
     bool check_execution = false;
 };
 
@@ -546,7 +547,7 @@ class Database {
                                             std::span<const Value> parameters = {}) const;
 
     /// Withdraw this SELECT from reader admission on stop or expiry. A full queue still reports busy.
-    /// No time limit applies to acquiring the file gate or to work following final admission.
+    /// Execution checks permit withdrawal during initial file-gate contention. No hard time bound applies.
     [[nodiscard]] Result<QueryResult> query_with_admission(std::string_view sql,
                                                            const ReadAdmission& admission,
                                                            std::span<const Value> parameters = {}) const;

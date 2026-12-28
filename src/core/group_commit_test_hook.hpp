@@ -26,6 +26,8 @@ struct Observer {
     void (*scan_pause)(void*) noexcept = nullptr;
     // The calling reader holds its input owners. Record bounded work without reentry.
     void (*join_preview)(void*, std::size_t) noexcept = nullptr;
+    // Signal one failed initial shared attempt without owning a file or queue lock.
+    void (*gate_wait)(void*) noexcept = nullptr;
 };
 
 inline thread_local const Observer* observer = nullptr;
@@ -54,6 +56,12 @@ inline void observe_queued() noexcept {
 inline void observe_lane_granted() noexcept {
     if (observer && observer->lane_granted) {
         observer->lane_granted(observer->context);
+    }
+}
+
+inline void observe_gate_wait() noexcept {
+    if (observer && observer->gate_wait) {
+        observer->gate_wait(observer->context);
     }
 }
 

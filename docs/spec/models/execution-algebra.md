@@ -195,6 +195,17 @@ an empty, partially filtered or fully emitted interval. A settled candidate
 has finished the ordinary emitter or is FALSE under the total signed proof.
 The next coordinate is the next permutation position in the same private
 window. Pause neither speculative tuple access nor the preview sort.
+If the admitted interval is empty, the left probe itself is settled at
+its final private boundary. This covers both a missing equality run and
+a run proved wholly disjoint by the optional range check. Count one
+grant step for that left ordinal, independent of the number of skipped
+candidates. A surviving window still settles exactly once per reached
+candidate including a FALSE residual, with no trailing probe step.
+For L admitted windows, H retained candidates and E empty windows, visit
+H + E settlement points with E at most L. Never iterate over eliminated
+pairs to charge a scheduling counter. The total logical debit already
+includes every rejected pair. The check adds O(L) time, O(1) space and no
+extra I/O outside reached grant handling.
 Indeterminate health on return retires the stage before any later operation.
 An earlier emitter error wins. An uninterrupted healthy replay preserves the
 entire observation, including the original work counter and ordered bag.
@@ -262,7 +273,10 @@ uses only owned signed lanes after complete capture, with no second source
 read, allocation or I/O for the refinement. A declined proof restores
 ordinary diagnostic precedence. After settlement an emitter or downstream
 failure abandons private output with the same encounter prefix and without
-replay. No retained proof, cancellation point or shared mutable state is
+replay. The private pruning pass adds no cancellation point. A window
+emptied by that pass receives the same single completed-probe step at
+admitted replay as any empty equality range. A declined proof receives
+none before fallback. No extra retained proof or shared mutable state is
 introduced.
 
 The extra pass costs O(DR + L) time and O(1) extra space within the original

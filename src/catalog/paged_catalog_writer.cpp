@@ -2285,6 +2285,10 @@ PagedConsolidationPlan::PagedConsolidationPlan(PagedConsolidationPlan&&) noexcep
 PagedConsolidationPlan& PagedConsolidationPlan::operator=(PagedConsolidationPlan&&) noexcept = default;
 PagedConsolidationPlan::~PagedConsolidationPlan() = default;
 
+bool PagedConsolidationPlan::verified_noop() const noexcept {
+    return impl_ && impl_->tables.empty();
+}
+
 bool PagedConsolidationPlan::has_parallel_work() const noexcept {
     return impl_ && std::ranges::any_of(impl_->tables, [](const auto& table) {
                return table.dense_bigints &&
@@ -2319,12 +2323,15 @@ prepare_paged_consolidation(const paged::File& file, std::shared_ptr<const paged
     auto plan = std::make_unique<PagedConsolidationPlan::Impl>(&file, std::move(epoch));
     std::size_t scratch_bytes = 0;
     std::size_t remaining_groups = paged::kMaxIncrementalColumnGroups;
+    std::size_t requested = 0;
+    std::size_t inspected_clean = 0;
     for (std::size_t index = 0; index < metadata->tables.size(); ++index) {
         const auto& reference = metadata->tables[index];
         const auto& table = reference.table;
         if (table.requested_layout == StorageMode::row) {
             continue;
         }
+        ++requested;
         const bool inspect_existing = checked_rows && !table.segment_manifest.is_null() &&
                                       checked->tables[index].rows == table.row_id_high_water &&
                                       table.row_id_high_water >= kMinPagedConsolidationRows &&
@@ -2378,6 +2385,9 @@ prepare_paged_consolidation(const paged::File& file, std::shared_ptr<const paged
                                                                             rows, remaining_groups)
                                             : std::nullopt;
         if (incremental && incremental->groups.empty()) {
+            if (table.consolidated_rows == table.row_id_high_water) {
+                ++inspected_clean;
+            }
             continue;
         }
         const auto staged_rows =
@@ -2396,6 +2406,12 @@ prepare_paged_consolidation(const paged::File& file, std::shared_ptr<const paged
             {reference.name, table, columns, rows, dense_bigints, window, {}, std::move(incremental)});
     }
     if (plan->tables.empty()) {
+        // The metadata walk checks each descriptor once. A retained column skipped discovery,
+        // so its bit and a fresh locator proof cannot represent the same table.
+        if (reuse_columns && inspected_clean != 0 &&
+            inspected_clean + plan->retained_columns.count() == requested) {
+            return PagedConsolidationPlan(std::move(plan));
+        }
         return std::nullopt;
     }
     if (checked_rows) {
@@ -2448,6 +2464,9 @@ Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const paged::File
                                                                concurrency::ParallelExecutor* workers) try {
     if (!prepared.impl_ || prepared.impl_->file != &file || !file.owns_epoch_owner(prepared.impl_->epoch)) {
         return paged::page_error(ErrorCode::invalid_argument, "paged consolidation plan owner differs");
+    }
+    if (prepared.verified_noop()) {
+        return paged::page_error(ErrorCode::invalid_argument, "clean consolidation has no commit");
     }
     const auto base = file.anchor();
     if (!base) {

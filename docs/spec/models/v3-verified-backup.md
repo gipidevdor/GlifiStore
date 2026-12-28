@@ -127,22 +127,58 @@ single checkpoint and transfer bounds. No autonomous retry, new persistent
 state or additional recovery branch is authorized. Transport cuts witness
 ordering and visibility, independently of physical power-loss qualification.
 
-## Two lost publishers during target installation
+## Injected destination space exhaustion
+
+The `backup_no_space` witness in `tests/paged_storage_tests.cpp` uses the ordinary
+V3 transport and a clean, independently encoded source larger than a transfer
+window. The native fault build alone converts a refused operation to the
+no-space diagnostic. Never fill the volume or change the source owner's quota.
+
+| State and reached operation | Outcome before any retry | Guard for retry |
+| --- | --- | --- |
+| First stage write completed, next write refused for space | Definite I/O failure. No installed main, no target WAL and no remaining stage under ordinary cleanup. | Compare the source bytes and healthy descriptor. The same vacant name admits a fresh full transfer. |
+| Staged image complete, target WAL synchronization or its parent barrier refused | Definite I/O failure. The empty sidecar and private main retire on ordinary unwinding. | Retry on the same healthy source and target names. |
+| Main link installed, final directory synchronization refused | Indeterminate destination. Both installed members must survive and the private stage has retired. | Quarantine the installed pair. Require replacement refusal and retry at another vacant name. |
+| Retry acknowledged | Source main and empty sidecar remain byte-exact. | Fresh opens recover the expected descriptor, exact extent and empty WAL on each completed pair. |
+
+Use the native observer's original byte offsets and occurrence counts, requiring
+the first completed stage window before refusing the next. Inspect all three
+names and compare bytes before a retry. Each case charges the reached prefix
+plus one ordinary full transfer and independent validation, O(B) time and
+O(B) bounded fixture bytes for extent B. Space refusal at the empty sidecar
+models a delayed storage diagnostic at a barrier. The observer does not
+inject directory-entry creation errors or physical low-free-space conditions.
+
+## Three lost publishers during target installation
 
 Refine step 5 for one alternating, clean source. The witness
-`backup_process_loss` in `tests/paged_storage_tests.cpp` uses two independent
-child owners in succession. Stop the actual owner within the native fault
-observer. Only its supervising parent may interrupt and reap it. Preserve
-the exact original pair and the first attempt's residual entries throughout.
+`backup_process_loss` in `tests/paged_storage_tests.cpp` uses three independent
+child owners in succession. Stop the actual owner inside the selected barrier
+or immediately after exclusive link installation. Only its supervising parent
+may interrupt and reap it. Preserve the exact original pair and all residual
+entries throughout.
 
 | Last reached boundary | Observed state after process loss | Next authorized action |
 | --- | --- | --- |
 | First target, after synchronization of the sidecar parent, before main link | Full private stage and empty WAL, absent requested main. | Treat the names as occupied. Existing-only open cannot select the stage as the target. An ordinary backup retry must preserve both entries. |
-| Distinct second target, before synchronizing the main parent after installation | Full linked main and empty WAL, retired staging name, no publication acknowledgement. | Isolate this pair. Refuse replacement, verify the exact bytes and require two independent ordinary opens on this fixture. |
-| Original source after each cut | Exact alternating slots and empty WAL, original descriptor still usable. | Continue only with a third, fresh name. Compare every member to the independent image and require distinct main inodes. |
+| Second target, immediately after successful exclusive installation and before staging unlink | Full main and empty WAL. The stage and installed main are names for the same inode. The source and its WAL are separate. Publication is unacknowledged. | Quarantine all three names. Refuse replacement and a second backup using the surviving stage as its target. Preserve the alias, copy only the canonical pair to an isolated directory and check two existing-only opens there. |
+| Third target, before synchronizing the main parent after installation | Full linked main and empty WAL, retired staging name, no publication acknowledgement. | Isolate this pair. Refuse replacement, verify the exact bytes and require two independent ordinary opens on this fixture. |
+| Original source after each cut | Exact alternating slots and empty WAL, original descriptor still usable. | Continue only with a fourth, fresh name. Compare every member to the independent image and require distinct main inodes. |
 
-This schedule adds two bounded child lifetimes and at most three complete
-fixture extents besides the source. Charge each reached transfer independently
+The fault-only file owner exposes a one-shot, thread-local stop immediately
+after disarming sidecar cleanup and before removing the stage. Its borrower
+is a static no-throw function with no access to the file, catalog or name
+authority. Consume the hook before invoking it. Normal owners contain no
+such observer. An alias left behind by a crash is never a separate database
+and cannot authorize a second WAL. Do not repair, remove or write through
+either spelling of the uncertain image during this schedule. Independently
+check the two copied members before ordinary restore admission. The schedule
+changes no persistent format, barrier, cleanup or production outcome.
+
+This schedule adds three bounded child lifetimes and at most five complete
+fixture extents besides the source, counting linked aliases once. Charge
+one extra linear copy and validation for the isolated restore witness.
+Charge each reached transfer independently
 under the preceding bounds. Rejections inspect a fixed number of names after
 source verification. The transport fixture observes process-visible namespace
 state without unwinding normal cleanup. It does not simulate loss of device

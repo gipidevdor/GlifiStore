@@ -49,7 +49,12 @@ can lend coverage directly to the new generation.
 All other publications start without this volatile evidence.
 The decision neither relies on the logical prefix length alone nor
 changes how a new or partially covered root reaches physical validation.
-Verification of this refinement is pending.
+A writer still holding the exact registered generation can finish a clean
+request after a fresh, complete placement walk. Every non-ROW table must
+be independently witnessed or retained under the existing guards. Consume
+that result at discovery, before any writer handoff. No new generation,
+persistent proof or empty commit is permitted. An unproved request still
+uses the ordinary transaction. This refinement requires native verification.
 
 The [operational model](../spec/models/v3-incremental-column-groups.md)
 defines the exact owner, guards, state transitions, budgets and recovery

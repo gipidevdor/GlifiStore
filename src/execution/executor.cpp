@@ -11392,6 +11392,12 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
             for (std::size_t row = 0; row < preview->windows.size(); ++row) {
                 pair.left_row = row;
                 const auto range = preview->windows[row];
+                if (range.begin == range.end) {
+                    // Settle one prepaid miss, including a run eliminated by a residual proof.
+                    // Stay outside the speculative catch so a failed grant cannot trigger replay.
+                    finish_join_step(query);
+                    continue;
+                }
                 for (auto position = range.begin; position < range.end; ++position) {
                     pair.right_row = preview->permutation[position];
                     // Settle the prepaid range comparison without a second, fallible page read.
