@@ -82,14 +82,19 @@ try {
         browserName: "chrome", "goog:chromeOptions": { args: ["--headless", "--window-size=1440,820"] }
     } } });
     session = "/" + browser.sessionId;
-    for (const name of ["book_storage", "performance", "classglifistore_1_1_database"]) {
+    const api = new URL("../build/pages/api/", import.meta.url);
+    // Doxygen versions encode capital letters differently in class filenames.
+    await command("/url", { url: new URL("annotated.html", api).href });
+    const database = await evaluate(() => Array.from(document.links)
+        .find(link => link.textContent.trim() === "Database")?.getAttribute("href"));
+    assert.match(database, /^class[a-zA-Z0-9_]+\.html$/);
+    for (const name of ["book_storage.html", "performance.html", database]) {
         console.log(name);
-        const url = new URL(`../build/pages/api/${name}.html`, import.meta.url).href;
-        await command("/url", { url });
+        await command("/url", { url: new URL(name, api).href });
         await waitFor(() => document.querySelector("#nav-tree .selected") &&
                             document.querySelector("#page-nav .item > a"));
         const initial = await resize(1440);
-        if (name !== "book_storage") continue;
+        if (name !== "book_storage.html") continue;
 
         // Open a chapter, then its first nested branch. Wait for Doxygen's
         // height animation to finish before checking every rendered line.
