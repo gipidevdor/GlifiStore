@@ -36,6 +36,27 @@ endfunction()
 if(NOT DEFINED PAGES_API_OUTPUT OR NOT IS_DIRECTORY "${PAGES_API_OUTPUT}" OR IS_SYMLINK "${PAGES_API_OUTPUT}")
     message(FATAL_ERROR "Expected a staged Doxygen directory")
 endif()
+
+# Keep the stable file available to older pages while refreshing cached
+# navigation styles when their content changes.
+set(stylesheet "${PAGES_API_OUTPUT}/api.css")
+if(EXISTS "${stylesheet}" AND NOT IS_SYMLINK "${stylesheet}")
+    file(SHA256 "${stylesheet}" style_hash)
+    string(SUBSTRING "${style_hash}" 0 16 style_key)
+    file(GLOB pages LIST_DIRECTORIES false "${PAGES_API_OUTPUT}/*.html")
+    foreach(page IN LISTS pages)
+        if(IS_SYMLINK "${page}")
+            message(FATAL_ERROR "Invalid generated page: ${page}")
+        endif()
+        file(READ "${page}" html)
+        string(REPLACE "<link href=\"api.css\"" "<link href=\"api.css?v=${style_key}\""
+            versioned "${html}")
+        if(NOT html STREQUAL versioned)
+            file(WRITE "${page}" "${versioned}")
+        endif()
+    endforeach()
+endif()
+
 set(crawl_path "${PAGES_API_OUTPUT}/doxygen_crawl.html")
 set(original_crawl "")
 if(EXISTS "${crawl_path}")

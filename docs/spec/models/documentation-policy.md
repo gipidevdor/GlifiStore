@@ -181,6 +181,13 @@ fit its own row, including wrapped lines, independently of the disclosure
 control. A link must still target the original section in the document.
 The outline must not duplicate a heading's target or create nested links.
 
+Give the generated stylesheet link a cache key derived from the staged
+`api.css` bytes. Preserve the file path so older pages keep working. Update
+only the matching stylesheet element, leave unrelated links intact and make
+repeated processing idempotent. Inspecting the flat generated HTML directory
+takes linear time in total page and stylesheet bytes and one page of working
+space. Never follow a symlink out of the candidate.
+
 At narrow widths, release the outline's column first, then the project tree.
 When the window widens, restore usable widths even if Doxygen saved a
 collapsed size. A drag may resize a pane within its bounds. The document
