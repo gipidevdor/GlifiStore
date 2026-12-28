@@ -9,5 +9,52 @@
     <li class="footer">$generatedby <a href="https://www.doxygen.org/">Doxygen $doxygenversion</a></li>
   </ul>
 </div>
+<script>
+// Doxygen builds the tree lazily and copies heading markup into the outline.
+// Name the existing controls and keep each fragment ID on the document only.
+(() => {
+    const tree = document.getElementById("nav-tree");
+    const outline = document.getElementById("page-nav-contents");
+    if (outline) {
+        outline.setAttribute("role", "navigation");
+        outline.setAttribute("aria-label", "On this page");
+        const cleanOutline = () => {
+            outline.querySelectorAll(".item > a a").forEach(copy => {
+                copy.replaceWith(...copy.childNodes);
+            });
+        };
+        new MutationObserver(cleanOutline).observe(outline, { childList: true });
+        cleanOutline();
+    }
+
+    if (!tree) return;
+    tree.setAttribute("role", "navigation");
+    tree.setAttribute("aria-label", "Documentation");
+    const syncToggle = arrow => {
+        const toggle = arrow.closest("a");
+        const label = toggle?.nextElementSibling;
+        if (!label?.classList.contains("label")) return;
+        toggle.setAttribute("role", "button");
+        toggle.setAttribute("aria-label", label.textContent.trim());
+        toggle.setAttribute("aria-expanded", String(arrow.classList.contains("opened")));
+    };
+    const syncBranch = branch => branch.querySelectorAll(".arrowhead").forEach(syncToggle);
+    syncBranch(tree);
+    new MutationObserver(records => {
+        for (const record of records) {
+            if (record.target.matches(".arrowhead")) syncToggle(record.target);
+            for (const node of record.addedNodes) {
+                if (node.nodeType === Node.ELEMENT_NODE) syncBranch(node);
+            }
+        }
+    }).observe(tree, { childList: true, subtree: true, attributeFilter: ["class"] });
+    tree.addEventListener("keydown", event => {
+        if (event.key === " " && event.target.matches('a[role="button"]')) {
+            event.preventDefault();
+            if (!event.repeat) event.target.click();
+        }
+    });
+})();
+</script>
 </body>
 </html>

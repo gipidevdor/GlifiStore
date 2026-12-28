@@ -31,6 +31,14 @@ provides clipboard access. Commands and navigation remain available without
 JavaScript. Check the narrow layout, keyboard focus and the links to the
 first session, the C++ API, the book and the performance report.
 
+The [browser test](../../tests/doxygen-navigation.mjs) runs on the generated
+site before Pages uploads it. To repeat it, start a matching ChromeDriver
+on port 9515 and run `node tests/doxygen-navigation.mjs` with Node.js 22 or
+later. Stop the driver when finished. The test opens two levels in chapter 4,
+checks text bounds and follows a section link. It also checks the performance
+guide and the Database class. Resize the same window through both breakpoints
+and back to desktop to catch saved widths that collapse a navigation pane.
+
 ### How links stay in sync
 
 The [publisher](../../scripts/build-pages.cmake) checks all declared textual
@@ -49,8 +57,8 @@ copy. It does not contact GitHub. Verify the raw links after deployment.
 
 Doxygen reads the staged guides and public headers. Graphviz renders each
 illustration as SVG. The [navigation check](../../scripts/doxygen-navigation.cmake)
-corrects two generated index cases seen with Doxygen 1.18, grouped enum
-values and the missing target for a single initial.
+corrects links to grouped enum values in the crawler and expandable file
+tree. It also restores a missing jump target on single-initial indexes.
 
 The [performance overview](https://gipidevdor.github.io/GlifiStore/api/performance.html)
 keeps its dated baseline. The [latest report](https://gipidevdor.github.io/GlifiStore/api/performance_results.html)

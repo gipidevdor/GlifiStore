@@ -84,32 +84,99 @@ html:root {
     color: var(--quiet);
 }
 
-#main-menu a,
-#nav-tree .label,
-#page-nav ul.page-outline .item {
-    font: 0.875rem/1.8 var(--font-family-nav);
+#main-menu > li > a,
+#main-menu ul a {
+    font: 0.875rem/1.5 var(--font-family-nav);
 }
 
 #main-menu > li > a {
     line-height: 36px;
 }
 
-#nav-tree .item,
-#page-nav .item {
-    display: flex;
-    align-items: baseline;
-}
-
-#nav-tree .item > :first-child,
-#page-nav .item > .arrow {
-    flex-shrink: 0;
-}
-
-#nav-tree .item a,
-#page-nav .item a {
-    color: var(--quiet);
+/* Doxygen 1.15 fixes tree rows at 22px. Let the label size the row in
+   both panes, keeping the generated indentation beside the first line. */
+#nav-tree li,
+#page-nav .page-outline li,
+#nav-tree .label,
+#nav-tree .label a,
+#page-nav .item > a {
     white-space: normal;
     overflow-wrap: anywhere;
+}
+
+#nav-tree .item,
+#page-nav ul.page-outline .item {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    height: auto;
+    padding-block: 0.2rem;
+    padding-inline-end: 0.4rem;
+    font: 0.875rem/1.45 var(--font-family-nav);
+}
+
+#nav-tree .label {
+    font: inherit;
+}
+
+#nav-tree .label a,
+#page-nav .item > a {
+    display: block;
+    color: var(--quiet);
+}
+
+#nav-tree .item .arrow,
+#page-nav .item .arrow {
+    height: auto;
+    line-height: inherit;
+    font-size: inherit;
+}
+
+#nav-tree .item > a:first-child {
+    margin-block: -0.2rem;
+    padding-block: 0.2rem;
+}
+
+#nav-tree-contents {
+    position: relative;
+}
+
+#nav-tree-contents > ul > li > .item {
+    padding-inline-end: 2rem;
+}
+
+#nav-tree,
+#page-nav-contents {
+    overscroll-behavior: contain;
+    scroll-padding-block: 0.5rem;
+}
+
+#page-nav .page-outline {
+    margin: 0.5rem;
+    padding: 0;
+}
+
+/* Use weight and indentation for the outline's noninteractive markers. */
+#page-nav .item .arrow {
+    width: 0.5rem;
+    cursor: default;
+}
+
+#page-nav .arrowhead {
+    display: none;
+}
+
+#page-nav .item:has(.arrowhead) > a {
+    font-weight: 600;
+}
+
+#page-nav .page-outline li.vis {
+    background: none;
+}
+
+#page-nav .vis > .item {
+    background: var(--selected);
+    border-radius: 0.35rem;
 }
 
 #nav-tree .selected a,
@@ -119,12 +186,23 @@ html:root {
     color: var(--accent);
 }
 
+#nav-tree .label a:hover,
+#page-nav .item > a:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
+}
+
 a:focus-visible,
 #main-menu a:focus-visible,
 #MSearchBox:focus-within,
 #main-menu-state:focus-visible + label {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+}
+
+#nav-tree .item > a:focus-visible {
+    outline-offset: -2px;
+    border-radius: 0.25rem;
 }
 
 /* Give guides and symbol pages a shared left edge. Wide tables scroll locally. */
@@ -356,7 +434,56 @@ div.contents {
     color: var(--quiet);
 }
 
-/* Doxygen calculates inline widths for both navigation panes on resize. */
+/* Doxygen writes widths, grid tracks and margins independently, and can
+   remember widths as small as 6px. Size each track from its actual pane.
+   The full-width container keeps both native drag handles in sync. */
+@media screen {
+    #page-nav {
+        min-inline-size: min(15rem, 26vw);
+        max-inline-size: min(32rem, 30vw);
+    }
+
+    #container {
+        grid-template-columns: minmax(0, 1fr) auto !important;
+    }
+}
+
+@supports (grid-template-columns: subgrid) and selector(body:has(> #container)) {
+    @media screen {
+        body:has(> #container) {
+            display: grid;
+            grid-template-columns: auto minmax(0, 1fr) auto;
+        }
+
+        #top, #nav-path, #container {
+            grid-column: 1 / -1;
+            min-width: 0;
+        }
+
+        #side-nav {
+            position: relative;
+            grid-area: 2 / 1;
+            z-index: 1;
+            min-inline-size: min(15rem, 26vw);
+            max-inline-size: min(32rem, 30vw);
+        }
+
+        body #container {
+            grid-row: 2;
+            grid-template-columns: subgrid !important;
+        }
+
+        #container > #doc-content {
+            margin-left: 0 !important;
+            grid-column: 2;
+        }
+
+        #page-nav {
+            grid-column: 3;
+        }
+    }
+}
+
 @media (max-width: 72rem), print {
     #page-nav {
         display: none;
@@ -380,6 +507,23 @@ div.contents {
     .contents div.toc {
         float: none;
         width: auto;
+    }
+}
+
+@media (max-width: 767px) {
+    #main-nav #main-menu {
+        max-height: 55dvh;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+
+    #main-menu ul a {
+        line-height: 2.25rem;
+    }
+
+    #MSearchResultsWindow {
+        max-width: calc(100vw - 1rem);
+        max-height: 55dvh;
     }
 }
 

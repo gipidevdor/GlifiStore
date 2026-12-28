@@ -157,7 +157,7 @@ the browser and are outside the generator's guarantees.
 ### Generated navigation
 
 Before `ready`, reconcile two optional Doxygen index shapes observed in
-1.18. A crawler link to a grouped enumerator can name its declaring header
+1.18. A crawler or file-tree link to a grouped enumerator can name its declaring header
 even though the anchor lives on the group page. Redirect only that fragment
 when the header lacks the anchor and the known group owns it. A single-letter
 enum index can emit a jump link without a matching heading. Supply the
@@ -171,6 +171,23 @@ compatibility pass reads O(A) bytes with O(A) working space. Checking and
 replacing each fragment can take O(A × (1 + E)) text work. The inputs are a
 fixed set of project API outputs. No bound on Doxygen itself or promise of
 repairing arbitrary HTML follows from these two cases.
+
+### Reading and navigating the generated reference
+
+The browser owns the document, expandable project tree and optional page
+outline. Opening a branch inserts its visible children in reading order.
+Closing it removes those rows from focus and layout. Each visible label must
+fit its own row, including wrapped lines, independently of the disclosure
+control. A link must still target the original section in the document.
+The outline must not duplicate a heading's target or create nested links.
+
+At narrow widths, release the outline's column first, then the project tree.
+When the window widens, restore usable widths even if Doxygen saved a
+collapsed size. A drag may resize a pane within its bounds. The document
+and visible panes occupy disjoint columns. Scrolling long lists stays local.
+Check the generated book, performance guide and API in a browser before
+deployment. Exercise expansion, wrapping and a desktop–mobile–desktop resize.
+A successful generator run alone cannot verify the rendered geometry.
 
 ### Architecture book publication refinement
 

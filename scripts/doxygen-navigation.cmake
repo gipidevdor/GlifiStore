@@ -1,13 +1,20 @@
 # SPDX-FileCopyrightText: 2026 GlifiStore contributors
 # SPDX-License-Identifier: BSD-3-Clause
 
-# Doxygen 1.18 can index a grouped enumerator under its declaring header
-# even when the group owns the only definition. Check the actual anchors
-# rather than depending on a version number or a particular symbol hash.
-function(redirect_enumerators header group)
+# Doxygen 1.18 can point both the crawler and the expandable file tree
+# at a declaring header even when only the group defines the enumerator.
+# Both indexes are optional. The file names come from the fixed calls below.
+function(redirect_enumerators stem group)
+    set(header "${stem}.html")
+    set(tree_path "${PAGES_API_OUTPUT}/${stem}.js")
     if(NOT EXISTS "${PAGES_API_OUTPUT}/${header}" OR NOT EXISTS "${PAGES_API_OUTPUT}/${group}")
         return()
     endif()
+    set(original_tree "")
+    if(EXISTS "${tree_path}")
+        file(READ "${tree_path}" original_tree)
+    endif()
+    set(tree "${original_tree}")
     file(READ "${PAGES_API_OUTPUT}/${header}" declarations)
     file(READ "${PAGES_API_OUTPUT}/${group}" definitions)
     string(REGEX MATCHALL "id=\"gga[0-9a-f]+\"" anchors "${definitions}")
@@ -16,8 +23,13 @@ function(redirect_enumerators header group)
         if(NOT declarations MATCHES "(id|name)=\"${fragment}\"")
             string(REPLACE "href=\"${header}#${fragment}\"" "href=\"${group}#${fragment}\""
                 crawl "${crawl}")
+            string(REPLACE "\"${header}#${fragment}\"" "\"${group}#${fragment}\""
+                tree "${tree}")
         endif()
     endforeach()
+    if(NOT tree STREQUAL original_tree)
+        file(WRITE "${tree_path}" "${tree}")
+    endif()
     set(crawl "${crawl}" PARENT_SCOPE)
 endfunction()
 
@@ -25,15 +37,16 @@ if(NOT DEFINED PAGES_API_OUTPUT OR NOT IS_DIRECTORY "${PAGES_API_OUTPUT}" OR IS_
     message(FATAL_ERROR "Expected a staged Doxygen directory")
 endif()
 set(crawl_path "${PAGES_API_OUTPUT}/doxygen_crawl.html")
+set(original_crawl "")
 if(EXISTS "${crawl_path}")
-    file(READ "${crawl_path}" crawl)
-    set(original_crawl "${crawl}")
-    redirect_enumerators(error_8hpp.html group__api__values.html)
-    redirect_enumerators(types_8hpp.html group__api__values.html)
-    redirect_enumerators(lexer_8hpp.html group__api__sql.html)
-    if(NOT crawl STREQUAL original_crawl)
-        file(WRITE "${crawl_path}" "${crawl}")
-    endif()
+    file(READ "${crawl_path}" original_crawl)
+endif()
+set(crawl "${original_crawl}")
+redirect_enumerators(error_8hpp group__api__values.html)
+redirect_enumerators(types_8hpp group__api__values.html)
+redirect_enumerators(lexer_8hpp group__api__sql.html)
+if(NOT crawl STREQUAL original_crawl)
+    file(WRITE "${crawl_path}" "${crawl}")
 endif()
 
 # A single initial can have a jump link but no corresponding section.

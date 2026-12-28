@@ -316,25 +316,62 @@ endif()
 # shapes privately, preserving header-owned anchors and unrelated links.
 set(PAGES_API_OUTPUT "${fixture}/indexes")
 set(crawler "${PAGES_API_OUTPUT}/doxygen_crawl.html")
+set(error_tree "${PAGES_API_OUTPUT}/error_8hpp.js")
 set(letters "${PAGES_API_OUTPUT}/functions_enum.html")
 set(single [=[<div class="qindex"><a class="qindex" href="#index_k">K</a></div>]=])
 file(WRITE "${letters}" "${single}")
 file(WRITE "${PAGES_API_OUTPUT}/group__api__values.html" [=[<a id="gga1"></a><a id="gga2"></a>]=])
 file(WRITE "${PAGES_API_OUTPUT}/error_8hpp.html" [=[<a id="gga2"></a>]=])
 file(WRITE "${crawler}" [=[<a href="error_8hpp.html#gga1"/><a href="error_8hpp.html#gga2"/><a href="error_8hpp.html#gga3"/>]=])
+file(WRITE "${error_tree}" [=[var error_8hpp = [
+    [ "group", "error_8hpp.html#gga1", null ],
+    [ "header", "error_8hpp.html#gga2", null ],
+    [ "unknown", "error_8hpp.html#gga10", null ]
+];]=])
+set(expected_tree [=[var error_8hpp = [
+    [ "group", "group__api__values.html#gga1", null ],
+    [ "header", "error_8hpp.html#gga2", null ],
+    [ "unknown", "error_8hpp.html#gga10", null ]
+];]=])
 foreach(pass IN ITEMS first repeat)
     include("${ROOT}/scripts/doxygen-navigation.cmake")
     file(READ "${crawler}" actual_links)
+    file(READ "${error_tree}" actual_tree)
     file(READ "${letters}" actual_letters)
     if(NOT actual_links STREQUAL [=[<a href="group__api__values.html#gga1"/><a href="error_8hpp.html#gga2"/><a href="error_8hpp.html#gga3"/>]=] OR
+            NOT actual_tree STREQUAL expected_tree OR
             NOT actual_letters STREQUAL [=[<div id="index_k" class="qindex"><a class="qindex" href="#index_k">K</a></div>]=])
         message(FATAL_ERROR "Unexpected ${pass} Doxygen navigation correction: ${fixture}")
     endif()
 endforeach()
+
+# The file tree can be generated without the crawler, or vice versa.
+file(REMOVE "${crawler}" "${error_tree}")
+file(WRITE "${PAGES_API_OUTPUT}/types_8hpp.html" [=[<a name="gga2"></a>]=])
+file(WRITE "${PAGES_API_OUTPUT}/types_8hpp.js" [=[["types_8hpp.html#gga1","types_8hpp.html#gga2"]]=])
+file(WRITE "${PAGES_API_OUTPUT}/group__api__sql.html" [=[<a id="gga4"></a>]=])
+file(WRITE "${PAGES_API_OUTPUT}/lexer_8hpp.html" "")
+file(WRITE "${PAGES_API_OUTPUT}/lexer_8hpp.js" [=[["lexer_8hpp.html#gga4","lexer_8hpp.html#gga1"]]=])
+foreach(pass IN ITEMS first repeat)
+    include("${ROOT}/scripts/doxygen-navigation.cmake")
+    file(READ "${PAGES_API_OUTPUT}/types_8hpp.js" types)
+    file(READ "${PAGES_API_OUTPUT}/lexer_8hpp.js" lexer)
+    if(EXISTS "${crawler}" OR EXISTS "${error_tree}" OR
+            NOT types STREQUAL [=[["group__api__values.html#gga1","types_8hpp.html#gga2"]]=] OR
+            NOT lexer STREQUAL [=[["group__api__sql.html#gga4","lexer_8hpp.html#gga1"]]=])
+        message(FATAL_ERROR "Unexpected ${pass} Doxygen file tree correction: ${fixture}")
+    endif()
+endforeach()
+
 set(existing "${single}<h3 id=\"index_k\">K</h3>")
 file(WRITE "${letters}" "${existing}")
+file(WRITE "${crawler}" [=[<a href="error_8hpp.html#gga1"/>]=])
 include("${ROOT}/scripts/doxygen-navigation.cmake")
 file(READ "${letters}" actual_letters)
+file(READ "${crawler}" actual_links)
+if(EXISTS "${error_tree}" OR NOT actual_links STREQUAL [=[<a href="group__api__values.html#gga1"/>]=])
+    message(FATAL_ERROR "Unexpected crawler-only correction: ${fixture}")
+endif()
 if(NOT actual_letters STREQUAL existing)
     message(FATAL_ERROR "Existing Doxygen index target changed: ${fixture}")
 endif()

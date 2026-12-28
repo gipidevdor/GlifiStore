@@ -36,6 +36,15 @@ jobs:
         env:
           SOURCE_REVISION: ${{ github.sha }}
         run: cmake "-DSOURCE_REVISION=${SOURCE_REVISION}" -P scripts/build-pages.cmake
+      - name: Check Doxygen navigation in Chrome
+        timeout-minutes: 2
+        run: |
+          chromedriver --port=9515 &
+          driver=$!
+          trap 'kill "$driver" 2>/dev/null || true' EXIT
+          curl --silent --show-error --fail --retry 5 --retry-connrefused --retry-delay 1 http://127.0.0.1:9515/status
+          kill -0 "$driver"
+          node tests/doxygen-navigation.mjs
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
